@@ -15,7 +15,7 @@ use super::context_compaction::MessageProvenance;
 use super::directive_classifier::{
     has_hypothetical_or_trial_context, has_non_final_disclaimer,
     has_soft_trial_word, is_explicit_constraint, is_human_correction,
-    is_prohibition_constraint,
+    is_prohibition_constraint, is_substantive_fallback_directive,
 };
 use super::message_codec::log_preview;
 
@@ -61,12 +61,19 @@ struct PendingToolCallMeta {
     is_excel_validate_only: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectiveEntry {
+    turn: usize,
+    text: String,
+    eligible_as_latest: bool,
+}
+
 #[derive(Default)]
 struct CheckpointEvidence {
     goal: Option<String>,
     constraints: Vec<(usize, String)>,
     corrections: Vec<(usize, String)>,
-    fallback_recent: Vec<(usize, String)>,
+    fallback_recent: Vec<DirectiveEntry>,
     saw_tentative_trial: bool,
     written_files: BTreeSet<String>,
     read_files: BTreeSet<String>,
@@ -217,10 +224,11 @@ fn record_human_turn(
             sanitized_checkpoint_full(trimmed),
         );
     } else if !is_cons {
-        push_turn_entry(
+        push_fallback_entry(
             &mut ev.fallback_recent,
             turn_num,
             sanitized_checkpoint_line(trimmed, MAX_FALLBACK_CHARS),
+            is_substantive_fallback_directive(trimmed, MAX_FALLBACK_CHARS),
         );
     }
 }
@@ -414,13 +422,20 @@ fn render_checkpoint(ev: &CheckpointEvidence) -> String {
             out.push_str("\n- (none)");
         }
     } else {
-        let latest_corr_turn = ev.corrections.last().map(|(turn, _)| *turn);
-        let mark_latest = latest_corr_turn.is_some()
+        let latest_update_turn = if ev.corrections.is_empty() {
+            None
+        } else {
+            sec3.iter()
+                .rev()
+                .find(|entry| entry.eligible_as_latest)
+                .map(|entry| entry.turn)
+        };
+        let mark_latest = latest_update_turn.is_some()
             && (sec3.len() >= 2
                 || ev.saw_tentative_trial
                 || !ev.constraints.is_empty());
-        for (turn, text) in &sec3 {
-            if mark_latest && Some(*turn) == latest_corr_turn {
+        for DirectiveEntry { turn, text, .. } in &sec3 {
+            if mark_latest && Some(*turn) == latest_update_turn {
                 let _ =
                     write!(out, "\n- [turn #{turn}] (latest update) {text}");
             } else {
@@ -549,23 +564,47 @@ fn compact_json_ascii(text: &str) -> String {
 
 fn select_section3_entries(
     corrections: &[(usize, String)],
-    fallback_recent: &[(usize, String)],
-) -> Vec<(usize, String)> {
+    fallback_recent: &[DirectiveEntry],
+) -> Vec<DirectiveEntry> {
     if corrections.is_empty() {
-        return tail_slice(fallback_recent, MAX_FALLBACK_RECENT_ITEMS).to_vec();
+        return select_recent_fallbacks(
+            fallback_recent,
+            MAX_FALLBACK_RECENT_ITEMS,
+        );
     }
     let latest_corr_turn = corrections.last().map_or(0, |(turn, _)| *turn);
-    let newer_fallback: Vec<(usize, String)> = fallback_recent
+    let newer_fallback: Vec<DirectiveEntry> = fallback_recent
         .iter()
-        .filter(|(turn, _)| *turn > latest_corr_turn)
+        .filter(|entry| entry.turn > latest_corr_turn)
         .cloned()
         .collect();
-    let kept_newer = tail_slice(&newer_fallback, MAX_FALLBACK_RECENT_ITEMS);
+    let kept_newer =
+        select_recent_fallbacks(&newer_fallback, MAX_FALLBACK_RECENT_ITEMS);
     let mut merged = Vec::with_capacity(corrections.len() + kept_newer.len());
-    merged.extend_from_slice(corrections);
-    merged.extend_from_slice(kept_newer);
-    merged.sort_by_key(|(turn, _)| *turn);
+    merged.extend(corrections.iter().map(|(turn, text)| DirectiveEntry {
+        turn: *turn,
+        text: text.clone(),
+        eligible_as_latest: true,
+    }));
+    merged.extend(kept_newer);
+    merged.sort_by_key(|entry| entry.turn);
     merged
+}
+
+fn select_recent_fallbacks(
+    items: &[DirectiveEntry],
+    limit: usize,
+) -> Vec<DirectiveEntry> {
+    let mut kept = tail_slice(items, limit).to_vec();
+    if let Some(latest_eligible) =
+        items.iter().rev().find(|entry| entry.eligible_as_latest)
+        && !kept.iter().any(|entry| entry.turn == latest_eligible.turn)
+        && let Some(first) = kept.first_mut()
+    {
+        first.clone_from(latest_eligible);
+        kept.sort_by_key(|entry| entry.turn);
+    }
+    kept
 }
 
 fn tail_slice<T>(items: &[T], limit: usize) -> &[T] {
@@ -738,6 +777,25 @@ fn push_turn_entry(
             .any(|(turn, existing)| *turn == turn_num && existing == &item)
     {
         list.push((turn_num, item));
+    }
+}
+
+fn push_fallback_entry(
+    list: &mut Vec<DirectiveEntry>,
+    turn_num: usize,
+    text: String,
+    eligible_as_latest: bool,
+) {
+    if !text.is_empty()
+        && !list
+            .iter()
+            .any(|existing| existing.turn == turn_num && existing.text == text)
+    {
+        list.push(DirectiveEntry {
+            turn: turn_num,
+            text,
+            eligible_as_latest,
+        });
     }
 }
 

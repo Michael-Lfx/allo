@@ -324,7 +324,7 @@ fn solve_stage1_cut(
         } else {
             suffix_tokens.saturating_add(checkpoint_reserve)
         };
-        if projected <= msg_trigger {
+        if projected <= msg_target {
             break;
         }
         let Some(next_cut) = solver.next_cut(cut) else {

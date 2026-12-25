@@ -921,3 +921,122 @@ async fn run_turn_end_to_end_compaction_preserves_constraints_negation_and_tool_
     assert!(!cp.contains("19.9"));
     assert!(!cp.contains("POISON_E2E_AUTO_"));
 }
+
+#[test]
+fn latest_update_tracks_substantive_follow_up() -> Result<(), String> {
+    let filler = "讨论背景_".repeat(400);
+    let build_history = |include_follow_up: bool| {
+        let mut history = vec![
+            host_user("u-1", "原始目标：整理季度方案，务必保留所有公式。"),
+            host_assistant_text("a-1", "收到。"),
+            host_user("u-2", "先按 35 万试算，仅作试算不代表最终确认。"),
+            host_assistant_text("a-2", "明白。"),
+            host_user("u-3", "客户确认报价改为 32 万含税。"),
+            host_assistant_text("a-3", "已记录。"),
+            host_user("u-4", "Updated confirmed total to 330k."),
+            host_assistant_text("a-4", "noted."),
+        ];
+        if include_follow_up {
+            history.push(host_user(
+                "u-5",
+                "Schedule review with finance on Friday morning.",
+            ));
+            history.push(host_assistant_text("a-5", "recorded."));
+        }
+        history.extend([
+            host_user("u-bare", "继续。"),
+            host_assistant_text("a-bare", "好的。"),
+            host_user("u-question", "330k includes tax?"),
+            host_assistant_text("a-question", "checking."),
+            host_user("u-pad", "padding: rrrrrrrrrrrrrrrrrrrr"),
+            host_assistant_text("a-pad", "ok."),
+        ]);
+        for idx in 0..6 {
+            history.push(host_user(
+                &format!("u-fill-{idx}"),
+                &format!("补充记录 {idx}：{filler}"),
+            ));
+            history.push(host_assistant_text(
+                &format!("a-fill-{idx}"),
+                &format!("回复 {idx}：{filler}"),
+            ));
+        }
+        history
+    };
+
+    let extract_latest_line =
+        |compacted: &[AgentMessage]| -> Result<(String, String), String> {
+            let Some(AgentMessage::User(user)) = compacted.first() else {
+                return Err("expected checkpoint user message first".into());
+            };
+            let cp = user_message_plain_text(user);
+            let Some(sec3) = cp
+                .split(
+                    "### 3. Recent Human Corrections & Directives (Chronological)",
+                )
+                .nth(1)
+                .and_then(|rest| {
+                    rest.split("### 4. Historical File Tool Log").next()
+                })
+            else {
+                return Err(format!("missing Section 3 in checkpoint:\n{cp}"));
+            };
+            let Some(latest_line) =
+                sec3.lines().find(|line| line.contains("(latest update)"))
+            else {
+                return Err(format!(
+                    "missing (latest update) in Sec 3:\n{sec3}"
+                ));
+            };
+            let latest_line = latest_line.to_owned();
+            Ok((cp, latest_line))
+        };
+
+    // Case 1: substantive declarative follow-up after correction survives later
+    // chatter/questions/padding/filler and receives `(latest update)` over 330k.
+    let with_follow_up = compact_via_real_pipeline(
+        &build_history(true),
+        "请输出当前核对摘要",
+        SessionRole::Standard,
+        16_000,
+        2_000,
+    )?;
+    let (cp_with, latest_with) = extract_latest_line(&with_follow_up)?;
+    assert!(cp_with.contains(CHECKPOINT_OPEN_TAG));
+    assert!(!cp_with.contains("35 万"));
+    assert!(
+        latest_with.contains("[turn #5]")
+            && latest_with
+                .contains("Schedule review with finance on Friday morning.")
+            && !latest_with.contains("330k")
+            && !latest_with.contains("继续")
+            && !latest_with.contains("includes tax?")
+            && !latest_with.contains("rrrr")
+            && !latest_with.contains("讨论背景"),
+        "expected turn #5 substantive follow-up to hold (latest update), got:\n{latest_with}\nfull:\n{cp_with}"
+    );
+
+    // Case 2: without a substantive follow-up, bare continuation, question,
+    // short repetitive padding, and bulk filler must NOT steal `(latest update)`.
+    let no_follow_up = compact_via_real_pipeline(
+        &build_history(false),
+        "请输出当前核对摘要",
+        SessionRole::Standard,
+        16_000,
+        2_000,
+    )?;
+    let (cp_without, latest_without) = extract_latest_line(&no_follow_up)?;
+    assert!(cp_without.contains(CHECKPOINT_OPEN_TAG));
+    assert!(!cp_without.contains("35 万"));
+    assert!(
+        latest_without.contains("[turn #4]")
+            && latest_without.contains("Updated confirmed total to 330k.")
+            && !latest_without.contains("继续")
+            && !latest_without.contains("includes tax?")
+            && !latest_without.contains("rrrr")
+            && !latest_without.contains("讨论背景"),
+        "expected turn #4 correction to retain (latest update), got:\n{latest_without}\nfull:\n{cp_without}"
+    );
+
+    Ok(())
+}
