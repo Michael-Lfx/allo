@@ -1753,13 +1753,15 @@ fn t3e_partial_is_not_success() {
     );
 }
 
-#[test]
-fn t3e_complete_enables_and_keeps_result() {
+fn run_trial(
+    access: Access,
+    prompt: &str,
+    reply: &'static str,
+) -> (ChildWorkState, SessionRecord, Run, Automation) {
     use crate::handle::router_tests::common::{
         MockReply, PromptGate, RouterMockServer,
     };
-    let reply = "甲地 7 人。乙地 5 人。";
-    let scratch = Scratch::new("complete-trial");
+    let scratch = Scratch::new("automation-trial");
     let server = RouterMockServer::start(
         PromptGate::new(),
         Arc::new(move |_, _| MockReply::Text(reply.into())),
@@ -1777,17 +1779,18 @@ fn t3e_complete_enables_and_keeps_result() {
             flowy_automation::AutomationInput {
                 title: "统计人数".into(),
                 action: Action::AgentTask {
-                    prompt: "分别统计甲地和乙地人数。".into(),
+                    prompt: prompt.into(),
                 },
                 trigger: TriggerSpec::Once {
                     scheduled_at_ms: now_ms() + 3_600_000,
                 },
-                access: Access::Read,
+                access,
             },
             &serde_json::to_string(&flowy_agent_core::TurnScope::home())
                 .unwrap(),
         )
         .unwrap();
+    assert!(!task.enabled && task.next_run_at_ms.is_none());
     let trial = service.run_now(task.id).unwrap();
     let run = await_delivery(&service, trial.id);
     let workers = handle.child_works(&router);
@@ -1795,22 +1798,62 @@ fn t3e_complete_enables_and_keeps_result() {
         .iter()
         .find(|w| Some(&w.work_id) == run.work_id.as_ref())
         .unwrap();
-    assert!(matches!(
+    (
         worker.state,
-        ChildWorkState::Completed | ChildWorkState::Delivered
-    ));
-    assert_eq!(run.status, RunStatus::Succeeded);
-    let after = service.get(task.id).unwrap();
+        record(&handle, &worker.work_id),
+        run,
+        service.get(task.id).unwrap(),
+    )
+}
+
+#[test]
+fn t3e_partial_keeps_result_and_stays_disabled() {
+    // The Home write path derives required files from the prompt even
+    // though automation dispatch supplies no explicit expected_files.
+    let reply = "甲地 7 人。\n缺项：乙地名单";
+    let (state, record, run, after) = run_trial(
+        Access::Write,
+        "分别统计甲地和乙地人数，生成并交付文件 summary.xlsx 和 detail.xlsx。",
+        reply,
+    );
+    assert_eq!(state, ChildWorkState::Partial, "invalid partial fixture");
+    let outcomes = &record.submission_outcomes;
+    assert_eq!(outcomes.len(), 1);
+    let Some(flowy_agent_core::SubmissionOutcome::Partial { missing }) =
+        outcomes.values().next()
+    else {
+        panic!("expected a partial submission, got {outcomes:?}");
+    };
+    for file in ["summary.xlsx", "detail.xlsx"] {
+        assert!(missing.iter().any(|name| name == file), "{missing:?}");
+    }
     assert_eq!(
         (
             after.enabled,
-            after.next_run_at_ms.is_some(),
+            after.next_run_at_ms,
             run.output
                 .as_deref()
                 .is_some_and(|text| text.contains(reply))
         ),
-        (true, true, true),
-        "worker={:?}, run={run:?}",
-        worker.state
+        (false, None, true),
+        "worker={state:?}, run={run:?}"
+    );
+}
+
+#[test]
+fn t3e_complete_enables_and_keeps_result() {
+    let reply = "甲地 7 人。乙地 5 人。";
+    let (state, _, run, after) =
+        run_trial(Access::Read, "分别统计甲地和乙地人数。", reply);
+    assert!(matches!(
+        state,
+        ChildWorkState::Completed | ChildWorkState::Delivered
+    ));
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert!(after.enabled && after.next_run_at_ms.is_some());
+    assert!(
+        run.output
+            .as_deref()
+            .is_some_and(|text| text.contains(reply))
     );
 }
