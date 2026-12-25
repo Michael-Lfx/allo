@@ -7,7 +7,8 @@ use flowy_automation::{
 
 use super::*;
 
-struct Succeeds;
+#[derive(Default)]
+struct Succeeds(std::sync::atomic::AtomicUsize);
 
 impl RunExecutor for Succeeds {
     fn run<'a>(
@@ -16,6 +17,7 @@ impl RunExecutor for Succeeds {
         _run_id: RunId,
         _cancel: CancelToken,
     ) -> RunFuture<'a> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async {
             RunReport::new(Some("w-1".to_owned()), RunOutcome::Succeeded)
         })
@@ -23,10 +25,14 @@ impl RunExecutor for Succeeds {
 }
 
 fn service() -> Arc<AutomationService> {
+    counted_service(Arc::default())
+}
+
+fn counted_service(executor: Arc<Succeeds>) -> Arc<AutomationService> {
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let worker = Worker::start(
         Arc::clone(&store),
-        Arc::new(Succeeds),
+        executor,
         WorkerConfig {
             tick: Duration::from_secs(3600),
             run_timeout: Duration::from_secs(60),
@@ -465,4 +471,40 @@ async fn home_can_cancel_its_own_live_run_but_project_cannot() {
     let cancelled = call(&home, "automation_cancel_run", args).await;
     assert_eq!(cancelled["run_id"], id);
     assert_eq!(cancelled["cancelled"], true);
+}
+
+async fn check_pending(access: &str) {
+    let executor = Arc::new(Succeeds::default());
+    let service = counted_service(executor.clone());
+    let owner = registry(&service, "r-1");
+    let task = call(
+        &owner,
+        "automation_create",
+        json!({"definition": weekly_definition(access)}),
+    )
+    .await;
+    let args = json!({"automation_id":task["id"].as_str().unwrap()});
+    service.set_signed_in(true);
+    let result = call(&owner, "automation_run_now", args.clone()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let history = call(&owner, "automation_history", args).await;
+    assert_eq!(
+        (
+            result["error"] == "not_verified",
+            history["runs"].as_array().unwrap().len(),
+            executor.0.load(std::sync::atomic::Ordering::SeqCst)
+        ),
+        (true, 0, 0),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn t3d_pending_read() {
+    check_pending("read").await;
+}
+
+#[tokio::test]
+async fn t3d_pending_write() {
+    check_pending("write").await;
 }
