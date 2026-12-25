@@ -84,7 +84,11 @@ impl RenderOnce for ConversationAutomationsTrigger {
             } else {
                 theme.canvas()
             })
-            .bg(if open { theme.soft() } else { theme.canvas() })
+            .bg(if open {
+                theme.selected_bg()
+            } else {
+                theme.canvas()
+            })
             .flex()
             .items_center()
             .gap(theme.space(5.))

@@ -158,26 +158,41 @@ impl ResolvedTheme {
         self.body_size() * 4.
     }
     pub fn canvas(self) -> Rgba {
-        rgb(if self.dark { 0x001c_1c1a } else { 0x00fe_fefe })
+        rgb(if self.dark { 0x0018_1818 } else { 0x00ff_ffff })
     }
     pub fn library_ink(self) -> Rgba {
-        rgb(if self.dark { 0x00f4_f3ef } else { 0x001a_1a1a })
+        self.ink()
     }
     pub fn library_line(self) -> Rgba {
-        rgb(if self.dark { 0x0035_3532 } else { 0x00e9_e9e8 })
+        self.line()
     }
     pub fn library_muted(self) -> Rgba {
-        rgb(if self.dark { 0x00ad_ada8 } else { 0x0073_7373 })
+        self.tab_idle()
     }
     /// Neutral for neutral interactive surfaces only.
     pub fn hover_bg(self) -> Rgba {
-        rgb(if self.dark { 0x0034_3434 } else { 0x00f5_f5f5 })
+        if self.dark {
+            rgb(0x002a_2a2a)
+        } else {
+            rgb(0x0000_0000).opacity(0.05)
+        }
     }
     pub fn selected_bg(self) -> Rgba {
-        rgb(if self.dark { 0x0041_4141 } else { 0x00eb_ebeb })
+        if self.dark {
+            rgb(0x0031_3131)
+        } else {
+            rgb(0x0000_0000).opacity(0.08)
+        }
+    }
+    pub fn pressed_bg(self) -> Rgba {
+        if self.dark {
+            rgb(0x003a_3a3a)
+        } else {
+            rgb(0x0000_0000).opacity(0.10)
+        }
     }
     pub fn selected_ink(self) -> Rgba {
-        rgb(if self.dark { 0x00f0_f0f0 } else { 0x0029_2929 })
+        self.ink()
     }
     pub fn library_selected(self) -> Rgba {
         self.selected_bg()
@@ -187,7 +202,7 @@ impl ResolvedTheme {
         rgb(0x00ff_ab0f)
     }
     pub fn library_on_file(self) -> Rgba {
-        rgb(0x00fa_faf8)
+        rgb(0x00fc_fcfc)
     }
     /// Document badge identity fill (matches light `file_kind_doc`, >= 4.5:1 with `library_on_file`).
     pub fn library_document(self) -> Rgba {
@@ -198,10 +213,10 @@ impl ResolvedTheme {
         rgb(0x000e_7490)
     }
     pub fn library_app(self) -> Rgba {
-        rgb(if self.dark { 0x0065_6561 } else { 0x0033_3333 })
+        rgb(if self.dark { 0x0064_6464 } else { 0x0033_3333 })
     }
     pub fn dock(self) -> Rgba {
-        rgb(if self.dark { 0x0024_2422 } else { 0x00f1_f1f1 })
+        rgb(if self.dark { 0x0019_1919 } else { 0x00f9_f9f9 })
     }
     pub fn dock_selected(self) -> Rgba {
         self.selected_bg()
@@ -210,7 +225,7 @@ impl ResolvedTheme {
         self.hover_bg()
     }
     pub fn account_menu_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0033_3331 } else { 0x00f7_f7f7 })
+        rgb(if self.dark { 0x0021_2121 } else { 0x00ff_ffff })
     }
     pub fn account_menu_hover(self) -> Rgba {
         self.hover_bg()
@@ -219,33 +234,36 @@ impl ResolvedTheme {
     pub fn notification_badge_bg(self) -> Rgba {
         rgb(if self.dark { 0x00cc_3d3d } else { 0x00c8_3737 })
     }
-    /// Warm-ivory foreground for unread counter badges on [`Self::notification_badge_bg`].
+    /// Neutral foreground for unread counter badges on [`Self::notification_badge_bg`].
     pub fn notification_badge_fg(self) -> Rgba {
-        rgb(0x00fa_faf8)
+        rgb(0x00fc_fcfc)
     }
     pub fn card(self) -> Rgba {
-        rgb(if self.dark { 0x002c_2c2a } else { 0x00fc_fcfb })
+        rgb(if self.dark { 0x0021_2121 } else { 0x00fc_fcfc })
     }
     pub fn user_bubble(self) -> Rgba {
-        rgb(if self.dark { 0x0024_394e } else { 0x00e8_f3fe })
+        self.soft()
     }
     /// Reading color for conversation text on the canvas and user bubbles.
     pub fn message_ink(self) -> Rgba {
+        self.ink()
+    }
+    pub fn ink(self) -> Rgba {
+        rgb(if self.dark { 0x00ee_eeee } else { 0x0020_2020 })
+    }
+    pub fn title_ink(self) -> Rgba {
         if self.dark {
             self.ink()
         } else {
-            rgb(0x000a_0a0a)
+            rgb(0x001a_1c1f)
         }
     }
-    pub fn ink(self) -> Rgba {
-        rgb(if self.dark { 0x00f4_f3ef } else { 0x001c_1c1c })
-    }
     pub fn muted(self) -> Rgba {
-        rgb(if self.dark { 0x00a8_a49c } else { 0x0052_504b })
+        rgb(if self.dark { 0x00b4_b4b4 } else { 0x0057_5757 })
     }
-    /// Unselected library tabs. Lighter and cooler than `muted`.
+    /// Unselected library tabs. Lighter than `muted`.
     pub fn tab_idle(self) -> Rgba {
-        rgb(if self.dark { 0x00a6_a6a2 } else { 0x008e_8e8e })
+        rgb(if self.dark { 0x00b4_b4b4 } else { 0x0064_6464 })
     }
     /// Selected library tab label.
     pub fn tab_selected(self) -> Rgba {
@@ -257,21 +275,21 @@ impl ResolvedTheme {
     }
     /// Search, sort, and unselected view icons.
     pub fn toolbar_icon(self) -> Rgba {
-        rgb(if self.dark { 0x00b0_b0ac } else { 0x005c_5c5c })
+        rgb(if self.dark { 0x00b4_b4b4 } else { 0x005d_5d5d })
     }
     /// Hairline around the library search field and toolbar buttons.
     pub fn chrome_line(self) -> Rgba {
-        rgb(if self.dark { 0x003a_3a38 } else { 0x00e6_e6e6 })
+        rgb(if self.dark { 0x003a_3a3a } else { 0x00e6_e6e6 })
     }
     /// Track behind the library view switch.
     pub fn chrome_track(self) -> Rgba {
-        rgb(if self.dark { 0x002a_2a28 } else { 0x00f3_f3f3 })
+        self.soft()
     }
     pub fn line(self) -> Rgba {
-        rgb(if self.dark { 0x003e_3e3a } else { 0x00e6_e2da })
+        rgb(if self.dark { 0x003a_3a3a } else { 0x00e6_e6e6 })
     }
     pub fn border_strong(self) -> Rgba {
-        rgb(if self.dark { 0x0096_938c } else { 0x0085_8178 })
+        rgb(if self.dark { 0x0096_9696 } else { 0x0083_8383 })
     }
     /// Subtle overflow-only scrollbar thumb tokens derived from `ink()`.
     pub fn scrollbar_thumb(self) -> Rgba {
@@ -283,59 +301,46 @@ impl ResolvedTheme {
     pub fn scrollbar_thumb_active(self) -> Rgba {
         self.ink().opacity(if self.dark { 0.64 } else { 0.56 })
     }
+    fn stroke(self) -> Rgba {
+        rgb(if self.dark { 0x00ff_ffff } else { 0x0000_0000 })
+    }
     /// Subtle 1px structural divider and light object-card stroke.
     pub fn hairline(self) -> Rgba {
-        if self.dark {
-            rgb(0x00f4_f3ef).opacity(0.06)
-        } else {
-            rgb(0x001c_1c1a).opacity(0.07)
-        }
+        self.stroke().opacity(0.06)
     }
     /// Default 1px border for inputs, selects, search boxes, and secondary buttons.
     pub fn control_border(self) -> Rgba {
-        if self.dark {
-            rgb(0x00f4_f3ef).opacity(0.12)
-        } else {
-            rgb(0x001c_1c1a).opacity(0.14)
-        }
+        self.stroke().opacity(if self.dark { 0.12 } else { 0.10 })
     }
     /// Elevated 1px border when hovering or expanding interactive controls.
     pub fn control_border_hover(self) -> Rgba {
-        self.selected_ink().opacity(0.22)
+        self.stroke().opacity(if self.dark { 0.18 } else { 0.14 })
     }
     /// Crisp 1px outer ring separating modal shells and floating surfaces from scrims.
     pub fn modal_border(self) -> Rgba {
-        if self.dark {
-            rgb(0x00f4_f3ef).opacity(0.14)
-        } else {
-            rgb(0x001c_1c1a).opacity(0.10)
-        }
+        self.stroke().opacity(if self.dark { 0.14 } else { 0.10 })
     }
     pub fn soft(self) -> Rgba {
-        rgb(if self.dark { 0x0034_3432 } else { 0x00ef_eee9 })
+        rgb(if self.dark { 0x0022_2222 } else { 0x00f3_f3f3 })
     }
     /// Subtle surfaces in streamed and completed output.
     pub fn output_soft(self) -> Rgba {
-        if self.dark {
-            self.soft()
-        } else {
-            rgb(0x00f2_f2f2)
-        }
+        self.soft()
     }
     pub fn composer(self) -> Rgba {
-        rgb(if self.dark { 0x0034_3432 } else { 0x002c_2c2a })
+        rgb(if self.dark { 0x0022_2222 } else { 0x0021_2121 })
     }
     pub fn on_composer(self) -> Rgba {
-        rgb(0x00f4_f3ef)
+        rgb(0x00ee_eeee)
     }
     pub fn composer_muted(self) -> Rgba {
-        rgb(0x00a8_a49c)
+        rgb(0x00b4_b4b4)
     }
     pub fn danger(self) -> Rgba {
         rgb(if self.dark { 0x00f6_7e7e } else { 0x009f_2d2d })
     }
     pub fn on_ink(self) -> Rgba {
-        rgb(if self.dark { 0x001c_1c1a } else { 0x00fa_faf8 })
+        rgb(if self.dark { 0x0018_1818 } else { 0x00fc_fcfc })
     }
     pub fn accent(self) -> Rgba {
         match self.options.accent {
@@ -346,26 +351,19 @@ impl ResolvedTheme {
     pub fn on_accent(self) -> Rgba {
         match self.options.accent {
             Accent::Default => self.on_ink(),
-            Accent::Green | Accent::Orange => rgb(0x000a_0a09),
-            _ => rgb(0x00fa_faf8),
+            Accent::Green | Accent::Orange => rgb(0x000a_0a0a),
+            _ => rgb(0x00fc_fcfc),
         }
     }
     pub fn fill(self) -> Rgba {
-        match self.options.accent {
-            Accent::Default => self.ink(),
-            other => self.swatch(other),
-        }
+        self.accent()
     }
     pub fn on_fill(self) -> Rgba {
-        match self.options.accent {
-            Accent::Default => self.on_ink(),
-            Accent::Green | Accent::Orange => rgb(0x000a_0a09),
-            _ => rgb(0x00fa_faf8),
-        }
+        self.on_accent()
     }
-    /// High-contrast warm neutral ring for keyboard focus states.
+    /// High-contrast neutral ring for keyboard focus states.
     pub fn focus_ring(self) -> Rgba {
-        rgb(if self.dark { 0x00c8_c6be } else { 0x004a_4843 })
+        rgb(if self.dark { 0x00ce_cece } else { 0x0048_4848 })
     }
     pub fn swatch(self, accent: Accent) -> Rgba {
         match accent {
@@ -377,7 +375,7 @@ impl ResolvedTheme {
             Accent::Purple => rgb(0x006b_46c1),
         }
     }
-    /// Warm-ink foreground used when starter chips highlight on hover.
+    /// Graphite foreground used when starter chips highlight on hover.
     pub fn starter_ink(self) -> Rgba {
         self.ink()
     }
@@ -440,12 +438,12 @@ impl ResolvedTheme {
     /// available (headless tests, non-Windows platforms, or after live resize /
     /// theme switches).
     pub fn scrim(self) -> Rgba {
-        rgb(0x000a_0a09).opacity(if self.dark { 0.68 } else { 0.30 })
+        rgb(0x000a_0a0a).opacity(if self.dark { 0.68 } else { 0.30 })
     }
     /// Lighter backdrop veil composited above a live blurred modal snapshot so
     /// the softly blurred workspace remains perceptible behind centered modals.
     pub fn scrim_over_blur(self) -> Rgba {
-        rgb(0x000a_0a09).opacity(if self.dark { 0.46 } else { 0.20 })
+        rgb(0x000a_0a0a).opacity(if self.dark { 0.46 } else { 0.20 })
     }
     /// Corner radius for single-line inputs, selects, buttons, and menu rows (`8px`).
     pub const fn radius_control(self) -> Pixels {
@@ -481,8 +479,8 @@ impl ResolvedTheme {
                     // Shift colored preference swatches toward higher contrast on
                     // hover rather than fading toward `card()`, keeping >= 4.5:1.
                     let target = match self.options.accent {
-                        Accent::Green | Accent::Orange => rgb(0x00fa_faf8),
-                        _ => rgb(0x000a_0a09),
+                        Accent::Green | Accent::Orange => rgb(0x00fc_fcfc),
+                        _ => rgb(0x000a_0a0a),
                     };
                     mix_rgb(background, target, 0.12)
                 };
@@ -532,15 +530,15 @@ impl ResolvedTheme {
         self.on_fill()
     }
     pub fn auth_brand_canvas(self) -> Rgba {
-        rgb(if self.dark { 0x0024_2422 } else { 0x00e8_e6e1 })
+        self.dock()
     }
-    /// Warm-ink surface behind the Chief Assistant / Router geometric mark.
+    /// Graphite surface behind the Chief Assistant / Router geometric mark.
     pub fn assistant_badge_bg(self) -> Rgba {
-        rgb(if self.dark { 0x0038_3530 } else { 0x0023_211e })
+        rgb(if self.dark { 0x0031_3131 } else { 0x0020_2020 })
     }
-    /// High-contrast warm ivory glyph on top of [`Self::assistant_badge_bg`].
+    /// High-contrast neutral white glyph on top of [`Self::assistant_badge_bg`].
     pub fn assistant_badge_fg(self) -> Rgba {
-        rgb(if self.dark { 0x00f4_f1ea } else { 0x00f7_f5f0 })
+        rgb(if self.dark { 0x00ee_eeee } else { 0x00fc_fcfc })
     }
     /// Restrained neutral-slate indicator tint for live/running states.
     pub fn status_active(self) -> Rgba {
@@ -553,7 +551,7 @@ impl ResolvedTheme {
     }
     /// Subtle verified-receipt accent tint.
     pub fn status_verified(self) -> Rgba {
-        rgb(if self.dark { 0x0034_d399 } else { 0x0015_803d })
+        rgb(if self.dark { 0x0034_d399 } else { 0x0014_6b45 })
     }
     /// Soft translucent fill paired with [`Self::status_verified`].
     pub fn status_verified_bg(self) -> Rgba {
@@ -562,7 +560,7 @@ impl ResolvedTheme {
     }
     /// Warm amber tint for attention states and override audit records.
     pub fn status_attention(self) -> Rgba {
-        rgb(if self.dark { 0x00fb_bf24 } else { 0x00b4_5309 })
+        rgb(if self.dark { 0x00fb_bf24 } else { 0x0091_480d })
     }
     /// Soft translucent fill paired with [`Self::status_attention`].
     pub fn status_attention_bg(self) -> Rgba {
@@ -575,7 +573,7 @@ impl ResolvedTheme {
     }
     /// Elevated capsule surface for floating pills above the composer.
     pub fn pill_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0028_2826 } else { 0x00fc_fcfb })
+        rgb(if self.dark { 0x0022_2222 } else { 0x00fc_fcfc })
     }
     /// Identity tint for spreadsheet deliverables (XLSX / CSV).
     pub fn file_kind_sheet(self) -> Rgba {
@@ -608,7 +606,7 @@ impl ResolvedTheme {
     }
     /// Active paths and glyphs on the conversation task tree.
     pub fn task_branch(self) -> Rgba {
-        rgb(if self.dark { 0x0094_a6ff } else { 0x0054_62f5 })
+        rgb(if self.dark { 0x0093_bfdf } else { 0x0039_678a })
     }
     /// Primary botanical chart series (`Bluebell`) for running Work nodes and trend lines.
     pub fn viz_blue(self) -> Rgba {
@@ -686,23 +684,23 @@ impl ResolvedTheme {
     }
     /// Calm neutral fill for normal `< 60%` capacity and context bars.
     pub fn viz_ctx_normal(self) -> Rgba {
-        rgb(if self.dark { 0x00a8_a49b } else { 0x0052_5048 })
+        self.muted()
     }
     /// Ranked neutral luminance ramp (`0..=4`, clamped) for single-metric ordered bars.
     pub fn viz_neutral_ramp(self, rank: usize) -> Rgba {
         const LIGHT: [u32; 5] = [
-            0x002f_2e29,
-            0x0052_5048,
-            0x0074_7167,
-            0x0096_9287,
-            0x00b8_b4a8,
+            0x0030_3030,
+            0x0057_5757,
+            0x0073_7373,
+            0x0093_9393,
+            0x00b4_b4b4,
         ];
         const DARK: [u32; 5] = [
-            0x00df_dcd4,
-            0x00b9_b5ab,
-            0x0095_9187,
-            0x0074_7169,
-            0x0057_554e,
+            0x00de_dede,
+            0x00b9_b9b9,
+            0x0092_9292,
+            0x0071_7171,
+            0x0055_5555,
         ];
         let steps = if self.dark { DARK } else { LIGHT };
         rgb(steps[rank.min(4)])
@@ -712,7 +710,7 @@ impl ResolvedTheme {
         let idx = usize::from(level.min(4));
         if self.dark {
             if idx == 0 {
-                rgb(0x00f4_f3ef).opacity(0.055)
+                rgb(0x00ee_eeee).opacity(0.055)
             } else {
                 dark_tint.opacity(DARK_ALPHAS[idx - 1])
             }
@@ -723,7 +721,7 @@ impl ResolvedTheme {
     /// Activity and credit-burn heatmap scale (`0..=4`, clamped).
     pub fn heatmap_blue(self, level: u8) -> Rgba {
         const LIGHT: [u32; 5] = [
-            0x00ef_efea,
+            0x00f0_f0f0,
             0x00db_e5f3,
             0x00b6_cae6,
             0x008c_aad7,
@@ -734,7 +732,7 @@ impl ResolvedTheme {
     /// Deliverable verification heatmap scale (`0..=4`, clamped).
     pub fn heatmap_green(self, level: u8) -> Rgba {
         const LIGHT: [u32; 5] = [
-            0x00ef_efea,
+            0x00f0_f0f0,
             0x00dc_ead9,
             0x00b4_d2b2,
             0x0086_b385,
@@ -742,12 +740,12 @@ impl ResolvedTheme {
         ];
         self.heatmap_step(level, LIGHT, self.viz_green())
     }
-    /// Select dark ink or warm ivory foreground using WCAG relative luminance (`> 0.179`).
+    /// Select dark ink or neutral white foreground using WCAG relative luminance (`> 0.179`).
     pub fn readable_on_fill(fill: Rgba) -> Rgba {
         rgb(if relative_luminance(fill) > 0.179 {
-            0x001c_1c1c
+            0x0020_2020
         } else {
-            0x00fa_faf8
+            0x00fc_fcfc
         })
     }
     /// Active deterministic motion policy for theme components.

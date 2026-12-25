@@ -717,7 +717,7 @@ fn cloud_timestamps_and_ledger_reason_keys_convert_to_local_and_localize() {
 }
 
 #[test]
-fn hover_soft_differs_from_card_and_canvas_and_documents_opacity_collision() {
+fn composited_hover_is_distinct_on_board_surfaces() {
     let min_channel_delta = 6.0_f32 / 255.0 - 1e-5;
     for dark in [false, true] {
         let theme = flowy_ui::ResolvedTheme::resolve(
@@ -731,47 +731,26 @@ fn hover_soft_differs_from_card_and_canvas_and_documents_opacity_collision() {
             },
             dark,
         );
-        let soft = theme.soft();
-        for (surface_name, surface) in
-            [("card", theme.card()), ("canvas", theme.canvas())]
-        {
+        for (surface_name, surface) in [
+            ("card", theme.card()),
+            ("canvas", theme.canvas()),
+            ("soft", theme.soft()),
+        ] {
+            let hover = composite_over(theme.hover_bg(), surface);
             for (ch_name, a, b) in [
-                ("r", soft.r, surface.r),
-                ("g", soft.g, surface.g),
-                ("b", soft.b, surface.b),
+                ("r", hover.r, surface.r),
+                ("g", hover.g, surface.g),
+                ("b", hover.b, surface.b),
             ] {
                 let diff = (a - b).abs();
                 assert!(
                     diff >= min_channel_delta,
-                    "dark={dark} soft vs {surface_name} channel {ch_name} delta \
+                    "dark={dark} hover vs {surface_name} channel {ch_name} delta \
                      {diff} below {min_channel_delta}"
                 );
             }
         }
     }
-
-    // Reverse verification: Dark `soft()` at 0.65 alpha over `canvas()` collides
-    // with `card()` within <= 2/255 per RGB channel, proving why hover states
-    // must use opaque `theme.soft()` + `control_border_hover()`.
-    let dark_theme = flowy_ui::ResolvedTheme::resolve(
-        ThemeOptions {
-            mode: ThemeMode::Dark,
-            ..ThemeOptions::default()
-        },
-        true,
-    );
-    let blended = composite_over(
-        Rgba {
-            a: 0.65,
-            ..dark_theme.soft()
-        },
-        dark_theme.canvas(),
-    );
-    let card = dark_theme.card();
-    let max_collision = 2.0_f32 / 255.0;
-    assert!((blended.r - card.r).abs() <= max_collision);
-    assert!((blended.g - card.g).abs() <= max_collision);
-    assert!((blended.b - card.b).abs() <= max_collision);
 }
 
 #[test]

@@ -22,7 +22,7 @@ type CloseHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 ///
 /// - macOS uses native traffic lights embedded directly inside the `44px` top bar.
 /// - Windows hides the Win32 caption (`appears_transparent = true`) and renders
-///   this custom warm-ink `36px` bar wired to Win32 hit-test control areas.
+///   this custom neutral `36px` bar wired to Win32 hit-test control areas.
 /// - Linux renders the bar only when the compositor grants client-side decorations
 ///   (`Decorations::Client`), avoiding duplicate bars on SSD window managers.
 #[must_use]
@@ -49,7 +49,7 @@ pub struct WindowCaptionLabels {
     pub close: SharedString,
 }
 
-/// Custom `36px` warm-ink top bar with optional leading controls, full-width
+/// Custom `36px` neutral top bar with optional leading controls, full-width
 /// drag spacer, and platform-aware Minimize / Maximize / Close controls.
 #[derive(IntoElement)]
 #[must_use]

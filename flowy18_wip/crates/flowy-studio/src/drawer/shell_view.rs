@@ -334,7 +334,7 @@ impl WorkbenchDrawer {
             .h_full()
             .flex()
             .flex_row()
-            .bg(self.theme.card())
+            .bg(self.theme.dock())
             .child(theme::h_resize_handle(
                 "drawer-resize",
                 resize_a11y,

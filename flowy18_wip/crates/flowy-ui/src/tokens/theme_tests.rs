@@ -94,8 +94,39 @@ mod tests {
             assert_eq!(theme.library_selected(), theme.selected_bg());
             assert_ne!(theme.hover_bg(), theme.selected_bg());
             assert_ne!(theme.hover_bg(), theme.soft());
-            assert!(contrast(theme.selected_ink(), theme.selected_bg()) >= 4.5);
-            assert!(contrast(theme.ink(), theme.hover_bg()) >= 4.5);
+            for surface in
+                [theme.canvas(), theme.card(), theme.dock(), theme.soft()]
+            {
+                let hover = composite_over(theme.hover_bg(), surface);
+                let selected = composite_over(theme.selected_bg(), surface);
+                let pressed = composite_over(theme.pressed_bg(), surface);
+                assert!(contrast(theme.selected_ink(), selected) >= 4.5);
+                assert!(contrast(theme.ink(), hover) >= 4.5);
+                assert!(contrast(theme.ink(), pressed) >= 4.5);
+                assert!(contrast(theme.tab_idle(), surface) >= 4.5);
+                assert!(
+                    contrast(
+                        theme.status_verified(),
+                        composite_over(theme.status_verified_bg(), surface)
+                    ) >= 4.5
+                );
+                assert!(
+                    contrast(
+                        theme.status_attention(),
+                        composite_over(theme.status_attention_bg(), surface)
+                    ) >= 4.5
+                );
+                for (before, after) in
+                    [(surface, hover), (hover, selected), (selected, pressed)]
+                {
+                    assert!(if dark {
+                        after.r > before.r
+                    } else {
+                        after.r < before.r
+                    });
+                }
+            }
+
             for variant in [ControlVariant::Secondary, ControlVariant::Ghost] {
                 assert_eq!(
                     theme.control_colors(variant).hover,
@@ -146,18 +177,18 @@ mod tests {
         );
 
         let light_primary = light.control_colors(ControlVariant::Primary);
-        assert_eq!(light_primary.background, rgb(0x001c_1c1c));
-        assert_eq!(light_primary.foreground, rgb(0x00fa_faf8));
-        assert_eq!(light_primary.border, rgb(0x001c_1c1c));
-        assert_eq!(light_primary.hover, rgb(0x001c_1c1c).opacity(0.88));
-        assert_eq!(light_primary.hover_border, rgb(0x001c_1c1c).opacity(0.88));
+        assert_eq!(light_primary.background, rgb(0x0020_2020));
+        assert_eq!(light_primary.foreground, rgb(0x00fc_fcfc));
+        assert_eq!(light_primary.border, rgb(0x0020_2020));
+        assert_eq!(light_primary.hover, rgb(0x0020_2020).opacity(0.88));
+        assert_eq!(light_primary.hover_border, rgb(0x0020_2020).opacity(0.88));
 
         let dark_primary = dark.control_colors(ControlVariant::Primary);
-        assert_eq!(dark_primary.background, rgb(0x00f4_f3ef));
-        assert_eq!(dark_primary.foreground, rgb(0x001c_1c1a));
-        assert_eq!(dark_primary.border, rgb(0x00f4_f3ef));
-        assert_eq!(dark_primary.hover, rgb(0x00f4_f3ef).opacity(0.88));
-        assert_eq!(dark_primary.hover_border, rgb(0x00f4_f3ef).opacity(0.88));
+        assert_eq!(dark_primary.background, rgb(0x00ee_eeee));
+        assert_eq!(dark_primary.foreground, rgb(0x0018_1818));
+        assert_eq!(dark_primary.border, rgb(0x00ee_eeee));
+        assert_eq!(dark_primary.hover, rgb(0x00ee_eeee).opacity(0.88));
+        assert_eq!(dark_primary.hover_border, rgb(0x00ee_eeee).opacity(0.88));
 
         for theme in [light, dark] {
             let secondary = theme.control_colors(ControlVariant::Secondary);
@@ -375,18 +406,18 @@ mod tests {
         );
 
         let expected_light_ramp = [
-            rgb(0x002f_2e29),
-            rgb(0x0052_5048),
-            rgb(0x0074_7167),
-            rgb(0x0096_9287),
-            rgb(0x00b8_b4a8),
+            rgb(0x0030_3030),
+            rgb(0x0057_5757),
+            rgb(0x0073_7373),
+            rgb(0x0093_9393),
+            rgb(0x00b4_b4b4),
         ];
         let expected_dark_ramp = [
-            rgb(0x00df_dcd4),
-            rgb(0x00b9_b5ab),
-            rgb(0x0095_9187),
-            rgb(0x0074_7169),
-            rgb(0x0057_554e),
+            rgb(0x00de_dede),
+            rgb(0x00b9_b9b9),
+            rgb(0x0092_9292),
+            rgb(0x0071_7171),
+            rgb(0x0055_5555),
         ];
         for (rank, expected) in expected_light_ramp.into_iter().enumerate() {
             assert_eq!(light.viz_neutral_ramp(rank), expected);
@@ -405,14 +436,14 @@ mod tests {
         assert_eq!(dark.viz_neutral_ramp(usize::MAX), dark.viz_neutral_ramp(4));
 
         let expected_light_blue = [
-            rgb(0x00ef_efea),
+            rgb(0x00f0_f0f0),
             rgb(0x00db_e5f3),
             rgb(0x00b6_cae6),
             rgb(0x008c_aad7),
             rgb(0x005f_82bc),
         ];
         let expected_light_green = [
-            rgb(0x00ef_efea),
+            rgb(0x00f0_f0f0),
             rgb(0x00dc_ead9),
             rgb(0x00b4_d2b2),
             rgb(0x0086_b385),
@@ -432,8 +463,8 @@ mod tests {
         assert_eq!(light.heatmap_green(5), light.heatmap_green(4));
         assert_eq!(light.heatmap_green(99), light.heatmap_green(4));
 
-        assert_eq!(dark.heatmap_blue(0), rgb(0x00f4_f3ef).opacity(0.055));
-        assert_eq!(dark.heatmap_green(0), rgb(0x00f4_f3ef).opacity(0.055));
+        assert_eq!(dark.heatmap_blue(0), rgb(0x00ee_eeee).opacity(0.055));
+        assert_eq!(dark.heatmap_green(0), rgb(0x00ee_eeee).opacity(0.055));
         for (level, alpha) in [(1_u8, 0.22), (2, 0.44), (3, 0.68), (4, 1.0)] {
             assert_eq!(
                 dark.heatmap_blue(level),
@@ -454,8 +485,8 @@ mod tests {
 
     #[test]
     fn readable_on_fill_switches_at_wcag_luminance_threshold() {
-        let dark_ink = rgb(0x001c_1c1c);
-        let warm_ivory = rgb(0x00fa_faf8);
+        let dark_ink = rgb(0x0020_2020);
+        let neutral_white = rgb(0x00fc_fcfc);
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -493,7 +524,10 @@ mod tests {
             rgb(0x0000_0000),
             rgb(0x0075_7575),
         ] {
-            assert_eq!(ResolvedTheme::readable_on_fill(dark_fill), warm_ivory);
+            assert_eq!(
+                ResolvedTheme::readable_on_fill(dark_fill),
+                neutral_white
+            );
         }
 
         // Out-of-range channel floats clamp safely without NaN flip.
@@ -504,7 +538,7 @@ mod tests {
                 b: -0.5,
                 a: 1.0,
             }),
-            warm_ivory
+            neutral_white
         );
         assert_eq!(
             ResolvedTheme::readable_on_fill(Rgba {
@@ -597,11 +631,11 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.tab_idle(), rgb(0x008e_8e8e));
-        assert_eq!(light.tab_selected(), rgb(0x0029_2929));
-        assert_eq!(light.tab_selected_bg(), rgb(0x00eb_ebeb));
-        assert_eq!(light.toolbar_icon(), rgb(0x005c_5c5c));
-        assert_ne!(light.tab_selected(), light.ink());
+        assert_eq!(light.tab_idle(), rgb(0x0064_6464));
+        assert_eq!(light.tab_selected(), light.ink());
+        assert_eq!(light.tab_selected_bg(), rgb(0x0000_0000).opacity(0.08));
+        assert_eq!(light.toolbar_icon(), rgb(0x005d_5d5d));
+        assert_ne!(light.tab_selected(), light.tab_idle());
     }
 
     #[test]
@@ -613,7 +647,7 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.library_selected(), rgb(0x00eb_ebeb));
+        assert_eq!(light.library_selected(), rgb(0x0000_0000).opacity(0.08));
 
         let dark = ResolvedTheme::resolve(
             ThemeOptions {
@@ -622,7 +656,7 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(dark.library_selected(), rgb(0x0041_4141));
+        assert_eq!(dark.library_selected(), rgb(0x0031_3131));
     }
 
     #[test]
@@ -634,9 +668,9 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.dock(), rgb(0x00f1_f1f1));
-        assert_eq!(light.dock_selected(), rgb(0x00eb_ebeb));
-        assert_eq!(light.dock_hover(), rgb(0x00f5_f5f5));
+        assert_eq!(light.dock(), rgb(0x00f9_f9f9));
+        assert_eq!(light.dock_selected(), rgb(0x0000_0000).opacity(0.08));
+        assert_eq!(light.dock_hover(), rgb(0x0000_0000).opacity(0.05));
         assert_ne!(light.dock_selected(), light.dock_hover());
         let dark = ResolvedTheme::resolve(
             ThemeOptions {
@@ -781,8 +815,8 @@ mod reference_tests {
         assert_eq!(dark.auth_on_accent(), dark.on_fill());
         assert_eq!(light.starter_ink(), light.ink());
         assert_eq!(dark.starter_ink(), dark.ink());
-        assert_eq!(light.focus_ring(), rgb(0x004a_4843));
-        assert_eq!(dark.focus_ring(), rgb(0x00c8_c6be));
+        assert_eq!(light.focus_ring(), rgb(0x0048_4848));
+        assert_eq!(dark.focus_ring(), rgb(0x00ce_cece));
         assert_eq!(light.status_active(), rgb(0x003f_434a));
         assert_eq!(dark.status_active(), rgb(0x00c8_cacf));
         assert_eq!(light.danger(), rgb(0x009f_2d2d));
@@ -835,12 +869,33 @@ mod reference_tests {
             assert!(theme.control_border().a < theme.control_border_hover().a);
             assert!(theme.modal_border().a >= 0.09);
 
-            // Softened neutrals: avoid pure #000000 / #ffffff on core UI surfaces/text.
+            assert_eq!(
+                theme.canvas(),
+                if theme.dark {
+                    rgb(0x0018_1818)
+                } else {
+                    rgb(0x00ff_ffff)
+                }
+            );
+            assert_eq!(theme.user_bubble(), theme.soft());
+            assert_eq!(theme.output_soft(), theme.soft());
+            for color in [
+                theme.canvas(),
+                theme.dock(),
+                theme.card(),
+                theme.soft(),
+                theme.ink(),
+                theme.muted(),
+                theme.line(),
+                theme.tab_idle(),
+            ] {
+                assert_eq!(color.r, color.g);
+                assert_eq!(color.g, color.b);
+            }
             let pure_black = rgb(0x0000_0000);
             let pure_white = rgb(0x00ff_ffff);
             for color in [
                 theme.card(),
-                theme.canvas(),
                 theme.ink(),
                 theme.on_ink(),
                 theme.on_accent(),

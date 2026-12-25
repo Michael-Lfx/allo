@@ -466,7 +466,7 @@ impl Element for SegmentedPillTrack {
                 let pill_radius = gpui::Corners::all(px(6.));
                 let shadow_alpha = if self.theme.dark { 0.24 } else { 0.06 };
                 let shadow = [gpui::BoxShadow {
-                    color: gpui::rgb(0x000a_0a09).opacity(shadow_alpha).into(),
+                    color: gpui::rgb(0x000a_0a0a).opacity(shadow_alpha).into(),
                     offset: gpui::point(px(0.), px(1.)),
                     blur_radius: px(2.),
                     spread_radius: px(0.),

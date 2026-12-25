@@ -1,26 +1,26 @@
 ---
 name: Flowy 1.8
-description: Restrained, warm-ink monochrome native GPUI desktop workspace with outline-first controls.
+description: Restrained, neutral monochrome native GPUI desktop workspace with outline-first controls.
 colors:
-  canvas-light: "#fefefe"
-  dock-light: "#f1f1f1"
-  card-light: "#fcfcfb"
-  soft-light: "#efeee9"
-  ink-light: "#1c1c1c"
-  muted-light: "#52504b"
-  accent-light: "#1c1c1c"
-  on-accent-light: "#fafaf8"
-  canvas-dark: "#1c1c1a"
-  dock-dark: "#242422"
-  card-dark: "#2c2c2a"
-  soft-dark: "#343432"
-  ink-dark: "#f4f3ef"
-  muted-dark: "#a8a49c"
-  accent-dark: "#f4f3ef"
-  on-accent-dark: "#1c1c1a"
-  success-light: "#15803d"
+  canvas-light: "#ffffff"
+  dock-light: "#f9f9f9"
+  card-light: "#fcfcfc"
+  soft-light: "#f3f3f3"
+  ink-light: "#202020"
+  muted-light: "#575757"
+  accent-light: "#202020"
+  on-accent-light: "#fcfcfc"
+  canvas-dark: "#181818"
+  dock-dark: "#191919"
+  card-dark: "#212121"
+  soft-dark: "#222222"
+  ink-dark: "#eeeeee"
+  muted-dark: "#b4b4b4"
+  accent-dark: "#eeeeee"
+  on-accent-dark: "#181818"
+  success-light: "#146b45"
   success-dark: "#34d399"
-  warning-light: "#b45309"
+  warning-light: "#91480d"
   warning-dark: "#fbbf24"
   danger-light: "#9f2d2d"
   danger-dark: "#f67e7e"
@@ -134,14 +134,14 @@ components:
 
 **Creative North Star: "Quiet Kinetic Workspace"**
 
-Flowy 1.8 is a native local-first desktop workspace where users alternate between scanning dense agent outputs, reviewing delivered artifacts, and issuing focused instructions. At rest, warm-ink neutral surfaces stay calm and effortless to read across both Light and Dark themes. During interaction, controls snap cleanly into focus, modals center reliably with generous breathing room, and short directional motion preserves spatial continuity without delaying work.
+Flowy 1.8 is a native local-first desktop workspace where users alternate between scanning dense agent outputs, reviewing delivered artifacts, and issuing focused instructions. At rest, neutral surfaces stay calm and effortless to read across both Light and Dark themes. During interaction, controls snap cleanly into focus, modals center reliably with generous breathing room, and short directional motion preserves spatial continuity without delaying work.
 
 **Product Register and Structural Posture**
 
 - **Register**: `product` (task-first desktop utility; earned familiarity and cross-screen consistency over novelty).
-- **Color posture**: **Restrained Monochrome & Outline-First** warm-ink neutral ladder (`fill()`/`on_fill()` monochrome inversion reserved for `Primary`, transparent unfilled outline for `Secondary` & `Danger`, zero default cyan/teal AI-template accent).
+- **Color posture**: **Restrained Monochrome & Outline-First** Radix Gray ladder (`fill()`/`on_fill()` monochrome inversion reserved for `Primary`, transparent unfilled outline for `Secondary` & `Danger`, zero default cyan/teal AI-template accent).
 - **Geometry discipline**: unified 5-tier radius scale (`8 / 10 / 12 / 16 / 20px` plus `999px` pills), unified 3-tier stroke scale (`hairline` / `control_border` / `modal_border`), and pixel-isomorphic `32px`/`36px` form controls.
-- **Explicit rejections**: no pure `#000000` or `#ffffff`, no saturated default cyan/blue accents, no gray cards wrapping every setting row, no `.border_l_2()` colored side-stripes, no fake CSS blur comments, no bounce or overshoot curves, and no browser layout assumptions.
+- **Explicit rejections**: no saturated default cyan/blue accents, no gray cards wrapping every setting row, no `.border_l_2()` colored side-stripes, no fake CSS blur comments, no bounce or overshoot curves, and no browser layout assumptions.
 
 ## Colors
 
@@ -150,50 +150,52 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
 ### Monochrome Restraint and Outline-First Discipline
 
 - **Monochrome `Primary` Fill Inversion**:
-  - Under `Accent::Default`, `fill()` / `accent()` resolve to `ink()` (`#1c1c1c` Light / `#f4f3ef` Dark) and `on_fill()` / `on_accent()` resolve to `on_ink()` (`#fafaf8` Light / `#1c1c1a` Dark), giving high-contrast monochrome inversion (`16.31:1` Light, `15.37:1` Dark).
+  - Under `Accent::Default`, `fill()` / `accent()` resolve to `ink()` (`#202020` Light / `#eeeeee` Dark) and `on_fill()` / `on_accent()` resolve to `on_ink()` (`#fcfcfc` Light / `#181818` Dark), giving high-contrast monochrome inversion.
   - `ControlVariant::Primary` resolves to `fill()` + `on_fill()` (hover `fill().opacity(0.88)` under `Accent::Default`, contrast-preserving shift under user swatches), honoring user-picked `Accent::Blue|Green|Orange|Red|Purple` when explicitly selected.
 - **Unfilled Outline-First `Secondary` & `Danger`**:
   - `ControlVariant::Secondary` rests transparent (`card().opacity(0.)`) with `1px control_border()` and `ink()` foreground; hovering uses `hover_bg()` + `control_border_hover()`, compositing cleanly over `card()`, `canvas()`, `dock()`, and `soft()`.
   - `ControlVariant::Danger` rests transparent (`card().opacity(0.)`) with `danger()` foreground and outline (`62%` Light `#9f2d2d` / `72%` Dark `#f67e7e`), hovering to translucent `danger()` fill (`8%` Light / `10%` Dark) + full `danger()` border (`>= 4.5:1` composited contrast in both resting and hover states).
 - **Neutral interaction states**: Neutral controls, navigation, menus and list rows use `hover_bg()` on hover and `selected_bg()` with `selected_ink()` for selection. Keep the execution log transparent at rest, highlighting only the hovered or expanded header. Preserve keyboard focus rings. Semantic status hues remain strictly reserved for `status_verified` (green), `status_attention` (amber), `danger` (red), and `file_kind_*` identity badges.
-- **Zero Pure `#000` or `#fff`**: Surfaces, foregrounds, icons, and scrim bases always carry a warm-ink tint so high contrast never flashes harsh pure black or stark pure white.
+- **Radix Gray** — White reading canvas, neutral gray UI surfaces and graphite titles. Light interaction fills composite black over the underlying surface. Dark controls use opaque gray steps.
 
 ### Surface, Ink, Status, and Identity Tokens
 
 | Role | Light | Dark | Semantic Usage |
 | --- | --- | --- | --- |
-| `canvas()` | `#fefefe` | `#1c1c1a` | Primary application stage backdrop |
-| `dock()` | `#f1f1f1` | `#242422` | Persistent left sidebar and modal left rail |
-| `hover_bg()` / `dock_hover()` | `#f5f5f5` | `#343434` | Hovered neutral controls and rows |
-| `selected_bg()` / `dock_selected()` | `#ebebeb` | `#414141` | Selected rows |
-| `card()` | `#fcfcfb` | `#2c2c2a` | Modal shells, popovers, selects, object cards (never `#ffffff`) |
-| `soft()` | `#efeee9` | `#343432` | Default input wells, subtle chip surfaces, notices |
-| `pill_surface()` | `#fcfcfb` | `#282826` | Floating status capsules above composer |
-| `ink()` | `#1c1c1c` | `#f4f3ef` | Primary readable text and primary icons |
-| `on_ink()` | `#fafaf8` | `#1c1c1a` | Foreground when placed on `ink()` fill |
-| `message_ink()` | `#0a0a0a` | `#f4f3ef` | Conversation text on canvas and user bubbles |
-| `muted()` | `#52504b` | `#a8a49c` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
-| `toolbar_icon()` | `#5c5c5c` | `#b0b0ac` | Unselected toolbar icons and search magnifier |
-| `tab_idle()` / `selected_ink()` | `#8e8e8e` / `#292929` | `#a6a6a2` / `#f0f0f0` | Filter tab text steps |
-| `tab_selected_bg()` | `#ebebeb` | `#414141` | Selected filter chip surface |
-| `accent()` / `fill()` / `auth_accent()` | `#1c1c1c` (`ink()`) | `#f4f3ef` (`ink()`) | Monochrome `Primary` CTA & auth accent under `Accent::Default` (swatches follow preference) |
-| `on_accent()` / `on_fill()` | `#fafaf8` (`on_ink()`) | `#1c1c1a` (`on_ink()`) | Text/icon on `fill()` / `accent()` (never `#ffffff` or `#000000`) |
-| `focus_ring()` | `#4a4843` | `#c8c6be` | Restrained high-contrast neutral keyboard focus border (`>= 3.0:1`) |
-| `starter_ink()` | `#1c1c1c` (`ink()`) | `#f4f3ef` (`ink()`) | Starter chip hover label & icon color (`muted()` at rest) |
+| `canvas()` | `#ffffff` | `#181818` | Primary application stage backdrop |
+| `dock()` | `#f9f9f9` | `#191919` | Sidebar, workbench and modal left rail |
+| `hover_bg()` / `dock_hover()` | 5% black | `#2a2a2a` | Hovered neutral controls and rows |
+| `selected_bg()` / `dock_selected()` | 8% black | `#313131` | Selected rows |
+| `pressed_bg()` | 10% black | `#3a3a3a` | Pressed neutral buttons |
+| `title_ink()` | `#1a1c1f` | `#eeeeee` | Shared heading text |
+| `card()` | `#fcfcfc` | `#212121` | Modal shells, popovers, selects, object cards (never `#ffffff`) |
+| `soft()` | `#f3f3f3` | `#222222` | Input wells, user bubbles, output surfaces, subtle chips and notices |
+| `pill_surface()` | `#fcfcfc` | `#222222` | Floating status capsules above composer |
+| `ink()` | `#202020` | `#eeeeee` | Primary readable text and primary icons |
+| `on_ink()` | `#fcfcfc` | `#181818` | Foreground when placed on `ink()` fill |
+| `message_ink()` | `#202020` | `#eeeeee` | Conversation text on canvas and user bubbles |
+| `muted()` | `#575757` | `#b4b4b4` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
+| `toolbar_icon()` | `#5d5d5d` | `#b4b4b4` | Unselected toolbar icons and search magnifier |
+| `tab_idle()` / `selected_ink()` | `#646464` / `#202020` | `#b4b4b4` / `#eeeeee` | Filter tab text steps |
+| `tab_selected_bg()` | 8% black | `#313131` | Selected filter chip surface |
+| `accent()` / `fill()` / `auth_accent()` | `#202020` (`ink()`) | `#eeeeee` (`ink()`) | Monochrome `Primary` CTA & auth accent under `Accent::Default` (swatches follow preference) |
+| `on_accent()` / `on_fill()` | `#fcfcfc` (`on_ink()`) | `#181818` (`on_ink()`) | Text/icon on `fill()` / `accent()` (never `#ffffff` or `#000000`) |
+| `focus_ring()` | `#484848` | `#cecece` | Restrained high-contrast neutral keyboard focus border (`>= 3.0:1`) |
+| `starter_ink()` | `#202020` (`ink()`) | `#eeeeee` (`ink()`) | Starter chip hover label & icon color (`muted()` at rest) |
 | `status_active()` / `_bg()` | `#3f434a` (`11%`) | `#c8cacf` (`16%`) | Restrained neutral-slate running task indicator & pulse dot (`>= 4.5:1`) |
-| `status_verified()` / `_bg()` | `#15803d` (`11%`) | `#34d399` (`16%`) | Verified receipt / completed check |
-| `status_attention()` / `_bg()` | `#b45309` (`12%`) | `#fbbf24` (`18%`) | Pending approval, warning, override notice |
+| `status_verified()` / `_bg()` | `#146b45` (`11%`) | `#34d399` (`16%`) | Verified receipt / completed check |
+| `status_attention()` / `_bg()` | `#91480d` (`12%`) | `#fbbf24` (`18%`) | Pending approval, warning, override notice |
 | `danger()` / `_bg()` | `#9f2d2d` (`11%`) | `#f67e7e` (`18%`) | Outlined destructive button (`8%/10%` hover fill), error border, alert copy (`>= 4.5:1`) |
-| `notification_badge_bg()` / `_fg()` | `#c83737` / `#fafaf8` | `#cc3d3d` / `#fafaf8` | Unread counter badge on compact icon triggers (`>= 4.5:1`, warm ivory foreground) |
-| `scrim()` | `#0a0a09` at `0.30` | `#0a0a09` at `0.68` | Solid modal overlay backdrop fallback when no live blurred snapshot is active (never `rgb(0)`) |
-| `scrim_over_blur()` | `#0a0a09` at `0.20` | `#0a0a09` at `0.46` | Lighter modal veil composited over a live [`backdrop_blur`](crates/flowy-ui/src/window/backdrop_blur.rs) snapshot |
+| `notification_badge_bg()` / `_fg()` | `#c83737` / `#fcfcfc` | `#cc3d3d` / `#fcfcfc` | Unread counter badge on compact icon triggers (`>= 4.5:1`, off-white foreground) |
+| `scrim()` | `#0a0a0a` at `0.30` | `#0a0a0a` at `0.68` | Solid modal overlay backdrop fallback when no live blurred snapshot is active (never `rgb(0)`) |
+| `scrim_over_blur()` | `#0a0a0a` at `0.20` | `#0a0a0a` at `0.46` | Lighter modal veil composited over a live [`backdrop_blur`](crates/flowy-ui/src/window/backdrop_blur.rs) snapshot |
 
-- **File-Type Identity Marks**: `file_kind_sheet` (`#15803d` / `#34d399`), `file_kind_slides` (`#b45309` / `#fbbf24`), `file_kind_doc` (`#2563eb` / `#60a5fa`), `file_kind_pdf` (`#b91c1c` / `#f87171`), `file_kind_markdown` (`#0e7490` / `#22d3ee`), `file_kind_code` (`#6d28d9` / `#a78bfa`), `file_kind_other` (`muted()`), plus Library badge fills `library_image` (`#ffab0f`), `library_document` (`#2563eb`), `library_website` (`#0e7490`), `library_app` (`#333333` / `#656561`), and `library_on_file` (`#fafaf8`, `>= 4.5:1` on `library_document` and `library_website`). These identify file kinds only and never signify interactive state.
+- **File-Type Identity Marks**: `file_kind_sheet` (`#15803d` / `#34d399`), `file_kind_slides` (`#b45309` / `#fbbf24`), `file_kind_doc` (`#2563eb` / `#60a5fa`), `file_kind_pdf` (`#b91c1c` / `#f87171`), `file_kind_markdown` (`#0e7490` / `#22d3ee`), `file_kind_code` (`#6d28d9` / `#a78bfa`), `file_kind_other` (`muted()`), plus Library badge fills `library_image` (`#ffab0f`), `library_document` (`#2563eb`), `library_website` (`#0e7490`), `library_app` (`#333333` / `#656561`), and `library_on_file` (`#fcfcfc`, `>= 4.5:1` on `library_document` and `library_website`). These identify file kinds only and never signify interactive state.
 - **Accessibility Contrast Floor**: All body text, captions, and button foreground pairs must satisfy `>= 4.5:1` contrast; focus rings and control outlines must satisfy `>= 3.0:1`. Status must always pair color with text, icon, or badge shape.
 
 ### Data Visualization & Botanical Chart Palette
 
-Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, orchestration graphs, Gantt timelines, and multi-agent context breakdowns) extend Flowy 1.8's warm-ink monochrome restraint with a Linger-inspired botanical/mineral palette (`500` fills paired with darkened `700` text in Light; desaturated warm-graphite equivalents in Dark). All chart colors MUST resolve through [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), never hardcoded `rgb()` literals in `flowy-studio` or `flowy-app`.
+Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, orchestration graphs, Gantt timelines, and multi-agent context breakdowns) extend Flowy 1.8's neutral monochrome restraint with a Linger-inspired botanical/mineral palette (`500` fills paired with darkened `700` text in Light; desaturated equivalents in Dark). All chart colors MUST resolve through [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), never hardcoded `rgb()` literals in `flowy-studio` or `flowy-app`.
 
 | Token Role | Light (`500` fill / `700` ink) | Dark (Botanical Dark) | Semantic Visualization Usage |
 | --- | --- | --- | --- |
@@ -204,10 +206,10 @@ Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, o
 | `viz_warn` (`Acorn`) | `#b88022` / `#7e5612` | `#d4a24c` / `#d8aa54` | Pending decision / approval states, `60%-79%` context pressure |
 | `viz_danger` (`Sun`) | `#cf5e3a` / `#a23514` | `#df7a5e` / `#e2846a` | Failed Work / error interrupts, `>= 80%` context pressure |
 | `viz_fawn` (`Fawn`) | `#b07f77` | `#c99b93` | Soft warm categorical slice (e.g., conversation history tokens) |
-| `viz_ctx_normal` | `#525048` | `#a8a49b` | Calm neutral fill for normal `< 60%` capacity & context bars |
-| `viz_neutral_ramp(0..=4)` | `#2f2e29` -> `#525048` -> `#747167` -> `#969287` -> `#b8b4a8` | `#dfdcd4` -> `#b9b5ab` -> `#959187` -> `#747169` -> `#57554e` | Ranked single-metric bar lists (deliverable formats, top skills/MCP) |
-| `heatmap_blue(0..=4)` | `#efefea`, `#dbe5f3`, `#b6cae6`, `#8caad7`, `#5f82bc` | `5.5%` ivory, `viz_blue` at `22% / 44% / 68% / 100%` | Activity & credit-burn heatmaps |
-| `heatmap_green(0..=4)` | `#efefea`, `#dcead9`, `#b4d2b2`, `#86b385`, `#558858` | `5.5%` ivory, `viz_green` at `22% / 44% / 68% / 100%` | Deliverable verification heatmaps |
+| `viz_ctx_normal` | `#575757` | `#b4b4b4` | Calm neutral fill for normal `< 60%` capacity & context bars |
+| `viz_neutral_ramp(0..=4)` | `#303030` -> `#575757` -> `#737373` -> `#939393` -> `#b4b4b4` | `#dedede` -> `#b9b9b9` -> `#929292` -> `#717171` -> `#555555` | Ranked single-metric bar lists (deliverable formats, top skills/MCP) |
+| `heatmap_blue(0..=4)` | `#f0f0f0`, `#dbe5f3`, `#b6cae6`, `#8caad7`, `#5f82bc` | `5.5%` off-white, `viz_blue` at `22% / 44% / 68% / 100%` | Activity & credit-burn heatmaps |
+| `heatmap_green(0..=4)` | `#f0f0f0`, `#dcead9`, `#b4d2b2`, `#86b385`, `#558858` | `5.5%` off-white, `viz_green` at `22% / 44% / 68% / 100%` | Deliverable verification heatmaps |
 
 - **No Glow Rule**: Charts, dots, and cards never paint colored drop-shadows, glowing dot halos, heavy opaque gradients, or `.border_l_2()` colored side-stripes. Sparkline area washes cap at `13%` opacity in Light (`18%` in Dark); donut ring strokes stay slim (`7.5px-10px`).
 - **Tonal Rank vs. Categorical Hue**: Ranked bar lists representing a single metric MUST use `viz_neutral_ramp` (value communicated by length and luminance, never rainbow hues). Distinct multi-category breakdowns and multi-Work blocks draw from the 6-hue botanical subset (`Bluebell / Rain / Grass / Lavender / Acorn / Sun`) with `10%-13%` soft fills and `>= 4.5:1` darkened `700` / Botanical Dark ink (for arbitrary badge fills, switch foreground ink via WCAG relative luminance `> 0.179`).
@@ -258,7 +260,7 @@ Use page, section, and item typography for Markdown H1, H2, and H3–H6 respecti
 
 ## Elevation
 
-Depth in Flowy 1.8 is communicated through warm-ink tonal separation, a strict 5-tier corner radius hierarchy, a 3-tier stroke scale, and layered ambient shadows. Nested decorative card stacks are forbidden.
+Depth in Flowy 1.8 is communicated through neutral tonal separation, a strict 5-tier corner radius hierarchy, a 3-tier stroke scale, and layered ambient shadows. Nested decorative card stacks are forbidden.
 
 ### 5-Tier Corner Radius Tokens
 
@@ -280,17 +282,17 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
 
 | Token / Helper | Visual Strength | Sole Applicable Surfaces |
 | --- | --- | --- |
-| `theme.hairline()` | Light `7%` warm ink (`#1c1c1a` alpha) / Dark `6%` warm ivory (`#f4f3ef` alpha) | Horizontal section/row dividers, split-modal left-rail vertical divider, light `ObjectCard` outline |
-| `theme.control_border()` / `control_border_hover()` | Light `14%` / Dark `12%`, hover `selected_ink()` at `22%` | `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `Secondary` buttons |
-| `theme.modal_border()` | Light `10%` warm ink (`#1c1c1a`) / Dark `14%` warm ivory (`#f4f3ef`) | Crisp `1px` outer outline separating modals, menus, tooltips, and popovers from `scrim()` |
+| `theme.hairline()` | Light 6% black / Dark 6% white | Horizontal section/row dividers, split-modal left-rail vertical divider, light `ObjectCard` outline |
+| `theme.control_border()` / `control_border_hover()` | Light 10% black / Dark 12% white, hover 14% black / 18% white | `TextField`, `TextAreaField`, `SearchField`, `SelectField`, `Secondary` buttons |
+| `theme.modal_border()` | Light 10% black / Dark 14% white | Crisp `1px` outer outline separating modals, menus, tooltips, and popovers from `scrim()` |
 | `flowy_ui::h_divider(theme)` / `v_divider(theme)` | `w_full().h(px(1.))` / `h_full().w(px(1.))` + `bg(theme.hairline())` | Unique horizontal and vertical separator builders; never hand-code `.border_t_1()` dividers |
 
 ### Modal Scrim and Backdrop Blur (`backdrop_blur.rs`)
 
 - **Single-Point Mount & Active Presentation**: `gpui-pre =0.3.14` stays completely unpatched (no native element-level `backdrop-filter`). Instead, internal `pub(crate)` module [`crates/flowy-ui/src/window/backdrop_blur.rs`](crates/flowy-ui/src/window/backdrop_blur.rs) provides a self-contained capture, blur, and cache component mounted at one single site inside `animate_modal_layer` ([`crates/flowy-ui/src/components/overlays/modal_shell.rs`](crates/flowy-ui/src/components/overlays/modal_shell.rs)):
-  - **Windows Zero-Copy ROI Live Capture**: Guards window visibility (`IsWindowVisible && !IsIconic`) and integer overflow bounds before creating a top-down 32bpp BGRA DIB, captures via `PrintWindow(PW_RENDERFULLCONTENT)` followed by `GdiFlush()`, validates a `4×4` interior grid directly on the DIB client ROI (fail-closed rejection of black/blank frames), downsamples in-place (`u64` accumulation) to half logical resolution (DPI-scaled, min `16px`, opaque alpha), runs a row-major 3-pass separable clamped box blur (radius `2`, `sigma ≈ 2.45` half-res px ≈ `4.9px` logical Gaussian blur preserving recognizable frosted icon/row silhouettes with zero dark border halos), and renders `gpui::img(snapshot)` behind `theme.scrim_over_blur()` (`#0a0a09` at `0.46` Dark / `0.20` Light) fading in with `FAST` (`150ms`).
+  - **Windows Zero-Copy ROI Live Capture**: Guards window visibility (`IsWindowVisible && !IsIconic`) and integer overflow bounds before creating a top-down 32bpp BGRA DIB, captures via `PrintWindow(PW_RENDERFULLCONTENT)` followed by `GdiFlush()`, validates a `4×4` interior grid directly on the DIB client ROI (fail-closed rejection of black/blank frames), downsamples in-place (`u64` accumulation) to half logical resolution (DPI-scaled, min `16px`, opaque alpha), runs a row-major 3-pass separable clamped box blur (radius `2`, `sigma ≈ 2.45` half-res px ≈ `4.9px` logical Gaussian blur preserving recognizable frosted icon/row silhouettes with zero dark border halos), and renders `gpui::img(snapshot)` behind `theme.scrim_over_blur()` (`#0a0a0a` at `0.46` Dark / `0.20` Light) fading in with `FAST` (`150ms`).
   - **Zero Popup Ghost, Stacked Modals & Deterministic VRAM Cleanup**: Direct modal opens (`None -> Some` with no active popup) capture synchronously with `0` frame delay; hostile popup-to-modal transitions (e.g. Avatar Menu → Settings) clear open menus, hold Frame N+1 transparent while blocking late popups, and guard Frame N+2 capture with a monotonic generation token + fail-closed `DwmFlush()` check before revealing the modal + ghost-free blur. Secondary stacked modals (`ModalShell::stacked(true)`, such as `SkillUnlock` / `SkillDocs` over `Skill`) skip rendering an opaque snapshot and paint translucent `theme.scrim()` over the lower dialog; inline drawers (`OverlayHost::set_modal_with_options(..., capture_backdrop = false, ...)`, such as `board-inspector-drawer`) skip capture cleanly. Switching modals retains matching snapshots; closing, live window resizing, or live theme toggling immediately releases the GPU atlas texture via `cx.drop_image(img, Some(window))` without replaying scrim animations.
-- **Honest Cross-Platform Graceful Degradation**: Non-Windows platforms (`#[cfg(not(target_os = "windows"))]`), headless `TestWindow` runs, hidden/minimized windows, failed `DwmFlush()`/`GdiFlush()`, rejected blank frames, and post-resize or post-theme-flip modals cleanly return `None` and fall back to solid `theme.scrim()` (`#0a0a09` at `0.68` Dark / `0.30` Light) paired with `.border_1().border_color(theme.modal_border())` and layered warm `#0a0a09` elevation shadows (`modal_shadow` / `popover_shadow`). Do not re-introduce dead `scrim_blur()` tokens or comments claiming native GPUI CSS blur.
+- **Honest Cross-Platform Graceful Degradation**: Non-Windows platforms (`#[cfg(not(target_os = "windows"))]`), headless `TestWindow` runs, hidden/minimized windows, failed `DwmFlush()`/`GdiFlush()`, rejected blank frames, and post-resize or post-theme-flip modals cleanly return `None` and fall back to solid `theme.scrim()` (`#0a0a0a` at `0.68` Dark / `0.30` Light) paired with `.border_1().border_color(theme.modal_border())` and layered neutral `#0a0a0a` elevation shadows (`modal_shadow` / `popover_shadow`). Do not re-introduce dead `scrim_blur()` tokens or comments claiming native GPUI CSS blur.
 
 ### Motion Rules (`flowy-ui/src/tokens/motion.rs`)
 
@@ -334,7 +336,7 @@ All borders and separators converge to three semantic tokens in [`crates/flowy-u
   - Side-by-side multi-column cards MUST never expand inline accordions (expanding one card stretches or desynchronizes sibling columns in the same row). Detailed breakdowns from multi-column cards belong in window-root `ModalShell` or drawers.
   - Inline bidirectional `collapsible_reveal` is reserved for full-width page-floor cards, standalone single-column sections, or drawer/feed interiors where vertical expansion pushes only uniform lower flow.
 - **Visibility and Accessibility Rules**:
-  - **Dark-canvas visibility**: Opacity fade alone disappears on `#1c1c1a`; pair reveal animations with `ENTER_OFFSET` (`8px`) positional travel.
+  - **Dark-canvas visibility**: Opacity fade alone disappears on `#181818`; pair reveal animations with `ENTER_OFFSET` (`8px`) positional travel.
   - **Reduced motion**: Drive animations via `theme.motion_policy()` and `travel_scale(policy)` (returns `0.0` under `MotionPolicy::Reduced`, controlled by OS or `FLOWY_REDUCED_MOTION`). **Never** hardcode `cx.set_reduce_motion(true)` anywhere.
   - **Leaf-level attachment**: Attach `.with_spring(...)` / `.with_animation(...)` only on leaf content nodes, never wrapping outer layout frames or rounded-clipping containers. Never animate unmeasured layout bounds (`auto_height_reveal` pre-measures height with `PrepaintBounds`).
 - **Linger-Aligned Micro-Motion & Ambient Ceiling**:
@@ -360,7 +362,7 @@ All modals must use [`ModalShell` / `SplitModalShell`](crates/flowy-ui/src/compo
   - `ModalSize::Compact`: `max_w = 460px` (rename, confirm, single-field prompts).
   - `ModalSize::Medium`: `max_w = 640px` (forms, import dialogs, previews).
   - `ModalSize::Large`: `max_w = 960px` (settings center, market/skills hub, multi-pane previews).
-- **Outer Shell Chrome**: `.rounded(theme.modal_radius())` (`16px`) + `.border_1().border_color(theme.modal_border())` + warm `modal_shadow` + `.overflow_hidden()`.
+- **Outer Shell Chrome**: `.rounded(theme.modal_radius())` (`16px`) + `.border_1().border_color(theme.modal_border())` + neutral `modal_shadow` + `.overflow_hidden()`.
 - **Built-in Corner-Safe Slots**:
   - `Header`: `.rounded_t(r)`, fixed `h(px(56.))`, `px(px(24.))`, left `page_title` (`20/28 Medium`), vertically centered `x` close `IconButton` on right, bottom `h_divider(theme)`.
   - `ScrollBody`: built-in `scroll_area` + `.scrollbar_inset(r)` + `px(px(24.))`, `flex_1().min_h_0()`.
@@ -374,7 +376,7 @@ Built in [`crates/flowy-ui/src/components/button.rs`](crates/flowy-ui/src/compon
 
 - **Geometry**: `radius_control()` (`8px`), height locked to `theme.control_height(size)` (`Small = 28px`, `Medium = 32px`, `Large = 36px`), horizontal padding via `theme.control_padding(size)` (`Small = 10px`, `Medium = 12px`, `Large = 16px` at `Compact`, scaling `+2px` / `+4px` with `Density`), tiered typography via `theme.control_text_size(size)` + `theme.control_line_height_for(size)` (`Small = helper_size() 12px / 18px`, `Medium`/`Large = body_size() 14px / 20px`) + `FontWeight::MEDIUM`, leading/trailing icon `gap(px(6.))`, single-line centered non-wrapping label. Compact toolbar/card peers (such as scope dropdown triggers and segmented controls) MUST align to `control_height(ControlSize::Small)` and `helper_size()` (`12px`), and compact card headers pairing a variable-length badge with a summary line MUST use a fixed two-row layout with single-line badge truncation rather than `flex_wrap` height jumps.
 - **Variants (`ControlVariant`)**:
-  - `Primary`: at most one per visible toolbar, card, or footer (`fill()` + `on_fill()`, `0.88` hover under `Accent::Default`; warm `#1c1c1c` / `#fafaf8` in Light and `#f4f3ef` / `#1c1c1a` in Dark, honoring user-selected preference swatches).
+  - `Primary`: at most one per visible toolbar, card, or footer (`fill()` + `on_fill()`, `0.88` hover under `Accent::Default`; neutral `#202020` / `#fcfcfc` in Light and `#eeeeee` / `#181818` in Dark, honoring user-selected preference swatches).
   - `Secondary`: default safe outline action (`card().opacity(0.)` unfilled surface + `1px control_border()`, hovering to `hover_bg()` + `control_border_hover()`). When multiple action buttons share a horizontal settings/action row, apply a consistent minimum width (e.g. `px(72.)`) so right edges align cleanly.
   - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`card().opacity(0.)` + transparent border, `hover_bg()` hover; `IconButton` always carries a localized `a11y_label`).
   - `Danger`: irreversible deletion only — unfilled red outline (`card().opacity(0.)` + `danger()` foreground + `62%`/`72%` `danger()` border, hovering to `8%`/`10%` `danger()` tint + full `danger()` border; stopping a task or closing a modal is `Secondary` or `Ghost`, not `Danger`).
@@ -384,7 +386,7 @@ Built in [`crates/flowy-ui/src/components/button.rs`](crates/flowy-ui/src/compon
 
 Defined in [`crates/flowy-ui/src/components/segmented_tabs.rs`](crates/flowy-ui/src/components/segmented_tabs.rs) and exported from `flowy_ui`:
 
-- **Geometry & Tokens**: Locked to `theme.control_height(ControlSize::Small)` (`28px`), `radius_control()` (`8px`) outer track (`theme.soft()` + `1px hairline()`, `p(2px)` + `gap(2px)`), `helper_size()` (`12px`) / `control_line_height_for(Small)` (`18px`) option typography, and elevated `px(6.)`-radius sliding active pill (`theme.card()` + `hairline()` in Light; elevated warm graphite + `control_border()` in Dark) rendered via GPU `paint_quad` underneath `interactive()` (`Role::Button`) options.
+- **Geometry & Tokens**: Locked to `theme.control_height(ControlSize::Small)` (`28px`), `radius_control()` (`8px`) outer track (`theme.soft()` + `1px hairline()`, `p(2px)` + `gap(2px)`), `helper_size()` (`12px`) / `control_line_height_for(Small)` (`18px`) option typography, and elevated `px(6.)`-radius sliding active pill (`theme.selected_bg()` with `hairline()` in Light and `control_border()` in Dark) rendered via GPU `paint_quad` underneath `interactive()` (`Role::Button`) options.
 - Primary navigation uses the same geometry with `.underlined()`. A 2px ink line follows the active label on a transparent track. Navigation hover interpolates text color and expands a thin secondary line from the center without changing layout. Reduced motion applies the end state immediately. Workbench tabs and sibling selectors share this treatment.
 - **Physics & Accessibility**: Tracks option bounds relative to the track via `PrepaintBounds` + `window.use_keyed_state`, snaps before frame-0 bounds exist, glides via `spring_crit()` under `MotionPolicy::Full` and snaps immediately under `MotionPolicy::Reduced`, and avoids `Role::MenuItemRadio` or `.aria_expanded(...)` to preserve Windows UIA `InvokePattern`.
 
@@ -393,7 +395,7 @@ Defined in [`crates/flowy-ui/src/components/segmented_tabs.rs`](crates/flowy-ui/
 Built in [`crates/flowy-ui/src/window/top_bar.rs`](crates/flowy-ui/src/window/top_bar.rs), [`crates/flowy-ui/src/window/caption_bar.rs`](crates/flowy-ui/src/window/caption_bar.rs), and [`crates/flowy-ui/src/window/native_titlebar.rs`](crates/flowy-ui/src/window/native_titlebar.rs):
 
 - **3-OS Adaptive Window Chrome (`should_render_custom_caption_bar` + `WindowOptions`)**:
-  - **Windows**: Opens with `appears_transparent: true`, syncs Win11 DWM border/dark frame via `sync_native_titlebar_appearance`, and paints a `36px` (`WINDOW_CAPTION_HEIGHT = 36.0`) warm-ink [`WindowCaptionBar`](crates/flowy-ui/src/window/caption_bar.rs) across both `Screen::Login` and `Screen::Main`: no brand mark or text menu bar; on `Screen::Main` the leading slot hosts the 4 `28px` shell nav controls (`shell_nav_caption_controls`: toggle dock, search, back, forward), the middle is a full-width `WindowControlArea::Drag` spacer, and the right holds `.occlude()` `42×35px` `Min`/`Max`/`Close` buttons preserving Win11 Snap Layouts flyout and close-to-tray behavior (`Screen::Login` omits leading controls). Because shell nav lives permanently in the top caption bar, the left dock omits `dock-top-bar` and collapsed pane top bars do not duplicate nav controls.
+  - **Windows**: Opens with `appears_transparent: true`, syncs Win11 DWM border/dark frame via `sync_native_titlebar_appearance`, and paints a `36px` (`WINDOW_CAPTION_HEIGHT = 36.0`) neutral [`WindowCaptionBar`](crates/flowy-ui/src/window/caption_bar.rs) across both `Screen::Login` and `Screen::Main`: no brand mark or text menu bar; on `Screen::Main` the leading slot hosts the 4 `28px` shell nav controls (`shell_nav_caption_controls`: toggle dock, search, back, forward), the middle is a full-width `WindowControlArea::Drag` spacer, and the right holds `.occlude()` `42×35px` `Min`/`Max`/`Close` buttons preserving Win11 Snap Layouts flyout and close-to-tray behavior (`Screen::Login` omits leading controls). Because shell nav lives permanently in the top caption bar, the left dock omits `dock-top-bar` and collapsed pane top bars do not duplicate nav controls.
   - **Linux**: Requests `WindowDecorations::Client` and checks `window.window_decorations()` via `should_render_custom_caption_bar`; Wayland/X11 CSD renders the `36px` `WindowCaptionBar` (with `shell_nav_caption_controls`, `window.start_window_move()`, and `window.show_window_menu(pos)`) and omits `dock-top-bar`, while SSD tiling compositors (`Decorations::Server`) skip the custom bar and fall back to `dock-top-bar` + collapsed-dock pane nav so controls are never lost.
   - **macOS**: Keeps a single-row `44px` chrome without a separate caption bar (`appears_transparent: true`, `traffic_light_position: (14, 16)`), mounts a transparent `44px` `login-drag-strip` on `Screen::Login`, enables `.draggable(true)` on workspace/drawer top bars (`WindowControlArea::Drag` on empty spacers + double-click zoom, interactive slots `.occlude()`d), and reserves `MACOS_TRAFFIC_LIGHT_INSET = 76.0` on `dock-top-bar` and collapsed-dock main top bars so `[toggle][search]` and `[←][→]` fit cleanly even at `DOCK_MIN_WIDTH = 200px`.
 - **Fixed `44px` Workspace `TopBar` (`TOP_BAR_HEIGHT = 44.0`) & Dock Symmetry**: `TopBar` locks `h(px(TOP_BAR_HEIGHT))` and `flex_shrink_0()` across `TopBarSurface::{Canvas, Dock, Card}` with `leading`, `center`, `trailing`, `leading_inset`, and `draggable`, plus optional bottom `1px` `h_divider(theme)`. When `dock-top-bar` is active (macOS and Linux SSD), expanded `dock-top-bar` anchors `[toggle][search]` flush left (`leading`) and `[←][→]` flush right (`trailing`) with no middle vertical divider, while collapsed-dock main `TopBar` keeps its compact `4`-button nav strip with a trailing `1px` `v_divider`. Only `top_bar_title` uses `body_size()` + `FontWeight::MEDIUM`; all non-title top-bar chrome (`TopBarTab` active & inactive labels, `top_bar_badge`, status/credits pills, and secondary action chips) uses uniform `caption` (`12px` / `caption.line_height`) + `FontWeight::NORMAL`.
@@ -401,7 +403,7 @@ Built in [`crates/flowy-ui/src/window/top_bar.rs`](crates/flowy-ui/src/window/to
 - **Unified Pinned & Dynamic Tabs (`TopBarTab` + `TopBarTabStrip`)**:
   - Pinned (`pinned: true`, no close button; supports `compact: true` for narrow-drawer inactive pinned tabs showing icon + optional badge while keeping localized `aria_label`) and dynamic (`pinned: false`, inline `×` close `IconButton`) tabs share one visual language: `radius_control()` (`8px`), `h(top_bar_control_height(theme))`, `Role::TabList` / `Role::Tab` / `aria_selected`, `caption` (`12px`) `FontWeight::NORMAL` label + `13px` icon, optional `6px` `attention_dot`, optional concentric `5px` `top_bar_badge`, and optional trailing `+` trigger (`on_add`).
   - Overflowing strips wrap tabs in a single-row horizontal `scroll_area` (`ScrollArea::horizontal()`), never raw `.overflow_x_scroll()`.
-- **Concentric Badges (`top_bar_badge`) & Persistent Nav (`shell_nav_controls` / `shell_nav_caption_controls`)**: Inline counter/status badges inside top-bar buttons and tabs use `px(5.)` concentric rounded rectangles with `caption` typography and neutral warm-ink tint (never `999px`). `shell_nav_controls`, `shell_nav_split_groups`, and `shell_nav_caption_controls` share one implementation for `titlebar-toggle-dock`, `titlebar-search`, `titlebar-back`, and `titlebar-forward`.
+- **Concentric Badges (`top_bar_badge`) & Persistent Nav (`shell_nav_controls` / `shell_nav_caption_controls`)**: Inline counter/status badges inside top-bar buttons and tabs use `px(5.)` concentric rounded rectangles with `caption` typography and neutral tint (never `999px`). `shell_nav_controls`, `shell_nav_split_groups`, and `shell_nav_caption_controls` share one implementation for `titlebar-toggle-dock`, `titlebar-search`, `titlebar-back`, and `titlebar-forward`.
 
 ### Text Inputs (`TextField`, `TextAreaField`, `SearchField`)
 
@@ -421,7 +423,7 @@ Defined in [`crates/flowy-ui/src/components/form_controls/selection.rs`](crates/
 
 - Surface `card()` (hover `soft()`), height `32px` (`Medium`) or `36px` (`Large`), `radius_control()` (`8px`), `1px control_border()` (`_hover()` on hover/expanded, `focus_ring()` on keyboard focus), horizontal padding `px(12.)`, explicit `theme.body_size()` vertically centered + trailing `14px` chevron (`chevron_down`), wrapped in `A11yElement::disabled(...)`.
 - Inside right-aligned setting control slots, default width is **`px(220.)`** so vertical control edges stay aligned down the page.
-- Option list opens via `OverlayHost` `popover` + `menu` (`radius_card()` `12px`, `modal_border()`, warm `popover_shadow`) + `menu_item` (`radius_control()` `8px`, `h(px(32.))`) with keyboard Up/Down/Home/End/Escape support. Chain `.anchor(anchor_id, ui)` directly on `SelectField` to bind `anchor_trigger` measurement in a single interactive node without an extra wrapper or double Tab stop.
+- Option list opens via `OverlayHost` `popover` + `menu` (`radius_card()` `12px`, `modal_border()`, neutral `popover_shadow`) + `menu_item` (`radius_control()` `8px`, `h(px(32.))`) with keyboard Up/Down/Home/End/Escape support. Chain `.anchor(anchor_id, ui)` directly on `SelectField` to bind `anchor_trigger` measurement in a single interactive node without an extra wrapper or double Tab stop.
 
 ### Settings Layout (`SettingSection` / `SettingRow`) and `ObjectCard`
 

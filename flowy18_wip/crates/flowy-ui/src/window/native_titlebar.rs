@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn rgba_to_win32_colorref_packs_bbggrr_for_theme_and_edge_cases() {
-        // Light canvas #fefefe -> 0x00fefefe
+        // Light canvas #ffffff -> 0x00ffffff
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -117,10 +117,10 @@ mod tests {
             },
             false,
         );
-        assert_eq!(rgba_to_win32_colorref(light.canvas()), 0x00fe_fefe);
-        assert_eq!(rgba_to_win32_colorref(light.ink()), 0x001c_1c1c);
+        assert_eq!(rgba_to_win32_colorref(light.canvas()), 0x00ff_ffff);
+        assert_eq!(rgba_to_win32_colorref(light.ink()), 0x0020_2020);
 
-        // Dark canvas #1c1c1a -> 0x001a1c1c; dark ink #f4f3ef -> 0x00eff3f4
+        // Dark canvas #181818 -> 0x00181818; dark ink #eeeeee -> 0x00eeeeee
         let dark = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Dark,
@@ -128,8 +128,8 @@ mod tests {
             },
             false,
         );
-        assert_eq!(rgba_to_win32_colorref(dark.canvas()), 0x001a_1c1c);
-        assert_eq!(rgba_to_win32_colorref(dark.ink()), 0x00ef_f3f4);
+        assert_eq!(rgba_to_win32_colorref(dark.canvas()), 0x0018_1818);
+        assert_eq!(rgba_to_win32_colorref(dark.ink()), 0x00ee_eeee);
 
         // Asymmetric channels confirm exact 0x00BBGGRR order.
         assert_eq!(rgba_to_win32_colorref(rgb(0x0012_3456)), 0x0056_3412);

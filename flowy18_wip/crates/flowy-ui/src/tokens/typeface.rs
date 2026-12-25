@@ -487,7 +487,7 @@ impl RenderOnce for Title {
         let mut el = styled_text(
             self.id,
             metrics,
-            theme.ink(),
+            theme.title_ink(),
             self.text,
             self.truncate,
         );

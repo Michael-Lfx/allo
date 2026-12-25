@@ -164,7 +164,7 @@ impl AddMenuPopover {
         div()
             .id("composer-memory-entry")
             .rounded(theme.radius_control())
-            .when(self.memory_open, |row| row.bg(theme.soft()))
+            .when(self.memory_open, |row| row.bg(theme.selected_bg()))
             .on_hover(move |hovered, window, cx| {
                 if *hovered {
                     on_hover(AddMenuAction::OpenMemoryPicker, window, cx);

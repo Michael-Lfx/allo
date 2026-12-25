@@ -188,8 +188,13 @@ impl Button {
         let icon_id: ElementId = (self.id.clone(), "icon").into();
         let trailing_id: ElementId = (self.id.clone(), "trailing-icon").into();
         let colors = theme.control_colors(self.variant);
+        let neutral = matches!(
+            self.variant,
+            ControlVariant::Ghost | ControlVariant::Secondary
+        );
+        let selected = self.toggled && self.variant == ControlVariant::Ghost;
         let hover = if self.framed {
-            theme.soft()
+            theme.hover_bg()
         } else {
             colors.hover
         };
@@ -233,13 +238,11 @@ impl Button {
             },
         )
         .border_1()
-        .border_color(
-            if self.toggled && self.variant == ControlVariant::Ghost {
-                theme.control_border()
-            } else {
-                colors.border
-            },
-        )
+        .border_color(if selected {
+            theme.control_border()
+        } else {
+            colors.border
+        })
         .h(self
             .height
             .unwrap_or_else(|| theme.control_height(self.size)))
@@ -252,8 +255,8 @@ impl Button {
         .justify_center()
         .gap(px(6.))
         .whitespace_nowrap()
-        .bg(if self.toggled && self.variant == ControlVariant::Ghost {
-            theme.soft()
+        .bg(if selected {
+            theme.selected_bg()
         } else {
             colors.background
         })
@@ -264,7 +267,11 @@ impl Button {
         .when(self.framed, |el| toolbar_frame(el, theme))
         .when(self.disabled, |el| el.opacity(0.5))
         .when(!self.disabled && !loading, move |el| {
-            el.hover(move |s| s.bg(hover).border_color(hover_border))
+            el.hover(move |s| {
+                s.bg(if selected { theme.selected_bg() } else { hover })
+                    .border_color(hover_border)
+            })
+            .when(neutral, |el| el.active(|s| s.bg(theme.pressed_bg())))
         })
         .when(loading, Styled::cursor_default)
         .children(leading.map(|icon| div().id(leading_id).child(icon)))
@@ -497,8 +504,12 @@ impl IconButton {
         let has_badge = badge_text.is_some();
         let label = self.button.label.clone();
         let colors = theme.control_colors(self.button.variant);
+        let neutral = matches!(
+            self.button.variant,
+            ControlVariant::Ghost | ControlVariant::Secondary
+        );
         let hover = if self.framed {
-            theme.soft()
+            theme.hover_bg()
         } else {
             colors.hover
         };
@@ -546,6 +557,7 @@ impl IconButton {
         .when(disabled, |el| el.opacity(0.5))
         .when(!disabled && !loading, move |el| {
             el.hover(move |style| style.bg(hover).border_color(hover_border))
+                .when(neutral, |el| el.active(|s| s.bg(theme.pressed_bg())))
         })
         .when(loading, Styled::cursor_default)
         .when(self.framed, |element| {
