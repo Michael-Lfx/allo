@@ -29,7 +29,7 @@ impl Drop for Scratch {
 
 /// No API key: turns run through the local echo stream.
 fn echo_handle(root: &std::path::Path) -> AgentHandle {
-    AgentHandle::with_config(
+    let handle = AgentHandle::with_config(
         root.to_path_buf(),
         LlmConfig {
             api_key: None,
@@ -38,11 +38,14 @@ fn echo_handle(root: &std::path::Path) -> AgentHandle {
             provider: String::new(),
             ..LlmConfig::default()
         },
-    )
+    );
+    handle.set_automation_account(Some("test-a".into()));
+    handle
 }
 
 /// Installs a service whose worker never ticks, so only the host is tested.
 fn install_service(handle: &AgentHandle) {
+    handle.set_automation_account(Some("test-a".into()));
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let worker = Worker::start(
         Arc::clone(&store),
@@ -61,6 +64,7 @@ fn install_service(handle: &AgentHandle) {
 fn automation(conversation: &str, access: Access) -> Automation {
     let now = now_ms();
     Automation {
+        owner_key: Some("test-a".into()),
         id: AutomationId::generate(),
         conversation_id: conversation.to_owned(),
         title: "Morning summary".to_owned(),
@@ -234,6 +238,40 @@ fn a_run_does_not_inherit_the_conversation_history() {
             .all(|message| !message.text().contains("SECRET-EARLIER-CHAT"))
     );
     assert_eq!(worker.messages.len(), 0);
+}
+
+#[test]
+fn t3c_foreign_account_blocks_agent_and_reminder_even_with_an_allowed_session()
+{
+    let root = Scratch::new("account");
+    let handle = echo_handle(&root.0);
+    let router = handle.create_router_session().unwrap();
+    let executor = handle.automation_executor();
+    let reminder = Automation {
+        action: Action::Reminder {
+            text: "Private".into(),
+        },
+        ..automation(&router, Access::Read)
+    };
+    assert!(executor.is_ready(&reminder));
+    for account in [Some("test-b".to_owned()), None] {
+        handle.set_automation_account(account);
+        for task in [
+            &reminder,
+            &automation(&router, Access::Read),
+            &automation(&router, Access::Write),
+        ] {
+            assert!(!executor.is_ready(task));
+            let report = handle.runtime_handle().block_on(executor.run(
+                task,
+                RunId::generate(),
+                RunCancel::default(),
+            ));
+            assert!(matches!(report.outcome, RunOutcome::Failed(_)));
+        }
+    }
+    assert!(handle.child_works(&router).is_empty());
+    assert!(handle.session_lines(&router).is_empty());
 }
 
 #[test]
@@ -547,6 +585,14 @@ fn conversation_automations_report_host_state_for_the_router() {
         assert_eq!(titles, title.into_iter().collect::<Vec<_>>());
     }
 
+    handle.set_automation_account(Some("test-b".into()));
+    assert!(
+        handle
+            .inner
+            .conversation_automations(&router_id, &home_outbound)
+            .is_empty()
+    );
+    handle.set_automation_account(Some("test-a".into()));
     handle.set_automation_service(None);
     assert_eq!(
         handle
@@ -1001,6 +1047,32 @@ fn mid_turn_reminder_appears_immediately_and_backfills_history_without_duplicati
         1,
         "cold rebuild after deleting index.json must restore the exact single reminder"
     );
+}
+
+#[test]
+fn trial_outcomes_do_not_leak_machine_errors_to_card_body() {
+    let root = Scratch::new("trial-outcomes");
+    let handle = echo_handle(&root.0);
+    let router = handle.create_router_session().unwrap();
+    let task = automation(&router, Access::Write);
+    for (status, code, outcome) in [
+        (RunStatus::Failed, "partial", AutomationRunOutcome::Partial),
+        (
+            RunStatus::Succeeded,
+            "schedule_expired",
+            AutomationRunOutcome::ScheduleExpired,
+        ),
+    ] {
+        let run = Run {
+            status,
+            error: Some(code.into()),
+            ..Run::started(task.id, now_ms())
+        };
+        assert!(handle.inner.deliver_run(&task, &run).unwrap());
+        assert!(handle.session_lines(&router).iter().any(|line| matches!(line,
+            ChatLine::AutomationResult {text, meta: Some(meta)} if text.is_empty() && meta.outcome == outcome
+        )));
+    }
 }
 
 #[test]
@@ -1514,6 +1586,7 @@ fn automation_completes_once_after_ledger_eviction_and_reopen() {
         }),
     );
     let handle = AgentHandle::with_config(root.0.clone(), server.config());
+    handle.set_automation_account(Some("test-a".into()));
     handle.set_autonomous_drain(true);
     let router = handle.ensure_primary_router_session().unwrap();
     handle.rename_session(&router, "Automation test").unwrap();

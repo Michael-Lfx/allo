@@ -143,6 +143,13 @@ impl Worker {
         self.cancel_inflight(|automation| automation == id);
     }
 
+    pub(crate) fn account_key(&self) -> Option<String> {
+        self.inner
+            .executor
+            .account_key()
+            .filter(|key| !key.trim().is_empty())
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.inner.active.load(Ordering::Acquire)
     }
@@ -205,7 +212,12 @@ impl WorkerState {
     fn start_due(self: &Arc<Self>) -> Result<(), StoreError> {
         let now = (self.clock)();
         for automation in self.store.due(now)? {
-            if !self.executor.is_ready(&automation) {
+            if !automation.enabled
+                || automation.paused_reason.is_some()
+                || !automation
+                    .authorized(self.executor.account_key().as_deref())
+                || !self.executor.is_ready(&automation)
+            {
                 continue;
             }
             let next = automation.trigger.next_after(now).ok().flatten();
@@ -251,7 +263,10 @@ impl WorkerState {
         if !self.active.load(Ordering::Acquire) {
             return Err(StartError::SignedOut);
         }
-        if !self.executor.is_ready(automation) {
+        if automation.owner_key.is_none()
+            || automation.owner_key != self.executor.account_key()
+            || !self.executor.is_ready(automation)
+        {
             return Err(StartError::NotReady);
         }
         let run = Run::started(automation.id, (self.clock)());
@@ -324,7 +339,9 @@ impl WorkerState {
                 cancel.cancel();
             })
         };
-        let mut report = if cancel.is_cancelled() {
+        let mut report = if cancel.is_cancelled()
+            || automation.owner_key != self.executor.account_key()
+        {
             RunReport::new(None, RunOutcome::Cancelled)
         } else {
             self.executor.run(automation, run_id, cancel).await

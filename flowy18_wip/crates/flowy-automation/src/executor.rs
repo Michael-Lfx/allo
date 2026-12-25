@@ -48,6 +48,9 @@ impl RunReport {
 /// conversation directly. The executor watches `cancel` and stops the run
 /// when it fires.
 pub trait RunExecutor: Send + Sync {
+    /// Stable host identity, independent of conversation and model selection.
+    fn account_key(&self) -> Option<String>;
+
     /// A temporarily unavailable host leaves the occurrence due.
     fn is_ready(&self, _automation: &Automation) -> bool {
         true

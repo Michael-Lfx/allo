@@ -304,7 +304,7 @@ impl NotificationCenter {
             && sync.active_screen == Screen::Main
             && sync.active_section == Section::Automation;
         let mut changed = false;
-        for auto in automations {
+        for auto in automations.into_iter().filter(|task| service.owns(task)) {
             let Ok(runs) = service.history(auto.id, 5) else {
                 continue;
             };
@@ -415,6 +415,9 @@ fn automation_run_item(
 ) -> Option<NotificationItem> {
     let status_key = match run.status {
         RunStatus::Succeeded => "notifications.automation_succeeded",
+        RunStatus::Failed if run.error.as_deref() == Some("partial") => {
+            "chat.status_partial"
+        }
         RunStatus::Failed => "notifications.automation_failed",
         RunStatus::Interrupted => "notifications.automation_interrupted",
         RunStatus::Missed => "notifications.automation_missed",
@@ -429,7 +432,7 @@ fn automation_run_item(
     let detail = run
         .output
         .as_deref()
-        .or(run.error.as_deref())
+        .or(run.error.as_deref().filter(|error| *error != "partial"))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_default(|s| sanitize_summary(i18n, s));

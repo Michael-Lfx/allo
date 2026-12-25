@@ -18,7 +18,7 @@ pub struct ReviewCard(uuid::Uuid);
 
 #[derive(Default)]
 struct Reviews {
-    cards: HashMap<AutomationId, ReviewCard>,
+    cards: HashMap<AutomationId, (ReviewCard, String)>,
     trials: HashMap<AutomationId, RunId>,
 }
 impl Reviews {
@@ -65,21 +65,44 @@ impl AutomationService {
         }
     }
 
-    /// Before starting the desktop worker, require fresh consent for legacy
-    /// writes, including paused ones that might later be resumed.
-    pub fn require_write_review_on_upgrade(&self) -> Result<(), ServiceError> {
+    /// Before starting the worker, revoke unbound grants and writes with
+    /// no verified trial. Return whether the UI should announce the upgrade.
+    pub fn require_write_review_on_upgrade(
+        &self,
+    ) -> Result<bool, ServiceError> {
         self.with_reviews(|reviews| {
+            let mut changed = false;
             for mut task in self.list()? {
-                if task.access == crate::Access::Write
-                    && matches!(task.action, Action::AgentTask { .. })
+                if (task.owner_key.is_none()
+                    || (task.access == crate::Access::Write
+                        && matches!(task.action, Action::AgentTask { .. })
+                        && task
+                            .grant
+                            .as_ref()
+                            .and_then(|g| g.trial_run_id)
+                            .is_none()))
                     && task.paused_reason != Some(PausedReason::Unconfirmed)
-                    && task
-                        .grant
-                        .as_ref()
-                        .and_then(|g| g.trial_run_id)
-                        .is_none()
                 {
+                    changed = true;
                     reviews.revoke(task.id);
+                    task.enabled = false;
+                    task.paused_reason = Some(PausedReason::Unconfirmed);
+                    task.grant = None;
+                    self.save(task, now_ms())?;
+                }
+            }
+            Ok(changed)
+        })
+    }
+
+    /// Real account switches revoke even dormant grants. Ordinary worker
+    /// shutdown must not revoke them.
+    pub fn invalidate_account(&self) -> Result<(), ServiceError> {
+        self.with_reviews(|reviews| {
+            self.worker.pause();
+            *reviews = Reviews::default();
+            for mut task in self.list()? {
+                if task.enabled || task.grant.is_some() {
                     task.enabled = false;
                     task.paused_reason = Some(PausedReason::Unconfirmed);
                     task.grant = None;
@@ -88,6 +111,28 @@ impl AutomationService {
             }
             Ok(())
         })
+    }
+
+    #[must_use]
+    pub fn owns(&self, task: &Automation) -> bool {
+        task.owner_key.is_some() && task.owner_key == self.worker.account_key()
+    }
+
+    fn account(&self) -> Result<String, ServiceError> {
+        self.worker.account_key().ok_or(ServiceError::NotVerified)
+    }
+
+    fn refresh_retry_floor(
+        &self,
+        task: &mut Automation,
+    ) -> Result<(), ServiceError> {
+        if !task.authorized(self.worker.account_key().as_deref()) {
+            return Err(ServiceError::NotVerified);
+        }
+        if let Some(grant) = &mut task.grant {
+            grant.retry_floor = self.store.retry_floor()?;
+        }
+        Ok(())
     }
 
     /// Monotonic counter bumped whenever any automation run changes state.
@@ -179,24 +224,28 @@ impl AutomationService {
         }
         let now = now_ms();
         validate_trigger(input.trigger, now)?;
-        let grant =
-            confirmed.then(|| Grant::confirm(&input.action, input.access, now));
-        let automation = Automation {
-            id: AutomationId::generate(),
-            conversation_id: conversation_id.to_owned(),
-            title: input.title.trim().to_owned(),
-            action: input.action,
-            trigger: input.trigger,
-            access: input.access,
-            enabled: confirmed,
-            paused_reason: (!confirmed).then_some(PausedReason::Unconfirmed),
-            grant,
-            next_run_at_ms: None,
-            created_at_ms: now,
-            updated_at_ms: now,
-            context_scope_json: context_scope_json.map(str::to_owned),
-        };
-        self.save(automation, now)
+        self.with_reviews(|_| {
+            let grant = confirmed
+                .then(|| Grant::confirm(&input.action, input.access, now));
+            let automation = Automation {
+                id: AutomationId::generate(),
+                owner_key: Some(self.account()?),
+                conversation_id: conversation_id.to_owned(),
+                title: input.title.trim().to_owned(),
+                action: input.action,
+                trigger: input.trigger,
+                access: input.access,
+                enabled: confirmed,
+                paused_reason: (!confirmed)
+                    .then_some(PausedReason::Unconfirmed),
+                grant,
+                next_run_at_ms: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+                context_scope_json: context_scope_json.map(str::to_owned),
+            };
+            self.save(automation, now)
+        })
     }
 
     /// Only display-title edits preserve the current authorization.
@@ -248,18 +297,27 @@ impl AutomationService {
     #[must_use]
     pub fn review(&self, shown: &Automation) -> Option<ReviewCard> {
         self.with_reviews(|reviews| {
-            if shown.paused_reason != Some(PausedReason::Unconfirmed)
+            let key = self.worker.account_key()?;
+            // Cancellation and early dispatch failures may skip delivery.
+            // A successful trial must stay reserved until finish_trial.
+            if let Some(run_id) = reviews.trials.get(&shown.id) {
+                let run = self.run(*run_id).ok()??;
+                if !run.status.is_final() || run.status == RunStatus::Succeeded {
+                    return None;
+                }
+                reviews.revoke(shown.id);
+            }
+            if shown.owner_key.as_ref().is_some_and(|owner| owner != &key)
+                || shown.paused_reason != Some(PausedReason::Unconfirmed)
                 || !self.worker.is_active()
                 || self.get(shown.id).ok()?.ne(shown)
             {
                 return None;
             }
-            Some(
-                *reviews
-                    .cards
-                    .entry(shown.id)
-                    .or_insert_with(|| ReviewCard(uuid::Uuid::now_v7())),
-            )
+            let entry = reviews.cards.entry(shown.id).or_insert_with(|| {
+                (ReviewCard(uuid::Uuid::now_v7()), key.clone())
+            });
+            (entry.1 == key).then_some(entry.0)
         })
     }
 
@@ -277,14 +335,21 @@ impl AutomationService {
         card: ReviewCard,
     ) -> Result<Option<Run>, ServiceError> {
         self.with_reviews(|reviews| {
-            let task = self.get(id)?;
-            if reviews.cards.get(&id) != Some(&card)
+            let mut task = self.get(id)?;
+            let key = self.account()?;
+            if reviews.cards.get(&id) != Some(&(card, key.clone()))
+                || reviews.trials.contains_key(&id)
+                || task.owner_key.as_ref().is_some_and(|owner| owner != &key)
                 || task.paused_reason != Some(PausedReason::Unconfirmed)
             {
                 return Err(ServiceError::NotVerified);
             }
             reviews.cards.remove(&id);
             validate_trigger(task.trigger, now_ms())?;
+            if task.owner_key.is_none() {
+                task.owner_key = Some(key);
+                self.store.save(&task)?;
+            }
             if matches!(task.action, Action::Reminder { .. }) {
                 self.enable(task, None)?;
                 return Ok(None);
@@ -306,6 +371,7 @@ impl AutomationService {
             trial_run_id,
             ..Grant::confirm(&task.action, task.access, now)
         });
+        self.refresh_retry_floor(&mut task)?;
         task.enabled = true;
         self.save(task, now)
     }
@@ -351,21 +417,23 @@ impl AutomationService {
             }
             automation.enabled = false;
             automation.paused_reason = Some(PausedReason::User);
-            self.save(automation, now_ms())
+            let paused = self.save(automation, now_ms())?;
+            self.worker.cancel_automation(id);
+            Ok(paused)
         })
     }
 
     /// Missed occurrences while paused are not caught up. An automation that
     /// is waiting for confirmation is resumed with `approve`, not here.
     pub fn resume(&self, id: AutomationId) -> Result<Automation, ServiceError> {
-        self.with_reviews(|reviews| {
+        self.with_reviews(|_| {
             let mut automation = self.get(id)?;
-            reviews.revoke(id);
-            if automation.paused_reason == Some(PausedReason::Unconfirmed) {
+            if automation.paused_reason != Some(PausedReason::User) {
                 return Err(ServiceError::Invalid(
                     "automation needs to be confirmed again",
                 ));
             }
+            self.refresh_retry_floor(&mut automation)?;
             automation.enabled = true;
             automation.paused_reason = None;
             self.save(automation, now_ms())
@@ -408,6 +476,7 @@ impl AutomationService {
                 if automation.paused_reason != Some(PausedReason::Archived) {
                     continue;
                 }
+                self.refresh_retry_floor(&mut automation)?;
                 automation.enabled = true;
                 automation.paused_reason = None;
                 self.save(automation, now_ms())?;
@@ -486,16 +555,50 @@ impl AutomationService {
     /// schedule or pause reason. Unconfirmed definitions are rejected so an
     /// old failed result card cannot execute or auto-confirm an edited prompt.
     pub fn retry_run(&self, id: AutomationId) -> Result<Run, ServiceError> {
+        self.dispatch(id, None)
+    }
+
+    /// A failure card can only retry within its original grant period.
+    pub fn retry_result(
+        &self,
+        id: AutomationId,
+        run: RunId,
+    ) -> Result<Run, ServiceError> {
+        self.dispatch(id, Some(run))
+    }
+
+    fn dispatch(
+        &self,
+        id: AutomationId,
+        source: Option<RunId>,
+    ) -> Result<Run, ServiceError> {
         self.with_reviews(|_| {
             let automation = self.get(id)?;
             match automation.paused_reason {
-                Some(PausedReason::Unconfirmed) => {
-                    return Err(ServiceError::NotVerified);
-                }
                 Some(PausedReason::Archived) => {
                     return Err(ServiceError::Invalid("archived"));
                 }
-                None | Some(PausedReason::User) => {}
+                Some(PausedReason::User | PausedReason::Unconfirmed) => {
+                    return Err(ServiceError::NotVerified);
+                }
+                None => {}
+            }
+            if !self.worker.is_active() {
+                return Err(StartError::SignedOut.into());
+            }
+            if !automation.enabled
+                || !automation.authorized(self.worker.account_key().as_deref())
+            {
+                return Err(ServiceError::NotVerified);
+            }
+            if let Some(run) = source {
+                let grant = automation
+                    .grant
+                    .as_ref()
+                    .ok_or(ServiceError::NotVerified)?;
+                if !self.store.retryable(id, run, grant.retry_floor)? {
+                    return Err(ServiceError::NotVerified);
+                }
             }
             Ok(self.worker.run_now(&automation)?)
         })

@@ -25,6 +25,9 @@ impl AutomationManagerView {
         let button = |label, action, variant| {
             self.automation_button(label, label, action, page.busy, variant, cx)
         };
+        let scoped = flowy_agent::automation_context_scope_key(item).is_some();
+        let pending = item.paused_reason
+            == Some(flowy_automation::PausedReason::Unconfirmed);
         let toggle = if item.enabled {
             button(
                 "auto.pause",
@@ -67,13 +70,31 @@ impl AutomationManagerView {
                     ),
                 )
             })
+            .when(scoped && pending, |body| {
+                let location = item
+                    .context_scope_json
+                    .as_deref()
+                    .and_then(|json| {
+                        serde_json::from_str::<flowy_agent::TurnScope>(json)
+                            .ok()
+                    })
+                    .and_then(|scope| scope.workspace)
+                    .map_or_else(
+                        || self.t("dock.home"),
+                        |ws| ws.root.display().to_string(),
+                    );
+                body.child(crate::selectable::label(format!(
+                    "{location} · {}",
+                    self.t("auto.not_verified")
+                )))
+            })
             .child(div().child(action_text(&item.action).to_owned()))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(toggle)
+                    .when(scoped && !pending, |row| row.child(toggle))
                     .child(
                         ui::Button::new("auto-edit", self.t("auto.edit"))
                             .disabled(page.busy)
@@ -105,9 +126,13 @@ impl AutomationManagerView {
                     })
                     .child(button(
                         "auto.open_conversation",
-                        AutomationUiAction::OpenConversation(
-                            item.conversation_id.clone(),
-                        ),
+                        if scoped && pending {
+                            AutomationUiAction::OpenReview(item.id)
+                        } else {
+                            AutomationUiAction::OpenConversation(
+                                item.conversation_id.clone(),
+                            )
+                        },
                         ControlVariant::Primary,
                     )),
             )
@@ -244,14 +269,13 @@ impl AutomationManagerView {
                         run.started_at_ms.unwrap_or(run.created_at_ms),
                     ))
                     .child(div().text_color(theme.muted()).child(
-                        crate::selectable::label(
-                            self.t(status_key(run.status)),
-                        ),
+                        crate::selectable::label(self.t(status_key(run))),
                     ));
                 let inner = if detail {
-                    row.when_some(run.error.clone(), |row, error| {
-                        row.child(crate::selectable::label(error))
-                    })
+                    row.when_some(
+                        run.error.clone().filter(|e| e != "partial"),
+                        |row, error| row.child(crate::selectable::label(error)),
+                    )
                     .child(self.automation_run_actions(run, busy, cx))
                 } else {
                     row.child(div().child(self.automation_button(

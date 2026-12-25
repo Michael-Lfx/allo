@@ -64,7 +64,7 @@ const TOOLS: [(Op, &str, &str); 10] = [
     (
         Op::Resume,
         "resume",
-        "Resume scheduled runs. Occurrences missed while paused are not run.",
+        "Paused schedules require an explicit host action. Direct the user to the automation manager.",
     ),
     (
         Op::Delete,
@@ -234,7 +234,8 @@ impl Op {
         // records without a valid persisted owner scope never match any tool.
         let owned = |id: AutomationId| -> Result<Automation, ToolError> {
             let automation = service.get(id)?;
-            if automation.conversation_id == conversation
+            if service.owns(&automation)
+                && automation.conversation_id == conversation
                 && crate::handle::automation::stored_context_scope_key(
                     &automation,
                 )
@@ -270,7 +271,7 @@ impl Op {
                     .list_for(conversation)?
                     .iter()
                     .filter(|automation| {
-                        crate::handle::automation::stored_context_scope_key(
+                        service.owns(automation) && crate::handle::automation::stored_context_scope_key(
                             automation,
                         )
                         .as_deref()
@@ -291,7 +292,7 @@ impl Op {
             Self::Resume => {
                 let ById { automation_id } = parse(args)?;
                 owned(automation_id)?;
-                automation_to_json(&service.resume(automation_id)?)
+                return Err(ServiceError::NotVerified.into());
             }
             Self::Delete => {
                 let ById { automation_id } = parse(args)?;

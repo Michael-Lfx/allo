@@ -626,6 +626,7 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
     let make_auto = |title: &str, paused_reason: Option<PausedReason>| {
         let enabled = paused_reason.is_none();
         Automation {
+            owner_key: None,
             id: AutomationId::generate(),
             conversation_id: "conv-1".to_owned(),
             title: title.to_owned(),

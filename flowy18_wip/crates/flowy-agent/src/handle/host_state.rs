@@ -413,6 +413,8 @@ pub(super) struct HostState {
     pub(super) workspace_for_new_sessions: Mutex<Option<AgentWorkspace>>,
     pub(super) origin_for_new_sessions: Mutex<SessionOrigin>,
     pub(super) artifact_store: OnceLock<ArtifactStore>,
+    /// Verified host account, absent while signed out or switching.
+    pub(super) automation_account: Mutex<Option<String>>,
     /// Backs the Worker automation tools; `None` hides them.
     pub(super) automation:
         Mutex<Option<Arc<flowy_automation::AutomationService>>>,
@@ -623,6 +625,7 @@ impl HostState {
             workspace_for_new_sessions: Mutex::new(None),
             origin_for_new_sessions: Mutex::new(SessionOrigin::Unknown),
             artifact_store: store_slot,
+            automation_account: Mutex::new(None),
             automation: Mutex::new(None),
             knowledge_bodies: Mutex::new(Arc::new(HashMap::new())),
             initializing: Mutex::new(true),

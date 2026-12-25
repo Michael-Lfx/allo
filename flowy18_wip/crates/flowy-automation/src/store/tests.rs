@@ -24,6 +24,7 @@ fn automation(
         created_at_ms,
         updated_at_ms: created_at_ms,
         context_scope_json: None,
+        owner_key: None,
     }
 }
 

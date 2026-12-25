@@ -11,6 +11,10 @@ use super::*;
 struct Succeeds(std::sync::atomic::AtomicUsize);
 
 impl RunExecutor for Succeeds {
+    fn account_key(&self) -> Option<String> {
+        Some("test-a".into())
+    }
+
     fn run<'a>(
         &'a self,
         _automation: &'a Automation,
@@ -218,6 +222,10 @@ async fn tools_manage_this_conversations_automations() {
     let paused =
         call(&tools, "automation_pause", json!({ "automation_id": id })).await;
     assert_eq!(paused["enabled"], false);
+    for op in ["automation_run_now", "automation_resume"] {
+        let blocked = call(&tools, op, json!({ "automation_id": id })).await;
+        assert_eq!(blocked["error"], "not_verified", "{op}: {blocked}");
+    }
     let history =
         call(&tools, "automation_history", json!({ "automation_id": id }))
             .await;

@@ -97,9 +97,6 @@ impl AuthController {
     pub(in crate::app) const fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }
-    pub(in crate::app) const fn is_signed_in(&self) -> bool {
-        self.session.is_some()
-    }
     pub(in crate::app) const fn email(&self) -> &Entity<InputState> {
         &self.email
     }

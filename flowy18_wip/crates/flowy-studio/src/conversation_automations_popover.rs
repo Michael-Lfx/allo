@@ -170,7 +170,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                 let status = item
                     .last_run
                     .as_ref()
-                    .map(|run| self.i18n.t(status_key(run.status)));
+                    .map(|run| self.i18n.t(status_key(run)));
                 let unconfirmed = automation.paused_reason
                     == Some(flowy_automation::PausedReason::Unconfirmed);
                 let trial = unconfirmed
@@ -333,7 +333,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                                     &self.on_action,
                                 ))
                             })
-                            .when(!unconfirmed, |row| row.child(popover_action_button(
+                            .when(automation.enabled, |row| row.child(popover_action_button(
                                 SharedString::from(format!(
                                     "conversation-automation-run-{id}"
                                 )),
@@ -497,8 +497,14 @@ pub fn action_text(action: &Action) -> &str {
     }
 }
 
-pub const fn state_key(item: &Automation) -> &'static str {
-    if item.enabled {
+pub fn state_key(item: &Automation) -> &'static str {
+    if flowy_agent::automation_context_scope_key(item).is_none() {
+        "auto.recreate"
+    } else if item.paused_reason
+        == Some(flowy_automation::PausedReason::Unconfirmed)
+    {
+        "auto.pending_review"
+    } else if item.enabled {
         "auto.state_enabled"
     } else {
         "auto.state_paused"
@@ -512,8 +518,11 @@ pub const fn access_key(access: Access) -> &'static str {
     }
 }
 
-pub const fn status_key(status: RunStatus) -> &'static str {
-    match status {
+pub fn status_key(run: &flowy_automation::Run) -> &'static str {
+    match run.status {
+        RunStatus::Failed if run.error.as_deref() == Some("partial") => {
+            "chat.status_partial"
+        }
         RunStatus::Running => "auto.running",
         RunStatus::Succeeded => "auto.succeeded",
         RunStatus::Failed => "auto.failed",

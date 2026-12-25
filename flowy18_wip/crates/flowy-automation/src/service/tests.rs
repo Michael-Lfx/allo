@@ -13,6 +13,7 @@ use crate::schedule::{CalendarFrequency, CalendarRule, TriggerSpec};
 use crate::worker::WorkerConfig;
 
 struct FakeExecutor {
+    account: Mutex<String>,
     calls: AtomicUsize,
     ready: AtomicBool,
     /// Conversation each run was dispatched into.
@@ -24,6 +25,7 @@ struct FakeExecutor {
 impl Default for FakeExecutor {
     fn default() -> Self {
         Self {
+            account: Mutex::new("A".into()),
             calls: AtomicUsize::new(0),
             ready: AtomicBool::new(true),
             conversations: Mutex::new(Vec::new()),
@@ -42,6 +44,10 @@ impl FakeExecutor {
 }
 
 impl RunExecutor for FakeExecutor {
+    fn account_key(&self) -> Option<String> {
+        Some(self.account.lock().unwrap().clone())
+    }
+
     fn is_ready(&self, _automation: &Automation) -> bool {
         self.ready.load(Ordering::Acquire)
     }
@@ -440,6 +446,8 @@ async fn a_failed_test_run_does_not_let_the_automation_be_confirmed() {
     let trial = start_trial(&h.service, pending.id);
     let runs = wait_runs(&h.service, pending.id, any_final).await;
     assert_eq!(runs[0].status, RunStatus::Failed);
+    // Even a dispatch failure with no delivery callback permits a fresh review.
+    let next = h.service.review(&pending).unwrap();
 
     assert!(
         h.service
@@ -448,6 +456,7 @@ async fn a_failed_test_run_does_not_let_the_automation_be_confirmed() {
             .is_none()
     );
     let still = h.service.get(pending.id).unwrap();
+    assert_eq!(h.service.review(&still), Some(next));
     assert!(!still.enabled);
     assert_eq!(still.paused_reason, Some(PausedReason::Unconfirmed));
     assert_eq!(still.next_run_at_ms, None);
@@ -756,20 +765,18 @@ async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
     assert!(h.service.cancel(run.id));
     wait_runs(&h.service, active.id, any_final).await;
 
-    // 8. Manually paused (PausedReason::User) -> runs once and preserves PausedReason::User + next_run_at_ms = None.
+    // 8. A user pause blocks both tools and old cards.
     let manual = h.service.create("r-manual", agent_task()).unwrap();
     let paused = h.service.pause(manual.id).unwrap();
     assert_eq!(paused.paused_reason, Some(PausedReason::User));
     assert_eq!(paused.next_run_at_ms, None);
-    let manual_run = h.service.retry_run(manual.id).unwrap();
-    assert_eq!(manual_run.status, RunStatus::Running);
-    wait_executor_calls(&h.executor, 2).await;
+    assert!(h.service.retry_run(manual.id).is_err());
+    assert!(h.service.run_now(manual.id).is_err());
     let after_manual = h.service.get(manual.id).unwrap();
     assert!(!after_manual.enabled);
     assert_eq!(after_manual.paused_reason, Some(PausedReason::User));
     assert_eq!(after_manual.next_run_at_ms, None);
-    assert!(h.service.cancel(manual_run.id));
-    wait_runs(&h.service, manual.id, any_final).await;
+    assert!(h.service.history(manual.id, 1).unwrap().is_empty());
 }
 
 fn late_inputs() -> [AutomationInput; 2] {
@@ -882,7 +889,10 @@ async fn t3_stale_cards_double_click_and_late_success() {
             wait_runs(&h.service, id, any_final).await;
             assert!(h.service.approve(id, card).is_err());
             assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
-            let old = h.service.review(&task).unwrap();
+            assert!(
+                h.service.review(&task).is_none(),
+                "completion still pending"
+            );
             let mut input = task.input();
             match change {
                 "pause" => {
@@ -927,7 +937,7 @@ async fn t3_stale_cards_double_click_and_late_success() {
                 change == "rename",
                 "{change}"
             );
-            assert!(h.service.approve(id, old).is_err());
+            assert!(h.service.approve(id, card).is_err());
             assert_eq!(h.service.get(id).unwrap().enabled, change == "rename");
         }
     }
@@ -1073,4 +1083,135 @@ async fn t3d_dismiss_or_double_click_consumes_card_once() {
         assert_eq!(runs.len(), 1);
         assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
     }
+}
+
+#[tokio::test]
+async fn t3c_pause_and_account_switch_invalidate_result_cards() {
+    for input in [
+        agent_task(),
+        AutomationInput {
+            access: Access::Write,
+            ..agent_task()
+        },
+        late_inputs()[1].clone(),
+    ] {
+        let h = harness(Some(RunOutcome::Failed("failure".into())), LONG);
+        let service = &h.service;
+        service.set_signed_in(true);
+        let task = service.create("owner", input.clone()).unwrap();
+        let id = task.id;
+        let old = service.run_now(id).unwrap();
+        wait_runs(service, id, any_final).await;
+        let retry = service.retry_result(id, old.id).unwrap();
+        wait_runs(service, id, |runs| {
+            runs.iter().any(|r| r.id == retry.id && r.status.is_final())
+        })
+        .await;
+        service.pause(id).unwrap();
+        assert!(service.retry_result(id, old.id).is_err());
+        assert!(service.run_now(id).is_err());
+        service.resume(id).unwrap();
+        assert!(service.retry_result(id, retry.id).is_err());
+        let pending = service.create_pending("owner", input).unwrap();
+        let card = service.review(&pending).unwrap();
+        *h.executor.account.lock().unwrap() = "B".into();
+        assert!(service.approve(pending.id, card).is_err());
+        assert!(service.run_now(id).is_err());
+        assert!(service.retry_run(id).is_err());
+        // A later, authorized occurrence proves the scheduler processed
+        // this batch, even on a slow host.
+        make_due_ago(&h, &service.get(id).unwrap(), 2_000);
+        let other = service.create("other", agent_task()).unwrap();
+        make_due(&h, &other);
+        wait_runs(service, other.id, any_final).await;
+        assert_eq!(service.history(id, 10).unwrap().len(), 2);
+        service.pause(id).unwrap();
+        assert!(service.resume(id).is_err());
+        service.invalidate_account().unwrap();
+        for account in ["B", "A"] {
+            *h.executor.account.lock().unwrap() = account.into();
+            service.set_signed_in(true);
+            assert!(service.approve(pending.id, card).is_err());
+            assert!(service.run_now(id).is_err());
+            assert!(service.retry_result(id, retry.id).is_err());
+            assert!(service.resume(id).is_err());
+            let revoked = service.get(id).unwrap();
+            assert!(revoked.grant.is_none());
+            assert_eq!(service.review(&revoked).is_some(), account == "A");
+            assert_eq!(h.executor.calls.load(Ordering::SeqCst), 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_result_can_retry_only_its_original_task() {
+    let h = harness(Some(RunOutcome::Succeeded), LONG);
+    h.service.set_signed_in(true);
+    let first = h.service.create("owner", agent_task()).unwrap();
+    let other = h.service.create("owner", agent_task()).unwrap();
+    let interrupted = Run::not_run(first.id, RunStatus::Interrupted, now_ms());
+    h.store.save_run(&interrupted).unwrap();
+    assert!(h.service.retry_result(other.id, interrupted.id).is_err());
+    let retry = h.service.retry_result(first.id, interrupted.id).unwrap();
+    wait_runs(&h.service, first.id, |runs| {
+        runs.iter().any(|r| r.id == retry.id && r.status.is_final())
+    })
+    .await;
+    assert!(h.service.retry_result(first.id, retry.id).is_err());
+    assert_eq!(h.executor.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn legacy_file_reopens_with_dormant_grants_revoked_once() {
+    let path = std::env::temp_dir()
+        .join(format!("automation-{}.sqlite3", AutomationId::generate()));
+    let store = Arc::new(AutomationStore::open(&path).unwrap());
+    let worker = Worker::start(
+        Arc::clone(&store),
+        FakeExecutor::returning(None),
+        WorkerConfig::default(),
+        Handle::current(),
+    );
+    let service = AutomationService::new(Arc::clone(&store), worker);
+    for reason in [None, Some(PausedReason::User), Some(PausedReason::Archived)]
+    {
+        let mut old = service
+            .create(
+                "owner",
+                AutomationInput {
+                    access: Access::Write,
+                    ..agent_task()
+                },
+            )
+            .unwrap();
+        old.owner_key = None;
+        old.enabled = reason.is_none();
+        old.paused_reason = reason;
+        store.save(&old).unwrap();
+    }
+    drop(service);
+    drop(store);
+    let store = Arc::new(AutomationStore::open(&path).unwrap());
+    let worker = Worker::start(
+        Arc::clone(&store),
+        FakeExecutor::returning(None),
+        WorkerConfig::default(),
+        Handle::current(),
+    );
+    let service = AutomationService::new(store, worker);
+    assert!(service.require_write_review_on_upgrade().unwrap());
+    assert!(!service.require_write_review_on_upgrade().unwrap());
+    let tasks = service.list().unwrap();
+    assert_eq!(tasks.len(), 3);
+    for task in tasks {
+        assert_eq!(task.paused_reason, Some(PausedReason::Unconfirmed));
+        assert!(
+            task.grant.is_none()
+                && !task.enabled
+                && task.next_run_at_ms.is_none()
+        );
+    }
+    drop(service);
+    tokio::task::yield_now().await;
+    flowy_core::fs::remove_file(&path).unwrap();
 }
