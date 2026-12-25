@@ -93,6 +93,21 @@ pub(super) struct HistoryAccessBinding {
     bound_account: Option<BoundAccountContext>,
 }
 
+fn verified_turn_scope_key(scope: &TurnScope) -> Option<(String, bool)> {
+    let key = space_state::canonical_context_scope_key(
+        &scope.origin,
+        scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+    )?;
+    let is_project_scope =
+        matches!(scope.origin, SessionOrigin::Project { .. })
+            && scope.workspace.is_some()
+            && key.starts_with("project:v1:");
+    let is_home_scope = scope.origin == SessionOrigin::Home
+        && scope.workspace.is_none()
+        && key == "home";
+    (is_project_scope || is_home_scope).then_some((key, is_project_scope))
+}
+
 impl HistoryAccessBinding {
     /// Captures a strict user-turn binding if and only if both `turn_scope`
     /// and `confirmed_turn_scope` agree on a valid `Home` or `Project` scope.
@@ -111,22 +126,9 @@ impl HistoryAccessBinding {
         let OutboundContextScope::Scoped(scope_key) = turn_scope else {
             return None;
         };
-        let confirmed_key = space_state::canonical_context_scope_key(
-            &confirmed_turn_scope.origin,
-            confirmed_turn_scope
-                .workspace
-                .as_ref()
-                .map(|ws| ws.root.as_path()),
-        )?;
+        let (confirmed_key, is_project_scope) =
+            verified_turn_scope_key(&confirmed_turn_scope)?;
         if confirmed_key != *scope_key {
-            return None;
-        }
-        let is_project_scope = matches!(
-            confirmed_turn_scope.origin,
-            SessionOrigin::Project { .. }
-        ) && confirmed_turn_scope.workspace.is_some()
-            && scope_key.starts_with("project:v1:");
-        if !is_project_scope && scope_key != "home" {
             return None;
         }
         let bound_account =
@@ -234,102 +236,30 @@ impl HistoryHitLedger {
     }
 }
 
-#[derive(Default)]
-enum FallbackSlot {
-    #[default]
-    Empty,
-    Unique(Arc<str>),
-    Ambiguous,
-}
-
-impl FallbackSlot {
-    fn record(&mut self, id: Arc<str>) {
-        match self {
-            Self::Empty => *self = Self::Unique(id),
-            Self::Unique(_) | Self::Ambiguous => *self = Self::Ambiguous,
-        }
-    }
-
-    fn unique(&self) -> Option<&str> {
-        match self {
-            Self::Unique(id) => Some(id.as_ref()),
-            Self::Empty | Self::Ambiguous => None,
-        }
-    }
-}
-
-#[derive(Default)]
-struct OwnerFallbackSlots {
-    user: FallbackSlot,
-    assistant: FallbackSlot,
-    automation_result: FallbackSlot,
-}
-
-impl OwnerFallbackSlots {
-    fn record(&mut self, kind: ChatHistoryRowKind, id: Arc<str>) {
-        match kind {
-            ChatHistoryRowKind::User => self.user.record(id),
-            ChatHistoryRowKind::Assistant => self.assistant.record(id),
-            ChatHistoryRowKind::AutomationResult => {
-                self.automation_result.record(id);
-            }
-            ChatHistoryRowKind::ToolCall
-            | ChatHistoryRowKind::Artifact
-            | ChatHistoryRowKind::Verification => {}
-        }
-    }
-
-    fn unique(&self, kind: ChatHistoryRowKind) -> Option<&str> {
-        match kind {
-            ChatHistoryRowKind::User => self.user.unique(),
-            ChatHistoryRowKind::Assistant => self.assistant.unique(),
-            ChatHistoryRowKind::AutomationResult => {
-                self.automation_result.unique()
-            }
-            ChatHistoryRowKind::ToolCall
-            | ChatHistoryRowKind::Artifact
-            | ChatHistoryRowKind::Verification => None,
-        }
-    }
-}
-
 /// Per-record visibility index used by `sessions::search_precise_with_scope`
 /// before sorting/truncating so out-of-scope, internal, and superseded
 /// messages never consume search result slots.
 pub(in crate::handle) struct VisibleMessageFilter {
     allowed_message_ids: HashSet<Arc<str>>,
-    fallback_by_owner: HashMap<Arc<str>, OwnerFallbackSlots>,
-    unowned_fallback: OwnerFallbackSlots,
 }
 
 impl VisibleMessageFilter {
+    /// Verifies an explicit, non-empty message ID against the record's visible
+    /// in-scope/latest-version message set. Never guesses an ID when a
+    /// candidate row lacks a verified `raw_message_id`.
     #[must_use]
     pub(in crate::handle) fn resolve_allowed_message_id(
         &self,
         raw_message_id: Option<&str>,
-        owning_user_turn_id: Option<&str>,
-        row_kind: ChatHistoryRowKind,
     ) -> Option<String> {
-        if let Some(id) =
-            raw_message_id.map(str::trim).filter(|s| !s.is_empty())
-        {
-            return self
-                .allowed_message_ids
-                .contains(id)
-                .then(|| id.to_owned());
-        }
-        let slots = match owning_user_turn_id {
-            Some(owner) => self.fallback_by_owner.get(owner)?,
-            None => &self.unowned_fallback,
-        };
-        slots.unique(row_kind).map(str::to_owned)
+        let id = raw_message_id.map(str::trim).filter(|s| !s.is_empty())?;
+        self.allowed_message_ids.contains(id).then(|| id.to_owned())
     }
 }
 
 #[derive(Clone, Copy)]
 struct VisibleMessageIndex {
     message_index: usize,
-    row_kind: ChatHistoryRowKind,
     role_label: &'static str,
     turn_index: usize,
     owning_user_turn: Option<(usize, usize)>,
@@ -339,6 +269,7 @@ struct VisibleMessageIndex {
 struct RecordVisibilityAnalysis {
     superseded_worker_revisions_skipped: bool,
     unattributed_legacy_turns_skipped: bool,
+    unverified_message_id_rows_skipped: bool,
 }
 
 struct SelectedVisibleMessage {
@@ -444,9 +375,7 @@ fn trim_cow(raw: Cow<'_, str>) -> Cow<'_, str> {
     }
 }
 
-fn classify_visible_message(
-    msg: &Message,
-) -> Option<(ChatHistoryRowKind, &'static str)> {
+fn classify_visible_message(msg: &Message) -> Option<&'static str> {
     match (&msg.role, &msg.source) {
         (Role::User, MessageSource::User) => {
             if observer::is_internal_resume_message(msg) {
@@ -463,7 +392,7 @@ fn classify_visible_message(
                 {
                     return None;
                 }
-                return Some((ChatHistoryRowKind::User, "user"));
+                return Some("user");
             }
             let raw = message_content_text(msg);
             let trimmed = raw.trim();
@@ -473,7 +402,7 @@ fn classify_visible_message(
             {
                 return None;
             }
-            Some((ChatHistoryRowKind::User, "user"))
+            Some("user")
         }
         (Role::Assistant, MessageSource::Model { .. }) => {
             let raw = message_content_text(msg);
@@ -484,7 +413,7 @@ fn classify_visible_message(
             {
                 return None;
             }
-            Some((ChatHistoryRowKind::Assistant, "assistant"))
+            Some("assistant")
         }
         (_, MessageSource::AutomationResult(meta)) => {
             let raw = message_content_text(msg);
@@ -494,10 +423,13 @@ fn classify_visible_message(
             } else {
                 trimmed
             };
-            if chosen.is_empty() || chosen.contains(ISOLATED_QA_MEMORY_TAG) {
+            if chosen.is_empty()
+                || space_state::is_internal_hidden_line_text(chosen)
+                || chosen.contains(ISOLATED_QA_MEMORY_TAG)
+            {
                 return None;
             }
-            Some((ChatHistoryRowKind::AutomationResult, "automation_result"))
+            Some("automation_result")
         }
         _ => None,
     }
@@ -581,6 +513,7 @@ fn analyze_record_visible_messages(
 
     let mut superseded_worker_revisions_skipped = false;
     let mut unattributed_legacy_turns_skipped = false;
+    let mut unverified_message_id_rows_skipped = false;
 
     let mut next_turn_idx = 0_usize;
     let mut current_turn_idx: Option<usize> = None;
@@ -655,13 +588,16 @@ fn analyze_record_visible_messages(
             continue;
         }
 
-        let Some((row_kind, role_label)) = classify_visible_message(msg) else {
+        let Some(role_label) = classify_visible_message(msg) else {
             continue;
         };
+        if msg.id.trim().is_empty() {
+            unverified_message_id_rows_skipped = true;
+            continue;
+        }
 
         on_visible(VisibleMessageIndex {
             message_index: msg_idx,
-            row_kind,
             role_label,
             turn_index: current_turn_idx.unwrap_or(0),
             owning_user_turn: current_owning_user_turn,
@@ -671,6 +607,7 @@ fn analyze_record_visible_messages(
     RecordVisibilityAnalysis {
         superseded_worker_revisions_skipped,
         unattributed_legacy_turns_skipped,
+        unverified_message_id_rows_skipped,
     }
 }
 
@@ -812,10 +749,6 @@ pub(in crate::handle) fn visible_message_filter_for_record(
     exclude_submission_id: Option<&str>,
 ) -> VisibleMessageFilter {
     let mut allowed_message_ids: HashSet<Arc<str>> = HashSet::new();
-    let mut fallback_by_owner: HashMap<Arc<str>, OwnerFallbackSlots> =
-        HashMap::new();
-    let mut unowned_fallback = OwnerFallbackSlots::default();
-    let mut cached_owner: Option<(usize, Arc<str>)> = None;
 
     let _ = analyze_record_visible_messages(
         record,
@@ -825,55 +758,119 @@ pub(in crate::handle) fn visible_message_filter_for_record(
             let Some(msg) = record.messages.get(entry.message_index) else {
                 return;
             };
-            let id_arc: Arc<str> = Arc::from(msg.id.as_str());
-            allowed_message_ids.insert(Arc::clone(&id_arc));
-            match entry.owning_user_turn {
-                Some((owner_msg_idx, owner_turn_idx)) => {
-                    let owner_arc = match &cached_owner {
-                        Some((cached_idx, cached_arc))
-                            if *cached_idx == owner_msg_idx =>
-                        {
-                            Arc::clone(cached_arc)
-                        }
-                        _ => {
-                            let resolved = if owner_msg_idx
-                                == entry.message_index
-                                && !msg.id.is_empty()
-                                && msg.id.trim() == msg.id.as_str()
-                            {
-                                Arc::clone(&id_arc)
-                            } else {
-                                let owner_raw = record
-                                    .messages
-                                    .get(owner_msg_idx)
-                                    .map(|owner| owner.id.as_str());
-                                Arc::from(space_state::stable_user_turn_id(
-                                    owner_raw,
-                                    owner_turn_idx,
-                                ))
-                            };
-                            cached_owner =
-                                Some((owner_msg_idx, Arc::clone(&resolved)));
-                            resolved
-                        }
-                    };
-                    fallback_by_owner
-                        .entry(owner_arc)
-                        .or_default()
-                        .record(entry.row_kind, id_arc);
-                }
-                None => {
-                    unowned_fallback.record(entry.row_kind, id_arc);
-                }
+            let id = msg.id.trim();
+            if !id.is_empty() {
+                allowed_message_ids.insert(Arc::from(id));
             }
         },
     );
 
     VisibleMessageFilter {
         allowed_message_ids,
-        fallback_by_owner,
-        unowned_fallback,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CurrentTurnAuthorityError {
+    UserTurnRequired,
+    ScopeDenied,
+}
+
+/// Verifies against durable host state in `Engine` (and the optional in-memory
+/// turn-scope mirror) that `sub_id` is an active, persisted, direct Router
+/// user turn whose host-recorded scope matches `expected_scope_key`.
+///
+/// Fails closed whenever the message is absent, already settled, internal,
+/// resumed, receipt-backed, or lacks matching host scope evidence.
+fn verify_persisted_current_user_turn(
+    store_root: &std::path::Path,
+    rec: &SessionRecord,
+    sub_id: &str,
+    expected_scope_key: &str,
+) -> Result<(), CurrentTurnAuthorityError> {
+    if rec.role != SessionRole::Router || rec.archived {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    }
+    if rec.submission_outcomes.contains_key(sub_id) {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    }
+    let Some(msg) = rec.messages.iter().rfind(|m| m.id == sub_id) else {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    };
+    if msg.role != Role::User
+        || !matches!(msg.source, MessageSource::User)
+        || msg.dispatch_receipt_id.is_some()
+        || observer::is_internal_resume_message(msg)
+    {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    }
+    let content_text = message_content_text(msg);
+    if space_state::is_internal_hidden_line_text(&content_text)
+        || content_text.contains(ISOLATED_QA_MEMORY_TAG)
+    {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    }
+    if let Some(display) = msg.display_text.as_deref()
+        && (display.is_empty()
+            || space_state::is_internal_hidden_line_text(display)
+            || display.contains(ISOLATED_QA_MEMORY_TAG))
+    {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    }
+    if let Some(attr) = rec.submission_attributions.get(sub_id)
+        && (attr
+            .receipt_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || attr
+                .dispatch_identity
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            || attr.origin_message_id.as_deref().is_some_and(|orig| {
+                let trimmed = orig.trim();
+                !trimmed.is_empty() && trimmed != sub_id
+            }))
+    {
+        return Err(CurrentTurnAuthorityError::UserTurnRequired);
+    }
+    let Some(sub_scope) = rec.submission_scopes.get(sub_id) else {
+        return Err(CurrentTurnAuthorityError::ScopeDenied);
+    };
+    let Some((sub_scope_key, _)) = verified_turn_scope_key(sub_scope) else {
+        return Err(CurrentTurnAuthorityError::ScopeDenied);
+    };
+    if sub_scope_key != expected_scope_key {
+        return Err(CurrentTurnAuthorityError::ScopeDenied);
+    }
+    let turn_context_key = msg
+        .turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|tid| rec.turn_context_scopes.get(tid))
+        .or_else(|| rec.turn_context_scopes.get(&msg.id))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if turn_context_key != Some(expected_scope_key) {
+        return Err(CurrentTurnAuthorityError::ScopeDenied);
+    }
+    if let Some(in_mem) = space_state::lookup_turn_workspace_scope(
+        store_root,
+        &rec.id,
+        Some(sub_id),
+        None,
+    ) {
+        let in_mem_scope = in_mem.to_turn_scope();
+        let Some((in_mem_key, _)) = verified_turn_scope_key(&in_mem_scope)
+        else {
+            return Err(CurrentTurnAuthorityError::ScopeDenied);
+        };
+        if in_mem_key != expected_scope_key {
+            return Err(CurrentTurnAuthorityError::ScopeDenied);
+        }
+    }
+    Ok(())
 }
 
 /// Host `PreToolHook` guard invoked from `card_routing::build_router_pre_tool_hook`
@@ -929,16 +926,11 @@ pub(super) fn evaluate_history_pre_tool_hook(
             reason: "HISTORY_SCOPE_DENIED: confirmed Home or project scope is required".to_owned(),
         };
     };
-    if space_state::canonical_context_scope_key(
-        &scope.origin,
-        scope.workspace.as_ref().map(|ws| ws.root.as_path()),
-    )
-    .is_none()
-    {
+    let Some((expected_scope_key, _)) = verified_turn_scope_key(scope) else {
         return PreToolDecision::Deny {
             reason: "HISTORY_SCOPE_DENIED: confirmed Home or project scope is required".to_owned(),
         };
-    }
+    };
     let live_ok = lock(&harness.state.live).get(router_id).is_some_and(|s| {
         s.role == SessionRole::Router
             && !s.archived
@@ -954,29 +946,27 @@ pub(super) fn evaluate_history_pre_tool_hook(
             reason: "HOST_UNAVAILABLE: engine unavailable".to_owned(),
         };
     };
-    let engine_ok = engine
+    let engine_res = engine
         .with_session(router_id, |rec| {
-            if rec.role != SessionRole::Router || rec.archived {
-                return false;
-            }
-            if let Some(msg) = rec.messages.iter().rfind(|m| m.id == sub_id) {
-                msg.role == Role::User
-                    && matches!(msg.source, MessageSource::User)
-                    && !observer::is_internal_resume_message(msg)
-                    && !space_state::is_internal_hidden_line_text(
-                        &message_content_text(msg),
-                    )
-            } else {
-                true
-            }
+            verify_persisted_current_user_turn(
+                &harness.state.root,
+                rec,
+                sub_id,
+                &expected_scope_key,
+            )
         })
-        .unwrap_or(false);
-    if !engine_ok {
-        return PreToolDecision::Deny {
-            reason: "HISTORY_USER_TURN_REQUIRED: history tools are forbidden on non-user or internal turns".to_owned(),
-        };
+        .unwrap_or(Err(CurrentTurnAuthorityError::UserTurnRequired));
+    match engine_res {
+        Ok(()) => PreToolDecision::Allow,
+        Err(CurrentTurnAuthorityError::UserTurnRequired) => {
+            PreToolDecision::Deny {
+                reason: "HISTORY_USER_TURN_REQUIRED: history tools are forbidden on missing, settled, non-user, or internal turns".to_owned(),
+            }
+        }
+        Err(CurrentTurnAuthorityError::ScopeDenied) => PreToolDecision::Deny {
+            reason: "HISTORY_SCOPE_DENIED: current user turn lacks matching host-confirmed scope".to_owned(),
+        },
     }
-    PreToolDecision::Allow
 }
 
 #[derive(Deserialize)]
@@ -1281,33 +1271,28 @@ fn verify_live_turn_authority(
     let engine = lock(&harness.engine)
         .clone()
         .ok_or_else(|| ("HOST_UNAVAILABLE", "engine unavailable".to_owned()))?;
-    let engine_ok = engine
+    let engine_res = engine
         .with_session(&binding.router_id, |rec| {
-            if rec.role != SessionRole::Router || rec.archived {
-                return false;
-            }
-            if let Some(msg) =
-                rec.messages.iter().rfind(|m| m.id == binding.submission_id)
-            {
-                msg.role == Role::User
-                    && matches!(msg.source, MessageSource::User)
-                    && !observer::is_internal_resume_message(msg)
-                    && !space_state::is_internal_hidden_line_text(
-                        &message_content_text(msg),
-                    )
-            } else {
-                true
-            }
+            verify_persisted_current_user_turn(
+                &harness.state.root,
+                rec,
+                &binding.submission_id,
+                &binding.scope_key,
+            )
         })
-        .unwrap_or(false);
-    if !engine_ok {
-        return Err((
+        .unwrap_or(Err(CurrentTurnAuthorityError::UserTurnRequired));
+    match engine_res {
+        Ok(()) => Ok(engine),
+        Err(CurrentTurnAuthorityError::UserTurnRequired) => Err((
             "HISTORY_UNAVAILABLE",
-            "history tools are only permitted on direct Router user turns"
+            "history tools are only permitted on active direct Router user turns"
                 .to_owned(),
-        ));
+        )),
+        Err(CurrentTurnAuthorityError::ScopeDenied) => Err((
+            "HISTORY_SCOPE_DENIED",
+            "current user turn lacks matching host-confirmed scope".to_owned(),
+        )),
     }
-    Ok(engine)
 }
 
 struct AuthorizedSessionInfo {
@@ -1932,15 +1917,16 @@ fn execute_search_history(
         exclude_submission_id: Some(&binding.submission_id),
     };
     let pre_limit = limit.saturating_mul(6).max(24);
-    let mut results = harness.search_precise_with_scope(
+    let mut scoped = harness.search_precise_with_scope(
         normalized_query,
         0,
         pre_limit,
         &[],
         Some(&search_scope),
     );
+    let mut unverified_id_rows_excluded = scoped.omitted_unverified_id_rows;
     let mut used_cjk_split_fallback = false;
-    if results.messages.is_empty()
+    if scoped.results.messages.is_empty()
         && let Some(split_query) = cjk_split_fallback_query(normalized_query)
     {
         let retry = harness.search_precise_with_scope(
@@ -1950,17 +1936,23 @@ fn execute_search_history(
             &[],
             Some(&search_scope),
         );
-        if !retry.messages.is_empty() {
-            results = retry;
+        unverified_id_rows_excluded |= retry.omitted_unverified_id_rows;
+        if !retry.results.messages.is_empty() {
+            scoped = retry;
             used_cjk_split_fallback = true;
         }
     }
 
-    let mut ranked: Vec<RankedHit> = Vec::with_capacity(results.messages.len());
+    let mut ranked: Vec<RankedHit> =
+        Vec::with_capacity(scoped.results.messages.len());
     let mut seen_msg_keys: HashSet<(String, String)> = HashSet::new();
     let mut matched_sessions: HashSet<String> = HashSet::new();
 
-    for hit in results.messages {
+    for hit in scoped.results.messages {
+        if hit.message_id.trim().is_empty() {
+            unverified_id_rows_excluded = true;
+            continue;
+        }
         let Some(info) = plan.sessions.get(&hit.session_id) else {
             continue;
         };
@@ -2063,6 +2055,9 @@ fn execute_search_history(
     }
     if plan.unattributed_legacy_turns_skipped {
         uncovered.push("unattributed_legacy_turns_excluded");
+    }
+    if unverified_id_rows_excluded {
+        uncovered.push("unverified_message_id_rows_excluded");
     }
     let incomplete = !uncovered.is_empty();
 
@@ -2362,6 +2357,9 @@ fn execute_read_history(
         if window.analysis.unattributed_legacy_turns_skipped {
             uncovered.push("unattributed_legacy_turns_excluded");
         }
+        if window.analysis.unverified_message_id_rows_skipped {
+            uncovered.push("unverified_message_id_rows_excluded");
+        }
         let truncated = any_text_truncated || dropped_adjacent_for_budget;
         let incomplete = !uncovered.is_empty();
 
@@ -2614,6 +2612,9 @@ mod tests {
         record
             .turn_context_scopes
             .insert("t-active".to_owned(), "home".to_owned());
+        record
+            .submission_scopes
+            .insert("u-active".to_owned(), TurnScope::home());
         let active_text = "清河长历史锚点 ACTIVE_TURN_CANARY".to_owned();
         record.messages.push(text_message(
             "u-active".to_owned(),
@@ -2637,23 +2638,23 @@ mod tests {
         );
         assert_eq!(
             filter
-                .resolve_allowed_message_id(
-                    Some("u-40000"),
-                    None,
-                    ChatHistoryRowKind::User,
-                )
+                .resolve_allowed_message_id(Some("u-40000"))
                 .as_deref(),
             Some("u-40000")
         );
         assert_eq!(
             filter
-                .resolve_allowed_message_id(
-                    None,
-                    Some("u-40000"),
-                    ChatHistoryRowKind::Assistant,
-                )
+                .resolve_allowed_message_id(Some("a-40000"))
                 .as_deref(),
             Some("a-40000")
+        );
+        assert!(
+            filter.resolve_allowed_message_id(None).is_none(),
+            "missing message_id must never be guessed from turn fallback slots"
+        );
+        assert!(
+            filter.resolve_allowed_message_id(Some("   ")).is_none(),
+            "blank message_id must never be guessed from turn fallback slots"
         );
         for forbidden_id in [
             "u-other", "a-other", "u-legacy", "a-legacy", "sys-1", "cr-1",
@@ -2661,11 +2662,7 @@ mod tests {
         ] {
             assert!(
                 filter
-                    .resolve_allowed_message_id(
-                        Some(forbidden_id),
-                        None,
-                        ChatHistoryRowKind::User,
-                    )
+                    .resolve_allowed_message_id(Some(forbidden_id))
                     .is_none(),
                 "forbidden message {forbidden_id} must be excluded"
             );

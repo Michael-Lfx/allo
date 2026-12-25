@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use flowy_agent_core::{
-    OutboundContextScope, PreToolDecision, SessionOrigin, SessionRecord,
-    SessionRole, SessionWorkspace, TurnScope, TurnState, WorkAccessMode,
+    AutomationResultMetadata, AutomationRunOutcome, OutboundContextScope,
+    PreToolDecision, SessionOrigin, SessionRecord, SessionRole,
+    SessionWorkspace, SubmissionOutcome, TurnScope, TurnState, WorkAccessMode,
     WorkContract,
     types::{
         CancelToken, ContentBlock, Message, MessageSource, Role, ToolCallArgs,
@@ -25,8 +26,8 @@ use crate::handle::router_tests::common::{
     MockReply, PromptGate, RouterMockServer, is_router_req, temp_dir, wait_idle,
 };
 use crate::handle::{
-    AgentHandle, AgentWorkspace, ChatLine, ChatProjection, LiveSessionState,
-    TurnStatus, lock, now_ms,
+    AgentHandle, AgentWorkspace, ChatHistoryAnchor, ChatHistoryRowKind,
+    ChatLine, ChatProjection, LiveSessionState, TurnStatus, lock, now_ms,
 };
 use crate::route_identity::ServiceRouteDescriptor;
 use crate::{LlmConfig, resolve_safe_local_dir};
@@ -179,6 +180,52 @@ fn append_router_exchange(
         session.updated_at = updated_at;
     } else {
         panic!("live session exists");
+    }
+}
+
+fn seed_active_router_user_turn(
+    handle: &AgentHandle,
+    router_id: &str,
+    submission_id: &str,
+    turn_scope: TurnScope,
+    user_text: &str,
+) {
+    let scope_key = space_state::canonical_context_scope_key(
+        &turn_scope.origin,
+        turn_scope.workspace.as_ref().map(|ws| ws.root.as_path()),
+    )
+    .expect("test fixture turn_scope must be valid Home or Project");
+    let ws_scope =
+        space_state::TurnWorkspaceScope::from_turn_scope(&turn_scope);
+    let turn_id = format!("turn-active-{submission_id}");
+    let engine = lock(&handle.inner.engine).clone().expect("engine loaded");
+    let mut rec = engine.session(router_id).expect("router session exists");
+    rec.submission_scopes
+        .insert(submission_id.to_owned(), turn_scope);
+    rec.turn_context_scopes.insert(turn_id.clone(), scope_key);
+    rec.messages.push(make_message(
+        submission_id,
+        Role::User,
+        MessageSource::User,
+        Some(&turn_id),
+        user_text,
+    ));
+    engine.insert_session(rec).expect("save active user turn");
+    space_state::record_turn_workspace_scope_with_engine(
+        &handle.inner.state.root,
+        router_id,
+        submission_id,
+        ws_scope,
+        &engine,
+    );
+    if let Some(session) = lock(&handle.inner.state.live).get_mut(router_id) {
+        session.projection.lines.push(ChatLine::User {
+            text: user_text.to_owned(),
+            message_id: Some(submission_id.to_owned()),
+            submission: None,
+        });
+    } else {
+        panic!("live router session exists");
     }
 }
 
@@ -390,6 +437,19 @@ fn history_tools_user_turn_only_and_hook_guards() {
         None,
         Some(TurnScope::home()),
     );
+    // Unpersisted submission_id must fail closed before a real user message exists.
+    assert!(matches!(
+        valid_hook("c-missing", "search_history", &json!({"query": "清河"})),
+        PreToolDecision::Deny { ref reason }
+            if reason.contains("HISTORY_USER_TURN_REQUIRED")
+    ));
+    seed_active_router_user_turn(
+        &handle,
+        &router_id,
+        "submission-user-2",
+        TurnScope::home(),
+        "查一下清河历史",
+    );
     assert_eq!(
         valid_hook("c-ok", "search_history", &json!({"query": "清河"})),
         PreToolDecision::Allow
@@ -416,6 +476,13 @@ fn history_tools_user_turn_only_and_hook_guards() {
 
     // 5. Direct tool execution rejects announcement, unconfirmed scope, wrong
     //    submission, worker caller, and forged extra args.
+    seed_active_router_user_turn(
+        &handle,
+        &router_id,
+        "sub-cur",
+        TurnScope::home(),
+        "当前查询",
+    );
     let bound_reg =
         user_turn_registry(&handle, &router_id, "sub-cur", TurnScope::home());
     let ann_reg = router_tool_registry_for_scope(
@@ -620,6 +687,13 @@ fn history_normal_chat_chinese_short_name_folded_and_bounded_readback() {
         "收到长文本背景。",
     );
 
+    seed_active_router_user_turn(
+        &handle,
+        &router_id,
+        "sub-now",
+        TurnScope::home(),
+        "请查一下之前的清河预算记录",
+    );
     let reg =
         user_turn_registry(&handle, &router_id, "sub-now", TurnScope::home());
     let ctx = run_ctx(&router_id, "sub-now");
@@ -859,6 +933,13 @@ fn history_cross_project_isolation_same_project_priority_disambiguation_and_unco
     );
 
     let turn_scope_b = TurnScope::project(Some("proj-b".to_owned()), dir_b);
+    seed_active_router_user_turn(
+        &handle,
+        &root_id,
+        "sub-b-cur",
+        turn_scope_b.clone(),
+        "查一下当前项目的清河方案",
+    );
     let reg = user_turn_registry(&handle, &root_id, "sub-b-cur", turn_scope_b);
     let ctx = run_ctx(&root_id, "sub-b-cur");
 
@@ -1033,6 +1114,13 @@ fn history_account_generation_cross_account_and_latest_worker_version() {
 
     let turn_scope =
         TurnScope::project(Some("proj-shared".to_owned()), proj_dir);
+    seed_active_router_user_turn(
+        &handle,
+        &router_b,
+        "sub-b-1",
+        turn_scope.clone(),
+        "查一下季度核算数据",
+    );
     let reg = user_turn_registry(&handle, &router_b, "sub-b-1", turn_scope);
     let ctx = run_ctx(&router_b, "sub-b-1");
 
@@ -1214,4 +1302,419 @@ fn history_real_router_user_turn_end_to_end_search_and_readback() {
 
     drop(handle);
     drop(server);
+}
+
+#[test]
+fn history_missing_message_id_never_guesses_and_automation_hidden_filtered() {
+    let dir = temp_dir("hist-missing-id-auto");
+    let handle =
+        AgentHandle::with_config(dir.to_path_buf(), LlmConfig::default());
+    let router_id = handle.create_router_session().unwrap();
+
+    append_router_exchange(
+        &handle,
+        &router_id,
+        (Some("t-1"), Some("home")),
+        "u-1",
+        "普通沟通锚点：请确认周会时间。",
+        "a-1",
+        "已确认普通沟通锚点：周四下午三点。",
+    );
+
+    // Seed verified AutomationResult messages in Engine (`auto-hidden-1` with an
+    // internal hidden prefix, and `auto-good-1` with normal text), plus live
+    // projection rows lacking verified message IDs (`AutomationResult` and an
+    // un-ID'd `Assistant`) in the exact same turn `t-1`. Scoped search must
+    // NEVER guess `auto-good-1` or `a-1` for those un-ID'd rows.
+    {
+        let engine = lock(&handle.inner.engine).clone().unwrap();
+        let mut rec = engine.session(&router_id).unwrap();
+        rec.messages.push(make_message(
+            "auto-hidden-1",
+            Role::Assistant,
+            MessageSource::AutomationResult(Box::new(
+                AutomationResultMetadata {
+                    automation_id: "auto-1".to_owned(),
+                    run_id: "run-hidden".to_owned(),
+                    title: "内部自动化".to_owned(),
+                    outcome: AutomationRunOutcome::Succeeded,
+                    started_at_ms: None,
+                    duration_secs: None,
+                    prompt: String::new(),
+                    full_body: None,
+                },
+            )),
+            Some("t-1"),
+            "[Scheduled automation result] 清河内部自动化 HIDDEN_AUTO_CANARY",
+        ));
+        rec.messages.push(make_message(
+            "auto-good-1",
+            Role::Assistant,
+            MessageSource::AutomationResult(Box::new(
+                AutomationResultMetadata {
+                    automation_id: "auto-1".to_owned(),
+                    run_id: "run-good".to_owned(),
+                    title: "日常巡检".to_owned(),
+                    outcome: AutomationRunOutcome::Succeeded,
+                    started_at_ms: None,
+                    duration_secs: None,
+                    prompt: String::new(),
+                    full_body: None,
+                },
+            )),
+            Some("t-1"),
+            "正当自动化正文 GOOD_AUTOMATION_BODY",
+        ));
+        engine.insert_session(rec).unwrap();
+
+        if let Some(session) =
+            lock(&handle.inner.state.live).get_mut(&router_id)
+        {
+            session.projection.lines.push(ChatLine::AutomationResult {
+                text: "[Scheduled automation result] 清河内部自动化 HIDDEN_AUTO_CANARY"
+                    .to_owned(),
+                meta: None,
+            });
+            session.projection.lines.push(ChatLine::AutomationResult {
+                text: "清河错配摘要 MISMATCH_AUTOMATION_CANARY".to_owned(),
+                meta: None,
+            });
+            session.projection.lines.push(ChatLine::Assistant {
+                text: "清河无ID回复 MISSING_ASSIST_ID_CANARY".to_owned(),
+                message_id: None,
+            });
+        }
+    }
+
+    seed_active_router_user_turn(
+        &handle,
+        &router_id,
+        "sub-id-check",
+        TurnScope::home(),
+        "查一下清河历史",
+    );
+    let reg = user_turn_registry(
+        &handle,
+        &router_id,
+        "sub-id-check",
+        TurnScope::home(),
+    );
+    let ctx = run_ctx(&router_id, "sub-id-check");
+
+    // 1. Scoped search_history omits missing-ID rows (never guesses `auto-good-1`
+    //    or `a-1`) and marks `unverified_message_id_rows_excluded`.
+    let missing_res = expect_ok_value(invoke_tool(
+        &handle,
+        &reg,
+        "search_history",
+        json!({"query": "清河", "scope": "current"}),
+        ctx.clone(),
+    ));
+    assert_eq!(
+        missing_res["hits"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
+    assert_eq!(missing_res["incomplete"], true);
+    assert!(
+        missing_res["uncovered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "unverified_message_id_rows_excluded")
+    );
+    let missing_str = missing_res.to_string();
+    for canary in [
+        "MISMATCH_AUTOMATION_CANARY",
+        "MISSING_ASSIST_ID_CANARY",
+        "HIDDEN_AUTO_CANARY",
+    ] {
+        assert!(
+            !missing_str.contains(canary),
+            "scoped search leaked unverified/hidden row {canary}"
+        );
+    }
+
+    // 2. Verified-ID ordinary chat rows remain searchable, and read_history
+    //    excludes internal hidden AutomationResult while keeping visible ones.
+    let verified_res = expect_ok_value(invoke_tool(
+        &handle,
+        &reg,
+        "search_history",
+        json!({"query": "普通沟通锚点", "scope": "current"}),
+        ctx.clone(),
+    ));
+    let u1_hit = verified_res["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["source_message_id"] == "u-1")
+        .expect("verified u-1 hit present");
+    let hit_id = u1_hit["hit_id"].as_str().unwrap().to_owned();
+    let read_res = expect_ok_value(invoke_tool(
+        &handle,
+        &reg,
+        "read_history",
+        json!({"hit_id": hit_id, "before": 0, "after": 2}),
+        ctx,
+    ));
+    let read_str = read_res.to_string();
+    assert!(read_str.contains("GOOD_AUTOMATION_BODY"));
+    assert!(
+        !read_str.contains("HIDDEN_AUTO_CANARY"),
+        "read_history must filter hidden AutomationResult"
+    );
+
+    // 3. Normal QuickSearch (`search_precise`) retains AutomationResult
+    //    compatibility via TurnIndex while still filtering hidden prefixes.
+    let quick_visible =
+        handle.search_precise("MISMATCH_AUTOMATION_CANARY", 0, 10, &[]);
+    assert_eq!(quick_visible.messages.len(), 1);
+    assert_eq!(
+        quick_visible.messages[0].row_kind,
+        ChatHistoryRowKind::AutomationResult
+    );
+    assert!(matches!(
+        quick_visible.messages[0].anchor,
+        ChatHistoryAnchor::TurnIndex(_)
+    ));
+
+    let quick_hidden = handle.search_precise("HIDDEN_AUTO_CANARY", 0, 10, &[]);
+    assert_eq!(quick_hidden.messages, []);
+}
+
+#[test]
+fn history_missing_or_unverified_current_user_turn_fails_closed() {
+    let base = temp_dir("hist-turn-authority");
+    let store_dir = base.join("store");
+    let proj_dir_raw = base.join("proj-a");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    std::fs::create_dir_all(&proj_dir_raw).unwrap();
+    let proj_dir = resolve_safe_local_dir(&proj_dir_raw).unwrap();
+    let scope_a = space_state::canonical_context_scope_key(
+        &SessionOrigin::Project {
+            project_id: Some("proj-a".to_owned()),
+        },
+        Some(&proj_dir),
+    )
+    .unwrap();
+
+    let handle = AgentHandle::with_config(store_dir, LlmConfig::default());
+    let router_id = handle.create_router_session().unwrap();
+    append_router_exchange(
+        &handle,
+        &router_id,
+        (Some("t-hist"), Some("home")),
+        "u-hist-1",
+        "清河历史锚点",
+        "a-hist-1",
+        "已记录。",
+    );
+
+    // 1. Missing current submission_id in Engine fails closed on BOTH hook & tool.
+    let missing_hook = build_router_pre_tool_hook(
+        Arc::downgrade(&handle.inner),
+        router_id.clone(),
+        Some("sub-not-persisted".to_owned()),
+        None,
+        Some(TurnScope::home()),
+    );
+    assert!(matches!(
+        missing_hook("c-1", "search_history", &json!({"query": "清河"})),
+        PreToolDecision::Deny { ref reason }
+            if reason.contains("HISTORY_USER_TURN_REQUIRED")
+    ));
+    assert!(matches!(
+        missing_hook("c-2", "read_history", &json!({"hit_id": "h-deadbeef-1"})),
+        PreToolDecision::Deny { ref reason }
+            if reason.contains("HISTORY_USER_TURN_REQUIRED")
+    ));
+    let missing_reg = user_turn_registry(
+        &handle,
+        &router_id,
+        "sub-not-persisted",
+        TurnScope::home(),
+    );
+    assert_eq!(
+        expect_err_code(invoke_tool(
+            &handle,
+            &missing_reg,
+            "search_history",
+            json!({"query": "清河"}),
+            run_ctx(&router_id, "sub-not-persisted"),
+        )),
+        "HISTORY_UNAVAILABLE"
+    );
+
+    // 2. Persisted user message lacking durable `submission_scopes` fails closed.
+    {
+        let eng = lock(&handle.inner.engine).clone().unwrap();
+        let mut rec = eng.session(&router_id).unwrap();
+        rec.turn_context_scopes
+            .insert("t-no-sub-scope".to_owned(), "home".to_owned());
+        rec.messages.push(make_message(
+            "sub-no-sub-scope",
+            Role::User,
+            MessageSource::User,
+            Some("t-no-sub-scope"),
+            "缺 submission_scopes 的消息",
+        ));
+        // 3. Persisted user message lacking `turn_context_scopes` fails closed.
+        rec.submission_scopes
+            .insert("sub-no-turn-scope".to_owned(), TurnScope::home());
+        rec.messages.push(make_message(
+            "sub-no-turn-scope",
+            Role::User,
+            MessageSource::User,
+            Some("t-missing-key"),
+            "缺 turn_context_scopes 的消息",
+        ));
+        // 4. Persisted user message recorded under Project A while caller claims Home.
+        rec.submission_scopes.insert(
+            "sub-wrong-scope".to_owned(),
+            TurnScope::project(Some("proj-a".to_owned()), proj_dir),
+        );
+        rec.turn_context_scopes
+            .insert("t-wrong-scope".to_owned(), scope_a);
+        rec.messages.push(make_message(
+            "sub-wrong-scope",
+            Role::User,
+            MessageSource::User,
+            Some("t-wrong-scope"),
+            "跨 scope 的消息",
+        ));
+        // 5. Persisted SystemEvent / hidden-prefix / settled submission_id fail closed.
+        rec.submission_scopes
+            .insert("sub-sys-event".to_owned(), TurnScope::home());
+        rec.turn_context_scopes
+            .insert("t-sys-event".to_owned(), "home".to_owned());
+        rec.messages.push(make_message(
+            "sub-sys-event",
+            Role::User,
+            MessageSource::SystemEvent {
+                event_kind: "goal_continuation".to_owned(),
+            },
+            Some("t-sys-event"),
+            "[GoalContinuation] 自动续跑",
+        ));
+        rec.submission_scopes
+            .insert("sub-settled".to_owned(), TurnScope::home());
+        rec.turn_context_scopes
+            .insert("t-settled".to_owned(), "home".to_owned());
+        rec.submission_outcomes
+            .insert("sub-settled".to_owned(), SubmissionOutcome::Completed);
+        rec.messages.push(make_message(
+            "sub-settled",
+            Role::User,
+            MessageSource::User,
+            Some("t-settled"),
+            "已结算的历史提问",
+        ));
+        eng.insert_session(rec).unwrap();
+    }
+
+    for scope_bad_sub in
+        ["sub-no-sub-scope", "sub-no-turn-scope", "sub-wrong-scope"]
+    {
+        let hook = build_router_pre_tool_hook(
+            Arc::downgrade(&handle.inner),
+            router_id.clone(),
+            Some(scope_bad_sub.to_owned()),
+            None,
+            Some(TurnScope::home()),
+        );
+        assert!(
+            matches!(
+                hook("c-scope", "search_history", &json!({"query": "清河"})),
+                PreToolDecision::Deny { ref reason }
+                    if reason.contains("HISTORY_SCOPE_DENIED")
+            ),
+            "hook must deny {scope_bad_sub} with HISTORY_SCOPE_DENIED"
+        );
+        let reg = user_turn_registry(
+            &handle,
+            &router_id,
+            scope_bad_sub,
+            TurnScope::home(),
+        );
+        assert_eq!(
+            expect_err_code(invoke_tool(
+                &handle,
+                &reg,
+                "search_history",
+                json!({"query": "清河"}),
+                run_ctx(&router_id, scope_bad_sub),
+            )),
+            "HISTORY_SCOPE_DENIED",
+            "tool must deny {scope_bad_sub} with HISTORY_SCOPE_DENIED"
+        );
+    }
+
+    for turn_bad_sub in ["sub-sys-event", "sub-settled"] {
+        let hook = build_router_pre_tool_hook(
+            Arc::downgrade(&handle.inner),
+            router_id.clone(),
+            Some(turn_bad_sub.to_owned()),
+            None,
+            Some(TurnScope::home()),
+        );
+        assert!(
+            matches!(
+                hook("c-turn", "search_history", &json!({"query": "清河"})),
+                PreToolDecision::Deny { ref reason }
+                    if reason.contains("HISTORY_USER_TURN_REQUIRED")
+            ),
+            "hook must deny {turn_bad_sub} with HISTORY_USER_TURN_REQUIRED"
+        );
+        let reg = user_turn_registry(
+            &handle,
+            &router_id,
+            turn_bad_sub,
+            TurnScope::home(),
+        );
+        assert_eq!(
+            expect_err_code(invoke_tool(
+                &handle,
+                &reg,
+                "search_history",
+                json!({"query": "清河"}),
+                run_ctx(&router_id, turn_bad_sub),
+            )),
+            "HISTORY_UNAVAILABLE",
+            "tool must deny {turn_bad_sub} with HISTORY_UNAVAILABLE"
+        );
+    }
+
+    // 6. Real active user turn with matching host scope succeeds on both hook & tool.
+    seed_active_router_user_turn(
+        &handle,
+        &router_id,
+        "sub-verified-ok",
+        TurnScope::home(),
+        "查一下清河历史锚点",
+    );
+    let ok_hook = build_router_pre_tool_hook(
+        Arc::downgrade(&handle.inner),
+        router_id.clone(),
+        Some("sub-verified-ok".to_owned()),
+        None,
+        Some(TurnScope::home()),
+    );
+    assert_eq!(
+        ok_hook("c-ok", "search_history", &json!({"query": "清河"})),
+        PreToolDecision::Allow
+    );
+    let ok_reg = user_turn_registry(
+        &handle,
+        &router_id,
+        "sub-verified-ok",
+        TurnScope::home(),
+    );
+    let ok_val = expect_ok_value(invoke_tool(
+        &handle,
+        &ok_reg,
+        "search_history",
+        json!({"query": "清河"}),
+        run_ctx(&router_id, "sub-verified-ok"),
+    ));
+    assert_eq!(ok_val["hits"][0]["source_message_id"], "u-hist-1");
 }

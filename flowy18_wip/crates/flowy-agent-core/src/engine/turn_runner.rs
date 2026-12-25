@@ -4,7 +4,7 @@
 //! Delegates event streaming to `emitter` and persists state exclusively
 //! through `Engine::persist_session_locked`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -392,11 +392,12 @@ impl Engine {
                 &record.messages,
                 config.folded_through_user_message_id.as_deref(),
             );
-            let history = filter_history_by_context_scope(
+            let scoped_history = filter_history_by_context_scope(
                 &after_fold,
                 &record.turn_context_scopes,
                 config.outbound_context_scope.as_ref(),
             );
+            let history = redact_prior_history_tool_exchanges(scoped_history);
             let origin = record.origin.clone();
             let session_role = record.role;
             let submission_id =
@@ -1628,12 +1629,150 @@ fn filter_history_by_context_scope(
     out
 }
 
+const PRIOR_SEARCH_HISTORY_OMITTED: &str = concat!(
+    "[Prior search_history result omitted; ",
+    "re-run search_history in the current authorized turn if needed.]"
+);
+const PRIOR_READ_HISTORY_OMITTED: &str = concat!(
+    "[Prior read_history result omitted; ",
+    "re-run search_history and read_history in the current authorized turn ",
+    "if needed.]"
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PriorHistoryToolKind {
+    SearchHistory,
+    ReadHistory,
+}
+
+impl PriorHistoryToolKind {
+    fn from_tool_name(name: &str) -> Option<Self> {
+        let trimmed = name.trim();
+        if trimmed.eq_ignore_ascii_case("search_history") {
+            Some(Self::SearchHistory)
+        } else if trimmed.eq_ignore_ascii_case("read_history") {
+            Some(Self::ReadHistory)
+        } else {
+            None
+        }
+    }
+
+    const fn omitted_result_placeholder(self) -> &'static str {
+        match self {
+            Self::SearchHistory => PRIOR_SEARCH_HISTORY_OMITTED,
+            Self::ReadHistory => PRIOR_READ_HISTORY_OMITTED,
+        }
+    }
+}
+
+/// Strips plaintext arguments and returned bodies from prior-turn
+/// `search_history` and `read_history` tool exchanges in an outbound history
+/// copy without mutating durable `SessionRecord::messages`.
+///
+/// Preserves `ToolCall` / `ToolResult` call-ID pairing with valid empty JSON
+/// arguments (`"{}"`) and a minimal non-leaking placeholder instructing the
+/// model to re-run authorized retrieval in the current turn. Normalizes
+/// redacted results' `is_error` to `None` so prior history tool errors cannot
+/// enter a newly built compaction checkpoint. Leaves all other tools,
+/// active-turn visibility, callbacks, and already-sent assistant prose
+/// untouched.
+fn redact_prior_history_tool_exchanges(
+    mut messages: Vec<Message>,
+) -> Vec<Message> {
+    let mut redacted_call_ids: HashMap<String, PriorHistoryToolKind> =
+        HashMap::new();
+    let mut has_history_tool_source = false;
+
+    for message in &messages {
+        if let MessageSource::Tool { tool } = &message.source
+            && PriorHistoryToolKind::from_tool_name(tool).is_some()
+        {
+            has_history_tool_source = true;
+        }
+        for block in &message.content {
+            if let ContentBlock::ToolCall { id, name, .. } = block
+                && let Some(kind) = PriorHistoryToolKind::from_tool_name(name)
+            {
+                redacted_call_ids.insert(id.clone(), kind);
+            }
+        }
+    }
+
+    if redacted_call_ids.is_empty() && !has_history_tool_source {
+        return messages;
+    }
+
+    for message in &mut messages {
+        let source_kind = match &message.source {
+            MessageSource::Tool { tool } => {
+                PriorHistoryToolKind::from_tool_name(tool)
+            }
+            MessageSource::User
+            | MessageSource::CardResume
+            | MessageSource::SystemEvent { .. }
+            | MessageSource::AutomationResult(_)
+            | MessageSource::Reminder { .. }
+            | MessageSource::Model { .. } => None,
+        };
+        if source_kind.is_some() {
+            message.display_text = None;
+        }
+        let mut saw_tool_result = false;
+        for block in &mut message.content {
+            match block {
+                ContentBlock::ToolCall {
+                    name, arguments, ..
+                } if PriorHistoryToolKind::from_tool_name(name).is_some() => {
+                    arguments.clear();
+                    arguments.push_str("{}");
+                }
+                ContentBlock::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                    artifact,
+                } => {
+                    let Some(kind) = source_kind.or_else(|| {
+                        redacted_call_ids.get(tool_call_id.as_str()).copied()
+                    }) else {
+                        continue;
+                    };
+                    saw_tool_result = true;
+                    *content = vec![ContentBlock::text(
+                        kind.omitted_result_placeholder(),
+                    )];
+                    *is_error = None;
+                    *artifact = None;
+                }
+                ContentBlock::Text { .. }
+                | ContentBlock::Reasoning { .. }
+                | ContentBlock::Image { .. }
+                | ContentBlock::ToolCall { .. } => {}
+            }
+        }
+        if let Some(kind) = source_kind {
+            if saw_tool_result {
+                message.content.retain(|block| {
+                    matches!(block, ContentBlock::ToolResult { .. })
+                });
+            } else {
+                message.content =
+                    vec![ContentBlock::text(kind.omitted_result_placeholder())];
+            }
+        }
+    }
+
+    messages
+}
+
 #[cfg(test)]
 mod fold_slice_tests {
     use std::collections::BTreeMap;
 
     use super::{
-        filter_history_by_context_scope, slice_history_after_fold_boundary,
+        PRIOR_READ_HISTORY_OMITTED, PRIOR_SEARCH_HISTORY_OMITTED,
+        filter_history_by_context_scope, redact_prior_history_tool_exchanges,
+        slice_history_after_fold_boundary,
     };
     use crate::engine::OutboundContextScope;
     use crate::types::{ContentBlock, Message, MessageSource, Role};
@@ -1924,5 +2063,142 @@ mod fold_slice_tests {
             ),
             Vec::<Message>::new()
         );
+    }
+
+    #[test]
+    fn prior_history_redaction_strips_args_bodies_and_errors_without_breaking_pairs()
+     {
+        let original = vec![
+            msg(
+                "u1",
+                Role::User,
+                MessageSource::User,
+                vec![ContentBlock::text("check prior discussion")],
+            ),
+            msg(
+                "a-calls",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                },
+                vec![
+                    ContentBlock::ToolCall {
+                        id: "c-search".to_owned(),
+                        name: "search_history".to_owned(),
+                        arguments: r#"{"query":"SECRET_Q","scope":"project"}"#
+                            .to_owned(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "c-read".to_owned(),
+                        name: "read_history".to_owned(),
+                        arguments: r#"{"hit_id":"h-sec-1","before":2}"#
+                            .to_owned(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "c-normal".to_owned(),
+                        name: "read_file".to_owned(),
+                        arguments: r#"{"path":"notes.md"}"#.to_owned(),
+                    },
+                ],
+            ),
+            msg(
+                "t-search",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "search_history".to_owned(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "c-search".to_owned(),
+                    content: vec![ContentBlock::text(
+                        r#"{"hits":[{"hit_id":"h-sec-1","snippet":"OLD_SNIP"}]}"#,
+                    )],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+            ),
+            msg(
+                "t-read",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "read_history".to_owned(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "c-read".to_owned(),
+                    content: vec![ContentBlock::text(
+                        "HISTORY_ERR_LEAK: SECRET_BODY",
+                    )],
+                    is_error: Some(true),
+                    artifact: None,
+                }],
+            ),
+            msg(
+                "t-normal",
+                Role::User,
+                MessageSource::Tool {
+                    tool: "read_file".to_owned(),
+                },
+                vec![ContentBlock::ToolResult {
+                    tool_call_id: "c-normal".to_owned(),
+                    content: vec![ContentBlock::text("NORMAL_FILE_BODY")],
+                    is_error: Some(false),
+                    artifact: None,
+                }],
+            ),
+            msg(
+                "a-final",
+                Role::Assistant,
+                MessageSource::Model {
+                    provider: "p".to_owned(),
+                    model: "m".to_owned(),
+                },
+                vec![ContentBlock::text("already sent reply")],
+            ),
+        ];
+
+        let snapshot = original.clone();
+        let redacted = redact_prior_history_tool_exchanges(original);
+
+        assert_eq!(redacted.len(), snapshot.len());
+        assert_eq!(
+            redacted[1].content,
+            vec![
+                ContentBlock::ToolCall {
+                    id: "c-search".to_owned(),
+                    name: "search_history".to_owned(),
+                    arguments: "{}".to_owned(),
+                },
+                ContentBlock::ToolCall {
+                    id: "c-read".to_owned(),
+                    name: "read_history".to_owned(),
+                    arguments: "{}".to_owned(),
+                },
+                ContentBlock::ToolCall {
+                    id: "c-normal".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: r#"{"path":"notes.md"}"#.to_owned(),
+                },
+            ]
+        );
+        assert_eq!(
+            redacted[2].content,
+            vec![ContentBlock::ToolResult {
+                tool_call_id: "c-search".to_owned(),
+                content: vec![ContentBlock::text(PRIOR_SEARCH_HISTORY_OMITTED)],
+                is_error: None,
+                artifact: None,
+            }]
+        );
+        assert_eq!(
+            redacted[3].content,
+            vec![ContentBlock::ToolResult {
+                tool_call_id: "c-read".to_owned(),
+                content: vec![ContentBlock::text(PRIOR_READ_HISTORY_OMITTED)],
+                is_error: None,
+                artifact: None,
+            }]
+        );
+        assert_eq!(redacted[4], snapshot[4]);
+        assert_eq!(redacted[5], snapshot[5]);
     }
 }

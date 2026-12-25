@@ -453,7 +453,7 @@ fn rpi_blocks_est_tokens(blocks: &[Content]) -> usize {
                     + estimate_text_tokens(&c.arguments.to_string())
                     + 16
             }
-            _ => 0,
+            Content::Image(_) => 0,
         })
         .sum()
 }
@@ -503,7 +503,7 @@ async fn run_probe_turn(
         Arc::new(Mutex::new(Vec::new()));
     let captured_c = Arc::clone(&captured_msgs);
     let stream = rpi_agent::stream_fn(move |model, context, _options| {
-        *captured_c.lock().unwrap() = context.messages.clone();
+        (*captured_c.lock().unwrap()).clone_from(&context.messages);
         let mut msg = AssistantMessage::empty(
             Api::Other("test".into()),
             "flowy",
@@ -613,7 +613,10 @@ async fn probe_1m_route_uses_300k_ceiling_instead_of_legacy_150k_cut() {
         run_probe_turn("sess-1m-175k-probe", base_history.clone(), 1_000_000)
             .await;
     assert_eq!(outcome_175k, LoopOutcome::Completed);
-    assert!(!msgs_175k.is_empty());
+    assert!(
+        !msgs_175k.is_empty(),
+        "provider must receive non-empty 1M-route request for ~175K load"
+    );
 
     let text_175k = rpi_messages_text(&msgs_175k);
     let chars_175k = text_175k.chars().count();
