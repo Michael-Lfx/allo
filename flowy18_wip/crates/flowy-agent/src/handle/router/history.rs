@@ -16,6 +16,7 @@
 //!   opaque per-turn `hit_id` handles minted by `search_history` in the same
 //!   user turn.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -24,8 +25,8 @@ use flowy_agent_core::{
     SessionRole, TurnScope,
     tools::ToolDefinition,
     types::{
-        Message, MessageSource, Role, ToolCallArgs, ToolExecutionResult,
-        ToolRunContext,
+        ContentBlock, Message, MessageSource, Role, ToolCallArgs,
+        ToolExecutionResult, ToolRunContext,
     },
 };
 use serde::Deserialize;
@@ -233,13 +234,72 @@ impl HistoryHitLedger {
     }
 }
 
+#[derive(Default)]
+enum FallbackSlot {
+    #[default]
+    Empty,
+    Unique(Arc<str>),
+    Ambiguous,
+}
+
+impl FallbackSlot {
+    fn record(&mut self, id: Arc<str>) {
+        match self {
+            Self::Empty => *self = Self::Unique(id),
+            Self::Unique(_) | Self::Ambiguous => *self = Self::Ambiguous,
+        }
+    }
+
+    fn unique(&self) -> Option<&str> {
+        match self {
+            Self::Unique(id) => Some(id.as_ref()),
+            Self::Empty | Self::Ambiguous => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct OwnerFallbackSlots {
+    user: FallbackSlot,
+    assistant: FallbackSlot,
+    automation_result: FallbackSlot,
+}
+
+impl OwnerFallbackSlots {
+    fn record(&mut self, kind: ChatHistoryRowKind, id: Arc<str>) {
+        match kind {
+            ChatHistoryRowKind::User => self.user.record(id),
+            ChatHistoryRowKind::Assistant => self.assistant.record(id),
+            ChatHistoryRowKind::AutomationResult => {
+                self.automation_result.record(id);
+            }
+            ChatHistoryRowKind::ToolCall
+            | ChatHistoryRowKind::Artifact
+            | ChatHistoryRowKind::Verification => {}
+        }
+    }
+
+    fn unique(&self, kind: ChatHistoryRowKind) -> Option<&str> {
+        match kind {
+            ChatHistoryRowKind::User => self.user.unique(),
+            ChatHistoryRowKind::Assistant => self.assistant.unique(),
+            ChatHistoryRowKind::AutomationResult => {
+                self.automation_result.unique()
+            }
+            ChatHistoryRowKind::ToolCall
+            | ChatHistoryRowKind::Artifact
+            | ChatHistoryRowKind::Verification => None,
+        }
+    }
+}
+
 /// Per-record visibility index used by `sessions::search_precise_with_scope`
 /// before sorting/truncating so out-of-scope, internal, and superseded
 /// messages never consume search result slots.
 pub(in crate::handle) struct VisibleMessageFilter {
-    allowed_message_ids: HashSet<String>,
-    fallback_by_owner_kind:
-        HashMap<(Option<String>, ChatHistoryRowKind), Vec<String>>,
+    allowed_message_ids: HashSet<Arc<str>>,
+    fallback_by_owner: HashMap<Arc<str>, OwnerFallbackSlots>,
+    unowned_fallback: OwnerFallbackSlots,
 }
 
 impl VisibleMessageFilter {
@@ -258,29 +318,43 @@ impl VisibleMessageFilter {
                 .contains(id)
                 .then(|| id.to_owned());
         }
-        let key = (owning_user_turn_id.map(str::to_owned), row_kind);
-        let matches = self.fallback_by_owner_kind.get(&key)?;
-        if matches.len() == 1 {
-            Some(matches[0].clone())
-        } else {
-            None
-        }
+        let slots = match owning_user_turn_id {
+            Some(owner) => self.fallback_by_owner.get(owner)?,
+            None => &self.unowned_fallback,
+        };
+        slots.unique(row_kind).map(str::to_owned)
     }
 }
 
-struct VisibleMessageEntry {
-    message_id: String,
+#[derive(Clone, Copy)]
+struct VisibleMessageIndex {
+    message_index: usize,
     row_kind: ChatHistoryRowKind,
+    role_label: &'static str,
+    turn_index: usize,
+    owning_user_turn: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RecordVisibilityAnalysis {
+    superseded_worker_revisions_skipped: bool,
+    unattributed_legacy_turns_skipped: bool,
+}
+
+struct SelectedVisibleMessage {
+    message_id: String,
     role_label: &'static str,
     turn_index: usize,
     owning_user_turn_id: Option<String>,
     text: String,
 }
 
-struct RecordVisibilityAnalysis {
-    superseded_worker_revisions_skipped: bool,
-    unattributed_legacy_turns_skipped: bool,
-    entries: Vec<VisibleMessageEntry>,
+struct SelectedReadWindow {
+    entries: Vec<VisibleMessageIndex>,
+    local_target: usize,
+    has_older_adjacent: bool,
+    has_newer_adjacent: bool,
+    analysis: RecordVisibilityAnalysis,
 }
 
 /// Computes the authoritative latest task version for a `Worker` session
@@ -299,10 +373,10 @@ fn latest_worker_version_for_record(record: &SessionRecord) -> Option<u32> {
     .max()
 }
 
-fn message_recorded_scope_key(
-    record: &SessionRecord,
+fn message_recorded_scope_key<'a>(
+    record: &'a SessionRecord,
     msg: &Message,
-) -> Option<String> {
+) -> Option<Cow<'a, str>> {
     if let Some(tid) = msg
         .turn_id
         .as_deref()
@@ -315,7 +389,7 @@ fn message_recorded_scope_key(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
-        return Some(scope.to_owned());
+        return Some(Cow::Borrowed(scope));
     }
     if let Some(scope) = record
         .turn_context_scopes
@@ -324,30 +398,74 @@ fn message_recorded_scope_key(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return Some(scope.to_owned());
+        return Some(Cow::Borrowed(scope));
     }
-    record.submission_scopes.get(&msg.id).and_then(|ts| {
-        space_state::canonical_context_scope_key(
-            &ts.origin,
-            ts.workspace.as_ref().map(|ws| ws.root.as_path()),
-        )
-    })
+    record
+        .submission_scopes
+        .get(&msg.id)
+        .and_then(|ts| {
+            space_state::canonical_context_scope_key(
+                &ts.origin,
+                ts.workspace.as_ref().map(|ws| ws.root.as_path()),
+            )
+        })
+        .map(Cow::Owned)
 }
 
-fn extract_visible_message_text(
+fn message_content_text(msg: &Message) -> Cow<'_, str> {
+    let mut parts = msg.content.iter().filter_map(ContentBlock::as_text);
+    let Some(first) = parts.next() else {
+        return Cow::Borrowed("");
+    };
+    let Some(second) = parts.next() else {
+        return Cow::Borrowed(first);
+    };
+    let mut joined =
+        String::with_capacity(first.len().saturating_add(second.len()));
+    joined.push_str(first);
+    joined.push_str(second);
+    for chunk in parts {
+        joined.push_str(chunk);
+    }
+    Cow::Owned(joined)
+}
+
+fn trim_cow(raw: Cow<'_, str>) -> Cow<'_, str> {
+    match raw {
+        Cow::Borrowed(text) => Cow::Borrowed(text.trim()),
+        Cow::Owned(text) => {
+            let trimmed = text.trim();
+            if trimmed.len() == text.len() {
+                Cow::Owned(text)
+            } else {
+                Cow::Owned(trimmed.to_owned())
+            }
+        }
+    }
+}
+
+fn classify_visible_message(
     msg: &Message,
-) -> Option<(ChatHistoryRowKind, &'static str, String)> {
+) -> Option<(ChatHistoryRowKind, &'static str)> {
     match (&msg.role, &msg.source) {
         (Role::User, MessageSource::User) => {
             if observer::is_internal_resume_message(msg) {
                 return None;
             }
-            let raw = msg
+            if let Some(display) = msg
                 .display_text
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map_or_else(|| msg.text(), str::to_owned);
+            {
+                if space_state::is_internal_hidden_line_text(display)
+                    || display.contains(ISOLATED_QA_MEMORY_TAG)
+                {
+                    return None;
+                }
+                return Some((ChatHistoryRowKind::User, "user"));
+            }
+            let raw = message_content_text(msg);
             let trimmed = raw.trim();
             if trimmed.is_empty()
                 || space_state::is_internal_hidden_line_text(trimmed)
@@ -355,10 +473,10 @@ fn extract_visible_message_text(
             {
                 return None;
             }
-            Some((ChatHistoryRowKind::User, "user", trimmed.to_owned()))
+            Some((ChatHistoryRowKind::User, "user"))
         }
         (Role::Assistant, MessageSource::Model { .. }) => {
-            let raw = msg.text();
+            let raw = message_content_text(msg);
             let trimmed = raw.trim();
             if trimmed.is_empty()
                 || space_state::is_internal_hidden_line_text(trimmed)
@@ -366,14 +484,10 @@ fn extract_visible_message_text(
             {
                 return None;
             }
-            Some((
-                ChatHistoryRowKind::Assistant,
-                "assistant",
-                trimmed.to_owned(),
-            ))
+            Some((ChatHistoryRowKind::Assistant, "assistant"))
         }
         (_, MessageSource::AutomationResult(meta)) => {
-            let raw = msg.text();
+            let raw = message_content_text(msg);
             let trimmed = raw.trim();
             let chosen = if trimmed.is_empty() {
                 meta.title.trim()
@@ -383,22 +497,74 @@ fn extract_visible_message_text(
             if chosen.is_empty() || chosen.contains(ISOLATED_QA_MEMORY_TAG) {
                 return None;
             }
-            Some((
-                ChatHistoryRowKind::AutomationResult,
-                "automation_result",
-                chosen.to_owned(),
-            ))
+            Some((ChatHistoryRowKind::AutomationResult, "automation_result"))
         }
         _ => None,
     }
 }
 
+fn extract_visible_message_body(msg: &Message) -> Cow<'_, str> {
+    match (&msg.role, &msg.source) {
+        (Role::User, MessageSource::User) => {
+            if let Some(display) = msg
+                .display_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Cow::Borrowed(display);
+            }
+            trim_cow(message_content_text(msg))
+        }
+        (Role::Assistant, MessageSource::Model { .. }) => {
+            trim_cow(message_content_text(msg))
+        }
+        (_, MessageSource::AutomationResult(meta)) => {
+            let raw = message_content_text(msg);
+            if raw.trim().is_empty() {
+                Cow::Borrowed(meta.title.trim())
+            } else {
+                trim_cow(raw)
+            }
+        }
+        _ => Cow::Borrowed(""),
+    }
+}
+
+fn materialize_visible_message(
+    record: &SessionRecord,
+    entry: VisibleMessageIndex,
+) -> Option<SelectedVisibleMessage> {
+    let msg = record.messages.get(entry.message_index)?;
+    let owning_user_turn_id =
+        entry
+            .owning_user_turn
+            .and_then(|(owner_msg_idx, owner_turn_idx)| {
+                record.messages.get(owner_msg_idx).map(|owner| {
+                    space_state::stable_user_turn_id(
+                        Some(owner.id.as_str()),
+                        owner_turn_idx,
+                    )
+                })
+            });
+    Some(SelectedVisibleMessage {
+        message_id: msg.id.clone(),
+        role_label: entry.role_label,
+        turn_index: entry.turn_index,
+        owning_user_turn_id,
+        text: extract_visible_message_body(msg).into_owned(),
+    })
+}
+
 /// Single-pass visibility, scope, and latest-version filter over one
-/// `SessionRecord`'s messages without cloning `SessionRecord`.
+/// `SessionRecord`'s messages without cloning `SessionRecord` or copying
+/// message bodies. Emits lightweight [`VisibleMessageIndex`] handles so callers
+/// extract text only for final selected rows.
 fn analyze_record_visible_messages(
     record: &SessionRecord,
     required_scope_key: &str,
     exclude_submission_id: Option<&str>,
+    mut on_visible: impl FnMut(VisibleMessageIndex),
 ) -> RecordVisibilityAnalysis {
     let latest_worker_version = latest_worker_version_for_record(record);
     let scope_enum =
@@ -406,29 +572,24 @@ fn analyze_record_visible_messages(
     if record.role != SessionRole::Router
         && !space_state::session_record_matches_scope(record, &scope_enum)
     {
-        return RecordVisibilityAnalysis {
-            superseded_worker_revisions_skipped: false,
-            unattributed_legacy_turns_skipped: false,
-            entries: Vec::new(),
-        };
+        return RecordVisibilityAnalysis::default();
     }
 
     let has_worker_revision_gating = record.role == SessionRole::Worker
         && latest_worker_version
             .is_some_and(|v| v > 1 || !record.revision_ledger.is_empty());
 
-    let mut entries = Vec::new();
     let mut superseded_worker_revisions_skipped = false;
     let mut unattributed_legacy_turns_skipped = false;
 
     let mut next_turn_idx = 0_usize;
     let mut current_turn_idx: Option<usize> = None;
-    let mut current_owning_user_id: Option<String> = None;
+    let mut current_owning_user_turn: Option<(usize, usize)> = None;
     let mut current_turn_excluded_sub = false;
-    let mut current_router_turn_scope: Option<String> = None;
+    let mut current_router_turn_scope: Option<Cow<'_, str>> = None;
     let mut current_worker_turn_rev: Option<u32> = None;
 
-    for msg in &record.messages {
+    for (msg_idx, msg) in record.messages.iter().enumerate() {
         let starts_user_turn = msg.role == Role::User
             && !matches!(msg.source, MessageSource::Tool { .. });
         if starts_user_turn {
@@ -437,13 +598,11 @@ fn analyze_record_visible_messages(
             current_turn_idx = Some(turn);
             if matches!(msg.source, MessageSource::User)
                 && !observer::is_internal_resume_message(msg)
-                && !space_state::is_internal_hidden_line_text(&msg.text())
+                && !space_state::is_internal_hidden_line_text(
+                    &message_content_text(msg),
+                )
             {
-                current_owning_user_id =
-                    Some(space_state::stable_user_turn_id(
-                        Some(msg.id.as_str()),
-                        turn,
-                    ));
+                current_owning_user_turn = Some((msg_idx, turn));
             }
             current_turn_excluded_sub =
                 exclude_submission_id == Some(msg.id.as_str());
@@ -463,20 +622,23 @@ fn analyze_record_visible_messages(
             continue;
         }
 
-        let Some((row_kind, role_label, text)) =
-            extract_visible_message_text(msg)
-        else {
-            continue;
-        };
-
         if record.role == SessionRole::Router {
-            let msg_scope = message_recorded_scope_key(record, msg)
-                .or_else(|| current_router_turn_scope.clone());
-            match msg_scope.as_deref() {
+            let msg_scope = if starts_user_turn {
+                None
+            } else {
+                message_recorded_scope_key(record, msg)
+            };
+            let turn_scope = current_router_turn_scope.as_deref();
+            let effective_scope = msg_scope.as_deref().or(turn_scope);
+            match effective_scope {
                 Some(key) if key == required_scope_key => {}
                 Some(_) => continue,
                 None => {
-                    unattributed_legacy_turns_skipped = true;
+                    if !unattributed_legacy_turns_skipped
+                        && classify_visible_message(msg).is_some()
+                    {
+                        unattributed_legacy_turns_skipped = true;
+                    }
                     continue;
                 }
             }
@@ -485,25 +647,91 @@ fn analyze_record_visible_messages(
         if has_worker_revision_gating
             && current_worker_turn_rev != latest_worker_version
         {
-            superseded_worker_revisions_skipped = true;
+            if !superseded_worker_revisions_skipped
+                && classify_visible_message(msg).is_some()
+            {
+                superseded_worker_revisions_skipped = true;
+            }
             continue;
         }
 
-        entries.push(VisibleMessageEntry {
-            message_id: msg.id.clone(),
+        let Some((row_kind, role_label)) = classify_visible_message(msg) else {
+            continue;
+        };
+
+        on_visible(VisibleMessageIndex {
+            message_index: msg_idx,
             row_kind,
             role_label,
             turn_index: current_turn_idx.unwrap_or(0),
-            owning_user_turn_id: current_owning_user_id.clone(),
-            text,
+            owning_user_turn: current_owning_user_turn,
         });
     }
 
     RecordVisibilityAnalysis {
         superseded_worker_revisions_skipped,
         unattributed_legacy_turns_skipped,
-        entries,
     }
+}
+
+fn select_visible_read_window(
+    record: &SessionRecord,
+    required_scope_key: &str,
+    exclude_submission_id: Option<&str>,
+    target_message_id: &str,
+    before: usize,
+    after: usize,
+) -> Option<SelectedReadWindow> {
+    let mut before_window: VecDeque<VisibleMessageIndex> =
+        VecDeque::with_capacity(before);
+    let mut target: Option<VisibleMessageIndex> = None;
+    let mut after_window: Vec<VisibleMessageIndex> = Vec::with_capacity(after);
+    let mut has_older_adjacent = false;
+    let mut has_newer_adjacent = false;
+
+    let analysis = analyze_record_visible_messages(
+        record,
+        required_scope_key,
+        exclude_submission_id,
+        |entry| {
+            if target.is_none() {
+                let is_target = record
+                    .messages
+                    .get(entry.message_index)
+                    .is_some_and(|msg| msg.id == target_message_id);
+                if is_target {
+                    target = Some(entry);
+                } else if before == 0 {
+                    has_older_adjacent = true;
+                } else {
+                    if before_window.len() == before {
+                        before_window.pop_front();
+                        has_older_adjacent = true;
+                    }
+                    before_window.push_back(entry);
+                }
+            } else if after_window.len() < after {
+                after_window.push(entry);
+            } else {
+                has_newer_adjacent = true;
+            }
+        },
+    );
+
+    let target_entry = target?;
+    let local_target = before_window.len();
+    let mut entries = Vec::with_capacity(local_target + 1 + after_window.len());
+    entries.extend(before_window);
+    entries.push(target_entry);
+    entries.extend(after_window);
+
+    Some(SelectedReadWindow {
+        entries,
+        local_target,
+        has_older_adjacent,
+        has_newer_adjacent,
+        analysis,
+    })
 }
 
 /// Lightweight metadata-only scan over one already-authorized session to detect
@@ -539,8 +767,8 @@ fn record_visibility_skip_flags(
                 {
                     continue;
                 }
-                if extract_visible_message_text(msg).is_some()
-                    && current_rev != latest_worker_version
+                if current_rev != latest_worker_version
+                    && classify_visible_message(msg).is_some()
                 {
                     return (true, false);
                 }
@@ -549,11 +777,11 @@ fn record_visibility_skip_flags(
         }
         SessionRole::Router => {
             let mut current_excluded = false;
-            let mut current_turn_scope: Option<String> = None;
+            let mut current_turn_scope: Option<Cow<'_, str>> = None;
             for msg in &record.messages {
-                if msg.role == Role::User
-                    && !matches!(msg.source, MessageSource::Tool { .. })
-                {
+                let starts_user_turn = msg.role == Role::User
+                    && !matches!(msg.source, MessageSource::Tool { .. });
+                if starts_user_turn {
                     current_excluded =
                         exclude_submission_id == Some(msg.id.as_str());
                     current_turn_scope =
@@ -564,11 +792,10 @@ fn record_visibility_skip_flags(
                 {
                     continue;
                 }
-                if extract_visible_message_text(msg).is_some()
-                    && message_recorded_scope_key(record, msg)
-                        .or_else(|| current_turn_scope.clone())
-                        .is_none()
-                {
+                let has_scope = current_turn_scope.is_some()
+                    || (!starts_user_turn
+                        && message_recorded_scope_key(record, msg).is_some());
+                if !has_scope && classify_visible_message(msg).is_some() {
                     return (false, true);
                 }
             }
@@ -584,27 +811,68 @@ pub(in crate::handle) fn visible_message_filter_for_record(
     required_scope_key: &str,
     exclude_submission_id: Option<&str>,
 ) -> VisibleMessageFilter {
-    let analysis = analyze_record_visible_messages(
+    let mut allowed_message_ids: HashSet<Arc<str>> = HashSet::new();
+    let mut fallback_by_owner: HashMap<Arc<str>, OwnerFallbackSlots> =
+        HashMap::new();
+    let mut unowned_fallback = OwnerFallbackSlots::default();
+    let mut cached_owner: Option<(usize, Arc<str>)> = None;
+
+    let _ = analyze_record_visible_messages(
         record,
         required_scope_key,
         exclude_submission_id,
+        |entry| {
+            let Some(msg) = record.messages.get(entry.message_index) else {
+                return;
+            };
+            let id_arc: Arc<str> = Arc::from(msg.id.as_str());
+            allowed_message_ids.insert(Arc::clone(&id_arc));
+            match entry.owning_user_turn {
+                Some((owner_msg_idx, owner_turn_idx)) => {
+                    let owner_arc = match &cached_owner {
+                        Some((cached_idx, cached_arc))
+                            if *cached_idx == owner_msg_idx =>
+                        {
+                            Arc::clone(cached_arc)
+                        }
+                        _ => {
+                            let resolved = if owner_msg_idx
+                                == entry.message_index
+                                && !msg.id.is_empty()
+                                && msg.id.trim() == msg.id.as_str()
+                            {
+                                Arc::clone(&id_arc)
+                            } else {
+                                let owner_raw = record
+                                    .messages
+                                    .get(owner_msg_idx)
+                                    .map(|owner| owner.id.as_str());
+                                Arc::from(space_state::stable_user_turn_id(
+                                    owner_raw,
+                                    owner_turn_idx,
+                                ))
+                            };
+                            cached_owner =
+                                Some((owner_msg_idx, Arc::clone(&resolved)));
+                            resolved
+                        }
+                    };
+                    fallback_by_owner
+                        .entry(owner_arc)
+                        .or_default()
+                        .record(entry.row_kind, id_arc);
+                }
+                None => {
+                    unowned_fallback.record(entry.row_kind, id_arc);
+                }
+            }
+        },
     );
-    let mut allowed_message_ids =
-        HashSet::with_capacity(analysis.entries.len());
-    let mut fallback_by_owner_kind: HashMap<
-        (Option<String>, ChatHistoryRowKind),
-        Vec<String>,
-    > = HashMap::new();
-    for entry in analysis.entries {
-        allowed_message_ids.insert(entry.message_id.clone());
-        fallback_by_owner_kind
-            .entry((entry.owning_user_turn_id, entry.row_kind))
-            .or_default()
-            .push(entry.message_id);
-    }
+
     VisibleMessageFilter {
         allowed_message_ids,
-        fallback_by_owner_kind,
+        fallback_by_owner,
+        unowned_fallback,
     }
 }
 
@@ -691,11 +959,13 @@ pub(super) fn evaluate_history_pre_tool_hook(
             if rec.role != SessionRole::Router || rec.archived {
                 return false;
             }
-            if let Some(msg) = rec.messages.iter().find(|m| m.id == sub_id) {
+            if let Some(msg) = rec.messages.iter().rfind(|m| m.id == sub_id) {
                 msg.role == Role::User
                     && matches!(msg.source, MessageSource::User)
                     && !observer::is_internal_resume_message(msg)
-                    && !space_state::is_internal_hidden_line_text(&msg.text())
+                    && !space_state::is_internal_hidden_line_text(
+                        &message_content_text(msg),
+                    )
             } else {
                 true
             }
@@ -1017,12 +1287,14 @@ fn verify_live_turn_authority(
                 return false;
             }
             if let Some(msg) =
-                rec.messages.iter().find(|m| m.id == binding.submission_id)
+                rec.messages.iter().rfind(|m| m.id == binding.submission_id)
             {
                 msg.role == Role::User
                     && matches!(msg.source, MessageSource::User)
                     && !observer::is_internal_resume_message(msg)
-                    && !space_state::is_internal_hidden_line_text(&msg.text())
+                    && !space_state::is_internal_hidden_line_text(
+                        &message_content_text(msg),
+                    )
             } else {
                 true
             }
@@ -1495,12 +1767,16 @@ fn collect_title_matched_fallback_hits(
     for info in matching_ids {
         let latest_entry = engine
             .with_session(&info.session_id, |rec| {
-                let mut analysis = analyze_record_visible_messages(
+                let mut latest: Option<VisibleMessageIndex> = None;
+                let _ = analyze_record_visible_messages(
                     rec,
                     &binding.scope_key,
                     Some(&binding.submission_id),
+                    |entry| {
+                        latest = Some(entry);
+                    },
                 );
-                analysis.entries.pop()
+                latest.and_then(|entry| materialize_visible_message(rec, entry))
             })
             .flatten();
         let Some(entry) = latest_entry else {
@@ -1977,36 +2253,39 @@ fn execute_read_history(
             ));
         }
 
-        let analysis = analyze_record_visible_messages(
+        let Some(window) = select_visible_read_window(
             rec,
             &binding.scope_key,
             Some(&binding.submission_id),
-        );
-        let Some(target_idx) = analysis
-            .entries
-            .iter()
-            .position(|entry| entry.message_id == issued.message_id)
-        else {
+            &issued.message_id,
+            before,
+            after,
+        ) else {
             return Err((
                 "HISTORY_HIT_NOT_FOUND",
                 "referenced message is no longer visible in the latest authorized history".to_owned(),
             ));
         };
 
-        let start = target_idx.saturating_sub(before);
-        let end = target_idx
-            .saturating_add(after)
-            .min(analysis.entries.len().saturating_sub(1));
-        let has_older_adjacent = start > 0;
-        let has_newer_adjacent = end + 1 < analysis.entries.len();
+        let has_older_adjacent = window.has_older_adjacent;
+        let has_newer_adjacent = window.has_newer_adjacent;
+        let local_target = window.local_target;
+        let slice = &window.entries;
 
         let source_title = title::redact_search_text(&rec.title);
-        let slice = &analysis.entries[start..=end];
-        let local_target = target_idx - start;
-        let redacted_slice: Vec<String> = slice
-            .iter()
-            .map(|entry| title::redact_search_text(&entry.text))
-            .collect();
+        let mut selected_ids: Vec<String> = Vec::with_capacity(slice.len());
+        let mut redacted_slice: Vec<String> = Vec::with_capacity(slice.len());
+        for entry in slice {
+            let Some(msg) = rec.messages.get(entry.message_index) else {
+                return Err((
+                    "HISTORY_HIT_NOT_FOUND",
+                    "referenced message is no longer visible in the latest authorized history".to_owned(),
+                ));
+            };
+            selected_ids.push(msg.id.clone());
+            let body = extract_visible_message_body(msg);
+            redacted_slice.push(title::redact_search_text(body.as_ref()));
+        }
 
         // Allocate character budget to the hit message first so long adjacent
         // messages can never starve the exact hit being read back.
@@ -2058,7 +2337,7 @@ fn execute_read_history(
             }
             messages_json.push(json!({
                 "source_session_id": issued.session_id,
-                "source_message_id": entry.message_id,
+                "source_message_id": selected_ids[idx],
                 "source_role": entry.role_label,
                 "turn_index": entry.turn_index,
                 "is_hit": is_hit,
@@ -2077,10 +2356,10 @@ fn execute_read_history(
         if has_newer_adjacent {
             uncovered.push("newer_messages_beyond_window");
         }
-        if analysis.superseded_worker_revisions_skipped {
+        if window.analysis.superseded_worker_revisions_skipped {
             uncovered.push("superseded_worker_revisions_excluded");
         }
-        if analysis.unattributed_legacy_turns_skipped {
+        if window.analysis.unattributed_legacy_turns_skipped {
             uncovered.push("unattributed_legacy_turns_excluded");
         }
         let truncated = any_text_truncated || dropped_adjacent_for_budget;
@@ -2118,5 +2397,445 @@ fn execute_read_history(
             "HISTORY_HIT_NOT_FOUND",
             "referenced history source is no longer available".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::LlmConfig;
+    use crate::handle::{AgentHandle, ChatLine};
+
+    fn text_message(
+        id: String,
+        role: Role,
+        source: MessageSource,
+        turn_id: Option<String>,
+        text: String,
+    ) -> Message {
+        Message {
+            id,
+            role,
+            content: vec![ContentBlock::text(text)],
+            source,
+            display_text: None,
+            dispatch_receipt_id: None,
+            turn_id,
+            submission: None,
+        }
+    }
+
+    fn model_source() -> MessageSource {
+        MessageSource::Model {
+            provider: "openai".to_owned(),
+            model: "test-model".to_owned(),
+        }
+    }
+
+    #[test]
+    fn long_history_100k_visibility_filter_and_bounded_readback() {
+        const TOTAL_PAIRS: usize = 49_996;
+        const TARGET_PAIR: usize = 40_000;
+        const PREV_PAIR: usize = TARGET_PAIR - 1;
+        const EXPECTED_MESSAGES: usize = 100_000;
+
+        let temp_store = tempfile::tempdir().expect("create temp store dir");
+        let handle = AgentHandle::with_config(
+            temp_store.path().to_path_buf(),
+            LlmConfig::default(),
+        );
+        let router_id = handle
+            .create_router_session()
+            .expect("create router session");
+
+        let engine = lock(&handle.inner.engine).clone().expect("engine loaded");
+        let mut record = engine.session(&router_id).expect("router record");
+        record.messages.reserve(EXPECTED_MESSAGES);
+        let mut live_lines = Vec::with_capacity(EXPECTED_MESSAGES);
+
+        for idx in 0..TOTAL_PAIRS {
+            let turn_id = format!("t-{idx}");
+            let user_id = format!("u-{idx}");
+            let assistant_id = format!("a-{idx}");
+            let (user_text, assistant_text) = match idx {
+                PREV_PAIR => (
+                    "前序可见提问 PREV_VISIBLE_QUESTION".to_owned(),
+                    "前序可见回复 PREV_VISIBLE_REPLY".to_owned(),
+                ),
+                TARGET_PAIR => (
+                    "清河长历史锚点 预算 88 万 Bearer secret_tok_100k"
+                        .to_owned(),
+                    "后序可见回复 NEXT_VISIBLE_REPLY".to_owned(),
+                ),
+                _ => (format!("u {idx}"), format!("a {idx}")),
+            };
+
+            record
+                .turn_context_scopes
+                .insert(turn_id.clone(), "home".to_owned());
+            record.messages.push(text_message(
+                user_id.clone(),
+                Role::User,
+                MessageSource::User,
+                Some(turn_id.clone()),
+                user_text.clone(),
+            ));
+            record.messages.push(text_message(
+                assistant_id.clone(),
+                Role::Assistant,
+                model_source(),
+                Some(turn_id),
+                assistant_text.clone(),
+            ));
+            live_lines.push(ChatLine::User {
+                text: user_text,
+                message_id: Some(user_id),
+                submission: None,
+            });
+            live_lines.push(ChatLine::Assistant {
+                text: assistant_text,
+                message_id: Some(assistant_id),
+            });
+
+            if idx == PREV_PAIR {
+                record.turn_context_scopes.insert(
+                    "t-other".to_owned(),
+                    "project:v1:other-project".to_owned(),
+                );
+                let other_user =
+                    "清河长历史锚点 OTHER_PROJECT_CANARY".to_owned();
+                let other_reply =
+                    "清河长历史锚点 OTHER_PROJECT_REPLY_CANARY".to_owned();
+                record.messages.push(text_message(
+                    "u-other".to_owned(),
+                    Role::User,
+                    MessageSource::User,
+                    Some("t-other".to_owned()),
+                    other_user.clone(),
+                ));
+                record.messages.push(text_message(
+                    "a-other".to_owned(),
+                    Role::Assistant,
+                    model_source(),
+                    Some("t-other".to_owned()),
+                    other_reply.clone(),
+                ));
+                live_lines.push(ChatLine::User {
+                    text: other_user,
+                    message_id: Some("u-other".to_owned()),
+                    submission: None,
+                });
+                live_lines.push(ChatLine::Assistant {
+                    text: other_reply,
+                    message_id: Some("a-other".to_owned()),
+                });
+
+                let legacy_user =
+                    "清河长历史锚点 LEGACY_UNATTRIBUTED_CANARY".to_owned();
+                let legacy_reply =
+                    "清河长历史锚点 LEGACY_REPLY_CANARY".to_owned();
+                record.messages.push(text_message(
+                    "u-legacy".to_owned(),
+                    Role::User,
+                    MessageSource::User,
+                    None,
+                    legacy_user.clone(),
+                ));
+                record.messages.push(text_message(
+                    "a-legacy".to_owned(),
+                    Role::Assistant,
+                    model_source(),
+                    None,
+                    legacy_reply.clone(),
+                ));
+                live_lines.push(ChatLine::User {
+                    text: legacy_user,
+                    message_id: Some("u-legacy".to_owned()),
+                    submission: None,
+                });
+                live_lines.push(ChatLine::Assistant {
+                    text: legacy_reply,
+                    message_id: Some("a-legacy".to_owned()),
+                });
+
+                record
+                    .turn_context_scopes
+                    .insert("t-internal".to_owned(), "home".to_owned());
+                let sys_text =
+                    "[WorkEventBatch] 清河长历史锚点 SYSTEM_EVENT_CANARY"
+                        .to_owned();
+                let card_text =
+                    "[CardChoiceConfirmed] 清河长历史锚点 CARD_RESUME_CANARY"
+                        .to_owned();
+                let qa_text =
+                    "<user_memory_reference>清河长历史锚点 ISOLATED_QA_CANARY</user_memory_reference>"
+                        .to_owned();
+                record.messages.push(text_message(
+                    "sys-1".to_owned(),
+                    Role::User,
+                    MessageSource::SystemEvent {
+                        event_kind: "work_event_batch".to_owned(),
+                    },
+                    Some("t-internal".to_owned()),
+                    sys_text.clone(),
+                ));
+                record.messages.push(text_message(
+                    "cr-1".to_owned(),
+                    Role::User,
+                    MessageSource::CardResume,
+                    Some("t-internal".to_owned()),
+                    card_text.clone(),
+                ));
+                record.messages.push(text_message(
+                    "qa-1".to_owned(),
+                    Role::User,
+                    MessageSource::User,
+                    Some("t-internal".to_owned()),
+                    qa_text.clone(),
+                ));
+                live_lines.push(ChatLine::User {
+                    text: sys_text,
+                    message_id: Some("sys-1".to_owned()),
+                    submission: None,
+                });
+                live_lines.push(ChatLine::User {
+                    text: card_text,
+                    message_id: Some("cr-1".to_owned()),
+                    submission: None,
+                });
+                live_lines.push(ChatLine::User {
+                    text: qa_text,
+                    message_id: Some("qa-1".to_owned()),
+                    submission: None,
+                });
+            }
+        }
+
+        record
+            .turn_context_scopes
+            .insert("t-active".to_owned(), "home".to_owned());
+        let active_text = "清河长历史锚点 ACTIVE_TURN_CANARY".to_owned();
+        record.messages.push(text_message(
+            "u-active".to_owned(),
+            Role::User,
+            MessageSource::User,
+            Some("t-active".to_owned()),
+            active_text.clone(),
+        ));
+        live_lines.push(ChatLine::User {
+            text: active_text,
+            message_id: Some("u-active".to_owned()),
+            submission: None,
+        });
+
+        assert_eq!(record.messages.len(), EXPECTED_MESSAGES);
+
+        let filter = visible_message_filter_for_record(
+            &record,
+            "home",
+            Some("u-active"),
+        );
+        assert_eq!(
+            filter
+                .resolve_allowed_message_id(
+                    Some("u-40000"),
+                    None,
+                    ChatHistoryRowKind::User,
+                )
+                .as_deref(),
+            Some("u-40000")
+        );
+        assert_eq!(
+            filter
+                .resolve_allowed_message_id(
+                    None,
+                    Some("u-40000"),
+                    ChatHistoryRowKind::Assistant,
+                )
+                .as_deref(),
+            Some("a-40000")
+        );
+        for forbidden_id in [
+            "u-other", "a-other", "u-legacy", "a-legacy", "sys-1", "cr-1",
+            "qa-1", "u-active",
+        ] {
+            assert!(
+                filter
+                    .resolve_allowed_message_id(
+                        Some(forbidden_id),
+                        None,
+                        ChatHistoryRowKind::User,
+                    )
+                    .is_none(),
+                "forbidden message {forbidden_id} must be excluded"
+            );
+        }
+        assert_eq!(
+            record_visibility_skip_flags(&record, Some("u-active")),
+            (false, true)
+        );
+
+        record.updated_at = record.updated_at.saturating_add(10);
+        let updated_at = record.updated_at;
+        engine.insert_session(record).expect("save 100k session");
+        lock(&handle.inner.state.live)
+            .get_mut(&router_id)
+            .expect("live router session")
+            .projection
+            .lines = live_lines;
+        lock(&handle.inner.state.live)
+            .get_mut(&router_id)
+            .expect("live router session")
+            .updated_at = updated_at;
+
+        let binding = HistoryAccessBinding::capture(
+            &Arc::downgrade(&handle.inner),
+            &router_id,
+            "u-active".to_owned(),
+            &OutboundContextScope::Scoped("home".to_owned()),
+            TurnScope::home(),
+        )
+        .expect("capture confirmed home binding");
+        let ledger = Mutex::new(HistoryHitLedger::new());
+
+        let search_payload = execute_search_history(
+            &handle.inner,
+            &binding,
+            &ledger,
+            "清河长历史锚点",
+            SearchScopeMode::Current,
+            5,
+        )
+        .expect("search_history succeeds on 100k history");
+        let hits = search_payload["hits"].as_array().expect("hits array");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["source_message_id"], "u-40000");
+        assert_eq!(search_payload["incomplete"], true);
+        let search_uncovered = search_payload["uncovered"]
+            .as_array()
+            .expect("search uncovered array");
+        assert!(
+            search_uncovered
+                .iter()
+                .any(|item| item == "unattributed_legacy_turns_excluded")
+        );
+        let search_text = search_payload.to_string();
+        assert!(search_text.contains("88 万"));
+        assert!(search_text.contains("[REDACTED]"));
+        for canary in [
+            "secret_tok_100k",
+            "OTHER_PROJECT_CANARY",
+            "OTHER_PROJECT_REPLY_CANARY",
+            "LEGACY_UNATTRIBUTED_CANARY",
+            "LEGACY_REPLY_CANARY",
+            "SYSTEM_EVENT_CANARY",
+            "CARD_RESUME_CANARY",
+            "ISOLATED_QA_CANARY",
+            "ACTIVE_TURN_CANARY",
+        ] {
+            assert!(
+                !search_text.contains(canary),
+                "search leaked forbidden canary {canary}"
+            );
+        }
+
+        let hit_id = hits[0]["hit_id"]
+            .as_str()
+            .expect("opaque hit_id")
+            .to_owned();
+
+        let forged_err = execute_read_history(
+            &handle.inner,
+            &binding,
+            &ledger,
+            "h-00000000-999",
+            ReadWindowBounds {
+                before: 1,
+                after: 1,
+                max_chars: 600,
+            },
+        )
+        .expect_err("forged hit_id must fail closed");
+        assert_eq!(forged_err.0, "HISTORY_HIT_NOT_FOUND");
+
+        let read_payload = execute_read_history(
+            &handle.inner,
+            &binding,
+            &ledger,
+            &hit_id,
+            ReadWindowBounds {
+                before: 1,
+                after: 1,
+                max_chars: 600,
+            },
+        )
+        .expect("read_history succeeds on 100k history");
+        assert_eq!(read_payload["target_message_id"], "u-40000");
+        assert_eq!(read_payload["adjacent_before_returned"], 1);
+        assert_eq!(read_payload["adjacent_after_returned"], 1);
+        assert_eq!(read_payload["has_older_adjacent"], true);
+        assert_eq!(read_payload["has_newer_adjacent"], true);
+        assert_eq!(read_payload["incomplete"], true);
+
+        let messages =
+            read_payload["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["source_message_id"], "a-39999");
+        assert_eq!(messages[0]["is_hit"], false);
+        assert_eq!(messages[1]["source_message_id"], "u-40000");
+        assert_eq!(messages[1]["is_hit"], true);
+        assert_eq!(messages[2]["source_message_id"], "a-40000");
+        assert_eq!(messages[2]["is_hit"], false);
+
+        let read_uncovered = read_payload["uncovered"]
+            .as_array()
+            .expect("read uncovered array");
+        for expected_gap in [
+            "older_messages_beyond_window",
+            "newer_messages_beyond_window",
+            "unattributed_legacy_turns_excluded",
+        ] {
+            assert!(
+                read_uncovered.iter().any(|item| item == expected_gap),
+                "missing expected uncovered marker {expected_gap}"
+            );
+        }
+
+        let read_text = read_payload.to_string();
+        assert!(read_text.contains("PREV_VISIBLE_REPLY"));
+        assert!(read_text.contains("88 万"));
+        assert!(read_text.contains("[REDACTED]"));
+        assert!(read_text.contains("NEXT_VISIBLE_REPLY"));
+        for canary in [
+            "secret_tok_100k",
+            "OTHER_PROJECT_CANARY",
+            "OTHER_PROJECT_REPLY_CANARY",
+            "LEGACY_UNATTRIBUTED_CANARY",
+            "LEGACY_REPLY_CANARY",
+            "SYSTEM_EVENT_CANARY",
+            "CARD_RESUME_CANARY",
+            "ISOLATED_QA_CANARY",
+            "ACTIVE_TURN_CANARY",
+        ] {
+            assert!(
+                !read_text.contains(canary),
+                "readback leaked forbidden canary {canary}"
+            );
+        }
+
+        handle.set_origin_for_new_sessions(SessionOrigin::Home);
+        let stale_err = execute_read_history(
+            &handle.inner,
+            &binding,
+            &ledger,
+            &hit_id,
+            ReadWindowBounds {
+                before: 1,
+                after: 1,
+                max_chars: 600,
+            },
+        )
+        .expect_err("stale context_generation must fail closed");
+        assert_eq!(stale_err.0, "HISTORY_CONTEXT_STALE");
     }
 }
