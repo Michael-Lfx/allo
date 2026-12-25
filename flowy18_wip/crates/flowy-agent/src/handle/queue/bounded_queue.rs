@@ -429,19 +429,17 @@ impl AgentRuntime {
         // Assignment activation owns the SQLite transition under dispatch.
         // A lost admission race must not overwrite a concurrent revocation.
         let release_unstarted = || -> Result<(), &'static str> {
-            let next_state = if claimed.is_assignment() {
-                queue
-                    .release_unstarted_assignment(
-                        &claimed.id,
-                        &attempt_id,
-                        now_ms(),
-                    )
-                    .map(|ok| ok.then_some(ReceiptState::Queued))
+            let released = if claimed.is_assignment() {
+                queue.release_unstarted_assignment(
+                    &claimed.id,
+                    &attempt_id,
+                    now_ms(),
+                )
             } else {
-                queue.release_unstarted(&claimed.id, &attempt_id, now_ms(), 0)
+                queue.release(&claimed.id, &attempt_id, now_ms(), 0)
             }
             .map_err(|_| "notice.session_storage_failed")?;
-            if let Some(receipt_state) = next_state {
+            if released {
                 if !claimed.is_assignment() {
                     state.work_pool.settle_task_status(
                         &claimed.id,
@@ -450,7 +448,7 @@ impl AgentRuntime {
                 }
                 state.push_update(AgentUpdate::Receipt {
                     id: claimed.id.clone(),
-                    state: receipt_state,
+                    state: ReceiptState::Queued,
                 });
             }
             Ok(())
@@ -993,30 +991,17 @@ impl AgentRuntime {
                 return Ok(None);
             }
             if error == "notice.agent_busy" || error == "notice.card_pending" {
-                let next_state = if started {
-                    queue
-                        .release(&claimed.id, &attempt_id, now_ms(), 0)
-                        .unwrap_or(false)
-                        .then_some(ReceiptState::Queued)
-                } else {
-                    queue
-                        .release_unstarted(
-                            &claimed.id,
-                            &attempt_id,
-                            now_ms(),
-                            0,
-                        )
-                        .ok()
-                        .flatten()
-                };
-                if let Some(receipt_state) = next_state {
+                if queue
+                    .release(&claimed.id, &attempt_id, now_ms(), 0)
+                    .unwrap_or(false)
+                {
                     state.work_pool.settle_task_status(
                         &claimed.id,
                         flowy_agent_store::WorkQueueStatus::Queued,
                     );
                     state.push_update(AgentUpdate::Receipt {
                         id: claimed.id.clone(),
-                        state: receipt_state,
+                        state: ReceiptState::Queued,
                     });
                 }
                 return Ok(None);
@@ -1025,30 +1010,17 @@ impl AgentRuntime {
             if error == "notice.route_confirmation_required"
                 || error == "notice.route_identity_unverified"
             {
-                let next_state = if started {
-                    queue
-                        .release(&claimed.id, &attempt_id, now_ms(), 0)
-                        .unwrap_or(false)
-                        .then_some(ReceiptState::Queued)
-                } else {
-                    queue
-                        .release_unstarted(
-                            &claimed.id,
-                            &attempt_id,
-                            now_ms(),
-                            0,
-                        )
-                        .ok()
-                        .flatten()
-                };
-                if let Some(receipt_state) = next_state {
+                if queue
+                    .release(&claimed.id, &attempt_id, now_ms(), 0)
+                    .unwrap_or(false)
+                {
                     state.work_pool.settle_task_status(
                         &claimed.id,
                         flowy_agent_store::WorkQueueStatus::Queued,
                     );
                     state.push_update(AgentUpdate::Receipt {
                         id: claimed.id.clone(),
-                        state: receipt_state,
+                        state: ReceiptState::Queued,
                     });
                 }
                 return Ok(None);
