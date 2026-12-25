@@ -395,20 +395,13 @@ fn bind_hover_scrollbar_mode(
         window
             .use_keyed_state((id.clone(), "viewport-hover"), cx, |_, _| false);
     let hovered = window.is_window_active() && *hover_state.read(cx);
-    let view_id = window.current_view();
-    let shell = shell.on_hover(move |is_hovered, window, cx| {
-        let mut changed = false;
+    let shell = shell.on_hover(move |is_hovered, _, cx| {
         hover_state.update(cx, |slot, cx| {
             if *slot != *is_hovered {
                 *slot = *is_hovered;
-                changed = true;
                 cx.notify();
             }
         });
-        if changed {
-            cx.notify(view_id);
-            window.refresh();
-        }
     });
     let effective = if hovered {
         ScrollbarMode::Always

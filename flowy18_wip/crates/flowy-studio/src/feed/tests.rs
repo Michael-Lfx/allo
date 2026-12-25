@@ -5800,6 +5800,7 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
     cx: &mut TestAppContext,
 ) {
     struct Host {
+        ui: UiContext,
         feed: gpui::Entity<ChatFeed>,
         draft: String,
         height: gpui::Pixels,
@@ -5807,8 +5808,8 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
     impl Render for Host {
         fn render(
             &mut self,
-            _: &mut Window,
-            _: &mut Context<'_, Self>,
+            window: &mut Window,
+            cx: &mut Context<'_, Self>,
         ) -> impl IntoElement {
             div()
                 .flex()
@@ -5820,7 +5821,19 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
                         .debug_selector(|| "test-composer".to_owned())
                         .flex_none()
                         .h(self.height)
-                        .child(self.draft.clone()),
+                        .child(theme::tooltip_trigger(
+                            "draft-tip",
+                            div()
+                                .id("draft")
+                                .debug_selector(|| "draft-trigger".to_owned())
+                                .size(px(30.))
+                                .child(self.draft.clone()),
+                            "Draft",
+                            &self.ui,
+                            window,
+                            cx,
+                            false,
+                        )),
                 )
         }
     }
@@ -5828,7 +5841,7 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
         let ui = UiContext::new(theme::ThemeOptions::default(), false, cx);
         let feed = cx.new(|cx| {
             let mut feed = ChatFeed::new(
-                ui,
+                ui.clone(),
                 I18n::embedded("Flowy"),
                 Some("chat".into()),
                 cx,
@@ -5841,6 +5854,7 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
             feed
         });
         Host {
+            ui,
             feed,
             draft: String::new(),
             height: px(36.),
@@ -5852,8 +5866,16 @@ fn composer_redraw_reuses_feed_until_content_or_bounds_change(
         cx.read_entity(&feed, |f, _| f.rendered)
     };
     draw(cx);
+    let composer = cx.debug_bounds("test-composer").unwrap();
+    cx.simulate_mouse_move(composer.center(), None, gpui::Modifiers::none());
+    draw(cx);
     let initial = draw(cx);
     assert!(initial > 0);
+    let draft = cx.debug_bounds("draft-trigger").unwrap();
+    cx.simulate_mouse_move(draft.center(), None, gpui::Modifiers::none());
+    assert_eq!(draw(cx), initial, "hover must reuse the cached feed");
+    cx.simulate_mouse_move(composer.center(), None, gpui::Modifiers::none());
+    assert_eq!(draw(cx), initial, "leaving must reuse the cached feed");
     for _ in 0..5 {
         host.update(cx, |h, c| {
             h.draft.push('a');

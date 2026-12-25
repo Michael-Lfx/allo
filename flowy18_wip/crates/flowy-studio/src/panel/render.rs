@@ -1114,6 +1114,10 @@ impl Render for StudioPanel {
         };
         let mut composer_state =
             build_composer_view_state(ComposerStateInputs {
+                stop_targets: &active_sid
+                    .as_deref()
+                    .map_or_default(|sid| self.displayed_stop_targets(sid)),
+                active_sid: active_sid.as_deref(),
                 hosted_chat: self.host_owns_shell_top_bar
                     && self.surface == StudioSurface::Chat
                     && !self.work_stage.is_active(),

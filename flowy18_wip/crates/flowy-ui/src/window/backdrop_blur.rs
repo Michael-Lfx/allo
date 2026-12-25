@@ -295,17 +295,16 @@ fn capture_blurred_backdrop_with_options(
             let (blur_w, blur_h) =
                 target_blur_dimensions(size.width, size.height, scale_factor);
             blur_dims = (blur_w, blur_h);
-            let mut downsampled = downsample_bgra_roi(
+            let workers =
+                std::thread::available_parallelism().map_or(1, usize::from);
+            let downsampled = blur_roi(
                 dib_src,
                 stride_bytes,
-                off_x,
-                off_y,
-                size.width,
-                size.height,
-                blur_w,
-                blur_h,
+                (off_x, off_y),
+                size,
+                (blur_w, blur_h),
+                workers,
             )?;
-            box_blur_3pass_bgra(&mut downsampled, blur_w, blur_h, BLUR_RADIUS);
             blur_ms = blur_start.elapsed().as_secs_f64() * 1_000.0;
             Some(downsampled)
         },
@@ -446,9 +445,77 @@ fn is_blank_or_black_bgra(bgra: &[u8], width: u32, height: u32) -> bool {
     is_blank_or_black_bgra_roi(bgra, stride, 0, 0, width, height)
 }
 
+// Each vertical pass reads BLUR_RADIUS adjacent rows. Include all three
+// passes' input on both sides of a band, then discard the overlap. Sampling
+// uses global output coordinates even at fractional DPI.
+fn blur_roi(
+    src: &[u8],
+    stride: usize,
+    origin: (usize, usize),
+    size: ClientPixelSize,
+    target: (u32, u32),
+    workers: usize,
+) -> Option<Vec<u8>> {
+    let (w, h) = target;
+    let height = h as usize;
+    let pitch = (w as usize).checked_mul(4)?;
+    let bytes = pitch.checked_mul(height)?;
+    let bands = workers
+        .min(bytes / (256 * 1024))
+        .min(height / 64)
+        .clamp(1, 6);
+    let render = |rows: std::ops::Range<usize>| {
+        let mut pixels =
+            sample_rows(src, stride, origin, size, target, rows.clone())?;
+        box_blur_3pass_bgra(
+            &mut pixels,
+            w,
+            u32::try_from(rows.len()).ok()?,
+            BLUR_RADIUS,
+        );
+        Some(pixels)
+    };
+    if bands == 1 {
+        return render(0..height);
+    }
+    let mut output = vec![0; bytes];
+    let band_height = height.div_ceil(bands);
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for (index, dest) in output.chunks_mut(band_height * pitch).enumerate()
+        {
+            let start = index * band_height;
+            let overlap = BLUR_PASSES * BLUR_RADIUS;
+            let first = start.saturating_sub(overlap);
+            let last = (start + dest.len() / pitch + overlap).min(height);
+            let mut fill = move || {
+                let pixels = render(first..last)?;
+                let offset = (start - first) * pitch;
+                dest.copy_from_slice(&pixels[offset..offset + dest.len()]);
+                Some(())
+            };
+            if index + 1 == bands {
+                fill()?;
+            } else {
+                jobs.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, fill)
+                        .ok()?,
+                );
+            }
+        }
+        for job in jobs {
+            job.join().ok()??;
+        }
+        Some(())
+    })?;
+    Some(output)
+}
+
 /// Box-downsamples a strided BGRA ROI `(off_x, off_y, src_w, src_h)` to tightly
 /// packed `(dst_w, dst_h)` using `u64` exact area averaging and forces output
 /// alpha to `255`.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "strided BGRA ROI downsample keeps explicit geometry parameters without a wrapper struct"
@@ -463,22 +530,43 @@ fn downsample_bgra_roi(
     dst_w: u32,
     dst_h: u32,
 ) -> Option<Vec<u8>> {
+    sample_rows(
+        src,
+        stride_bytes,
+        (off_x, off_y),
+        ClientPixelSize {
+            width: src_w,
+            height: src_h,
+        },
+        (dst_w, dst_h),
+        0..dst_h as usize,
+    )
+}
+
+fn sample_rows(
+    src: &[u8],
+    stride_bytes: usize,
+    (off_x, off_y): (usize, usize),
+    size: ClientPixelSize,
+    (dst_w, dst_h): (u32, u32),
+    rows: std::ops::Range<usize>,
+) -> Option<Vec<u8>> {
     let (sw, sh) = validate_roi_bounds(
         src.len(),
         stride_bytes,
         off_x,
         off_y,
-        src_w,
-        src_h,
+        size.width,
+        size.height,
     )?;
     let dw = usize::try_from(dst_w).ok()?;
     let dh = usize::try_from(dst_h).ok()?;
-    if dw == 0 || dh == 0 {
+    if dw == 0 || dh == 0 || rows.end > dh {
         return None;
     }
 
-    let mut out = vec![0u8; dw.checked_mul(dh)?.checked_mul(4)?];
-    for dy in 0..dh {
+    let mut out = vec![0u8; dw.checked_mul(rows.len())?.checked_mul(4)?];
+    for (local_y, dy) in rows.enumerate() {
         let y0 = (dy * sh) / dh;
         let y1 = (((dy + 1) * sh) / dh).max(y0 + 1).min(sh);
         for dx in 0..dw {
@@ -499,7 +587,7 @@ fn downsample_bgra_roi(
                 }
             }
             let half = count / 2;
-            let out_idx = (dy * dw + dx) * 4;
+            let out_idx = (local_y * dw + dx) * 4;
             out[out_idx] = ((sum_b + half) / count) as u8;
             out[out_idx + 1] = ((sum_g + half) / count) as u8;
             out[out_idx + 2] = ((sum_r + half) / count) as u8;
@@ -1073,6 +1161,25 @@ mod tests {
             }
         }
         dst
+    }
+
+    #[test]
+    fn parallel_blur_matches_serial_at_fractional_dpi_and_uneven_edges() {
+        let size = ClientPixelSize {
+            width: 1281,
+            height: 1023,
+        };
+        let stride: usize = 1300 * 4;
+        let pixels: Vec<_> = (0..stride * 1030)
+            .map(|i| ((i * 37) ^ (i >> 11)).to_le_bytes()[0])
+            .collect();
+        let target = target_blur_dimensions(size.width, size.height, 1.25);
+        let blur = |workers| {
+            blur_roi(&pixels, stride, (5, 3), size, target, workers).unwrap()
+        };
+        let expected = blur(1);
+        assert!(expected == blur(2));
+        assert!(expected == blur(6));
     }
 
     #[test]

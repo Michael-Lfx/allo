@@ -5,8 +5,8 @@ use flowy_agent_core::SessionRole;
 use super::ReapTarget;
 use crate::handle::router::{DispatchWorkResult, StopWorkResult};
 use crate::handle::{
-    AcceptanceQueue, AgentHandle, BTreeSet, CancelOutcome, Ordering,
-    ReceiptState, TaskTarget, TurnStatus, lock, persist_index,
+    AgentHandle, BTreeSet, CancelOutcome, Ordering, ReceiptState, TaskTarget,
+    TurnStatus, lock, persist_index,
 };
 
 impl AgentHandle {
@@ -93,34 +93,52 @@ impl AgentHandle {
         &self,
         root_session_id: &str,
     ) -> Vec<crate::handle::StopTarget> {
+        let children = if self.inner.session_role(root_session_id)
+            == SessionRole::Router
+        {
+            self.child_works(root_session_id)
+        } else {
+            Vec::new()
+        };
+        self.stop_targets_from_snapshot(
+            root_session_id,
+            &children,
+            &self.visible_acceptances(),
+        )
+    }
+
+    /// Project controls from the UI's work and receipt snapshots without
+    /// opening the acceptance journal during paint. Commands must still use
+    /// `session_stop_targets` to revalidate the current set.
+    #[must_use]
+    pub fn stop_targets_from_snapshot(
+        &self,
+        root_session_id: &str,
+        children: &[crate::ChildWorkSummary],
+        visible: &[(crate::AcceptedMessage, ReceiptState)],
+    ) -> Vec<crate::handle::StopTarget> {
         let mut targets = Vec::new();
         let role = self.inner.session_role(root_session_id);
-        let root_status = self.session_status(root_session_id);
-        let title_map: std::collections::HashMap<String, String> = self
-            .list_sessions()
-            .into_iter()
-            .map(|s| (s.id, s.title))
-            .collect();
-        if root_status.is_busy() {
-            let label = title_map
-                .get(root_session_id)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("")
-                .to_owned();
+        if let Some(root) = lock(&self.inner.state.live).get(root_session_id)
+            && root.status.is_busy()
+        {
+            let label = if root.role == SessionRole::Worker {
+                String::new()
+            } else {
+                root.title.trim().to_owned()
+            };
             targets.push(crate::handle::StopTarget {
                 target: TaskTarget::Session(root_session_id.to_owned()),
                 label,
-                status_key: root_status.key(),
-                stopping: matches!(root_status, TurnStatus::Stopping),
+                status_key: root.status.key(),
+                stopping: matches!(root.status, TurnStatus::Stopping),
                 is_root: true,
             });
         }
         let mut covered_sessions = std::collections::BTreeSet::new();
-        covered_sessions.insert(root_session_id.to_owned());
         if role == SessionRole::Router {
-            for work in self.child_works(root_session_id) {
-                covered_sessions.insert(work.work_id.clone());
+            for work in children {
+                covered_sessions.insert(work.work_id.as_str());
                 if matches!(
                     work.state,
                     crate::handle::router::ChildWorkState::Queued
@@ -148,10 +166,10 @@ impl AgentHandle {
                     let label = if work.title.trim().is_empty() {
                         work.work_id.clone()
                     } else {
-                        work.title
+                        work.title.clone()
                     };
                     targets.push(crate::handle::StopTarget {
-                        target: TaskTarget::Session(work.work_id),
+                        target: TaskTarget::Session(work.work_id.clone()),
                         label,
                         status_key,
                         stopping: work.state
@@ -161,13 +179,12 @@ impl AgentHandle {
                 }
             }
         }
-        let active_receipts: std::collections::BTreeSet<String> =
-            lock(&self.inner.state.active_claims)
-                .keys()
-                .cloned()
-                .collect();
-        let queue = AcceptanceQueue::new(self.inner.state.root.clone());
-        if let Ok(visible) = queue.visible() {
+        if !visible.is_empty() {
+            let active_receipts: BTreeSet<_> =
+                lock(&self.inner.state.active_claims)
+                    .keys()
+                    .cloned()
+                    .collect();
             for (receipt, rstate) in visible {
                 if !matches!(
                     rstate,
@@ -201,8 +218,8 @@ impl AgentHandle {
                         _ => "chat.bg_work_queued",
                     };
                     targets.push(crate::handle::StopTarget {
-                        target: TaskTarget::Receipt(receipt.id),
-                        label: receipt.text,
+                        target: TaskTarget::Receipt(receipt.id.clone()),
+                        label: receipt.text.clone(),
                         status_key,
                         stopping: false,
                         is_root: false,

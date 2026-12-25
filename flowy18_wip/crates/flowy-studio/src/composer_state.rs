@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct ComposerStateInputs<'a> {
+    pub active_sid: Option<&'a str>,
+    pub stop_targets: &'a [flowy_agent::StopTarget],
     pub surface: StudioSurface,
     pub agent: &'a AgentHandle,
     pub i18n: &'a I18n,
@@ -42,7 +44,7 @@ pub struct ComposerStateInputs<'a> {
 pub fn build_composer_view_state(
     inputs: ComposerStateInputs<'_>,
 ) -> crate::composer::ComposerViewState {
-    let active_sid = inputs.agent.active_session_id();
+    let active_sid = inputs.active_sid;
     let surface_mode = if inputs.surface == StudioSurface::Chat {
         crate::composer::ComposerSurfaceMode::ActiveChat
     } else {
@@ -69,13 +71,11 @@ pub fn build_composer_view_state(
     );
     let workspace_full_path = bound_draft
         .map(|root| gpui::SharedString::from(crate::ports::display_path(root)));
-    let stop_targets = active_sid
-        .as_deref()
-        .map_or_default(|sid| inputs.agent.session_stop_targets(sid));
+    let stop_targets = inputs.stop_targets;
     let all_stopping = !inputs.submission_pending
         && !stop_targets.is_empty()
         && stop_targets.iter().all(|t| t.stopping);
-    let legacy_standard_session = active_sid.as_deref().is_some_and(|sid| {
+    let legacy_standard_session = active_sid.is_some_and(|sid| {
         inputs.agent.session_role(sid) == SessionRole::Standard
     });
     let draft_recovery = inputs.recoverable_home_draft_excerpt.map(|excerpt| {
@@ -101,12 +101,12 @@ pub fn build_composer_view_state(
             .map(crate::composer::ContextRingSnapshot::from_report)
     })
     .flatten();
-    let (_, effective_permission) = active_sid
-        .as_deref()
-        .map_or_default(|sid| inputs.agent.session_permission_view(sid));
+    let effective_permission = active_sid.map_or_default(|sid| {
+        inputs.agent.session_effective_permission_mode(sid)
+    });
     crate::composer::ComposerViewState {
         surface_mode,
-        active_session_id: active_sid,
+        active_session_id: active_sid.map(str::to_owned),
         model: inputs.model,
         model_menu_open: inputs.model_menu_open,
         running: inputs.submission_pending
