@@ -152,7 +152,7 @@ pub(super) fn render_receipt_row(
                 .rounded(theme.radius_control())
                 .bg(theme.soft().opacity(0.45))
                 .cursor_pointer()
-                .hover(move |style| style.bg(theme.soft()))
+                .hover(move |style| style.bg(theme.hover_bg()))
                 .flex()
                 .items_center()
                 .gap(theme.space(8.))
@@ -173,7 +173,7 @@ pub(super) fn render_receipt_row(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_xs()
+                                        .text_size(theme.caption_size())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.ink())
                                         .overflow_hidden()
@@ -199,7 +199,7 @@ pub(super) fn render_receipt_row(
                         .when(!owner.trim().is_empty(), |col| {
                             col.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .text_color(theme.muted())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -424,7 +424,7 @@ pub fn render_child_work_row(
             .items_center()
             .gap(theme.space(8.))
             .cursor_pointer()
-            .hover(move |style| style.bg(theme.soft()))
+            .hover(move |style| style.bg(theme.hover_bg()))
             .child(div().size(px(6.)).flex_none().rounded_full().bg(dot_color))
             .child(
                 div()
@@ -443,7 +443,7 @@ pub fn render_child_work_row(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .overflow_hidden()
@@ -467,7 +467,7 @@ pub fn render_child_work_row(
                     .when_some(subtitle, |col, text| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .overflow_hidden()
                                 .whitespace_nowrap()

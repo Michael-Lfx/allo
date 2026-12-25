@@ -204,7 +204,7 @@ impl StudioDesk {
         .overflow_hidden()
         .border_1()
         .border_color(if selected {
-            theme.ink()
+            theme.selected_ink()
         } else {
             theme.hairline()
         })

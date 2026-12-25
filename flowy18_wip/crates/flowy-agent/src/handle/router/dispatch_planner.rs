@@ -119,6 +119,11 @@ pub(super) fn dispatch_fingerprint_for_request(
             format!("{base}\n{capability}").as_bytes(),
         );
     }
+    if req.requires_existing_project {
+        base = crate::delivery::hash_bytes(
+            format!("{base}\nrequires_existing_project").as_bytes(),
+        );
+    }
     if propagated.is_empty() {
         return base;
     }
@@ -291,7 +296,7 @@ pub(super) fn resolve_dispatch_expected_deliverables_with_fallback(
     req: &DispatchWorkRequest,
 ) -> Vec<flowy_agent_core::RequiredDeliverable> {
     let mut out = resolve_dispatch_expected_deliverables(req);
-    if !out.is_empty() {
+    if !out.is_empty() || crate::verify::forbids_file_outputs(&req.brief) {
         return out;
     }
     let trace = crate::handle::gate_trace::enabled();

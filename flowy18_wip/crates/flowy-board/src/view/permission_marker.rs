@@ -23,7 +23,7 @@ pub fn full_access_chip(
         .rounded(theme.radius_pill())
         .bg(theme.status_attention_bg())
         .text_color(theme.status_attention())
-        .text_xs()
+        .text_size(theme.caption_size())
         .child(theme::icons::shield_check().size(px(12.)))
         .child(label.into())
         .into_any_element()

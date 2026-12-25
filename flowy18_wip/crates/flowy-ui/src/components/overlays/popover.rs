@@ -145,13 +145,14 @@ impl<E: gpui::Element> gpui::Element for PrepaintBounds<E> {
 }
 
 /// Records the trigger's actual bounds after layout, including scrolling.
+/// An animation may wrap the interactive trigger, so only its layout is required.
 pub fn anchor_trigger<E>(
     element: E,
     anchor_id: impl Into<SharedString>,
     ui: &UiContext,
 ) -> PrepaintBounds<E>
 where
-    E: gpui::StatefulInteractiveElement + gpui::Element,
+    E: gpui::Element,
 {
     let id = anchor_id.into();
     let host = ui.overlays.downgrade();

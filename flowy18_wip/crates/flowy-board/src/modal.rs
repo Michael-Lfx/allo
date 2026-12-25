@@ -126,8 +126,8 @@ impl BoardView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(15.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.section_title_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(agent_title),
                     )
@@ -139,7 +139,7 @@ impl BoardView {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(modal_title.clone()),
                     ),
@@ -221,8 +221,8 @@ impl BoardView {
                             .gap(px(8.))
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(self.theme.caption_size())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pressure_col)
                                     .child(theme::selectable::label(format!(
                                         "{}%",
@@ -231,7 +231,7 @@ impl BoardView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(theme::selectable::label(self.tf(
                                         "board.ctx_isolated_window",
@@ -240,7 +240,7 @@ impl BoardView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(accuracy_color)
                                     .child(theme::selectable::label(
@@ -250,7 +250,7 @@ impl BoardView {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.ink())
                             .child(usage_summary),
                     ),
@@ -302,8 +302,8 @@ impl BoardView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(cat_name),
                     )
@@ -332,7 +332,7 @@ impl BoardView {
                             .w(px(52.))
                             .flex_none()
                             .text_right()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(format_tokens_with_accuracy(
@@ -353,7 +353,7 @@ impl BoardView {
                 if cat.items.is_empty() {
                     items_box = items_box.child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(theme::selectable::label(
                                 self.t("board.ctx_category_empty"),
@@ -368,7 +368,7 @@ impl BoardView {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.))
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .child(
                                     div()
                                         .flex_1()
@@ -424,7 +424,7 @@ impl BoardView {
                     .border_1()
                     .border_color(self.theme.hairline())
                     .bg(self.theme.canvas())
-                    .text_size(px(12.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(theme::selectable::label(
                         self.t("board.ctx_category_empty"),
@@ -533,8 +533,8 @@ impl BoardView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(15.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(self.theme.section_title_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(theme::selectable::label(title_display)),
                     )
@@ -546,7 +546,7 @@ impl BoardView {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(trace_title.clone()),
                     ),

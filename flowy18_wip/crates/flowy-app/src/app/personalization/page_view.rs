@@ -228,7 +228,7 @@ fn tab_button(
         .border_0()
         .border_b_2()
         .border_color(if selected {
-            theme.ink()
+            theme.selected_ink()
         } else {
             theme.canvas().opacity(0.)
         })
@@ -241,7 +241,11 @@ fn tab_button(
         } else {
             FontWeight::NORMAL
         })
-        .text_color(if selected { theme.ink() } else { theme.muted() })
+        .text_color(if selected {
+            theme.selected_ink()
+        } else {
+            theme.muted()
+        })
         .hover(move |style| style.text_color(theme.ink()))
         .on_click(move |_event, _window, cx| {
             target.update(cx, |ctrl, cx| ctrl.select_tab(tab, cx));

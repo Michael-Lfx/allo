@@ -919,6 +919,11 @@ fn fix01_cross_project_same_name_full_channel_audit_and_tool_turn() {
 #[test]
 fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b()
  {
+    // Leave room for the router tool schemas and a checkpoint alongside
+    // the active turn. Three quarters of 5,400 stays below the 4,096-token
+    // trigger floor, so the same padded history still forces compaction.
+    const CONTEXT_WINDOW: u64 = 5_400;
+
     let dir = unique_fix01_dir("compaction");
     let store_dir = dir.join("store");
     flowy_core::fs::create_dir_all(&store_dir).unwrap();
@@ -957,10 +962,10 @@ fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b(
         }),
     );
 
-    // Small context_window=5000 (trigger=4096) guarantees `<conversation-checkpoint>`
-    // compaction triggers once a scope accumulates ~4 padded turns.
-    let handle =
-        AgentHandle::with_config(store_dir.clone(), server.config(5_000));
+    let handle = AgentHandle::with_config(
+        store_dir.clone(),
+        server.config(CONTEXT_WINDOW),
+    );
     handle
         .inner
         .state
@@ -1082,7 +1087,8 @@ fn fix01_compaction_isolates_before_checkpoint_and_never_leaks_a_summary_into_b(
         ),
     );
     drop(handle);
-    let handle = AgentHandle::with_config(store_dir, server.config(5_000));
+    let handle =
+        AgentHandle::with_config(store_dir, server.config(CONTEXT_WINDOW));
     handle.set_autonomous_drain(false);
     assert_eq!(handle.ensure_primary_router_session().unwrap(), root_id);
     for (id, workspace, prompt) in [

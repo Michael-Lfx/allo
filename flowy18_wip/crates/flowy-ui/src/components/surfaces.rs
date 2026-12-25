@@ -545,7 +545,7 @@ impl RenderOnce for ObjectCard {
             let a11y_label =
                 self.a11y_label.take().unwrap_or_else(|| self.title.clone());
             let hover_border = theme.control_border_hover();
-            let hover_bg = theme.soft();
+            let hover_bg = theme.hover_bg();
             let mut card = interactive(id, a11y_label, &theme)
                 .hover(move |s| s.border_color(hover_border).bg(hover_bg))
                 .on_click(on_click);

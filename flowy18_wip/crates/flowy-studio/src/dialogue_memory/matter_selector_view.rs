@@ -43,12 +43,16 @@ pub(super) fn render_matter_selector_trigger(
         ui::icons::chevron_down().size(px(11.))
     };
     let (bg, fg, border) = if open {
-        (theme.soft(), theme.ink(), theme.control_border_hover())
+        (
+            theme.selected_bg(),
+            theme.selected_ink(),
+            theme.control_border_hover(),
+        )
     } else if is_bound {
         (
-            theme.status_active_bg(),
-            theme.status_active(),
-            theme.status_active().opacity(0.28),
+            theme.selected_bg(),
+            theme.selected_ink(),
+            theme.selected_ink().opacity(0.28),
         )
     } else {
         (
@@ -57,8 +61,8 @@ pub(super) fn render_matter_selector_trigger(
             theme.control_border(),
         )
     };
-    let hover_bg = if is_bound {
-        theme.status_active_bg()
+    let hover_bg = if open || is_bound {
+        theme.selected_bg()
     } else {
         theme.dock_hover()
     };
@@ -429,7 +433,11 @@ fn selector_row(
         .h(px(30.))
         .px(px(8.))
         .rounded(theme.radius_control())
-        .bg(if selected { theme.soft() } else { theme.card() })
+        .bg(if selected {
+            theme.selected_bg()
+        } else {
+            theme.card()
+        })
         .flex()
         .items_center()
         .justify_between()
@@ -441,9 +449,15 @@ fn selector_row(
         } else {
             FontWeight::NORMAL
         })
-        .text_color(theme.ink())
+        .text_color(if selected {
+            theme.selected_ink()
+        } else {
+            theme.ink()
+        })
         .when(disabled, |el| el.opacity(0.5))
-        .when(!disabled, move |el| el.hover(move |s| s.bg(theme.soft())))
+        .when(!disabled && !selected, move |el| {
+            el.hover(move |s| s.bg(theme.hover_bg()))
+        })
         .child(
             div()
                 .flex_1()
@@ -483,7 +497,7 @@ fn action_row(
         .text_size(theme.caption_size())
         .text_color(theme.muted())
         .cursor_pointer()
-        .hover(move |s| s.bg(theme.soft()).text_color(theme.ink()))
+        .hover(move |s| s.bg(theme.hover_bg()).text_color(theme.ink()))
         .child(icon.flex_none())
         .child(label)
         .on_click(on_click)

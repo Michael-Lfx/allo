@@ -67,8 +67,8 @@ impl WorkbenchDrawer {
             .gap(px(6.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(self.theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .child(crate::selectable::text(
                         ("wi-reason-title", id.1),
@@ -78,7 +78,7 @@ impl WorkbenchDrawer {
             .when(!reason_text.is_empty(), |card| {
                 card.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.ink())
                         .whitespace_normal()
                         .child(crate::selectable::text(
@@ -89,9 +89,14 @@ impl WorkbenchDrawer {
             })
             .when_some(hint_text, |card, hint| {
                 card.child(
-                    div().text_xs().text_color(fg).whitespace_normal().child(
-                        crate::selectable::text(("wi-reason-hint", id.1), hint),
-                    ),
+                    div()
+                        .text_size(self.theme.caption_size())
+                        .text_color(fg)
+                        .whitespace_normal()
+                        .child(crate::selectable::text(
+                            ("wi-reason-hint", id.1),
+                            hint,
+                        )),
                 )
             })
             .when(!item.known_results.is_empty(), |card| {
@@ -103,7 +108,7 @@ impl WorkbenchDrawer {
                     .join(", ");
                 card.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::text(
@@ -124,7 +129,7 @@ impl WorkbenchDrawer {
                     .join(", ");
                 card.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::text(
@@ -305,7 +310,7 @@ impl WorkbenchDrawer {
                             .gap(self.theme.space(8.))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.muted())
                                     .child(crate::selectable::label(owner)),
@@ -318,7 +323,7 @@ impl WorkbenchDrawer {
                             .p(self.theme.space(10.))
                             .rounded(self.theme.radius_control())
                             .bg(self.theme.soft().opacity(0.45))
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.ink())
                             .whitespace_normal()
                             .child(crate::selectable::label(

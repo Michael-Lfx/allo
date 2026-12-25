@@ -184,7 +184,7 @@ impl RenderOnce for PendingCardsSlotView {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(theme.caption_size())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.status_attention())
                                         .child(header_label),
@@ -202,8 +202,8 @@ impl RenderOnce for PendingCardsSlotView {
                                     .py(px(2.))
                                     .rounded(theme.radius_control())
                                     .cursor_pointer()
-                                    .hover(move |s| s.bg(theme.soft()))
-                                    .text_xs()
+                                    .hover(move |s| s.bg(theme.hover_bg()))
+                                    .text_size(theme.caption_size())
                                     .text_color(theme.muted())
                                     .child(collapse_label)
                                     .on_click(move |_, window, cx| {
@@ -339,7 +339,7 @@ fn pending_card_shell(
             .py(px(1.))
             .rounded(theme.radius_control())
             .bg(theme.soft())
-            .text_xs()
+            .text_size(theme.caption_size())
             .text_color(theme.muted())
             .child(crate::selectable::label(tag))
             .into_any_element()
@@ -370,8 +370,8 @@ fn pending_card_shell_with_header(
         .child(icon)
         .child(
             div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(theme.caption_size())
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.ink())
                 .child(crate::selectable::label(title.clone())),
         );
@@ -480,8 +480,8 @@ fn render_pending_cards_collapsed_capsule(
                         .child(
                             div()
                                 .flex_none()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(theme.caption_size())
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.status_attention())
                                 .child(label),
                         )
@@ -493,7 +493,7 @@ fn render_pending_cards_collapsed_capsule(
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .text_color(theme.ink())
                                     .child(hint),
                             )
@@ -505,7 +505,7 @@ fn render_pending_cards_collapsed_capsule(
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.status_attention())
                         .child(expand_label)

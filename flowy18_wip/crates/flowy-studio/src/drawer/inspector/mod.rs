@@ -222,6 +222,15 @@ impl WorkbenchDrawer {
                 theme::StatusPill::new(self.t(badge_key)).warning()
             }
             "error" => theme::StatusPill::new(self.t(badge_key)).danger(),
+            "completed" => theme::StatusPill::new(self.t(badge_key))
+                .colors(self.theme.canvas().opacity(0.), self.theme.muted())
+                .px(px(0.))
+                .font_weight(FontWeight::NORMAL)
+                .leading(
+                    theme::icons::check()
+                        .size(px(11.))
+                        .text_color(self.theme.status_verified()),
+                ),
             "passed" => theme::StatusPill::new(self.t(badge_key)).success(),
             "delivered" => theme::StatusPill::new(self.t(badge_key)).active(),
             _ => theme::StatusPill::new(self.t(badge_key)),
@@ -246,7 +255,8 @@ impl WorkbenchDrawer {
                 );
                 let sib_id = sibling.work_id.clone();
                 let open_title = sib_title.clone();
-                pills = pills.child(
+                pills = pills.child(theme::motion::navigation_hover(
+                    ("sibling-ink", ix as u64),
                     theme::interactive(
                         ("work-inspector-sibling", ix as u64),
                         SharedString::from(sib_title.clone()),
@@ -254,31 +264,32 @@ impl WorkbenchDrawer {
                     )
                     .px(self.theme.space(8.))
                     .py(px(3.))
-                    .rounded(self.theme.radius_pill())
+                    .relative()
                     .border_1()
-                    .border_color(if active {
-                        self.theme.control_border_hover()
-                    } else {
-                        self.theme.hairline()
+                    .border_color(self.theme.hairline().opacity(0.))
+                    .when(active, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left(px(8.))
+                                .right(px(8.))
+                                .h(px(1.))
+                                .bg(self.theme.ink().opacity(0.7)),
+                        )
                     })
-                    .bg(if active {
-                        self.theme.soft()
-                    } else {
-                        self.theme.canvas()
-                    })
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
                     .text_color(if active {
-                        self.theme.ink()
+                        self.theme.selected_ink()
                     } else {
                         self.theme.muted()
                     })
                     .cursor_pointer()
-                    .hover(|s| s.bg(self.theme.soft()))
                     .child(crate::ports::clip_label(&sib_title, 20))
                     .on_click(cx.listener(
                         move |drawer, _, _, cx| {
@@ -291,7 +302,10 @@ impl WorkbenchDrawer {
                             );
                         },
                     )),
-                );
+                    self.theme,
+                    active,
+                    policy,
+                ));
             }
             pills
         });
@@ -343,7 +357,7 @@ impl WorkbenchDrawer {
             .when(is_member, |col| {
                 col.child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(self.t("drawer.work_read_only")),
                 )
@@ -353,10 +367,10 @@ impl WorkbenchDrawer {
                 div()
                     .w_full()
                     .p(self.theme.space(12.))
-                    .rounded(self.theme.radius_card())
+                    .relative()
                     .border_1()
-                    .border_color(self.theme.hairline())
-                    .bg(self.theme.canvas())
+                    .border_color(self.theme.hairline().opacity(0.))
+                    .child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.theme.hairline()))
                     .flex()
                     .flex_col()
                     .gap(self.theme.space(8.))
@@ -372,7 +386,7 @@ impl WorkbenchDrawer {
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
                                     .whitespace_normal()
                                     .child(crate::selectable::label(

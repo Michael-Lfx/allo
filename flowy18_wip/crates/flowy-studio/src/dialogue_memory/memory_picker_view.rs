@@ -69,7 +69,7 @@ pub(super) fn render_memory_picker_popover(
                     div()
                         .font(ui::ui_font())
                         .text_size(theme.helper_size())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink())
                         .child(i18n.t("memory.pick_button")),
                 )
@@ -95,7 +95,7 @@ pub(super) fn render_memory_picker_popover(
                 .text_size(theme.caption_size())
                 .text_color(theme.muted())
                 .cursor_pointer()
-                .hover(move |s| s.bg(theme.soft()).text_color(theme.ink()))
+                .hover(move |s| s.bg(theme.hover_bg()).text_color(theme.ink()))
                 .child(label)
                 .on_click(move |_, _, cx| {
                     target.update(
@@ -385,17 +385,19 @@ fn render_candidate_group(
                 .rounded(theme.radius_control())
                 .border_1()
                 .border_color(if already_selected {
-                    theme.status_active().opacity(0.45)
+                    theme.selected_ink().opacity(0.45)
                 } else {
                     theme.card()
                 })
                 .bg(if already_selected {
-                    theme.soft()
+                    theme.selected_bg()
                 } else {
                     theme.card()
                 })
                 .cursor_pointer()
-                .hover(move |s| s.bg(theme.soft()))
+                .when(!already_selected, |row| {
+                    row.hover(move |s| s.bg(theme.hover_bg()))
+                })
                 .flex()
                 .flex_col()
                 .gap(px(2.))

@@ -37,14 +37,21 @@ fn wait_idle(handle: &AgentHandle, session_id: &str) {
 }
 
 #[test]
-fn tc08_permissions_are_audit_only_after_restart() {
+fn tc08_restart_restores_only_the_chosen_session_mode() {
     use flowy_agent_core::PermissionMode::{Auto, FullAccess};
     let dir = tempfile::tempdir().unwrap();
     let handle =
         AgentHandle::with_config(dir.path().to_owned(), LlmConfig::default());
     let id = handle.create_router_session().unwrap();
+    let other = handle.create_router_session().unwrap();
+    let folder = tempfile::tempdir().unwrap();
     assert_eq!(handle.session_permission_view(&id), (Auto, Auto));
     handle.set_session_permission_mode(&id, FullAccess).unwrap();
+    handle
+        .inner
+        .state
+        .authorize_external_root(&id, folder.path())
+        .unwrap();
     assert_eq!(
         handle.session_permission_view(&id),
         (FullAccess, FullAccess)
@@ -52,7 +59,22 @@ fn tc08_permissions_are_audit_only_after_restart() {
     drop(handle);
     let reopened =
         AgentHandle::with_config(dir.path().to_owned(), LlmConfig::default());
-    assert_eq!(reopened.session_permission_view(&id), (FullAccess, Auto));
+    assert_eq!(
+        reopened.session_permission_view(&id),
+        (FullAccess, FullAccess)
+    );
+    assert_eq!(reopened.session_permission_view(&other), (Auto, Auto));
+    assert!(
+        !reopened
+            .inner
+            .state
+            .is_authorized_external_path(&id, &folder.path().to_string_lossy())
+    );
+    reopened.set_session_permission_mode(&id, Auto).unwrap();
+    drop(reopened);
+    let reopened =
+        AgentHandle::with_config(dir.path().to_owned(), LlmConfig::default());
+    assert_eq!(reopened.session_permission_view(&id), (Auto, Auto));
 }
 
 #[test]

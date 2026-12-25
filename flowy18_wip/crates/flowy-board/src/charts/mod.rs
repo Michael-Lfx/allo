@@ -67,7 +67,7 @@ fn chart_tooltip_overlay(
         .gap(px(2.))
         .child(
             div()
-                .text_size(px(10.5))
+                .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                 .line_height(px(14.))
                 .text_color(theme.muted())
                 .whitespace_nowrap()
@@ -87,9 +87,9 @@ fn chart_tooltip_overlay(
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(theme.caption_size())
                         .line_height(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.ink())
                         .whitespace_nowrap()
                         .child(y_label.to_owned()),
@@ -236,7 +236,7 @@ pub fn proportional_hbar_row(
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(theme.caption_size())
                         .line_height(px(16.))
                         .text_color(theme.muted())
                         .child(flowy_ui::selectable::label(trailing)),

@@ -39,14 +39,14 @@ impl WorkbenchDrawer {
             .py(px(6.))
             .rounded(self.theme.radius_control())
             .cursor_pointer()
-            .hover(|s| s.bg(self.theme.soft()))
+            .hover(|s| s.bg(self.theme.hover_bg()))
             .flex()
             .items_center()
             .gap(self.theme.space(8.))
             .child(
                 div()
                     .flex_none()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(ctx_label),
             )
@@ -57,7 +57,7 @@ impl WorkbenchDrawer {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(self.t("diag.hub_ctx_empty")),
             )
@@ -132,22 +132,22 @@ impl WorkbenchDrawer {
         .py(px(6.))
         .rounded(self.theme.radius_control())
         .cursor_pointer()
-        .hover(|s| s.bg(self.theme.soft()))
+        .hover(|s| s.bg(self.theme.hover_bg()))
         .flex()
         .items_center()
         .gap(self.theme.space(8.))
         .child(
             div()
                 .flex_none()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(ctx_label),
         )
         .child(
             div()
                 .flex_none()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(self.theme.caption_size())
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(pressure_color)
                 .child(pct_label),
         )
@@ -160,7 +160,7 @@ impl WorkbenchDrawer {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(meta_label),
         )

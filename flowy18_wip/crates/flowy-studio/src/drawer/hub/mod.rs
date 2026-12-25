@@ -412,7 +412,7 @@ impl WorkbenchDrawer {
                     .debug_selector(|| "drawer-work-scope-header".to_owned())
                     .w_full()
                     .px(self.theme.space(8.))
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.muted())
                     .overflow_hidden()
@@ -534,7 +534,7 @@ impl WorkbenchDrawer {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .text_center()
                             .child(crate::selectable::label(
@@ -572,7 +572,7 @@ impl WorkbenchDrawer {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .text_center()
                             .child(crate::selectable::label(
@@ -607,7 +607,7 @@ impl WorkbenchDrawer {
                     .py(px(7.))
                     .rounded(self.theme.radius_control())
                     .cursor_pointer()
-                    .hover(|style| style.bg(self.theme.soft()))
+                    .hover(|style| style.bg(self.theme.hover_bg()))
                     .flex()
                     .items_center()
                     .gap(self.theme.space(8.))
@@ -621,7 +621,7 @@ impl WorkbenchDrawer {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .overflow_hidden()

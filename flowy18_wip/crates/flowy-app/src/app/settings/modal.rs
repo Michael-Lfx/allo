@@ -117,7 +117,7 @@ pub(in crate::app) fn render_language_menu(
         .max_h_viewport(px(320.))
         .scrollbar_inset(px(6.))
         .viewport_style(|s| s.p_1().v_flex().gap(px(2.)));
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
     let row_h = theme.control_height(theme::ControlSize::Medium);
     for locale in Locale::ALL {
         let selected = i18n.locale() == locale;
@@ -155,12 +155,13 @@ pub(in crate::app) fn render_language_menu(
             .whitespace_nowrap();
         let row = row
             .bg(bg)
+            .when(selected, |row| row.text_color(theme.selected_ink()))
             .when(!selected, move |item| item.hover(move |s| s.bg(hover_bg)))
             .when(selected, |item| {
                 let check = theme::icons::check()
                     .size(px(14.))
                     .flex_none()
-                    .text_color(theme.accent());
+                    .text_color(theme.selected_ink());
                 item.child(check)
             });
         list = list.child(row);
@@ -336,7 +337,11 @@ fn nav_link(
     } else {
         FontWeight::NORMAL
     };
-    let fg = if selected { theme.ink() } else { theme.muted() };
+    let fg = if selected {
+        theme.selected_ink()
+    } else {
+        theme.muted()
+    };
     let bg = if selected {
         theme.dock_selected()
     } else {

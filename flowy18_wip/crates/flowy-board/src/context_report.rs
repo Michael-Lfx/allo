@@ -215,7 +215,7 @@ impl BoardView {
                             .whitespace_nowrap()
                             .truncate()
                             .text_size(self.theme.helper_size())
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(report.label.clone()),
                     )
@@ -223,7 +223,7 @@ impl BoardView {
                         div()
                             .max_w_full()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(theme::selectable::label(self.tf(
                                 "board.ctx_isolated_window",
@@ -249,7 +249,7 @@ impl BoardView {
             let aid = report.agent_id.clone();
             let sid = session_id.to_owned();
             let kind = cat.kind;
-            let hover_bg = self.theme.soft();
+            let hover_bg = self.theme.hover_bg();
             let hover_border = self.theme.control_border_hover();
 
             let target_fraction = if cat.tokens == 0 { 0.0 } else { share };
@@ -323,7 +323,7 @@ impl BoardView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_right()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(format_tokens_with_accuracy(
                         cat.tokens,
@@ -400,8 +400,8 @@ impl BoardView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(self.theme.body_size())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
                                     .child(theme::selectable::label(
                                         self.t("board.ctx_report_title"),
@@ -434,7 +434,9 @@ impl BoardView {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .truncate()
-                                            .text_size(px(11.))
+                                            .text_size(
+                                                self.theme.caption_size(),
+                                            )
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(self.theme.ink())
                                             .child(theme::selectable::label(
@@ -445,7 +447,7 @@ impl BoardView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(11.))
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(accuracy_color)
                                     .child(theme::selectable::label(
@@ -459,7 +461,7 @@ impl BoardView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .line_height(px(16.))
                             .text_color(self.theme.muted())
                             .child(header_right);

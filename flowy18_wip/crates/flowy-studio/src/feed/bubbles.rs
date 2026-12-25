@@ -40,7 +40,7 @@ impl ChatFeed {
         let visible =
             is_copied || self.hovered_attachment_reply == Some(row_id);
         let (soft, ink, verified, muted) = (
-            self.theme.output_soft(),
+            self.theme.hover_bg(),
             self.theme.ink(),
             self.theme.status_verified(),
             self.theme.muted(),
@@ -537,8 +537,8 @@ impl ChatFeed {
                 markdown_body,
                 640.,
                 (
-                    if follows_summary { 0. } else { 8. },
-                    if show_actions || live { 8. } else { 12. },
+                    if follows_summary { 0. } else { 4. },
+                    if show_actions || live { 4. } else { 8. },
                 ),
                 "chat-final-bubble",
                 cx,

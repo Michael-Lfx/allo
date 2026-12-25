@@ -15,6 +15,11 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+// Center the rail on the header icon (6px inset + half of 16px).
+const RAIL_X: f32 = 14.;
+const BRANCH_WIDTH: f32 = 14.;
+const STEP_INSET: f32 = BRANCH_WIDTH + 6.;
+
 pub(super) struct ChildActivity {
     snapshot: ChildActivitySnapshot,
     progress: Progress,
@@ -174,26 +179,18 @@ impl ChatFeed {
         changed
     }
 
-    pub(super) fn child_time(
-        &self,
-        id: &str,
-        cx: &Context<'_, Self>,
-    ) -> Option<gpui::AnyElement> {
+    pub(super) fn child_time(&self, id: &str) -> Option<gpui::Div> {
         let ms = self.child_activity.get(id)?.elapsed()?;
         let secs = ms / 1000;
         let value = format!("{secs}.{}", ms % 1000 / 100);
         let text = self.tf("chat.duration_secs", &[("n", &value)]);
-        let policy = self.effective_motion_policy(cx);
-        let label = div().text_xs().text_color(self.theme.muted()).child(text);
-        Some(if motion::travel_scale(policy) > 0. {
-            motion::counter_roll_reveal(
-                SharedString::from(format!("time-{id}-{secs}")),
-                policy,
-                label,
-            )
-        } else {
-            label.into_any_element()
-        })
+        Some(
+            div()
+                .font(flowy_ui::mono_font())
+                .text_size(self.theme.caption_size())
+                .text_color(self.theme.muted())
+                .child(text),
+        )
     }
 
     fn activity_step(
@@ -204,14 +201,12 @@ impl ChatFeed {
         color: gpui::Rgba,
         cx: &Context<'_, Self>,
     ) -> gpui::AnyElement {
-        let mut title = self.activity_label(group);
-        if group.calls > 1
-            && matches!(group.action, Action::Search | Action::Fetch)
-        {
-            title = format!("{title} × {}", group.calls);
-        }
+        let title = self.activity_label(group);
+        let show_count = group.calls > 1
+            && matches!(group.action, Action::Search | Action::Fetch);
         let (icon, ink) = match group.state {
             State::Failed => (icons::circle_alert(), self.theme.danger()),
+            State::Done => (icons::check(), self.theme.muted()),
             State::Waiting => (icons::clock(), self.theme.status_attention()),
             _ => (
                 match group.action {
@@ -223,7 +218,7 @@ impl ChatFeed {
                     Action::Other => icons::sparkles(),
                 },
                 if group.state == State::Active {
-                    color
+                    self.theme.status_active()
                 } else {
                     self.theme.muted()
                 },
@@ -234,28 +229,41 @@ impl ChatFeed {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(icon.size(px(14.)).flex_none().text_color(ink))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .text_color(if group.state == State::Active {
-                        self.theme.ink()
+                    .text_size(self.theme.caption_size())
+                    .text_color(if group.state == State::Done {
+                        self.theme.muted()
                     } else {
-                        ink
+                        self.theme.ink()
+                    })
+                    .when(group.state == State::Active, |s| {
+                        s.font_weight(gpui::FontWeight::MEDIUM)
                     })
                     .child(title),
-            );
+            )
+            .when(show_count, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .font(flowy_ui::mono_font())
+                        .text_size(self.theme.caption_size())
+                        .text_color(self.theme.muted())
+                        .child(format!("×{}", group.calls)),
+                )
+            });
         let line = div()
             .flex_none()
-            .w(px(19.))
-            .h(px(16.))
-            .mt(px(-16.))
+            .w(px(BRANCH_WIDTH))
+            .h(px(14.))
+            .mt(px(-14.))
             .border_l_1()
             .border_b_1()
-            .rounded_bl(px(9.))
+            .rounded_bl(px(7.))
             .border_color(color);
         let row = div()
             .w_full()
@@ -263,7 +271,7 @@ impl ChatFeed {
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(32.));
+            .h(px(28.));
         if motion::travel_scale(policy) == 0. {
             return row.child(line).child(content).into_any_element();
         }
@@ -272,7 +280,7 @@ impl ChatFeed {
             SharedString::from(format!("{key}-line")),
             gpui::Animation::new(motion::SLOW)
                 .with_easing(motion::delayed(delay, motion::entrance())),
-            |el, t| el.w(px(19. * t)).opacity(t),
+            |el, t| el.w(px(BRANCH_WIDTH * t)).opacity(t),
         );
         let text = content.with_animation(
             SharedString::from(format!(
@@ -292,8 +300,9 @@ impl ChatFeed {
         index: usize,
         row: u64,
         id: &str,
+        compact: bool,
         cx: &Context<'_, Self>,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Option<(gpui::AnyElement, gpui::AnyElement)> {
         let activity = self.child_activity.get(id)?;
         let Progress { groups, sources } = &activity.progress;
         if groups.is_empty() {
@@ -313,13 +322,16 @@ impl ChatFeed {
         }
         let key = format!("child-{row}-{id}");
         let expanded = activity.expanded.unwrap_or(
-            activity.live && groups.len() <= 3 && sources.len() <= 1,
+            !compact
+                && activity.live
+                && groups.len() <= 3
+                && sources.len() <= 1,
         );
-        let preview = (activity.live
-            && activity.expanded.is_none()
-            && !expanded)
-            || (activity.settling()
-                && motion::travel_scale(self.effective_motion_policy(cx)) > 0.);
+        let preview = !compact
+            && ((activity.live && activity.expanded.is_none() && !expanded)
+                || (activity.settling()
+                    && motion::travel_scale(self.effective_motion_policy(cx))
+                        > 0.));
         let work = id.to_owned();
         let hint = self.t(if expanded {
             "history.hide_work"
@@ -337,15 +349,13 @@ impl ChatFeed {
         .gap(px(6.))
         .py(px(4.))
         .cursor_pointer()
-        .hover(|s| s.text_color(self.theme.ink()))
-        .child(motion::counter_roll_reveal(
-            SharedString::from(format!(
-                "{key}-count-{steps}-{}",
-                sources.len()
-            )),
-            self.effective_motion_policy(cx),
-            label,
-        ))
+        .px(self.theme.space(6.))
+        .rounded(self.theme.radius_control())
+        .hover(|s| s.bg(self.theme.hover_bg()).text_color(self.theme.ink()))
+        .text_size(self.theme.caption_size())
+        .text_color(self.theme.muted())
+        .child(icons::list_check().size(px(14.)))
+        .child(steps.to_string())
         .child(motion::rotating_chevron(
             SharedString::from(format!("{key}-arrow")),
             expanded,
@@ -361,7 +371,7 @@ impl ChatFeed {
                 cx.notify();
             }
         }));
-        let branch = self.phase_color(activity.phase);
+        let branch = self.theme.line();
         let mut body = div().w_full().min_w_0().flex().flex_col().items_start();
         let start = if expanded {
             0
@@ -395,29 +405,46 @@ impl ChatFeed {
             activity.live && (expanded || preview) && !sources.is_empty();
         let mixed = sources.iter().any(|s| s.opened)
             && sources.iter().any(|s| !s.opened);
-        let mut footer =
-            div().w_full().min_w_0().flex().items_center().gap(px(8.));
-        if show_inline {
-            let list =
-                div().flex_1().min_w_0().pl(px(54.)).flex().items_start();
-            footer = footer.child(self.source_links(
-                list,
-                &format!("{key}-first"),
-                &sources[..1],
-                false,
-                cx,
-            ));
-        } else if let Some(summary) = self.child_conclusion(id, cx) {
-            footer = footer.child(div().min_w_0().flex_1().child(summary));
+        let footer = if show_inline {
+            let list = div()
+                .w_full()
+                .min_w_0()
+                .pl(px(RAIL_X + STEP_INSET))
+                .flex()
+                .items_start();
+            Some(
+                self.source_links(
+                    list,
+                    &format!("{key}-first"),
+                    &sources[..1],
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        } else if activity.phase == Phase::Running && !expanded && !preview {
+            groups
+                .iter()
+                .rev()
+                .find(|g| g.state == State::Active)
+                .or_else(|| groups.last())
+                .map(|group| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(RAIL_X + STEP_INSET))
+                        .truncate()
+                        .child(self.activity_label(group))
+                        .into_any_element()
+                })
         } else {
-            footer = footer.pl(px(56.));
-        }
-        footer = footer.child(div().flex_none().child(toggle));
+            self.child_conclusion(id, cx)
+        };
         if expanded && sources.len() > usize::from(show_inline) {
             let list = div()
                 .w_full()
                 .min_w_0()
-                .pl(px(22.))
+                .pl(px(STEP_INSET))
                 .flex()
                 .flex_col()
                 .items_start();
@@ -437,19 +464,20 @@ impl ChatFeed {
             policy,
             body,
         );
-        Some(
+        Some((
+            toggle.into_any_element(),
             div()
                 .w_full()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .items_start()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
-                .child(div().w_full().pl(px(32.)).child(details))
-                .child(footer)
+                .child(div().w_full().pl(px(RAIL_X)).child(details))
+                .children(footer)
                 .into_any_element(),
-        )
+        ))
     }
 
     pub(super) fn child_conclusion_without_steps(
@@ -472,43 +500,19 @@ impl ChatFeed {
         if item.phase != Phase::Completed {
             return None;
         }
-        let text = item.snapshot.conclusion.as_deref().map_or_else(
-            || self.t("chat.status_completed"),
-            crate::ports::redact_trace_text,
-        );
-        let fg = self.theme.status_verified();
+        let conclusion = item.snapshot.conclusion.as_deref()?.trim();
+        if conclusion.is_empty() {
+            return None;
+        }
         let summary = div()
             .w_full()
             .min_w_0()
-            .pl(px(25.))
-            .py(px(3.))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .text_color(fg)
-            .child(
-                div()
-                    .size(px(13.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(fg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        icons::check()
-                            .size(px(10.))
-                            .text_color(self.theme.canvas()),
-                    ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(text),
-            );
+            .pl(px(RAIL_X + STEP_INSET))
+            .py(self.theme.space(3.))
+            .truncate()
+            .text_color(self.theme.muted())
+            .text_size(self.theme.caption_size())
+            .child(crate::ports::redact_trace_text(conclusion));
         Some(motion::settled_collapse_reveal(
             SharedString::from(format!("outcome-{id}")),
             self.effective_motion_policy(cx),

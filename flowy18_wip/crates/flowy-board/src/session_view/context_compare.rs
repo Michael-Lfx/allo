@@ -59,7 +59,7 @@ impl BoardView {
                 self.theme.muted()
             };
 
-            let row_hover_bg = self.theme.soft();
+            let row_hover_bg = self.theme.hover_bg();
             let row_hover_bd = self.theme.control_border_hover();
             rows = rows.child(
                 theme::interactive(
@@ -73,12 +73,12 @@ impl BoardView {
                 .rounded(self.theme.radius_control())
                 .border_1()
                 .border_color(if is_active {
-                    self.theme.ink()
+                    self.theme.selected_ink()
                 } else {
                     self.theme.hairline().opacity(0.)
                 })
                 .bg(if is_active {
-                    self.theme.soft()
+                    self.theme.selected_bg()
                 } else {
                     self.theme.card().opacity(0.)
                 })
@@ -111,9 +111,9 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
@@ -147,7 +147,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(usage_color)
                         .child(usage_label),
                 )
@@ -164,7 +164,7 @@ impl BoardView {
             .trailing(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.t("board.ctx_compare_hint"))),
             )

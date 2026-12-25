@@ -51,13 +51,13 @@ pub fn render_folded_substeps(
             .py(px(6.))
             .rounded(theme.radius_control())
             .cursor_pointer()
-            .hover(move |s| s.bg(theme.soft()))
+            .hover(move |s| s.bg(theme.hover_bg()))
             .flex()
             .items_center()
             .justify_between()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if group.has_error {
                         theme.danger()
@@ -239,7 +239,7 @@ fn render_substep_summary(
         .gap(px(2.))
         .child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.ink())
                 .whitespace_normal()
@@ -251,7 +251,7 @@ fn render_substep_summary(
         .when_some(conclusion, |row, res| {
             row.child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.muted())
                     .whitespace_normal()
                     .child(format!(
@@ -263,7 +263,7 @@ fn render_substep_summary(
         .when_some(error, |row, err| {
             row.child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.danger())
                     .whitespace_normal()
                     .child(format!(

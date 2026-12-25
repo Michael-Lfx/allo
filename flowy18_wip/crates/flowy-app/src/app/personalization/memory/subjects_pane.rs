@@ -450,7 +450,7 @@ fn render_subject_content_pane(
                 i18n.t("memory.loading"),
                 &theme,
             )),
-        MemoryLoadState::Ready => {
+        MemoryLoadState::Ready | MemoryLoadState::Refreshing => {
             if ctrl.items.is_empty() {
                 div().w_full().child(render_empty_items_state(
                     controller,

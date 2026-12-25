@@ -24,7 +24,7 @@ impl BoardView {
         let is_global = self.board_state.scope == BoardScope::Global;
         let mut list = div().w_full().flex().flex_col().gap(px(2.));
 
-        let opt_hover_bg = self.theme.soft();
+        let opt_hover_bg = self.theme.hover_bg();
         let opt_hover_bd = self.theme.control_border_hover();
         list = list.child(
             theme::interactive(
@@ -43,20 +43,24 @@ impl BoardView {
                 self.theme.card().opacity(0.)
             })
             .bg(if is_global {
-                self.theme.soft()
+                self.theme.selected_bg()
             } else {
                 self.theme.card().opacity(0.)
             })
-            .hover(move |s| s.bg(opt_hover_bg).border_color(opt_hover_bd))
+            .when(!is_global, |row| {
+                row.hover(move |s| {
+                    s.bg(opt_hover_bg).border_color(opt_hover_bd)
+                })
+            })
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(self.theme.caption_size())
                     .font_weight(if is_global {
-                        FontWeight::SEMIBOLD
+                        FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
@@ -134,11 +138,15 @@ impl BoardView {
                     self.theme.card().opacity(0.)
                 })
                 .bg(if selected {
-                    self.theme.soft()
+                    self.theme.selected_bg()
                 } else {
                     self.theme.card().opacity(0.)
                 })
-                .hover(move |s| s.bg(opt_hover_bg).border_color(opt_hover_bd))
+                .when(!selected, |row| {
+                    row.hover(move |s| {
+                        s.bg(opt_hover_bg).border_color(opt_hover_bd)
+                    })
+                })
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -156,9 +164,9 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(if selected {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
@@ -169,7 +177,7 @@ impl BoardView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(10.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(theme::selectable::label(meta)),
                 )

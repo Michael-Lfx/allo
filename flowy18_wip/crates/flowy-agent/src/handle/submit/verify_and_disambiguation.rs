@@ -366,7 +366,7 @@ impl AgentRuntime {
             turn_workspace_block.push_str("\nKeep temporary scripts and intermediate files separate from Office deliverables. Verify every Office output before publishing.");
             if workspace_empty {
                 turn_workspace_block.push_str(
-                    "\nWorkspace status: empty (only the turn output directory exists). Do not search parent directories or run redundant glob/shell discovery looking for existing project files; build deliverables directly from scratch in the output directory above.",
+                    "\nWorkspace status: empty (only the turn output directory exists). Do not search parent directories or run redundant glob/shell discovery. If existing project files are needed and no authorized input supplies them, ask for the project folder or files and stop. Only build from scratch when requested. For chat-only analysis reply directly without creating files.",
                 );
             }
             append_dynamic_tail(

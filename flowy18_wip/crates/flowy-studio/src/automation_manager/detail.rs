@@ -47,7 +47,8 @@ impl AutomationManagerView {
             .child(self.automation_back(AutomationView::List, cx))
             .child(
                 div()
-                    .text_size(px(20.))
+                    .text_size(theme.page_title_size())
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(crate::selectable::label(item.title.clone())),
             )
             .child(div().text_color(theme.muted()).child(
@@ -121,7 +122,8 @@ impl AutomationManagerView {
             .child(
                 div()
                     .mt(px(12.))
-                    .text_size(px(16.))
+                    .text_size(theme.section_title_size())
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(crate::selectable::label(self.t("auto.history"))),
             )
             .child(
@@ -191,7 +193,8 @@ impl AutomationManagerView {
             .when_some(title, |body, title| {
                 body.child(
                     div()
-                        .text_size(px(20.))
+                        .text_size(theme.page_title_size())
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .child(crate::selectable::label(title)),
                 )
             })

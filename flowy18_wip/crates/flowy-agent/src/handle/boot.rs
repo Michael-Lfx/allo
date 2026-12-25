@@ -958,7 +958,28 @@ impl AgentHandle {
                 );
             }
         }
-        *lock(&self.inner.engine) = Some(engine);
+        {
+            // Publish the restored modes together with the engine. A sign-out
+            // or service switch during background loading takes precedence.
+            let _dispatch = lock(&state.dispatch);
+            if self.inner.service_epoch()
+                == super::HostState::INITIAL_SERVICE_EPOCH
+            {
+                engine.with_sessions(|records| {
+                    for record in records {
+                        if record.role != SessionRole::Worker
+                            && record.permission_mode.is_full_access()
+                        {
+                            state.set_runtime_permission_mode(
+                                &record.id,
+                                record.permission_mode,
+                            );
+                        }
+                    }
+                });
+            }
+            *lock(&self.inner.engine) = Some(engine);
+        }
         if deferred_boot_recovery {
             spawn_deferred_boot_recovery_retry(Arc::downgrade(&self.inner));
         }

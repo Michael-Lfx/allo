@@ -61,7 +61,7 @@ impl ModalSize {
 }
 
 fn modal_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
-    let base = gpui::rgb(0x000a_0a09);
+    let base = gpui::rgb(0x000a_0a0a);
     let (ambient, key) = if theme.dark {
         (0.42, 0.28)
     } else {
@@ -86,7 +86,7 @@ fn modal_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
 }
 
 fn popover_shadow(theme: ResolvedTheme) -> Vec<gpui::BoxShadow> {
-    let base = gpui::rgb(0x000a_0a09);
+    let base = gpui::rgb(0x000a_0a0a);
     let (ambient, key) = if theme.dark {
         (0.38, 0.24)
     } else {

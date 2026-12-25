@@ -522,7 +522,7 @@ impl FlowyApp {
         self.close_dock_popovers();
         if id == "chat" {
             self.push_section(Section::Studio, cx);
-            self.studio.update(cx, StudioPanel::open_primary_router);
+            self.studio.update(cx, StudioPanel::resume_primary_chat);
             return;
         }
         if id == "memory" {

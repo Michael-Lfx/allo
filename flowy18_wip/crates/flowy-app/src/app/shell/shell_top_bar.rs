@@ -275,25 +275,15 @@ fn render_left_controls(
             .px(theme.space(10.))
             .rounded(theme.radius_control())
             .border_1()
-            .border_color(if open {
-                theme.control_border_hover()
-            } else {
-                theme.control_border()
-            })
-            .bg(if open { theme.soft() } else { theme.card() })
-            .text_color(theme.ink())
+            .border_color(theme.control_border().opacity(0.))
+            .text_color(if open { theme.ink() } else { theme.muted() })
             .h_flex()
             .gap(px(6.))
             .whitespace_nowrap()
             .font(theme::ui_font())
             .text_size(caption.size)
             .line_height(caption.line_height)
-            .font_weight(FontWeight::MEDIUM)
-            .hover(move |style| {
-                style
-                    .bg(theme.soft())
-                    .border_color(theme.control_border_hover())
-            })
+            .font_weight(FontWeight::NORMAL)
             .child(
                 theme::icons::list_check()
                     .size(px(14.))
@@ -310,7 +300,7 @@ fn render_left_controls(
             .when(waiting_count > 0, |btn| {
                 btn.child(
                     theme::StatusPill::new(waiting_count.to_string())
-                        .warning()
+                        .colors(theme.canvas().opacity(0.), theme.muted())
                         .compact()
                         .rounded(px(5.))
                         .debug_selector("a2-tasks-waiting-count"),
@@ -339,7 +329,6 @@ fn render_left_controls(
             .text_color(theme.toolbar_icon()),
     )
     .extent(control_h)
-    .framed()
     .theme(theme)
     .debug_selector("a2-search-trigger")
     .tooltip("a2-search-tip", search_tip, props.ui, props.rtl)
@@ -352,7 +341,14 @@ fn render_left_controls(
         .flex_none()
         .gap(px(6.))
         .child(theme::anchor_trigger(
-            tasks_btn,
+            theme::motion::navigation_hover(
+                "tasks-ink",
+                tasks_btn,
+                theme,
+                open,
+                theme.motion_policy(),
+            )
+            .into_any_element(),
             TASKS_DRAWER_ANCHOR_ID,
             props.ui,
         ))
@@ -367,6 +363,7 @@ fn render_primary_nav(
     let on_library = Rc::clone(&props.on_action);
     let on_ai_hardware = Rc::clone(&props.on_action);
     theme::SegmentedControl::new("a2-primary-nav", &props.theme)
+        .underlined()
         .option(
             theme::SegmentedOption::new(
                 "a2-nav-chat",
@@ -439,7 +436,7 @@ fn render_right_controls(
     let deliverables = props.show_deliverables_toggle.then(|| {
         let on_toggle = Rc::clone(&props.on_action);
         let open = props.deliverables_open;
-        theme::interactive(
+        let toggle = theme::interactive(
             "deliverables",
             props.labels.deliverables.clone(),
             &theme,
@@ -449,16 +446,7 @@ fn render_right_controls(
         .px(theme.space(8.))
         .rounded(theme.radius_control())
         .border_1()
-        .border_color(if open {
-            theme.control_border_hover()
-        } else {
-            theme.canvas().opacity(0.)
-        })
-        .bg(if open {
-            theme.soft()
-        } else {
-            theme.canvas().opacity(0.)
-        })
+        .border_color(theme.control_border().opacity(0.))
         .text_color(if open { theme.ink() } else { theme.muted() })
         .h_flex()
         .gap(px(5.))
@@ -466,7 +454,6 @@ fn render_right_controls(
         .font(theme::ui_font())
         .text_size(caption.size)
         .line_height(caption.line_height)
-        .hover(move |style| style.bg(theme.soft()).text_color(theme.ink()))
         .child(theme::icons::panel_right().size(px(15.)).flex_none())
         .when(!props.narrow_nav, |btn| {
             btn.child(props.labels.deliverables.clone())
@@ -474,7 +461,14 @@ fn render_right_controls(
         .on_click(move |_event, window, cx| {
             cx.stop_propagation();
             on_toggle(ShellTopBarAction::ToggleDeliverables, window, cx);
-        })
+        });
+        theme::motion::navigation_hover(
+            "deliverables-ink",
+            toggle,
+            theme,
+            open,
+            theme.motion_policy(),
+        )
     });
 
     let on_user = Rc::clone(&props.on_action);
@@ -527,11 +521,13 @@ fn render_right_controls(
     h_flex()
         .flex_none()
         .gap(px(6.))
-        .children(
-            deliverables.map(|btn| {
-                theme::anchor_trigger(btn, "deliverables", props.ui)
-            }),
-        )
+        .children(deliverables.map(|btn| {
+            theme::anchor_trigger(
+                btn.into_any_element(),
+                "deliverables",
+                props.ui,
+            )
+        }))
         .child(theme::anchor_trigger(
             avatar_btn,
             USER_AVATAR_ANCHOR_ID,
@@ -610,6 +606,52 @@ mod tests {
         ] {
             assert_eq!(PrimaryNavTab::from_section(secondary), None);
         }
+    }
+
+    #[gpui::test]
+    fn primary_nav_roundtrip(cx: &gpui::TestAppContext) {
+        use crate::app::test_support::{
+            open_sized_app, settle_frames, test_root,
+        };
+        let root = test_root("nav-roundtrip");
+        let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+        app.update(&mut vcx, |app, cx| {
+            app.screen = crate::app::Screen::Main;
+            app.ota.update(cx, |ota, _| ota.set_checked(true));
+            cx.notify();
+        });
+        settle_frames(&mut vcx);
+        let agent =
+            app.read_with(&vcx, |app, cx| app.studio.read(cx).agent.clone());
+        let router = agent
+            .ensure_primary_router_session()
+            .expect("primary router");
+        app.update(&mut vcx, |app, cx| {
+            app.studio
+                .update(cx, |panel, cx| panel.open_session(&router, cx));
+        });
+        let generation = agent.context_generation();
+        for (id, section) in [
+            ("memory", Section::More),
+            ("chat", Section::Studio),
+            ("library", Section::Library),
+            ("ai-hardware", Section::AiHardware),
+            ("chat", Section::Studio),
+        ] {
+            app.update(&mut vcx, |app, cx| {
+                app.select_navigation(id, section, cx);
+            });
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(app.read_with(&vcx, |app, _| app.section), section);
+            assert_eq!(
+                agent.context_generation(),
+                generation,
+                "top bar reselected the live session on {id}"
+            );
+        }
+        drop(agent);
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[gpui::test]

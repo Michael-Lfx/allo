@@ -332,13 +332,15 @@ impl TeamCanvasView {
             .rounded(t.radius_card())
             .border_1()
             .border_color(if selected {
-                t.ink()
+                t.selected_ink()
             } else {
                 t.control_border()
             })
-            .bg(t.card())
-            .hover(move |s| {
-                s.bg(t.soft()).border_color(t.control_border_hover())
+            .bg(if selected { t.selected_bg() } else { t.card() })
+            .when(!selected, |row| {
+                row.hover(move |s| {
+                    s.bg(t.hover_bg()).border_color(t.control_border_hover())
+                })
             })
             .overflow_hidden()
             .flex()
@@ -364,7 +366,7 @@ impl TeamCanvasView {
                             } else {
                                 t.helper_size()
                             })
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink())
                             .child(scene.root_label.clone()),
                     )
@@ -444,7 +446,7 @@ impl TeamCanvasView {
             } else {
                 t.helper_size()
             })
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_color(t.ink())
             .child(member.disambiguated_title.clone());
         let status = theme::StatusPill::new(status_text)
@@ -485,10 +487,12 @@ impl TeamCanvasView {
             })
             .rounded(t.radius_tile())
             .border_1()
-            .border_color(if selected { t.ink() } else { border })
-            .bg(t.card())
-            .hover(move |s| {
-                s.bg(t.soft()).border_color(t.control_border_hover())
+            .border_color(if selected { t.selected_ink() } else { border })
+            .bg(if selected { t.selected_bg() } else { t.card() })
+            .when(!selected, |row| {
+                row.hover(move |s| {
+                    s.bg(t.hover_bg()).border_color(t.control_border_hover())
+                })
             })
             .overflow_hidden()
             .flex()
@@ -549,13 +553,15 @@ impl TeamCanvasView {
             .rounded(t.radius_tile())
             .border_1()
             .border_color(if selected {
-                t.ink()
+                t.selected_ink()
             } else {
                 t.control_border()
             })
-            .bg(t.soft())
-            .hover(move |s| {
-                s.bg(t.dock_hover()).border_color(t.control_border_hover())
+            .bg(if selected { t.selected_bg() } else { t.soft() })
+            .when(!selected, |row| {
+                row.hover(move |s| {
+                    s.bg(t.hover_bg()).border_color(t.control_border_hover())
+                })
             })
             .overflow_hidden()
             .flex()

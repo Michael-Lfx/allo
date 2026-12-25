@@ -168,7 +168,7 @@ impl ChatFeed {
                 .px(px(3.))
                 .rounded(self.theme.radius_control())
                 .cursor_pointer()
-                .hover(|s| s.bg(self.theme.output_soft()))
+                .hover(|s| s.bg(self.theme.hover_bg()))
                 .child(theme::icons::external_link().size(px(12.)))
                 .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
@@ -194,7 +194,7 @@ impl ChatFeed {
             .border_l_1()
             .border_color(self.theme.hairline())
             .gap(self.theme.space(4.))
-            .text_xs()
+            .text_size(self.theme.caption_size())
             .text_color(self.theme.muted());
         let multiple = meta.progress.groups.len() > 1;
         for group in &meta.progress.groups {

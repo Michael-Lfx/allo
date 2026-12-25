@@ -240,8 +240,8 @@ impl BoardView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(self.theme.caption_size())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
                                     .child(selectable::label(
                                         self.t("board.lead_assistant_name"),
@@ -254,7 +254,7 @@ impl BoardView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(accent_fg)
                                     .child(mission_text),
                             ),
@@ -264,7 +264,7 @@ impl BoardView {
                 row.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(rel_time.to_owned()),
                 )

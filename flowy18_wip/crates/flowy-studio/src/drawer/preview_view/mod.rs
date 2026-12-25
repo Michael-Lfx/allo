@@ -215,7 +215,7 @@ impl WorkbenchDrawer {
                             .gap(px(1.))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.theme.ink())
                                     .overflow_hidden()
@@ -226,7 +226,7 @@ impl WorkbenchDrawer {
                             .when(!parent.is_empty(), |col| {
                                 col.child(
                                     div()
-                                        .text_xs()
+                                        .text_size(self.theme.caption_size())
                                         .text_color(self.theme.muted())
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -281,7 +281,7 @@ impl WorkbenchDrawer {
                 .flex()
                 .items_center()
                 .gap(self.theme.space(8.))
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(
                     theme::icons::loader_circle()
@@ -341,7 +341,7 @@ impl WorkbenchDrawer {
                         .when(*truncated_rows, |col| {
                             col.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(crate::selectable::label(
                                         self.t("drawer.table_truncated"),
@@ -420,7 +420,7 @@ impl WorkbenchDrawer {
                             .gap(self.theme.space(8.))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(crate::selectable::label(format!(
                                         "{} | {}×{} | {}",

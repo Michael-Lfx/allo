@@ -221,7 +221,7 @@ impl BoardView {
             }
         };
 
-        let trigger_hover_bg = self.theme.soft();
+        let trigger_hover_bg = self.theme.hover_bg();
         let trigger_hover_bd = self.theme.control_border_hover();
         let scope_trigger = theme::anchor_trigger(
             theme::interactive(
@@ -286,7 +286,7 @@ impl BoardView {
                 .child(
                     div()
                         .text_size(self.theme.section_title_size())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .child(theme::selectable::label(self.t("board.title"))),
                 )
@@ -329,7 +329,7 @@ impl BoardView {
                             .border_1()
                             .border_color(self.theme.hairline())
                             .bg(self.theme.card())
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(group.workspace_display.clone()),
                     )
@@ -351,7 +351,7 @@ impl BoardView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(self.theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pill_fg)
                                     .child(pill_text),

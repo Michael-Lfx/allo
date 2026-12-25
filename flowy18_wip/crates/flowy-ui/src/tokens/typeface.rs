@@ -487,7 +487,7 @@ impl RenderOnce for Title {
         let mut el = styled_text(
             self.id,
             metrics,
-            theme.ink(),
+            theme.title_ink(),
             self.text,
             self.truncate,
         );
@@ -856,6 +856,35 @@ mod tests {
             ..TextStyleRefinement::default()
         });
         assert_eq!(style.font_fallbacks, root_font.fallbacks);
+    }
+
+    #[test]
+    fn typography_roles_stay_in_sync_across_user_sizes() {
+        for size in 12..=16 {
+            let t = theme(size);
+            for (level, expected) in [
+                (TitleLevel::Page, t.page_title_size()),
+                (TitleLevel::Section, t.section_title_size()),
+                (TitleLevel::Card, t.section_title_size()),
+                (TitleLevel::Item, t.body_size()),
+            ] {
+                let metrics = t.title_metrics(level, px(800.));
+                assert_eq!(metrics.size, expected);
+                assert_eq!(metrics.weight, FontWeight::MEDIUM);
+            }
+            for role in [TextRole::Caption, TextRole::Meta] {
+                let metrics = t.text_metrics(role);
+                assert_eq!(metrics.size, t.caption_size());
+                assert_eq!(metrics.weight, FontWeight::NORMAL);
+                assert!(
+                    metrics.size >= px(12.) && metrics.size <= t.body_size()
+                );
+            }
+            assert_eq!(
+                t.text_metrics(TextRole::Body).weight,
+                FontWeight::NORMAL
+            );
+        }
     }
 
     #[test]

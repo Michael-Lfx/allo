@@ -132,7 +132,7 @@ impl PreviewPanel {
         .py(px(6.))
         .rounded(t.radius_control())
         .bg(t.card())
-        .text_xs()
+        .text_size(t.caption_size())
     }
 }
 
@@ -424,7 +424,7 @@ impl Render for PreviewPanel {
                             .border_1()
                             .border_color(t.hairline())
                             .font_family(ui::mono_font().family)
-                            .text_xs()
+                            .text_size(t.caption_size())
                             .text_color(t.ink())
                             .whitespace_normal()
                             .child(ui::selectable::label(bounded.to_owned())),

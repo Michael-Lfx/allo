@@ -295,7 +295,7 @@ impl WorkbenchDrawer {
                 } else {
                     div()
                         .p(self.theme.space(12.))
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(self.t("drawer.work_no_steps"))
                         .into_any_element()
@@ -334,7 +334,7 @@ impl WorkbenchDrawer {
             .h_full()
             .flex()
             .flex_row()
-            .bg(self.theme.card())
+            .bg(self.theme.dock())
             .child(theme::h_resize_handle(
                 "drawer-resize",
                 resize_a11y,

@@ -45,7 +45,7 @@ impl BoardView {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .text_size(px(10.5))
+                .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                 .text_color(self.theme.muted())
                 .child(div().w(px(140.)).flex_none().child(selectable::label(
                     self.t("board.gantt_lane_header"),
@@ -144,7 +144,7 @@ impl BoardView {
         let bar_pct = width_ratio.clamp(0.16, 1.0 - left_pct);
         let right_pct = (1.0 - left_pct - bar_pct).max(0.0);
 
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.hover_bg();
         let hover_bd = self.theme.control_border_hover();
         theme::interactive(
             ("board-gantt-row", idx as u64),
@@ -157,12 +157,12 @@ impl BoardView {
         .rounded(self.theme.radius_control())
         .border_1()
         .border_color(if selected {
-            self.theme.ink()
+            self.theme.selected_ink()
         } else {
             self.theme.hairline().opacity(0.)
         })
         .bg(if selected {
-            self.theme.soft()
+            self.theme.selected_bg()
         } else {
             self.theme.card().opacity(0.)
         })
@@ -199,9 +199,9 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
+                                    FontWeight::MEDIUM
                                 } else {
                                     FontWeight::NORMAL
                                 })
@@ -211,7 +211,7 @@ impl BoardView {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(10.))
+                                .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                                 .text_color(self.theme.muted())
                                 .child(selectable::label(format!(
                                     "{ctx_pct}%"
@@ -317,8 +317,8 @@ impl BoardView {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .truncate()
-                                        .text_size(px(10.))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(state.pill_fg(self.theme))
                                         .child(phase_label),
                                 ),

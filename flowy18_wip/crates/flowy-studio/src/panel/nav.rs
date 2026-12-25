@@ -1126,7 +1126,29 @@ impl StudioPanel {
     /// Returns to the bound personal-space primary Router if one exists,
     /// without creating a ghost Router or claiming legacy multi-root fixtures.
     pub fn open_primary_router(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_primary_router(false, cx);
+    }
+
+    /// The top bar hides the live chat without detaching its session. Selecting
+    /// it again must not persist the index or invalidate an in-flight submission.
+    pub fn resume_primary_chat(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_primary_router(true, cx);
+    }
+
+    fn show_primary_router(
+        &mut self,
+        resume: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(router_id) = self.agent.primary_router_id() {
+            if resume
+                && self.surface == StudioSurface::Chat
+                && !self.work_stage.is_active()
+                && self.agent.active_session_id().as_deref()
+                    == Some(router_id.as_str())
+            {
+                return;
+            }
             self.open_session(&router_id, cx);
             self.sync_feed_fold_state(&router_id, cx);
             return;

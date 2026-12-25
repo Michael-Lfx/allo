@@ -315,7 +315,11 @@ impl LocalMemoryController {
             return;
         }
         self.check_cleanup_status(cx);
-        self.reload_subjects_and_items(cx);
+        let resume = matches!(
+            self.load_state,
+            MemoryLoadState::Ready | MemoryLoadState::Refreshing
+        );
+        self.start_subject_reload(resume, cx);
     }
 
     /// Retries opening `memory.sqlite` if initial boot failed, or reloads the active scope.
@@ -606,6 +610,14 @@ impl LocalMemoryController {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
+        self.start_subject_reload(false, cx);
+    }
+
+    fn start_subject_reload(
+        &mut self,
+        resume: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(svc) = self.service.clone() else {
             self.load_state = MemoryLoadState::Error(
                 self.open_error.unwrap_or(MemoryLoadErrorKind::Generic),
@@ -617,7 +629,11 @@ impl LocalMemoryController {
         self.subjects_epoch = self.subjects_epoch.wrapping_add(1);
         let req_subjects_epoch = self.subjects_epoch;
         let sign_out_epoch = self.sign_out_epoch;
-        self.load_state = MemoryLoadState::Loading;
+        self.load_state = if resume {
+            MemoryLoadState::Refreshing
+        } else {
+            MemoryLoadState::Loading
+        };
 
         self.subjects_task = Some(cx.spawn(async move |weak, cx| {
             let matters_res = await_memory_op(
@@ -638,10 +654,15 @@ impl LocalMemoryController {
                 }
                 match (matters_res, contacts_res) {
                     (Ok(matters), Ok(contacts)) => {
+                        let previous = ctrl.active_scope();
                         ctrl.matters = matters;
                         ctrl.contacts = contacts;
                         ctrl.reconcile_subject_selections();
-                        ctrl.invalidate_and_reload_items(cx);
+                        // Never show one subject's items under a different heading.
+                        let keep_list = ctrl.load_state
+                            == MemoryLoadState::Refreshing
+                            && previous == ctrl.active_scope();
+                        ctrl.reload_items_with_retry(0, keep_list, cx);
                     }
                     (Err(err), _) | (_, Err(err)) => {
                         ctrl.load_state = MemoryLoadState::Error(
@@ -694,12 +715,13 @@ impl LocalMemoryController {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        self.reload_items_with_retry(0, cx);
+        self.reload_items_with_retry(0, false, cx);
     }
 
     fn reload_items_with_retry(
         &mut self,
         retry_count: u8,
+        keep_list: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(svc) = self.service.clone() else {
@@ -740,7 +762,11 @@ impl LocalMemoryController {
                 offset: 0,
             },
         };
-        self.load_state = MemoryLoadState::Loading;
+        self.load_state = if keep_list {
+            MemoryLoadState::Refreshing
+        } else {
+            MemoryLoadState::Loading
+        };
 
         self.items_task = Some(cx.spawn(async move |weak, cx| {
             let result =
@@ -762,7 +788,7 @@ impl LocalMemoryController {
                     }
                     Ok(ScopedReadOutcome::Stale { .. }) => {
                         if retry_count == 0 {
-                            ctrl.reload_items_with_retry(1, cx);
+                            ctrl.reload_items_with_retry(1, keep_list, cx);
                         } else {
                             ctrl.load_state = MemoryLoadState::Error(
                                 MemoryLoadErrorKind::Generic,
@@ -783,7 +809,10 @@ impl LocalMemoryController {
     }
 
     pub(super) fn load_more_items(&mut self, cx: &mut Context<'_, Self>) {
-        if self.loading_more || !self.has_more {
+        if self.loading_more
+            || !self.has_more
+            || self.load_state != MemoryLoadState::Ready
+        {
             return;
         }
         let Some(svc) = self.service.clone() else {

@@ -27,12 +27,12 @@ impl LibraryPanel {
             .flex()
             .items_center()
             .gap(px(12.))
-            .text_size(px(14.))
+            .text_size(theme.body_size())
             .line_height(px(20.))
             .font_weight(gpui::FontWeight::NORMAL)
             .text_color(theme.ink())
             .bg(theme.card())
-            .hover(move |style| style.bg(theme.soft()))
+            .hover(move |style| style.bg(theme.hover_bg()))
     }
 
     fn sort_menu_row(
@@ -44,7 +44,7 @@ impl LibraryPanel {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
         let metrics = theme.control_metrics();
-        let hover = theme.soft();
+        let hover = theme.hover_bg();
         theme::menu_item_with_icon(id, label, mark, false, &theme, on_click)
             .debug_selector(move || selector.to_owned())
             .h(px(32.))

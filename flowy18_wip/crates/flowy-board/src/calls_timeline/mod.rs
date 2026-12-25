@@ -105,14 +105,14 @@ pub fn render_calls_timeline(
             let fg = if active && danger {
                 palette.danger()
             } else if active {
-                palette.ink()
+                palette.selected_ink()
             } else {
                 palette.muted()
             };
             let underline = if active && danger {
                 palette.danger()
             } else if active {
-                palette.ink()
+                palette.selected_ink()
             } else {
                 palette.ink().opacity(0.0)
             };
@@ -124,11 +124,11 @@ pub fn render_calls_timeline(
                 .border_color(underline)
                 .cursor_pointer()
                 .hover(move |s| s.text_color(palette.ink()))
-                .text_xs()
+                .text_size(palette.caption_size())
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })
                 .text_color(fg)
                 .child(label)
@@ -177,7 +177,7 @@ pub fn render_calls_timeline(
                 .w_full()
                 .px(palette.space(12.))
                 .py(palette.space(20.))
-                .text_xs()
+                .text_size(palette.caption_size())
                 .text_color(palette.muted())
                 .text_center()
                 .whitespace_normal()
@@ -231,7 +231,7 @@ pub fn render_calls_timeline(
             div()
                 .w_full()
                 .pt(px(4.))
-                .text_size(px(11.))
+                .text_size(palette.caption_size())
                 .text_color(palette.muted())
                 .child(theme::selectable::label(props.i18n.tf(
                     "board.trace_capped_hint",
@@ -321,7 +321,7 @@ fn render_turn_section(
     .py(px(5.))
     .rounded(palette.radius_control())
     .cursor_pointer()
-    .hover(move |s| s.bg(palette.soft().opacity(0.55)))
+    .hover(move |s| s.bg(palette.hover_bg()))
     .flex()
     .items_center()
     .gap(px(6.))
@@ -349,15 +349,15 @@ fn render_turn_section(
             .overflow_hidden()
             .whitespace_nowrap()
             .truncate()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(palette.caption_size())
+            .font_weight(FontWeight::MEDIUM)
             .text_color(palette.muted())
             .child(heading),
     )
     .child(
         div()
             .flex_none()
-            .text_size(px(11.))
+            .text_size(palette.caption_size())
             .text_color(palette.muted())
             .child(count_label),
     )
@@ -508,8 +508,7 @@ fn render_span_row(
     .py(px(6.))
     .rounded(palette.radius_control())
     .when(has_detail, |el| {
-        el.cursor_pointer()
-            .hover(move |s| s.bg(palette.soft().opacity(0.55)))
+        el.cursor_pointer().hover(move |s| s.bg(palette.hover_bg()))
     })
     .flex()
     .items_start()
@@ -542,7 +541,7 @@ fn render_span_row(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .text_size(palette.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(name_color)
                             .child(display_name),
@@ -551,7 +550,7 @@ fn render_span_row(
                         r.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(palette.caption_size())
                                 .text_color(palette.muted())
                                 .child(meta),
                         )
@@ -561,7 +560,7 @@ fn render_span_row(
                 col.child(
                     div()
                         .w_full()
-                        .text_size(px(11.5))
+                        .text_size(palette.caption_size())
                         .text_color(palette.muted())
                         .when(!expanded, |el| {
                             el.overflow_hidden().whitespace_nowrap().truncate()
@@ -601,7 +600,7 @@ fn render_span_row(
         })
         .w_full()
         .rounded(palette.radius_control())
-        .when(focused, |el| el.bg(palette.status_active_bg()))
+        .when(focused, |el| el.bg(palette.selected_bg()))
         .when(span.parent_span_id.is_some(), |el| el.pl(px(12.)))
         .flex()
         .flex_col()

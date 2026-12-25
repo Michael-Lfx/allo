@@ -23,7 +23,7 @@ impl BoardView {
         time: (u64, i32),
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let hover_bg = self.theme.soft();
+        let hover_bg = self.theme.hover_bg();
         let hover_bd = self.theme.control_border_hover();
         let reduced =
             self.theme.motion_policy() == theme::MotionPolicy::Reduced;
@@ -109,8 +109,8 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(self.theme.caption_size())
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(self.theme.ink())
                                 .child(worker.title.clone()),
                         )
@@ -120,15 +120,15 @@ impl BoardView {
                                 .colors(self.theme.canvas(), self.theme.muted())
                                 .bordered(self.theme.hairline())
                                 .px(px(5.))
-                                .text_size(px(9.5))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(FontWeight::NORMAL),
                         ),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(self.theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(st.pill_fg(self.theme))
                         .child(selectable::label(self.t(st.label_key()))),
                 ),
@@ -146,7 +146,7 @@ impl BoardView {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(speech),
         )
@@ -171,14 +171,14 @@ impl BoardView {
                                 .colors(self.theme.canvas(), self.theme.muted())
                                 .bordered(self.theme.hairline())
                                 .px(px(5.))
-                                .text_size(px(9.5))
+                                .text_size(self.theme.caption_size())
                                 .font_weight(FontWeight::NORMAL),
                         )
                         .when(tool_calls > 0, |meta| {
                             meta.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(10.))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(selectable::label(self.tf(
                                         "board.model_calls_total",
@@ -190,7 +190,7 @@ impl BoardView {
                             meta.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(10.))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(selectable::label(self.tf(
                                         "board.deliverable_count_unit",
@@ -205,7 +205,7 @@ impl BoardView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .text_size(px(10.))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(work_rel),
                             )
@@ -239,7 +239,7 @@ impl BoardView {
                                 .w(px(28.))
                                 .flex_none()
                                 .text_right()
-                                .text_size(px(9.5))
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.muted())
                                 .child(selectable::label(format!("{pct}%"))),
                         ),
@@ -297,8 +297,8 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(self.theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.danger())
                         .child(selectable::label(
                             self.t("board.topo_interrupted"),
@@ -310,7 +310,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(9.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(
                             worker
@@ -365,8 +365,8 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(self.theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .child(chip_title),
                 )
@@ -376,7 +376,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(9.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.viz_warn_ink())
                         .child(sub_label),
@@ -434,8 +434,8 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(self.theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .child(selectable::label(name.to_owned())),
                 )
@@ -445,7 +445,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(9.5))
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(o_fg)
                         .child(sub_label),

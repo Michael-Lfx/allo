@@ -89,7 +89,7 @@ pub(super) fn render_stale_attention_banner(
                 .max_w(px(crate::STAGE_MAX_W))
                 .mx(theme.space(32.))
                 .bg(theme.soft().opacity(0.65))
-                .text_xs(),
+                .text_size(theme.caption_size()),
         )
         .into_any_element()
 }
@@ -222,7 +222,7 @@ pub(super) fn render_cardless_attentions_banner(
                                     .py(px(1.))
                                     .rounded(theme.radius_pill())
                                     .bg(bg)
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(fg)
                                     .child(crate::selectable::label(
@@ -233,7 +233,7 @@ pub(super) fn render_cardless_attentions_banner(
                                 row.child(
                                     div()
                                         .min_w_0()
-                                        .text_xs()
+                                        .text_size(theme.caption_size())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.ink())
                                         .whitespace_normal()
@@ -328,7 +328,7 @@ pub(super) fn render_cardless_attentions_banner(
             if !reason_body.is_empty() {
                 detail = detail.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.ink())
                         .whitespace_normal()
                         .child(crate::selectable::label(reason_body)),
@@ -337,7 +337,7 @@ pub(super) fn render_cardless_attentions_banner(
             if let Some(hint) = policy_hint {
                 detail = detail.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(fg)
                         .whitespace_normal()
                         .child(crate::selectable::label(hint)),
@@ -352,7 +352,7 @@ pub(super) fn render_cardless_attentions_banner(
                     .join(", ");
                 detail = detail.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(format!(
@@ -370,7 +370,7 @@ pub(super) fn render_cardless_attentions_banner(
                     .join(", ");
                 detail = detail.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(format!(
@@ -504,7 +504,7 @@ pub(super) fn render_cardless_attentions_banner(
             if !has_action {
                 actions_row = actions_row.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(

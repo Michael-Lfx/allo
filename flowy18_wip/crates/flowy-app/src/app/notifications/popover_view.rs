@@ -146,7 +146,7 @@ fn popover_header(
 ) -> impl IntoElement {
     let disabled = unread_for(counts, active_tab) == 0;
     let mark_label = i18n.t("notifications.mark_all_read");
-    let (hover_bg, hover_ink) = (theme.soft(), theme.ink());
+    let (hover_bg, hover_ink) = (theme.hover_bg(), theme.ink());
     let on_mark = Rc::clone(on_action);
     let mark_color = if disabled {
         theme.muted().opacity(0.45)
@@ -189,7 +189,7 @@ fn popover_header(
         ));
     }
     let title = ui_text(theme.section_title_size(), px(22.), theme.ink())
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .child(i18n.t("notifications.title"));
     let title_row = h_flex().w_full().justify_between().gap_2();
     let title_row = title_row.child(title).child(mark_all);
@@ -219,7 +219,7 @@ fn tab_chip(
         NotificationTab::SystemNotices => "notif-tab-notices",
         NotificationTab::TaskMessages => "notif-tab-messages",
     };
-    let (hover_bg, hover_ink) = (theme.soft(), theme.ink());
+    let (hover_bg, hover_ink) = (theme.hover_bg(), theme.ink());
     let badge = (unread > 0).then(|| {
         if unread > 99 {
             "99+".to_owned()
@@ -238,7 +238,11 @@ fn tab_chip(
     } else {
         FontWeight::NORMAL
     };
-    let fg = if selected { theme.ink() } else { theme.muted() };
+    let fg = if selected {
+        theme.selected_ink()
+    } else {
+        theme.muted()
+    };
     let on_select = Rc::clone(on_action);
 
     // Omit `.aria_selected(...)` so Windows UIA keeps InvokePattern on tabs.
@@ -375,9 +379,9 @@ fn row_top_line(
         .font_weight(FontWeight::MEDIUM)
         .child(kind_label);
     let weight = if unread {
-        FontWeight::SEMIBOLD
-    } else {
         FontWeight::MEDIUM
+    } else {
+        FontWeight::NORMAL
     };
     let title = ui_text(title_size, px(18.), theme.ink())
         .flex_1()

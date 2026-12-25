@@ -113,7 +113,7 @@ impl BoardView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(5.))
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .child(div().text_color(self.theme.viz_blue_ink()).child(
                     self.tf(
                         "board.kpi_running_n",
@@ -177,7 +177,7 @@ impl BoardView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(5.))
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .child(div().text_color(self.theme.status_verified()).child(
                     self.tf(
                         "board.kpi_done_n",
@@ -235,7 +235,7 @@ impl BoardView {
                 .flex_wrap()
                 .items_center()
                 .gap(px(5.))
-                .text_size(px(11.))
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .child(selectable::label(self.tf(
                     "board.kpi_verified_n",
@@ -342,14 +342,14 @@ impl BoardView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(selectable::label(title)),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(10.5))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(period_tag),
                     ),
@@ -372,16 +372,12 @@ impl BoardView {
                             .whitespace_nowrap()
                             .truncate()
                             .text_size(if is_status_value {
-                                px(14.)
+                                self.theme.body_size()
                             } else {
-                                px(21.)
+                                self.theme.page_title_size()
                             })
                             .line_height(px(26.))
-                            .font_weight(if is_status_value {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::BOLD
-                            })
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(selectable::label(value)),
                     )
@@ -393,7 +389,7 @@ impl BoardView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.muted())
                                 .child(sub_value),
                         )
@@ -491,7 +487,7 @@ impl BoardView {
                     is_status_value,
                     sub_value: balance_sub,
                     meta: div()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(meta_text))
                         .into_any_element(),
@@ -523,7 +519,7 @@ impl BoardView {
                     is_status_value,
                     sub_value: String::new(),
                     meta: div()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(
                             self.t("board.kpi_flowy_key_desc"),
@@ -549,7 +545,7 @@ impl BoardView {
                     is_status_value: true,
                     sub_value: String::new(),
                     meta: div()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(selectable::label(self.tf(
                             "board.kpi_byok_desc",
@@ -567,7 +563,7 @@ impl BoardView {
                 is_status_value: true,
                 sub_value: String::new(),
                 meta: div()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(
                         self.t("board.kpi_signed_out_desc"),

@@ -262,7 +262,7 @@ impl RenderOnce for Notice {
                     .gap(px(2.))
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if self.error {
                                 theme.danger()
                             } else {

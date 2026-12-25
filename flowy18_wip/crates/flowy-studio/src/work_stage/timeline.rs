@@ -191,7 +191,7 @@ impl WorkStageCanvasView {
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(crate::selectable::label(
                                 self.receipt_owner.clone(),
@@ -217,7 +217,7 @@ impl WorkStageCanvasView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.muted())
                     .whitespace_normal()
                     .child(crate::selectable::label(
@@ -412,7 +412,7 @@ impl WorkStageCanvasView {
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(crate::selectable::label(clean_title)),
                     )
@@ -427,7 +427,7 @@ impl WorkStageCanvasView {
                         .p(theme.space(8.))
                         .rounded(theme.radius_control())
                         .bg(theme.status_attention_bg())
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.status_attention())
                         .whitespace_normal()
                         .child(crate::selectable::label(
@@ -448,7 +448,7 @@ impl WorkStageCanvasView {
                         .py(px(6.))
                         .rounded(theme.radius_control())
                         .bg(theme.output_soft())
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(
@@ -648,8 +648,8 @@ impl WorkStageCanvasView {
             .gap(px(6.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(theme.caption_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.status_attention())
                     .child(crate::selectable::label(
                         self.i18n.t("drawer.reason_title"),
@@ -658,7 +658,7 @@ impl WorkStageCanvasView {
             .when(!reason_text.is_empty(), |card| {
                 card.child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.ink())
                         .whitespace_normal()
                         .child(crate::selectable::label(reason_text)),
@@ -796,7 +796,7 @@ impl WorkStageCanvasView {
                         None,
                         div()
                             .id(("work-msg-status", ix as u64))
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.muted())
                             .child(crate::selectable::text(
                                 ("work-status-body", ix),
@@ -817,7 +817,7 @@ impl WorkStageCanvasView {
                     .rounded(theme.radius_card())
                     .border_1()
                     .border_color(theme.hairline())
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.muted())
                     .child(self.i18n.t("work_stage.empty_messages"))
                     .into_any_element(),
@@ -839,7 +839,11 @@ impl WorkStageCanvasView {
             (
                 ("work-msg-user", ix),
                 i18n.t("work_stage.router_role_label"),
-                theme.output_soft().opacity(0.65),
+                if theme.dark {
+                    theme.output_soft().opacity(0.65)
+                } else {
+                    theme.card()
+                },
             )
         } else {
             (
@@ -875,7 +879,7 @@ impl WorkStageCanvasView {
                 .id(id)
                 .min_w_0()
                 .w_full()
-                .px(theme.space(24.))
+                .px(theme.space(16.))
                 .py(theme.space(12.))
                 .rounded(theme.radius_card())
                 .border_1()
@@ -883,20 +887,33 @@ impl WorkStageCanvasView {
                 .bg(bg)
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(theme.space(8.))
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(theme.caption_size())
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted())
+                        .child(
+                            if from_router {
+                                theme::icons::workflow()
+                            } else {
+                                theme::icons::sparkles()
+                            }
+                            .size(px(14.))
+                            .flex_none(),
+                        )
                         .child(role_label),
                 )
                 .child(
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_sm()
-                        .text_color(theme.ink())
+                        .text_size(theme.body_size())
+                        .line_height(theme.multiline_line_height())
+                        .text_color(theme.message_ink())
                         .whitespace_normal()
                         .child(body),
                 )

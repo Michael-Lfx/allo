@@ -46,15 +46,15 @@ impl AutomationWelcomeView {
             .flex_col()
             .child(
                 div()
-                    .text_size(px(34.))
+                    .text_size(theme.page_title_size())
                     .line_height(px(43.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(crate::selectable::label(self.i18n.t("auto.hero"))),
             )
             .child(
                 div()
                     .mt(theme.space(8.))
-                    .text_base()
+                    .text_size(theme.body_size())
                     .text_color(theme.muted())
                     .child(crate::selectable::label(self.i18n.t("auto.lead"))),
             )
@@ -119,8 +119,8 @@ impl AutomationWelcomeView {
                     .gap(theme.space(6.))
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(theme.section_title_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .child(crate::selectable::label(
                                 self.i18n.t(mode.title()),
                             )),
@@ -171,9 +171,7 @@ impl AutomationWelcomeView {
                                         .when(current, |d| {
                                             d.bg(colors.background)
                                                 .text_color(colors.foreground)
-                                                .font_weight(
-                                                    FontWeight::SEMIBOLD,
-                                                )
+                                                .font_weight(FontWeight::MEDIUM)
                                         })
                                         .when(!current, |d| {
                                             d.text_color(theme.muted())

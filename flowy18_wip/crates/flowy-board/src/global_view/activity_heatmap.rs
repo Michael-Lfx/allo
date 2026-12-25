@@ -231,7 +231,7 @@ impl BoardView {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .text_size(px(9.5))
+                        .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                         .text_color(self.theme.muted())
                         .child(lbl),
                 );
@@ -308,7 +308,7 @@ impl BoardView {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .text_size(px(10.5))
+                .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                 .text_color(self.theme.muted())
                 .child(selectable::label(self.t("board.heatmap_less")));
             for lvl in 0..=4_u8 {
@@ -367,7 +367,7 @@ impl BoardView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(10.))
+                        .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                         .text_color(self.theme.muted())
                         .child(lbl),
                 );
@@ -384,7 +384,7 @@ impl BoardView {
                     .child(axis_row)
                     .into_any_element(),
                 div()
-                    .text_size(px(11.))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(selectable::label(self.tf(
                         "board.period_total",
@@ -418,7 +418,7 @@ impl BoardView {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(11.))
+                                    .text_size(self.theme.caption_size())
                                     .text_color(self.theme.muted())
                                     .child(selectable::label(
                                         self.t("board.heatmap_hover_hint"),
@@ -445,7 +445,7 @@ impl BoardView {
             .gap(px(2.))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                     .text_color(self.theme.muted())
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -454,8 +454,8 @@ impl BoardView {
             )
             .child(
                 div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(self.theme.body_size())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .overflow_hidden()
                     .whitespace_nowrap()

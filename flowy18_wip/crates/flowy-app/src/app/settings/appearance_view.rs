@@ -109,7 +109,7 @@ pub(in crate::app) fn render_accent_menu(
     let mut menu =
         theme::menu("accent-menu", i18n.t("look.accent"), &theme, ui, cx)
             .w(px(220.));
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
     for accent in Accent::ALL {
         let selected = current == accent;
         let id = SharedString::from(format!("accent-{}", accent.key()));
@@ -145,6 +145,7 @@ pub(in crate::app) fn render_accent_menu(
         } else {
             theme.card()
         })
+        .when(selected, |row| row.text_color(theme.selected_ink()))
         .when(!selected, move |item| item.hover(move |s| s.bg(hover_bg)));
         menu = menu.child(row);
     }
@@ -162,7 +163,7 @@ pub(in crate::app) fn render_density_menu(
     let mut menu =
         theme::menu("density-menu", i18n.t("look.density"), &theme, ui, cx)
             .w(px(220.));
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
     for density in Density::ALL {
         let selected = current == density;
         let id = SharedString::from(format!("density-{}", density.key()));
@@ -196,6 +197,7 @@ pub(in crate::app) fn render_density_menu(
         } else {
             theme.card()
         })
+        .when(selected, |row| row.text_color(theme.selected_ink()))
         .when(!selected, move |item| item.hover(move |s| s.bg(hover_bg)));
         menu = menu.child(row);
     }
@@ -226,7 +228,7 @@ fn theme_card(
     let selected = props.prefs.theme == mode;
     let id = SharedString::from(format!("theme-{}", mode.key()));
     let hover_border = theme.control_border_hover();
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
     let target = props.settings.clone();
     // Omit `Role::RadioButton` and `.aria_toggled(...)` so
     // `accesskit_consumer::is_invocable()` keeps Windows UIA InvokePattern.
@@ -239,10 +241,14 @@ fn theme_card(
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .bg(if selected { theme.soft() } else { theme.card() })
+        .bg(if selected {
+            theme.selected_bg()
+        } else {
+            theme.card()
+        })
         .border_1()
         .border_color(if selected {
-            theme.ink()
+            theme.selected_ink()
         } else {
             theme.control_border()
         })

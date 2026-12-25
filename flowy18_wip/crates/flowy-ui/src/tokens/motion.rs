@@ -49,6 +49,86 @@ pub const SPARKLE_NOD: Duration = Duration::from_millis(320);
 /// Brief post-send guard window before presenting the Stop control to prevent double-click cancellation.
 pub const STOP_AFTER_SEND_GUARD: Duration = Duration::from_millis(400);
 
+/// Animate ink and a hairline inside the existing hit area. The active
+/// destination owns its own indicator, so never draw a second one over it.
+pub fn navigation_hover(
+    id: impl Into<ElementId>,
+    button: crate::InteractiveDiv,
+    theme: crate::ResolvedTheme,
+    active: bool,
+    policy: MotionPolicy,
+) -> impl IntoElement {
+    NavigationHover {
+        id: id.into(),
+        button,
+        theme,
+        active,
+        policy,
+    }
+}
+
+#[derive(IntoElement)]
+struct NavigationHover {
+    id: ElementId,
+    button: crate::InteractiveDiv,
+    theme: crate::ResolvedTheme,
+    active: bool,
+    policy: MotionPolicy,
+}
+
+impl RenderOnce for NavigationHover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui::prelude::*;
+        let hovered = window.use_keyed_state(
+            (self.id.clone(), "nav-hover"),
+            cx,
+            |_, _| false,
+        );
+        let target = if *hovered.read(cx) && !self.active {
+            1.
+        } else {
+            0.
+        };
+        let theme = self.theme;
+        let button =
+            self.button.relative().on_hover(move |inside, window, cx| {
+                hovered.update(cx, |value, _| *value = *inside);
+                window.refresh();
+            });
+        let paint = move |el: crate::InteractiveDiv, phase: f32| {
+            if self.active {
+                return el;
+            }
+            let t = phase.clamp(0., 1.);
+            let ink = theme.muted().blend(theme.ink().opacity(t));
+            let width = 0.46 * t;
+            el.text_color(ink).when(t > 0., |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "navigation-hover-line".to_owned())
+                        .absolute()
+                        .bottom(px(0.))
+                        .left(gpui::relative((1. - width) * 0.5))
+                        .w(gpui::relative(width))
+                        .h(px(1.))
+                        .bg(theme.ink().opacity(0.52 * t)),
+                )
+            })
+        };
+        if cx.reduce_motion() || travel_scale(self.policy) == 0. {
+            paint(button, target).into_any_element()
+        } else {
+            button
+                .with_spring(
+                    (self.id, "nav-ink"),
+                    SpringAnimation::new(spring_crit()).to(target),
+                    paint,
+                )
+                .into_any_element()
+        }
+    }
+}
+
 /// Entrance travel in pixels. Fading alone is invisible on a dark surface;
 /// movement is what the eye actually catches.
 pub const ENTER_OFFSET: f32 = 8.;
@@ -80,8 +160,8 @@ pub const fn spring_crit() -> SpringConfig {
 }
 
 /// Fast critically damped spring (`omega_0 = 45 rad/s`, `zeta = 1.0`) for
-/// composer height transitions (`~135–160ms`, zero overshoot).
-const fn spring_composer_height() -> SpringConfig {
+/// navigation and composer height transitions (`~135–160ms`, zero overshoot).
+pub(crate) const fn spring_fast_crit() -> SpringConfig {
     SpringConfig::new(2025.0, 90.0, 1.0)
 }
 
@@ -773,7 +853,7 @@ pub fn soft_wrap_spring(
         .child(content)
         .with_spring(
             id,
-            SpringAnimation::new(spring_composer_height())
+            SpringAnimation::new(spring_fast_crit())
                 .to(clamped)
                 .with_epsilon(0.35),
             |el, height| el.h(px(clamp_composer_height(height))),

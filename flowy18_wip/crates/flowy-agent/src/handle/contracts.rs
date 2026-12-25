@@ -22,8 +22,7 @@ pub struct SessionSummary {
     pub workspace_root: Option<PathBuf>,
     pub pinned: bool,
     pub archived: bool,
-    /// Last persisted user choice. Cold start keeps this for history while
-    /// [`Self::effective_permission_mode`] stays `Auto`.
+    /// Last persisted user choice, restored when the session loads.
     pub permission_mode: PermissionMode,
     /// Process-local mode that badges and tool checks actually read.
     pub effective_permission_mode: PermissionMode,

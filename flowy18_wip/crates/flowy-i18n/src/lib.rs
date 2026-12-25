@@ -3,6 +3,7 @@ use flowy_core::fs;
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,7 +133,7 @@ impl Locale {
 pub struct I18n {
     locale: Locale,
     product: &'static str,
-    messages: HashMap<Locale, HashMap<String, String>>,
+    messages: Arc<HashMap<Locale, HashMap<String, String>>>,
 }
 
 impl I18n {
@@ -145,7 +146,7 @@ impl I18n {
         Self {
             locale: Locale::ZhCn,
             product,
-            messages,
+            messages: Arc::new(messages),
         }
     }
 
@@ -219,7 +220,10 @@ impl I18n {
             if incoming.is_empty() {
                 continue;
             }
-            self.messages.entry(locale).or_default().extend(incoming);
+            Arc::make_mut(&mut self.messages)
+                .entry(locale)
+                .or_default()
+                .extend(incoming);
         }
     }
 }
@@ -591,10 +595,13 @@ mod tests {
             i18n.messages[&Locale::ZhCn]["home.title"],
             "test needs locales that differ for this key"
         );
-        i18n.messages
+        let original = i18n.clone();
+        assert!(std::sync::Arc::ptr_eq(&original.messages, &i18n.messages));
+        std::sync::Arc::make_mut(&mut i18n.messages)
             .get_mut(&Locale::Ja)
             .expect("ja locale is embedded")
             .remove("home.title");
+        assert!(original.messages[&Locale::Ja].contains_key("home.title"));
         assert_eq!(i18n.t("home.title"), english);
     }
 

@@ -94,25 +94,19 @@ impl ComposerView {
             .h(side)
             .rounded(self.theme.radius_pill())
             .border_1()
-            .border_color(if open {
-                self.theme.control_border_hover()
-            } else {
-                self.theme.control_border()
-            })
+            .border_color(self.theme.control_border().opacity(0.))
             .bg(if open {
-                self.theme.soft()
+                self.theme.selected_bg()
             } else {
-                self.theme.card()
+                self.theme.card().opacity(0.)
             })
             .text_color(self.theme.ink())
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|style| {
-                style
-                    .bg(self.theme.soft())
-                    .border_color(self.theme.control_border_hover())
+            .when(!open, |el| {
+                el.hover(|style| style.bg(self.theme.hover_bg()))
             })
             .child(plus_icon)
             .on_click(cx.listener(|_, _, _, cx| {
@@ -150,7 +144,7 @@ impl ComposerView {
         .flex()
         .items_center()
         .gap(px(4.))
-        .text_xs()
+        .text_size(self.theme.caption_size())
         .text_color(fg)
         .cursor_pointer()
         .child(theme::icons::folder_open().size(px(12.)).text_color(fg))
@@ -226,18 +220,13 @@ impl ComposerView {
         let label = if full_access {
             self.t("chat.full_access")
         } else {
-            self.t("permission.smart_approval_recommended")
+            self.t("permission.smart_approval")
         };
         let open = self.state.permission_menu_open;
-        let (bg, fg) = if full_access {
-            (
-                self.theme.status_attention_bg(),
-                self.theme.status_attention(),
-            )
-        } else if open {
-            (self.theme.soft(), self.theme.ink())
+        let (bg, fg) = if open {
+            (self.theme.selected_bg(), self.theme.ink())
         } else {
-            (self.theme.card(), self.theme.muted())
+            (self.theme.card().opacity(0.), self.theme.muted())
         };
         let chevron = if open {
             theme::icons::chevron_up().size(px(12.))
@@ -255,16 +244,24 @@ impl ComposerView {
             .px(self.theme.space(8.))
             .rounded(self.theme.radius_pill())
             .bg(bg)
-            .text_xs()
+            .text_size(self.theme.caption_size())
             .text_color(fg)
             .flex()
             .items_center()
             .gap(px(4.))
             .cursor_pointer()
-            .hover(|style| {
-                style.bg(self.theme.soft()).text_color(self.theme.ink())
+            .when(!open, |el| {
+                el.hover(|style| {
+                    style.bg(self.theme.hover_bg()).text_color(self.theme.ink())
+                })
             })
-            .child(theme::icons::shield_check().size(px(12.)))
+            .child(
+                theme::icons::shield_check()
+                    .size(px(12.))
+                    .when(full_access, |icon| {
+                        icon.text_color(self.theme.status_attention())
+                    }),
+            )
             .child(label)
             .child(chevron)
             .on_click(cx.listener(|_, _, _, cx| {
@@ -303,14 +300,14 @@ impl ComposerView {
                 .px(self.theme.space(8.))
                 .rounded(self.theme.radius_pill())
                 .bg(bg)
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(fg)
                 .flex()
                 .items_center()
                 .gap(px(4.))
                 .cursor_pointer()
                 .hover(|style| {
-                    style.bg(self.theme.soft()).text_color(self.theme.ink())
+                    style.bg(self.theme.hover_bg()).text_color(self.theme.ink())
                 })
                 .child(label)
                 .child(chevron)
@@ -404,7 +401,7 @@ impl ComposerView {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(ring)
         .on_click(cx.listener(|_, _, _, cx| {
             cx.emit(ComposerEvent::OpenContextDiagnostics);
@@ -506,10 +503,10 @@ impl ComposerView {
             flowy_ui::motion::send_launch(
                 ("composer-send-launch", self.host.send_launch_epoch()),
                 self.theme.motion_policy(),
-                theme::icons::arrow_up().size(px(14.)),
+                theme::icons::arrow_up().size(px(16.)),
             )
         } else {
-            theme::icons::arrow_up().size(px(14.)).into_any_element()
+            theme::icons::arrow_up().size(px(16.)).into_any_element()
         };
         let has_memory_preview = !self.host.memory_preview().is_empty();
         let send_label = if has_memory_preview {
@@ -537,7 +534,9 @@ impl ComposerView {
         .justify_center()
         .bg(btn_bg)
         .text_color(btn_fg)
-        .when(!has_draft, |el| el.opacity(0.4))
+        .when(!has_draft, |el| {
+            el.bg(self.theme.soft()).text_color(self.theme.muted())
+        })
         .when(has_draft, move |el| {
             el.hover(move |style| style.bg(btn_hover))
         });
@@ -547,7 +546,7 @@ impl ComposerView {
                 .rounded(self.theme.radius_control())
                 .gap(px(5.))
                 .whitespace_nowrap()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .child(send_label)
                 .child(arrow)

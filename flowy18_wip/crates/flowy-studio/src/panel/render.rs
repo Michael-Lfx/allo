@@ -750,7 +750,7 @@ impl StudioPanel {
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let auto_label = self.t("permission.smart_approval_recommended");
+        let auto_label = self.t("permission.smart_approval");
         let full_label = self.t("chat.full_access");
         let auto_hint = self.t("permission.smart_approval_hint");
         let full_hint = self.t("permission.full_access_hint");
@@ -798,7 +798,11 @@ impl StudioPanel {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let bg = if selected { theme.soft() } else { theme.card() };
+        let bg = if selected {
+            theme.selected_bg()
+        } else {
+            theme.card()
+        };
         theme::interactive(id, label.clone(), &theme)
             .w_full()
             .px(theme.space(8.))
@@ -806,15 +810,26 @@ impl StudioPanel {
             .rounded(theme.radius_control())
             .bg(bg)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.soft()))
+            .when(!selected, |row| {
+                row.hover(|style| style.bg(theme.hover_bg()))
+            })
             .on_click(on_click)
             .flex()
             .flex_col()
             .gap(gpui::px(2.))
-            .child(gpui::div().text_xs().text_color(theme.ink()).child(label))
             .child(
                 gpui::div()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
+                    .text_color(if selected {
+                        theme.selected_ink()
+                    } else {
+                        theme.ink()
+                    })
+                    .child(label),
+            )
+            .child(
+                gpui::div()
+                    .text_size(self.theme.caption_size())
                     .text_color(theme.muted())
                     .whitespace_normal()
                     .child(hint),
@@ -844,14 +859,14 @@ impl StudioPanel {
                 .gap(self.theme.space(8.))
                 .child(
                     gpui::div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.ink())
                         .whitespace_normal()
                         .child(self.t("permission.full_access_confirm_body")),
                 )
                 .child(
                     gpui::div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .whitespace_normal()
                         .child(

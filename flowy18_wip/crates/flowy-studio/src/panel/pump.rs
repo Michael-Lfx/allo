@@ -665,6 +665,7 @@ impl StudioPanel {
             && !self.status.is_busy()
             && !matches!(self.status, flowy_agent::TurnStatus::WaitingForUser);
         let mut elapsed = None;
+        let mut waiting = false;
         let label = if retrying_current {
             self.t("chat.status_saving_files")
         } else if sending {
@@ -679,7 +680,8 @@ impl StudioPanel {
                 |hb| crate::composer_state::wait_action(&hb.current_action),
             );
             if feed.foreground_wait(action) {
-                if action != Some("chat.status_waiting_for_user") {
+                waiting = action == Some("chat.status_waiting_for_user");
+                if !waiting {
                     elapsed = crate::composer_state::wait_duration(
                         self.agent.working_elapsed_secs(),
                         &self.i18n,
@@ -690,6 +692,8 @@ impl StudioPanel {
                 String::new()
             }
         } else if working_line_visible(&self.status) {
+            waiting =
+                matches!(self.status, flowy_agent::TurnStatus::WaitingForUser);
             self.working_label(&self.status)
         } else {
             String::new()
@@ -719,7 +723,7 @@ impl StudioPanel {
         });
         self.working.update(cx, |working, cx| {
             working.set_label(label, visible, error, cx);
-            working.set_elapsed(elapsed, cx);
+            working.set_progress(elapsed, waiting, cx);
             working.set_retry(retry, retry_label, cx);
             if let Some((copy_error_label, copied_label, inspect_error_label)) =
                 error_actions

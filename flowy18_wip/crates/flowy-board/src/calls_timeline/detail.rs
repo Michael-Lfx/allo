@@ -158,7 +158,7 @@ fn render_telemetry_block(
                 .items_start()
                 .justify_between()
                 .gap(px(8.))
-                .text_size(px(11.))
+                .text_size(palette.caption_size())
                 .child(div().flex_none().text_color(palette.muted()).child(
                     theme::selectable::text(
                         SharedString::from(format!(
@@ -225,7 +225,7 @@ pub(super) fn render_span_detail_box(
                 .gap(px(3.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(palette.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.danger())
                         .child(theme::selectable::text(
@@ -243,7 +243,7 @@ pub(super) fn render_span_detail_box(
                         .py(px(7.))
                         .rounded(palette.radius_control())
                         .bg(palette.danger_bg())
-                        .text_size(px(11.))
+                        .text_size(palette.caption_size())
                         .text_color(palette.danger())
                         .whitespace_normal()
                         .child(theme::selectable::text(
@@ -280,7 +280,7 @@ pub(super) fn render_span_detail_box(
                 .gap(px(3.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(palette.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.muted())
                         .child(theme::selectable::text(
@@ -298,7 +298,7 @@ pub(super) fn render_span_detail_box(
                         .py(px(7.))
                         .rounded(palette.radius_control())
                         .bg(palette.canvas())
-                        .text_size(px(11.))
+                        .text_size(palette.caption_size())
                         .text_color(palette.ink())
                         .whitespace_normal()
                         .child(theme::selectable::text(
@@ -324,7 +324,7 @@ pub(super) fn render_span_detail_box(
                 .gap(px(3.))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(palette.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.muted())
                         .child(theme::selectable::text(
@@ -342,7 +342,7 @@ pub(super) fn render_span_detail_box(
                         .py(px(7.))
                         .rounded(palette.radius_control())
                         .bg(palette.canvas())
-                        .text_size(px(11.))
+                        .text_size(palette.caption_size())
                         .text_color(palette.ink())
                         .whitespace_normal()
                         .child(theme::selectable::text(

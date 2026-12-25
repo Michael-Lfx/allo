@@ -459,7 +459,7 @@ fn render_self_view(
                     ),
                 ));
         }
-        MemoryLoadState::Ready => {
+        MemoryLoadState::Ready | MemoryLoadState::Refreshing => {
             if ctrl.items.is_empty() {
                 content = content.child(render_empty_items_state(
                     controller,
@@ -597,7 +597,7 @@ pub(super) fn render_item_card(
         item.body_preview.clone()
     };
     let hover_border = theme.control_border_hover();
-    let hover_bg = theme.soft();
+    let hover_bg = theme.hover_bg();
 
     ui::interactive(card_id, item.title.clone(), &theme)
         .w_full()

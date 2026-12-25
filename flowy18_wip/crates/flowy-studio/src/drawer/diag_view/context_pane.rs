@@ -40,7 +40,7 @@ impl WorkbenchDrawer {
                 .w_full()
                 .px(self.theme.space(12.))
                 .py(self.theme.space(20.))
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .text_center()
                 .child(crate::selectable::label(self.t("diag.hub_ctx_empty")))
@@ -90,19 +90,19 @@ impl WorkbenchDrawer {
                 .pb(px(3.))
                 .border_b_2()
                 .border_color(if active {
-                    self.theme.ink()
+                    self.theme.selected_ink()
                 } else {
                     self.theme.ink().opacity(0.0)
                 })
                 .cursor_pointer()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
                     FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
                 })
                 .text_color(if active {
-                    self.theme.ink()
+                    self.theme.selected_ink()
                 } else {
                     self.theme.muted()
                 })
@@ -130,7 +130,7 @@ impl WorkbenchDrawer {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(accuracy_color)
                         .child(accuracy_label),
@@ -222,7 +222,7 @@ impl WorkbenchDrawer {
                         .child(
                             div()
                                 .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(pressure_color)
                                 .child(crate::selectable::label(format!(
                                     "{}%",
@@ -231,7 +231,7 @@ impl WorkbenchDrawer {
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.muted())
                                 .child(crate::selectable::label(usage_summary)),
                         ),
@@ -244,7 +244,7 @@ impl WorkbenchDrawer {
                                 "drawer-diag-ctx-cache-hit".to_owned()
                             })
                             .w_full()
-                            .text_size(px(11.))
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(crate::selectable::label(hit_text)),
                     )
@@ -278,7 +278,7 @@ impl WorkbenchDrawer {
             .py(px(6.))
             .rounded(self.theme.radius_control())
             .cursor_pointer()
-            .hover(|s| s.bg(self.theme.soft().opacity(0.55)))
+            .hover(|s| s.bg(self.theme.hover_bg()))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -300,7 +300,7 @@ impl WorkbenchDrawer {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.theme.ink())
                     .child(cat_label),
@@ -308,7 +308,7 @@ impl WorkbenchDrawer {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.5))
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .child(format_tokens_with_accuracy(
                         cat.tokens,
@@ -341,7 +341,7 @@ impl WorkbenchDrawer {
             if cat.items.is_empty() {
                 items_col = items_col.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(crate::selectable::text(
                             SharedString::from(format!(
@@ -362,7 +362,7 @@ impl WorkbenchDrawer {
                             .items_center()
                             .justify_between()
                             .gap(px(8.))
-                            .text_size(px(11.5))
+                            .text_size(self.theme.caption_size())
                             .child(
                                 div()
                                     .flex_1()

@@ -23,6 +23,7 @@ pub fn filter_chip(
     let label = label.into();
     let metrics = theme.control_metrics();
     let selected_bg = theme.tab_selected_bg();
+    let hover_bg = theme.hover_bg();
     let selected_ink = theme.tab_selected();
     let mut chip = interactive(id, label.clone(), theme)
         .role(Role::Tab)
@@ -50,7 +51,7 @@ pub fn filter_chip(
         .child(label);
     if !selected {
         chip = chip
-            .hover(move |style| style.bg(selected_bg).text_color(selected_ink));
+            .hover(move |style| style.bg(hover_bg).text_color(selected_ink));
     }
     chip
 }
@@ -149,7 +150,7 @@ pub fn icon_segment(
     theme: &ResolvedTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover = theme.chrome_line();
+    let hover = theme.hover_bg();
     let mut segment = interactive(id, label, theme)
         .h_full()
         .w(px(28.))
@@ -158,12 +159,12 @@ pub fn icon_segment(
         .justify_center()
         .rounded(px(7.))
         .bg(if selected {
-            theme.card()
+            theme.selected_bg()
         } else {
             hover.opacity(0.)
         })
         .text_color(if selected {
-            theme.ink()
+            theme.selected_ink()
         } else {
             theme.toolbar_icon()
         })
@@ -253,11 +254,7 @@ struct SegmentedPillState {
 }
 
 fn segmented_pill_fill(theme: ResolvedTheme) -> gpui::Rgba {
-    if theme.dark {
-        gpui::rgb(0x0043_4340)
-    } else {
-        theme.card()
-    }
+    theme.selected_bg()
 }
 
 fn segmented_pill_border(theme: ResolvedTheme) -> gpui::Rgba {
@@ -282,6 +279,7 @@ pub struct SegmentedControl {
     theme: ResolvedTheme,
     policy: MotionPolicy,
     full_width: bool,
+    underlined: bool,
     options: Vec<SegmentedOption>,
 }
 
@@ -293,8 +291,15 @@ impl SegmentedControl {
             theme: *theme,
             policy: theme.motion_policy(),
             full_width: false,
+            underlined: false,
             options: Vec::new(),
         }
+    }
+
+    /// Use an ink underline on a bare track without changing tab geometry.
+    pub const fn underlined(mut self) -> Self {
+        self.underlined = true;
+        self
     }
 
     /// Test-only override of the motion policy.
@@ -325,6 +330,7 @@ impl std::fmt::Debug for SegmentedControl {
             .field("id", &self.id)
             .field("policy", &self.policy)
             .field("full_width", &self.full_width)
+            .field("underlined", &self.underlined)
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
@@ -337,6 +343,7 @@ struct SegmentedPillTrack {
     expected_target: Option<PillRect>,
     animated_pos: Rc<Cell<Option<(f32, f32)>>>,
     animate: bool,
+    underlined: bool,
     theme: ResolvedTheme,
 }
 
@@ -398,14 +405,16 @@ impl Element for SegmentedPillTrack {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.paint_quad(gpui::quad(
-            bounds,
-            self.theme.radius_control(),
-            gpui::Hsla::from(self.theme.soft()),
-            px(1.),
-            gpui::Hsla::from(self.theme.hairline()),
-            gpui::BorderStyle::Solid,
-        ));
+        if !self.underlined {
+            window.paint_quad(gpui::quad(
+                bounds,
+                self.theme.radius_control(),
+                gpui::Hsla::from(self.theme.soft()),
+                px(1.),
+                gpui::Hsla::from(self.theme.hairline()),
+                gpui::BorderStyle::Solid,
+            ));
+        }
 
         let target_rect = self
             .selected_id
@@ -429,7 +438,24 @@ impl Element for SegmentedPillTrack {
             self.state.update(cx, |s, _| {
                 s.last_drawn = Some(drawn);
             });
-            if drawn.width > 0.5 && drawn.height > 0.5 {
+            if self.underlined && drawn.width > 0.5 {
+                let line = Bounds::new(
+                    gpui::point(
+                        bounds.origin.x
+                            + px(drawn.width.mul_add(0.25, drawn.rel_x)),
+                        bounds.origin.y + bounds.size.height - px(2.),
+                    ),
+                    gpui::size(px(drawn.width * 0.5), px(2.)),
+                );
+                window.paint_quad(gpui::quad(
+                    line,
+                    px(1.),
+                    gpui::Hsla::from(self.theme.selected_ink()),
+                    px(0.),
+                    gpui::Hsla::from(self.theme.hairline()),
+                    gpui::BorderStyle::Solid,
+                ));
+            } else if drawn.width > 0.5 && drawn.height > 0.5 {
                 let pill_bounds = Bounds::new(
                     gpui::point(
                         bounds.origin.x + px(drawn.rel_x),
@@ -440,7 +466,7 @@ impl Element for SegmentedPillTrack {
                 let pill_radius = gpui::Corners::all(px(6.));
                 let shadow_alpha = if self.theme.dark { 0.24 } else { 0.06 };
                 let shadow = [gpui::BoxShadow {
-                    color: gpui::rgb(0x000a_0a09).opacity(shadow_alpha).into(),
+                    color: gpui::rgb(0x000a_0a0a).opacity(shadow_alpha).into(),
                     offset: gpui::point(px(0.), px(1.)),
                     blur_radius: px(2.),
                     spread_radius: px(0.),
@@ -532,7 +558,8 @@ impl RenderOnce for SegmentedControl {
                 }
                 el.into_any_element()
             } else {
-                let hover_ink = self.theme.ink();
+                let hover_ink = self.theme.selected_ink();
+                let hover_bg = self.theme.hover_bg();
                 let mut el =
                     interactive(opt.id, opt.label.clone(), &self.theme)
                         .h_full()
@@ -545,17 +572,19 @@ impl RenderOnce for SegmentedControl {
                         .line_height(seg_line_h)
                         .whitespace_nowrap()
                         .font_weight(if opt.selected {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
                         .text_color(if opt.selected {
-                            self.theme.ink()
+                            self.theme.selected_ink()
                         } else {
                             self.theme.muted()
                         })
-                        .when(!opt.selected, move |el| {
-                            el.hover(move |style| style.text_color(hover_ink))
+                        .when(!opt.selected && !self.underlined, move |el| {
+                            el.hover(move |style| {
+                                style.bg(hover_bg).text_color(hover_ink)
+                            })
                         })
                         .child(opt.label)
                         .when_some(opt.on_click, |el, on_click| {
@@ -566,7 +595,18 @@ impl RenderOnce for SegmentedControl {
                 if self.full_width {
                     el = el.flex_1().min_w_0().justify_center();
                 }
-                el.into_any_element()
+                if self.underlined {
+                    crate::motion::navigation_hover(
+                        opt_id.clone(),
+                        el,
+                        self.theme,
+                        opt.selected,
+                        self.policy,
+                    )
+                    .into_any_element()
+                } else {
+                    el.into_any_element()
+                }
             };
 
             track_div = track_div.child(crate::PrepaintBounds::new(
@@ -605,12 +645,22 @@ impl RenderOnce for SegmentedControl {
             state,
             selected_id,
             expected_target: target_rect,
+            underlined: self.underlined,
             animated_pos: animated_pos.clone(),
             animate,
             theme: self.theme,
         };
 
         let spring_driver = if animate && let Some(target) = target_rect {
+            // Stop scheduling frames once the underline is within a quarter pixel.
+            let spring = || {
+                if self.underlined {
+                    SpringAnimation::new(crate::motion::spring_fast_crit())
+                        .with_epsilon(0.25)
+                } else {
+                    SpringAnimation::new(crate::motion::spring_crit())
+                }
+            };
             let start = last_drawn.unwrap_or(target);
             let id_x = (self.id.clone(), "pill-x");
             let id_w = (self.id, "pill-w");
@@ -621,36 +671,28 @@ impl RenderOnce for SegmentedControl {
                     .w_0()
                     .h_0()
                     .overflow_hidden()
-                    .child(
-                        div().w_0().h_0().with_spring(
-                            id_x,
-                            SpringAnimation::new(crate::motion::spring_crit())
-                                .to(target.rel_x)
-                                .from(start.rel_x),
-                            move |el, pill_x| {
-                                let (_, cur_w) = pos_for_x
-                                    .get()
-                                    .unwrap_or((pill_x, start.width));
-                                pos_for_x.set(Some((pill_x, cur_w)));
-                                el
-                            },
-                        ),
-                    )
-                    .child(
-                        div().w_0().h_0().with_spring(
-                            id_w,
-                            SpringAnimation::new(crate::motion::spring_crit())
-                                .to(target.width)
-                                .from(start.width),
-                            move |el, pill_w| {
-                                let (cur_x, _) = pos_for_w
-                                    .get()
-                                    .unwrap_or((start.rel_x, pill_w));
-                                pos_for_w.set(Some((cur_x, pill_w)));
-                                el
-                            },
-                        ),
-                    )
+                    .child(div().w_0().h_0().with_spring(
+                        id_x,
+                        spring().to(target.rel_x).from(start.rel_x),
+                        move |el, pill_x| {
+                            let (_, cur_w) = pos_for_x
+                                .get()
+                                .unwrap_or((pill_x, start.width));
+                            pos_for_x.set(Some((pill_x, cur_w)));
+                            el
+                        },
+                    ))
+                    .child(div().w_0().h_0().with_spring(
+                        id_w,
+                        spring().to(target.width).from(start.width),
+                        move |el, pill_w| {
+                            let (cur_x, _) = pos_for_w
+                                .get()
+                                .unwrap_or((start.rel_x, pill_w));
+                            pos_for_w.set(Some((cur_x, pill_w)));
+                            el
+                        },
+                    ))
                     .into_any_element(),
             )
         } else {
@@ -683,6 +725,7 @@ mod tests {
         offset_y: f32,
         policy: MotionPolicy,
         dark: bool,
+        underlined: bool,
         clicks: Rc<Cell<usize>>,
     }
 
@@ -736,6 +779,9 @@ mod tests {
                     SegmentedOption::new("seg-opt-locked", "Locked")
                         .disabled(true),
                 );
+            if self.underlined {
+                seg = seg.underlined();
+            }
             if self.container_width.is_some() {
                 seg = seg.full_width();
             }
@@ -783,6 +829,181 @@ mod tests {
     }
 
     #[gpui::test]
+    fn navigation_hover_grows_and_retracts_without_moving_the_label(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| SegmentedHarness {
+            active: "day",
+            container_width: None,
+            offset_x: 24.,
+            offset_y: 8.,
+            policy: MotionPolicy::Full,
+            dark: false,
+            underlined: true,
+            clicks: Rc::new(Cell::new(0)),
+        });
+        let original = cx.update(|window, _| button_bounds(window, "Week"));
+        cx.simulate_mouse_move(
+            original.center(),
+            None,
+            gpui::Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(Duration::from_millis(48));
+        cx.update(Window::simulate_next_frame);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let first = cx
+            .debug_bounds("navigation-hover-line")
+            .expect("line during hover");
+        for _ in 0..32 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            cx.update(Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let last = cx
+            .debug_bounds("navigation-hover-line")
+            .expect("line at rest");
+        assert!(
+            first.size.width > px(0.) && first.size.width < last.size.width
+        );
+        assert_eq!(
+            cx.update(|window, _| button_bounds(window, "Week")),
+            original
+        );
+        cx.simulate_mouse_move(
+            gpui::point(px(1.), px(1.)),
+            None,
+            gpui::Modifiers::default(),
+        );
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(24));
+            cx.update(Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(cx.debug_bounds("navigation-hover-line").is_none());
+    }
+
+    #[gpui::test]
+    fn underline_glides_and_retargets_without_a_long_tail(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| SegmentedHarness {
+            active: "day",
+            container_width: None,
+            offset_x: 24.,
+            offset_y: 8.,
+            policy: MotionPolicy::Full,
+            dark: false,
+            underlined: true,
+            clicks: Rc::new(Cell::new(0)),
+        });
+        let theme =
+            ResolvedTheme::resolve(crate::ThemeOptions::default(), false);
+        let ink = gpui::Hsla::from(theme.selected_ink());
+        let line_center = |window: &Window| {
+            let scale = window.scale_factor();
+            let line = window
+                .painted_quads()
+                .into_iter()
+                .find(|q| {
+                    q.background.as_solid() == Some(ink)
+                        && (q.bounds.size.height.0 / scale - 2.).abs() < 0.5
+                })
+                .expect("active underline");
+            line.bounds
+                .size
+                .width
+                .0
+                .mul_add(0.5, line.bounds.origin.x.0)
+                / scale
+        };
+        let (day, month) = cx.update(|window, _| {
+            (
+                button_bounds(window, "Day").center(),
+                button_bounds(window, "Monthly Summary").center(),
+            )
+        });
+        cx.simulate_click(month, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut frame = || {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(Window::simulate_next_frame);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                line_center(window)
+            })
+        };
+        let first = frame();
+        let mid = frame();
+        let start = f32::from(day.x);
+        let end = f32::from(month.x);
+        assert!(start < first && first < mid && mid < end);
+        assert!(mid > (end - start).mul_add(0.3, start), "slow start: {mid}");
+        cx.simulate_click(day, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!((line_center(window) - mid).abs() < 1.);
+        });
+        for _ in 0..12 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(Window::simulate_next_frame);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert!(
+            (cx.update(|window, _| line_center(window)) - start).abs() < 1.
+        );
+    }
+
+    #[gpui::test]
+    fn underlined_navigation_keeps_hit_bounds_in_both_themes(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| SegmentedHarness {
+            active: "week",
+            container_width: None,
+            offset_x: 24.,
+            offset_y: 8.,
+            policy: MotionPolicy::Reduced,
+            dark: false,
+            underlined: false,
+            clicks: Rc::new(Cell::new(0)),
+        });
+        let original = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            button_bounds(window, "Week")
+        });
+        for dark in [false, true] {
+            view.update(cx, |v, cx| {
+                v.underlined = true;
+                v.dark = dark;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(button_bounds(window, "Week"), original);
+                let scale = window.scale_factor();
+                let theme = ResolvedTheme::resolve(
+                    crate::ThemeOptions::default(),
+                    dark,
+                );
+                let ink = gpui::Hsla::from(theme.selected_ink());
+                let expected_width = f32::from(original.size.width) * 0.5;
+                let expected_center =
+                    f32::from(original.origin.x) + expected_width;
+                assert!(window.painted_quads().into_iter().any(|q| {
+                    let width = q.bounds.size.width.0 / scale;
+                    let center =
+                        width.mul_add(0.5, q.bounds.origin.x.0 / scale);
+                    q.background.as_solid() == Some(ink)
+                        && (q.bounds.size.height.0 / scale - 2.).abs() < 0.5
+                        && (width - expected_width).abs() < 1.
+                        && (center - expected_center).abs() < 1.
+                }));
+            });
+        }
+    }
+
+    #[gpui::test]
     fn segmented_control_tab_switch_animates_smoothly_and_settles(
         cx: &mut TestAppContext,
     ) {
@@ -796,6 +1017,7 @@ mod tests {
                 offset_y: 0.0,
                 policy: MotionPolicy::Full,
                 dark: false,
+                underlined: false,
                 clicks,
             }
         });
@@ -929,6 +1151,7 @@ mod tests {
                 offset_y: 10.0,
                 policy: MotionPolicy::Full,
                 dark: true,
+                underlined: false,
                 clicks,
             }
         });
@@ -1040,6 +1263,7 @@ mod tests {
                 offset_y: 0.0,
                 policy: MotionPolicy::Reduced,
                 dark: false,
+                underlined: false,
                 clicks,
             }
         });

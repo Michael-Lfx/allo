@@ -82,7 +82,7 @@ pub(super) fn render_tool_approval_card(
     .when(!reason.is_empty(), |card| {
         card.child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.ink())
                 .whitespace_normal()
                 .child(crate::selectable::label(reason)),
@@ -91,7 +91,7 @@ pub(super) fn render_tool_approval_card(
     .when(!target.is_empty(), |card| {
         card.child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .text_color(theme.muted())
                 .whitespace_normal()
                 .child(crate::selectable::label(target)),
@@ -114,7 +114,7 @@ pub(super) fn render_tool_approval_card(
                 .viewport_style(move |s| {
                     s.px(pad_x)
                         .py(pad_y)
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(ink)
                         .whitespace_normal()
                 })

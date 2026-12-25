@@ -171,8 +171,8 @@ fn bg_section_heading(
     div()
         .px(theme.space(4.))
         .pt(px(2.))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(theme.caption_size())
+        .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted())
         .child(crate::selectable::label(label.into()))
 }
@@ -235,7 +235,7 @@ impl RenderOnce for BgTasksPopoverView {
                                 div()
                                     .font(theme::ui_font())
                                     .text_size(theme.helper_size())
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .child(crate::selectable::label(
                                         self.i18n.t("chat.bg_tasks_title"),
@@ -417,7 +417,7 @@ impl RenderOnce for BgTasksPopoverView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .overflow_hidden()
@@ -438,7 +438,7 @@ impl RenderOnce for BgTasksPopoverView {
             panel = panel.child(
                 div()
                     .py(theme.space(12.))
-                    .text_xs()
+                    .text_size(theme.caption_size())
                     .text_color(theme.muted())
                     .text_center()
                     .child(crate::selectable::label(
@@ -500,7 +500,7 @@ impl RenderOnce for StopTasksPopoverView {
                                 div()
                                     .font(theme::ui_font())
                                     .text_size(theme.helper_size())
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .child(crate::selectable::label(
                                         self.i18n.t("chat.stop_tasks_title"),
@@ -578,7 +578,7 @@ impl RenderOnce for StopTasksPopoverView {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.ink())
                                     .overflow_hidden()
@@ -588,7 +588,7 @@ impl RenderOnce for StopTasksPopoverView {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .text_color(theme.muted())
                                     .child(crate::selectable::label(
                                         state_label,

@@ -412,7 +412,7 @@ impl Element for InteractiveDonut {
         let primary_text = div()
             .text_size(px(primary_size))
             .line_height(px(primary_size + 4.0))
-            .font_weight(FontWeight::BOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_color(self.theme.ink())
             .child(self.center_primary.clone());
         let primary_node: AnyElement = if self.center_roll_epoch > 0
@@ -444,7 +444,7 @@ impl Element for InteractiveDonut {
             .when(!self.center_secondary.is_empty(), |col| {
                 col.child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(flowy_ui::ResolvedTheme::MICRO_LABEL_SIZE)
                         .line_height(px(12.))
                         .text_color(self.theme.muted())
                         .child(self.center_secondary.clone()),

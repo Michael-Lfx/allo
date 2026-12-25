@@ -304,7 +304,7 @@ impl LibraryPanel {
         .flex()
         .items_center()
         .gap(px(10.))
-        .hover(move |style| style.bg(t.library_selected()).shadow_sm())
+        .hover(move |style| style.bg(t.hover_bg()).shadow_sm())
         .child(self.file_icon(item, 24., cx))
         .child(
             div()
@@ -512,7 +512,7 @@ impl LibraryPanel {
         .flex()
         .flex_col()
         .gap(px(10.))
-        .hover(move |style| style.bg(t.library_selected()).shadow_md())
+        .hover(move |style| style.bg(t.hover_bg()).shadow_md())
         .child(
             div()
                 .w_full()

@@ -136,8 +136,7 @@ impl AgentHandle {
 
     /// Returns persisted and process-local permission modes for one session.
     ///
-    /// Missing records and unknown persisted values are `Auto`. The effective
-    /// mode is `Auto` until this process applies a successful mode change.
+    /// Missing records and unknown persisted values are `Auto`.
     #[must_use]
     pub fn session_permission_view(
         &self,
@@ -199,7 +198,7 @@ impl AgentHandle {
     }
 
     /// Returns the live process-local effective permission mode for one root
-    /// session (`Auto` on cold start, reconnect, or sign-out).
+    /// session (restored at startup, cleared on service switch or sign-out).
     #[must_use]
     pub fn session_effective_permission_mode(
         &self,

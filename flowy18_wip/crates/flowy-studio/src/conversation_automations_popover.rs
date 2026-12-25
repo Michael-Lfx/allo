@@ -65,7 +65,7 @@ impl RenderOnce for ConversationAutomationsTrigger {
         let open = self.open;
         let dot_color =
             conversation_automations_indicator_color(&self.items, theme);
-        let soft_bg = theme.soft();
+        let soft_bg = theme.hover_bg();
         let ink = theme.ink();
         let on_toggle = self.on_toggle;
         ui::anchor_trigger(
@@ -84,7 +84,11 @@ impl RenderOnce for ConversationAutomationsTrigger {
             } else {
                 theme.canvas()
             })
-            .bg(if open { theme.soft() } else { theme.canvas() })
+            .bg(if open {
+                theme.selected_bg()
+            } else {
+                theme.canvas()
+            })
             .flex()
             .items_center()
             .gap(theme.space(5.))
@@ -196,7 +200,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                             .when_some(status, |row, text| {
                                 row.child(
                                     div()
-                                        .text_xs()
+                                        .text_size(theme.caption_size())
                                         .text_color(if running {
                                             theme.ink()
                                         } else {
@@ -212,7 +216,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                             .flex_wrap()
                             .items_center()
                             .gap(theme.space(8.))
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.muted())
                             .child(crate::selectable::label(
                                 self.i18n.t(state_key(automation)),
@@ -227,7 +231,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                     .when_some(automation.next_run_at_ms, |col, time| {
                         col.child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .child(crate::selectable::label(self.i18n.tf(
                                     "auto.next_run",
@@ -237,7 +241,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                     })
                     .when(unconfirmed, |col| {
                         col.child(
-                            div().text_xs().text_color(theme.ink()).child(
+                            div().text_size(theme.caption_size()).text_color(theme.ink()).child(
                                 crate::selectable::label(
                                     self.i18n.t("auto.needs_confirm"),
                                 ),
@@ -248,7 +252,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                                 .p(px(8.))
                                 .rounded(theme.radius_control())
                                 .bg(theme.soft())
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .whitespace_normal()
                                 .child(
                                     action_text(&automation.action).to_owned(),
@@ -256,7 +260,7 @@ impl RenderOnce for ConversationAutomationsPopover {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(theme.caption_size())
                                 .text_color(theme.muted())
                                 .child(crate::selectable::label(
                                     self.i18n.t(access_key(automation.access)),
@@ -337,7 +341,7 @@ impl RenderOnce for ConversationAutomationsPopover {
             .child(
                 div()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .pb(px(4.))
                     .child(crate::selectable::label(
                         self.i18n.t("auto.conv_title"),

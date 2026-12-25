@@ -456,7 +456,7 @@ impl RenderOnce for VerifySummaryBanner {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(theme.caption_size())
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(theme.muted())
                                     .overflow_hidden()

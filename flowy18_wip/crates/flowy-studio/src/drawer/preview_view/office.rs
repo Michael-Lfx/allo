@@ -88,7 +88,7 @@ impl WorkbenchDrawer {
                     .rounded(self.theme.radius_control())
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .cursor_pointer()
                     .when(active, |pill| {
                         pill.bg(self.theme.tab_selected_bg())
@@ -97,7 +97,8 @@ impl WorkbenchDrawer {
                     })
                     .when(!active, |pill| {
                         pill.text_color(self.theme.muted()).hover(|s| {
-                            s.bg(self.theme.soft()).text_color(self.theme.ink())
+                            s.bg(self.theme.hover_bg())
+                                .text_color(self.theme.ink())
                         })
                     })
                     .child(label)
@@ -232,7 +233,7 @@ impl WorkbenchDrawer {
                     .gap(self.theme.space(6.))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(self.theme.ink())
                             .child(crate::selectable::text(
@@ -328,7 +329,7 @@ impl WorkbenchDrawer {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .text_color(self.theme.muted())
                     .whitespace_normal()
                     .child(crate::selectable::label(
@@ -339,7 +340,7 @@ impl WorkbenchDrawer {
                 row.child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .child(crate::selectable::text(
                             ("drawer-office-meta", bytes),

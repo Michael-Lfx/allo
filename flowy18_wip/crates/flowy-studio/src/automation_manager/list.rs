@@ -63,7 +63,7 @@ impl AutomationManagerView {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(crate::selectable::label(title)),
                             )
                             .child(self.automation_button(

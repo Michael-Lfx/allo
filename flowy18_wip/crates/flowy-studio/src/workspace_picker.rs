@@ -100,7 +100,7 @@ impl WorkspacePickerPopover {
             .py(px(6.))
             .rounded(theme.radius_control())
             .cursor_pointer()
-            .hover(move |style| style.bg(theme.soft()))
+            .hover(move |style| style.bg(theme.hover_bg()))
             .flex()
             .items_center()
             .justify_between()
@@ -252,7 +252,7 @@ impl WorkspacePickerPopover {
                         .py(px(6.))
                         .rounded(theme.radius_control())
                         .cursor_pointer()
-                        .hover(move |style| style.bg(theme.soft()))
+                        .hover(move |style| style.bg(theme.hover_bg()))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -345,7 +345,7 @@ impl WorkspacePickerPopover {
                             theme.muted()
                         })
                         .hover(move |style| {
-                            style.bg(theme.soft()).text_color(if pinned {
+                            style.bg(theme.hover_bg()).text_color(if pinned {
                                 theme.status_active()
                             } else {
                                 theme.ink()
@@ -380,7 +380,7 @@ impl WorkspacePickerPopover {
                         .justify_center()
                         .text_color(theme.muted())
                         .hover(move |style| {
-                            style.bg(theme.soft()).text_color(theme.ink())
+                            style.bg(theme.hover_bg()).text_color(theme.ink())
                         })
                         .child(theme::icons::x().size(px(11.)))
                         .on_click(

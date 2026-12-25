@@ -17,7 +17,7 @@ use gpui_kit::base::input::{
 
 use super::editors::{editor_paddings, field_editor_style};
 
-/// Visual metrics and warm-ink palette for inline token pills inside
+/// Visual metrics and neutral palette for inline token pills inside
 /// [`RichTextarea`].
 ///
 /// `gpui-base` already wraps clickable inline tokens in `Role::Button` with
@@ -44,7 +44,7 @@ pub struct InlineTokenAppearance {
 }
 
 impl InlineTokenAppearance {
-    /// Builds the restrained warm-ink default token palette from `theme`.
+    /// Builds the restrained neutral default token palette from `theme`.
     #[must_use]
     pub fn from_theme(theme: &ResolvedTheme) -> Self {
         Self {

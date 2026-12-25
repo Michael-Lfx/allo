@@ -5,6 +5,7 @@ mod auto_title_and_deletions;
 mod file_change_diff;
 mod history_restore;
 mod index_persistence;
+mod legacy_tool_results;
 mod live_callbacks;
 mod message_projection;
 mod verification_cards;

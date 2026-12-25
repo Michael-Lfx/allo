@@ -125,7 +125,7 @@ impl ChatFeed {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.muted())
                         .child(crate::selectable::label(title.clone())),
@@ -134,7 +134,7 @@ impl ChatFeed {
         } else {
             div()
                 .flex_none()
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(self.theme.muted())
                 .child(crate::selectable::label(title.clone()))
@@ -164,13 +164,13 @@ impl ChatFeed {
                 .rounded(self.theme.radius_control())
                 .when(has_body, |row| {
                     row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.output_soft()))
+                        .hover(|style| style.bg(self.theme.hover_bg()))
                 })
                 .when(has_body, |row| {
                     row.child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(if expanded {
                                 theme::icons::chevron_down().size(px(12.))
@@ -187,7 +187,7 @@ impl ChatFeed {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted().opacity(0.75))
                             .child(crate::selectable::label(snippet)),
                     )
@@ -207,7 +207,7 @@ impl ChatFeed {
                 .py(self.theme.space(4.))
                 .border_l_1()
                 .border_color(self.theme.hairline())
-                .text_xs()
+                .text_size(self.theme.caption_size())
                 .text_color(self.theme.muted())
                 .whitespace_normal()
                 .child(crate::selectable::label(text.to_owned()));
@@ -295,13 +295,13 @@ impl ChatFeed {
                 .gap(self.theme.space(8.))
                 .when(has_target, |el| {
                     el.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.output_soft()))
+                        .hover(|style| style.bg(self.theme.hover_bg()))
                 })
                 .child(status_mark)
                 .child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(self.theme.ink())
                         .child(SharedString::from(heading.clone())),
@@ -311,7 +311,7 @@ impl ChatFeed {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -324,7 +324,7 @@ impl ChatFeed {
                     el.child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(if expanded {
                                 theme::icons::chevron_down().size(px(12.))
@@ -352,7 +352,7 @@ impl ChatFeed {
                         .px(self.theme.space(10.))
                         .pb(self.theme.space(8.))
                         .pt(self.theme.space(4.))
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(format!(
@@ -442,7 +442,7 @@ impl ChatFeed {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_size(self.theme.caption_size())
                                 .text_color(self.theme.danger())
                                 .whitespace_normal()
                                 .child(crate::selectable::text(
@@ -550,13 +550,13 @@ impl ChatFeed {
                 .gap(self.theme.space(8.))
                 .when(expandable, |row| {
                     row.cursor_pointer()
-                        .hover(|style| style.bg(self.theme.output_soft()))
+                        .hover(|style| style.bg(self.theme.hover_bg()))
                 })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -566,7 +566,7 @@ impl ChatFeed {
                     row.child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(self.theme.caption_size())
                             .text_color(self.theme.muted())
                             .child(if expanded {
                                 theme::icons::chevron_down().size(px(12.))
@@ -594,7 +594,7 @@ impl ChatFeed {
                         .px(self.theme.space(10.))
                         .pb(self.theme.space(8.))
                         .pt(self.theme.space(4.))
-                        .text_xs()
+                        .text_size(self.theme.caption_size())
                         .text_color(self.theme.muted())
                         .whitespace_normal()
                         .child(crate::selectable::label(safe_text)),
@@ -652,7 +652,7 @@ impl ChatFeed {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_size(self.theme.caption_size())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if is_live {
                         self.theme.ink()
@@ -717,7 +717,7 @@ impl ChatFeed {
         .items_center()
         .gap(self.theme.space(6.))
         .cursor_pointer()
-        .hover(|style| style.bg(self.theme.output_soft()))
+        .hover(|style| style.bg(self.theme.hover_bg()))
         .child(self.progress_title(summary_text, state))
         .child(div().flex_none().text_color(self.theme.muted()).child(
             if fold.expanded {

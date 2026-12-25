@@ -80,7 +80,7 @@ fn pill_btn(
     sel: String,
     t: theme::ResolvedTheme,
 ) -> theme::InteractiveDiv {
-    let (hbg, hbd) = (t.output_soft(), t.focus_ring());
+    let (hbg, hbd) = (t.hover_bg(), t.focus_ring());
     theme::interactive(id, label, &t)
         .debug_selector(move || sel)
         .px(px(8.))
@@ -118,15 +118,16 @@ impl ChatFeed {
         };
         let origin_pills = self.origin_attention_pills(index, row_id, cx);
 
-        let status = self.question_status_badge(index, row_id, &clean, cx);
+        let status = self.question_status_badge(index, row_id, cx);
         let card = div()
             .debug_selector(|| "chat-user-bubble".to_owned())
             .flex_shrink(1.)
             .min_w_0()
             .max_w(px(560.))
             .px(t.space(16.))
-            .py(t.space(10.))
-            .rounded(t.radius_composer())
+            .py(t.space(8.) + px(2.))
+            .rounded(t.modal_radius())
+            .rounded_br(t.radius_control())
             .bg(t.user_bubble())
             .flex()
             .flex_col()
@@ -152,19 +153,20 @@ impl ChatFeed {
                     div()
                         .debug_selector(|| "chat-user-body".to_owned())
                         .min_w_0()
-                        .text_sm()
-                        .font_weight(FontWeight(450.))
+                        .text_size(t.body_size())
+                        .line_height(t.multiline_line_height())
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(t.message_ink())
                         .whitespace_normal()
                         .child(crate::selectable::label(clean)),
                 )
             });
 
-        div()
+        let message = div()
             .id(("chat-user", row_id))
             .group(hover_group.clone())
             .w_full()
-            .py(t.space(4.))
+            .pt(t.space(4.))
             .flex()
             .flex_col()
             .items_end()
@@ -195,7 +197,13 @@ impl ChatFeed {
                 quote_payload,
                 true,
                 cx,
-            ))
+            ));
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(message)
             .when_some(status, gpui::ParentElement::child)
             .into_any_element()
     }

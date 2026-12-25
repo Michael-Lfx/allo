@@ -48,7 +48,7 @@ impl RenderOnce for WorkMemberBarView {
         .gap(px(6.))
         .cursor_pointer()
         .hover(move |s| {
-            s.bg(theme.soft())
+            s.bg(theme.hover_bg())
                 .border_color(theme.control_border_hover())
         })
         .child(
@@ -58,7 +58,7 @@ impl RenderOnce for WorkMemberBarView {
         )
         .child(
             div()
-                .text_xs()
+                .text_size(theme.caption_size())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.ink())
                 .whitespace_nowrap()
@@ -106,8 +106,8 @@ impl RenderOnce for WorkMemberBarView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(theme.caption_size())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(clean_title),
                     ),
@@ -165,12 +165,12 @@ impl RenderOnce for WorkMemberBarView {
                 .rounded(theme.radius_pill())
                 .border_1()
                 .border_color(if selected {
-                    theme.ink().opacity(0.35)
+                    theme.selected_ink().opacity(0.35)
                 } else {
                     theme.hairline()
                 })
                 .bg(if selected {
-                    theme.soft()
+                    theme.selected_bg()
                 } else {
                     theme.canvas()
                 })
@@ -178,7 +178,9 @@ impl RenderOnce for WorkMemberBarView {
                 .items_center()
                 .gap(px(6.))
                 .cursor_pointer()
-                .hover(move |s| s.bg(theme.soft()))
+                .when(!selected, |row| {
+                    row.hover(move |s| s.bg(theme.hover_bg()))
+                })
                 .child(
                     div().size(px(6.)).flex_none().rounded_full().bg(dot_color),
                 )
@@ -188,14 +190,14 @@ impl RenderOnce for WorkMemberBarView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .truncate()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .font_weight(if selected {
-                            FontWeight::SEMIBOLD
+                            FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
                         .text_color(if selected {
-                            theme.ink()
+                            theme.selected_ink()
                         } else {
                             theme.muted()
                         })
@@ -203,7 +205,7 @@ impl RenderOnce for WorkMemberBarView {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(theme.caption_size())
                         .text_color(theme.muted())
                         .whitespace_nowrap()
                         .child(badge_text),
@@ -253,14 +255,14 @@ impl RenderOnce for WorkMemberBarView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .truncate()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.ink())
                             .child(label),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(theme.caption_size())
                             .text_color(theme.status_attention())
                             .whitespace_nowrap()
                             .child(badge),

@@ -2,6 +2,7 @@
 
 mod assertion_eval;
 mod schema_rules;
+pub use schema_rules::forbids_file_outputs;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -46,10 +47,18 @@ impl BriefContract {
     #[must_use]
     pub fn from_brief(brief: &str) -> Self {
         let min_slides = extract_explicit_slide_count(brief);
+        let pinned_facts = extract_pinned_facts(brief);
+        if schema_rules::forbids_file_outputs(brief) {
+            return Self {
+                revision: 1,
+                min_slides,
+                pinned_facts,
+                ..Self::default()
+            };
+        }
         let expected_filenames = extract_explicit_filenames(brief);
         let required_items =
             extract_required_items(brief, &expected_filenames, min_slides);
-        let pinned_facts = extract_pinned_facts(brief);
         let mut contract = Self {
             revision: 1,
             min_slides,
@@ -455,6 +464,108 @@ fn deliverable_filename_matches_ext<'a>(
 mod tests {
     use super::BriefContract;
     use flowy_agent_core::{RequiredDeliverable, WorkContract};
+
+    #[test]
+    fn directory_restriction_keeps_requested_outputs() {
+        for brief in [
+            "Do not create files in the source directory. Save a copy as report.xlsx",
+            "不要创建文件到源目录，另存为 report.xlsx",
+        ] {
+            let contract = BriefContract::from_brief(brief);
+            assert_eq!(contract.expected_filenames, ["report.xlsx"], "{brief}");
+        }
+    }
+
+    #[test]
+    fn file_prohibition_only_suppresses_inferred_outputs() {
+        let brief = "核对十页 PPT，报价 30 万，不要创建文件。";
+        let inferred = BriefContract::from_brief(brief);
+        assert_eq!(inferred.required_items, []);
+        assert_eq!(inferred.objects, []);
+        let explicit = RequiredDeliverable {
+            filename: Some("slides.pptx".into()),
+            extension: "pptx".into(),
+        };
+        let contract =
+            BriefContract::from_brief_with_required(brief, &[explicit]);
+        assert_eq!(contract.min_slides, Some(10));
+        assert!(contract.pinned_facts.contains_key("quote"));
+        assert_eq!(contract.expected_filenames, ["slides.pptx"]);
+    }
+
+    #[test]
+    fn markdown_reply_keeps_only_the_named_output() {
+        for brief in [
+            "Save the results to report.pdf and reply in Markdown",
+            "保存到 report.pdf 并用 Markdown 回复",
+        ] {
+            let contract = BriefContract::from_brief(brief);
+            assert_eq!(contract.expected_filenames, ["report.pdf"]);
+            assert_eq!(contract.required_items.len(), 1, "{brief}");
+        }
+    }
+
+    #[test]
+    fn markdown_output_after_markdown_input_is_required() {
+        for brief in [
+            "读取 Markdown 内容并生成 Markdown 文件",
+            "Read Markdown and create a Markdown file",
+        ] {
+            let contract = BriefContract::from_brief(brief);
+            assert_eq!(contract.required_items.len(), 1, "{brief}");
+            assert_eq!(contract.required_items[0].extension, "md");
+        }
+    }
+
+    #[test]
+    fn chat_markdown_is_not_a_file_contract() {
+        for brief in [
+            "用 glob 扫描当前工作区，定位这个项目的 UI，只读，不要创建文件。请调查并返回（Markdown，简洁）。样式写在哪里？不要写文件。",
+            "查看文件，给出 Markdown 格式的建议",
+            "只读分析，列出所有文件和行号，输出 Markdown 表格",
+            "不要生成 Markdown 文件，直接回答",
+            "Read source.xlsx and give a Markdown summary in chat only.",
+            "Inspect the files and generate a Markdown reply.",
+        ] {
+            let contract = BriefContract::from_brief(brief);
+            assert!(
+                contract.required_items.is_empty(),
+                "{brief}: {contract:?}"
+            );
+            assert!(contract.objects.is_empty(), "{brief}");
+        }
+    }
+
+    #[test]
+    fn explicit_and_mixed_file_requests_keep_their_contract() {
+        for brief in [
+            "整理成 Markdown 文件",
+            "Build a Markdown file",
+            "只读分析源文件，另存为 Markdown 文件",
+            "生成一个 Markdown 文档",
+            "保存为 Markdown",
+            "Read the input, then export a Markdown file.",
+            "只读分析，生成 report.md",
+            "不要创建文件夹，保存为 Markdown 文件",
+        ] {
+            let contract = BriefContract::from_brief(brief);
+            assert_eq!(
+                contract.required_items.len(),
+                1,
+                "{brief}: {contract:?}"
+            );
+            assert_eq!(contract.required_items[0].extension, "md");
+        }
+        let explicit = RequiredDeliverable {
+            filename: Some("report.md".into()),
+            extension: "md".into(),
+        };
+        let contract = BriefContract::from_brief_with_required(
+            "chat only",
+            std::slice::from_ref(&explicit),
+        );
+        assert_eq!(contract.required_items, vec![explicit]);
+    }
 
     #[test]
     fn retain_declared_files_keeps_only_previously_declared_names() {

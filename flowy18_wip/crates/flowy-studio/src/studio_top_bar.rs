@@ -289,7 +289,7 @@ impl RenderOnce for StudioTopBarView {
                 .text_color(theme.muted())
                 .cursor_pointer()
                 .hover(move |style| {
-                    style.bg(theme.soft()).text_color(theme.ink())
+                    style.bg(theme.hover_bg()).text_color(theme.ink())
                 })
                 .child(theme::icons::panel_right().size(px(15.)))
                 .when(deliverable_count > 0, |btn| {
