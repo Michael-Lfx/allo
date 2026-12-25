@@ -772,6 +772,48 @@ fn late_inputs() -> [AutomationInput; 2] {
 }
 
 #[tokio::test]
+async fn t5c_recover_once_today() {
+    fn due() -> i64 {
+        chrono::NaiveDate::from_ymd_opt(2035, 1, 2)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    }
+    let mut observed = Vec::new();
+    for input in late_inputs() {
+        let h = timed_harness(
+            Some(RunOutcome::Succeeded),
+            LONG,
+            Duration::from_secs(30),
+            || due() + 300_000,
+        );
+        let mut task = h.service.create("r-1", input).unwrap();
+        task.next_run_at_ms = Some(due());
+        h.store.save(&task).unwrap();
+        h.service.set_signed_in(true);
+        h.service.worker.wake();
+        wait_runs(&h.service, task.id, any_final).await;
+        for _ in 0..3 {
+            h.service.worker.wake();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let history = h.service.history(task.id, 10).unwrap();
+        observed.push((
+            history.iter().map(|r| r.status).collect::<Vec<_>>(),
+            h.executor.calls.load(Ordering::SeqCst),
+            h.service.get(task.id).unwrap().next_run_at_ms,
+        ));
+    }
+    assert_eq!(
+        observed,
+        vec![(vec![RunStatus::Succeeded], 1, Some(due() + 86_400_000)); 2],
+        "read check, then reminder"
+    );
+}
+
+#[tokio::test]
 async fn t5c_five_minutes_late_is_currently_missed() {
     for input in late_inputs() {
         let h = timed_harness(
