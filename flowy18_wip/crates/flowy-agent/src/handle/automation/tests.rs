@@ -1744,3 +1744,73 @@ fn ab_relative_read_uses_persisted_project() {
     let text = observed.lock().unwrap().clone().expect("read_file result");
     assert!(text.contains("A-472") && !text.contains("B-819"), "{text}");
 }
+
+#[test]
+fn t3e_partial_is_not_success() {
+    assert_ne!(
+        settled(ChildWorkState::Partial),
+        Some(RunOutcome::Succeeded)
+    );
+}
+
+#[test]
+fn t3e_complete_enables_and_keeps_result() {
+    use crate::handle::router_tests::common::{
+        MockReply, PromptGate, RouterMockServer,
+    };
+    let reply = "甲地 7 人。乙地 5 人。";
+    let scratch = Scratch::new("complete-trial");
+    let server = RouterMockServer::start(
+        PromptGate::new(),
+        Arc::new(move |_, _| MockReply::Text(reply.into())),
+    );
+    let handle = AgentHandle::with_config(scratch.0.clone(), server.config());
+    handle.set_autonomous_drain(true);
+    install_service(&handle);
+    let service = lock(&handle.inner.state.automation).clone().unwrap();
+    service.set_signed_in(true);
+    let router = handle.ensure_primary_router_session().unwrap();
+    handle.rename_session(&router, "Trial").unwrap();
+    let task = service
+        .create_pending_in_scope(
+            &router,
+            flowy_automation::AutomationInput {
+                title: "统计人数".into(),
+                action: Action::AgentTask {
+                    prompt: "分别统计甲地和乙地人数。".into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: now_ms() + 3_600_000,
+                },
+                access: Access::Read,
+            },
+            &serde_json::to_string(&flowy_agent_core::TurnScope::home())
+                .unwrap(),
+        )
+        .unwrap();
+    let trial = service.run_now(task.id).unwrap();
+    let run = await_delivery(&service, trial.id);
+    let workers = handle.child_works(&router);
+    let worker = workers
+        .iter()
+        .find(|w| Some(&w.work_id) == run.work_id.as_ref())
+        .unwrap();
+    assert!(matches!(
+        worker.state,
+        ChildWorkState::Completed | ChildWorkState::Delivered
+    ));
+    assert_eq!(run.status, RunStatus::Succeeded);
+    let after = service.get(task.id).unwrap();
+    assert_eq!(
+        (
+            after.enabled,
+            after.next_run_at_ms.is_some(),
+            run.output
+                .as_deref()
+                .is_some_and(|text| text.contains(reply))
+        ),
+        (true, true, true),
+        "worker={:?}, run={run:?}",
+        worker.state
+    );
+}
