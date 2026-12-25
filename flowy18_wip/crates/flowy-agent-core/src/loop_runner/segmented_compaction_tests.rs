@@ -1193,3 +1193,124 @@ fn image_budget_toolcall_multimodal_and_watermark_preserve_pairing() {
         Some(AgentMessage::ToolResult(r)) if r.tool_call_id == "c-mm"
     ));
 }
+
+#[test]
+fn overhead_above_soft_target_retains_recent_short_report_under_trigger() {
+    // 8,000 window, 400 reserve, 760 safety margin => B = 6,840,
+    // soft trigger = 5,814 (85%), soft target = 3,762 (55%).
+    let budget = ContextBudget::for_route(8_000, 400);
+    assert_eq!(budget.policy.trigger, 5_814);
+    assert_eq!(budget.policy.target, 3_762);
+
+    // Stable overhead (1,500 system + 3,000 tools = 4,500) exceeds the 55%
+    // soft target (3,762) so `msg_target == 0`, while leaving 1,314 tokens of
+    // soft-trigger headroom for messages.
+    let system = ascii_tokens(1_496);
+    assert_eq!(estimate_system_tokens(&system), 1_500);
+    let tools_tokens = 3_000;
+    let stable_overhead = estimate_system_tokens(&system) + tools_tokens;
+    assert!(stable_overhead > budget.policy.target);
+    let msg_trigger = budget.policy.trigger - stable_overhead;
+    assert_eq!(msg_trigger, 1_314);
+
+    let mut history = vec![
+        user_msg(&format!("GOAL_EARLY {}", ascii_tokens(390))),
+        assistant_text(&ascii_tokens(396)),
+        user_msg(&ascii_tokens(396)),
+        assistant_text(&ascii_tokens(396)),
+        user_msg("Read the latest brief report."),
+    ];
+    history.extend(tool_pair(
+        "c-recent-report",
+        "read_report",
+        serde_json::json!({"id": "brief"}),
+        "SHORT_REPORT_42",
+        false,
+    ));
+    history.push(assistant_text(
+        "SHORT_REPORT_42: verification passed with zero regressions.",
+    ));
+    history.push(user_msg("Quote the recent short report identifier."));
+
+    let active_turn_start = history.len() - 1;
+    let raw_msg_tokens: usize =
+        history.iter().map(estimate_message_tokens).sum();
+    assert!(
+        raw_msg_tokens > msg_trigger,
+        "history ({raw_msg_tokens}) must exceed msg_trigger ({msg_trigger})"
+    );
+
+    let prov = human_provenance(&history);
+    let out = prepare_budgeted_turn_messages_with_tools_tokens(
+        BudgetedCompactionInput {
+            messages: history,
+            initial_provenance: &prov,
+            active_turn_start,
+            read_only_tools: &HashSet::new(),
+            system_prompt: &system,
+            tools: &[],
+            dynamic_context_tail: None,
+            context_window: 8_000,
+            max_tokens: 400,
+        },
+        tools_tokens,
+    )
+    .expect("compaction under high stable overhead should still succeed");
+
+    let cp = match &out[0] {
+        AgentMessage::User(u) => user_message_plain_text(u),
+        _ => String::new(),
+    };
+    assert!(cp.contains(CHECKPOINT_OPEN_TAG));
+    assert!(cp.contains("GOAL_EARLY"));
+    assert!(!matches!(out.get(1), Some(AgentMessage::ToolResult(_))));
+    assert!(
+        out.len() > 2,
+        "must stop at reachable soft watermark instead of cutting all tail"
+    );
+
+    let retained_report = out[1..].iter().any(|msg| match msg {
+        AgentMessage::Assistant(asst) => asst.content.iter().any(|block| {
+            matches!(
+                block,
+                Content::Text(t) if t.text.contains("SHORT_REPORT_42")
+            )
+        }),
+        _ => false,
+    });
+    assert!(
+        retained_report,
+        "recent short report must remain when msg_target is unreachable"
+    );
+
+    let retained_tool_result = out[1..].iter().any(|msg| {
+        matches!(
+            msg,
+            AgentMessage::ToolResult(res)
+                if res.tool_call_id == "c-recent-report"
+        )
+    });
+    assert!(
+        retained_tool_result,
+        "recent tool pair must remain intact in retained tail"
+    );
+
+    let active_text = match out.last() {
+        Some(AgentMessage::User(u)) => user_message_plain_text(u),
+        _ => String::new(),
+    };
+    assert_eq!(active_text, "Quote the recent short report identifier.");
+
+    let out_msg_tokens: usize = out.iter().map(estimate_message_tokens).sum();
+    assert!(
+        out_msg_tokens <= msg_trigger,
+        "compacted messages ({out_msg_tokens}) must stay within msg_trigger ({msg_trigger})"
+    );
+    assert!(
+        stable_overhead
+            + out_msg_tokens
+            + budget.output_reserve
+            + budget.safety_margin()
+            <= budget.hard_window
+    );
+}

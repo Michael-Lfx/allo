@@ -307,6 +307,21 @@ fn solve_stage1_cut(
     let checkpoint_reserve = (msg_trigger / 10).min(1_200);
     let max_suffix_tokens = msg_trigger.saturating_sub(checkpoint_reserve);
     let keep_recent = policy.keep_recent.min(max_suffix_tokens);
+    let Some(max_safe_cut) = (1..=hard_max_cut)
+        .rev()
+        .find(|&idx| is_safe_cut_boundary(messages, idx))
+    else {
+        return (0, None);
+    };
+    let min_projected = total_tokens
+        .saturating_sub(prefix_sum[max_safe_cut])
+        .saturating_add(checkpoint_reserve);
+    let recent_tail_projected = keep_recent.saturating_add(checkpoint_reserve);
+    let stop_target = if msg_target < min_projected.max(recent_tail_projected) {
+        msg_trigger
+    } else {
+        msg_target
+    };
     let solver = StratumSolver {
         messages,
         prefix_sum: &prefix_sum,
@@ -324,7 +339,7 @@ fn solve_stage1_cut(
         } else {
             suffix_tokens.saturating_add(checkpoint_reserve)
         };
-        if projected <= msg_target {
+        if projected <= stop_target {
             break;
         }
         let Some(next_cut) = solver.next_cut(cut) else {

@@ -1040,3 +1040,125 @@ fn latest_update_tracks_substantive_follow_up() -> Result<(), String> {
 
     Ok(())
 }
+
+#[test]
+fn sanitized_checkpoint_full_folds_long_repeated_runs_and_keeps_semantics() {
+    let short_repeated = format!(
+        "必须保留公式 {} 暂不发送给客户",
+        "pad ".repeat(80).trim_end()
+    );
+    assert!(short_repeated.chars().count() <= 2_000);
+    assert_eq!(
+        super::sanitized_checkpoint_full(&short_repeated),
+        short_repeated
+    );
+
+    let long_unique = (0..220)
+        .map(|idx| format!("clause_{idx:03}_keep_exact_value"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(long_unique.chars().count() > 2_000);
+    assert_eq!(super::sanitized_checkpoint_full(&long_unique), long_unique);
+
+    let single_run = "filler ".repeat(400);
+    let phrase_run = "context note ".repeat(200);
+    let raw = format!(
+        "约束前段：必须保留<原公式>。 {single_run}中间否定：严禁外发给外部客户，不得自动推送邮件。 {phrase_run}约束后段：报价统一使用人民币含税口径。"
+    );
+    assert!(raw.chars().count() > 2_000);
+
+    let folded = super::sanitized_checkpoint_full(&raw);
+    assert!(
+        folded.contains("约束前段：必须保留[原公式]。")
+            && folded
+                .contains("中间否定：严禁外发给外部客户，不得自动推送邮件。")
+            && folded.contains("约束后段：报价统一使用人民币含税口径。"),
+        "non-repeated constraints and middle negation must stay intact:\n{folded}"
+    );
+    assert!(
+        folded.contains("[repeated 400x: filler — re-read original turn]")
+            && folded.contains(
+                "[repeated 200x: context note — re-read original turn]"
+            ),
+        "repeated runs must preserve original token/phrase, count, and read-back note:\n{folded}"
+    );
+    assert!(
+        !folded.contains("filler filler")
+            && !folded.contains("context note context note")
+            && !folded.contains('<')
+            && !folded.contains('>'),
+        "repetitive runs must fold and tags stay neutralized:\n{folded}"
+    );
+    assert!(
+        folded.chars().count() < 300,
+        "folded text should stay compact, got {} chars:\n{folded}",
+        folded.chars().count()
+    );
+    assert_eq!(
+        super::sanitized_checkpoint_full(&folded),
+        folded,
+        "folding must be idempotent"
+    );
+}
+
+#[test]
+fn small_window_compaction_fits_when_repetitive_constraint_is_folded() {
+    let filler_run = "padding_token ".repeat(1_500);
+    let long_repetitive_constraint = format!(
+        "约束一：必须保留全部核对公式。 {filler_run}关键否定：当前方案暂不发送给外部客户。 {filler_run}约束二：统一采用人民币含税口径。"
+    );
+    assert!(long_repetitive_constraint.chars().count() > 2_000);
+
+    let mut raw_history = vec![
+        host_user("sw-u-1", "原始目标：整理华东区年度续约方案。"),
+        host_assistant_text("sw-a-1", "已记录目标。"),
+        host_user("sw-u-2", &long_repetitive_constraint),
+        host_assistant_text("sw-a-2", "已记录约束。"),
+    ];
+    let chatter = "普通进度沟通_".repeat(120);
+    for idx in 0..6 {
+        raw_history.push(host_user(
+            &format!("sw-chat-u-{idx}"),
+            &format!("普通同步第 {idx} 轮：{chatter}"),
+        ));
+        raw_history.push(host_assistant_text(
+            &format!("sw-chat-a-{idx}"),
+            &format!("同步完成第 {idx} 轮：{chatter}"),
+        ));
+    }
+
+    let compacted = compact_via_real_pipeline(
+        &raw_history,
+        "请总结当前必须遵守的约束",
+        SessionRole::Standard,
+        5_400,
+        128,
+    )
+    .expect(
+        "5400-token window must compact cleanly once repetitive filler is folded",
+    );
+    assert_eq!(validate_agent_tool_pairing(&compacted), Ok(()));
+
+    let cp = match &compacted[0] {
+        AgentMessage::User(user) => user_message_plain_text(user),
+        other => panic!("expected checkpoint user msg, got {other:?}"),
+    };
+    assert!(cp.contains(CHECKPOINT_OPEN_TAG));
+    assert!(
+        cp.contains("[turn #2]")
+            && cp.contains("约束一：必须保留全部核对公式。")
+            && cp.contains("关键否定：当前方案暂不发送给外部客户。")
+            && cp.contains("约束二：统一采用人民币含税口径。"),
+        "compacted checkpoint must keep all non-repeated constraints and negation:\n{cp}"
+    );
+    assert!(
+        cp.contains("[repeated 1500x: padding_token — re-read original turn]")
+            && !cp.contains("padding_token padding_token"),
+        "compacted checkpoint must record folded repeat count and read-back note:\n{cp}"
+    );
+    assert!(
+        cp.chars().count() < 2_000,
+        "folded checkpoint must stay well under small window, got {} chars",
+        cp.chars().count()
+    );
+}

@@ -27,6 +27,10 @@ const MAX_OUTCOME_CHARS: usize = 140;
 const MAX_ERROR_ITEMS: usize = 6;
 const MAX_ERROR_CHARS: usize = 180;
 const MAX_FILE_ITEMS: usize = 64;
+const REPEAT_FOLD_MIN_CHARS: usize = 2_000;
+const REPEAT_FOLD_MAX_PHRASE_TOKENS: usize = 16;
+const REPEAT_FOLD_MIN_REPEATS: usize = 4;
+const REPEAT_FOLD_MIN_SPAN_CHARS: usize = 128;
 
 const EXTERNAL_BLOCK_TAGS: &[&str] = &[
     "skill",
@@ -726,7 +730,99 @@ fn extract_source_path(args: &serde_json::Value) -> Option<String> {
 
 fn sanitized_checkpoint_full(text: &str) -> String {
     let neutralized = text.replace('<', "[").replace('>', "]");
-    neutralized.split_whitespace().collect::<Vec<_>>().join(" ")
+    let tokens: Vec<&str> = neutralized.split_whitespace().collect();
+    if tokens.is_empty() {
+        return String::new();
+    }
+    if neutralized.len() <= REPEAT_FOLD_MIN_CHARS
+        || joined_char_len(&tokens) <= REPEAT_FOLD_MIN_CHARS
+    {
+        return tokens.join(" ");
+    }
+    fold_repeated_token_runs(&tokens)
+}
+
+fn joined_char_len(tokens: &[&str]) -> usize {
+    tokens
+        .iter()
+        .map(|token| token.chars().count())
+        .sum::<usize>()
+        + tokens.len().saturating_sub(1)
+}
+
+fn fold_repeated_token_runs(tokens: &[&str]) -> String {
+    let mut out = String::new();
+    let mut idx = 0_usize;
+    while idx < tokens.len() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if let Some((phrase_len, repeats)) =
+            find_foldable_token_run(tokens, idx)
+        {
+            let unit = &tokens[idx..idx + phrase_len];
+            let _ = write!(out, "[repeated {repeats}x: ");
+            for (pos, tok) in unit.iter().enumerate() {
+                if pos > 0 {
+                    out.push(' ');
+                }
+                out.push_str(tok);
+            }
+            out.push_str(" — re-read original turn]");
+            idx += phrase_len * repeats;
+        } else {
+            out.push_str(tokens[idx]);
+            idx += 1;
+        }
+    }
+    out
+}
+
+fn find_foldable_token_run(
+    tokens: &[&str],
+    start: usize,
+) -> Option<(usize, usize)> {
+    let remaining = tokens.len().saturating_sub(start);
+    let mut phrase_len = 1_usize;
+    while phrase_len <= REPEAT_FOLD_MAX_PHRASE_TOKENS {
+        if remaining < phrase_len * REPEAT_FOLD_MIN_REPEATS {
+            break;
+        }
+        if tokens[start] != tokens[start + phrase_len] {
+            phrase_len += 1;
+            continue;
+        }
+        let unit = &tokens[start..start + phrase_len];
+        if phrase_len > 1
+            && &tokens[start + phrase_len..start + 2 * phrase_len] != unit
+        {
+            phrase_len += 1;
+            continue;
+        }
+        let mut repeats = 2_usize;
+        while (repeats + 1) * phrase_len <= remaining
+            && &tokens[start + repeats * phrase_len
+                ..start + (repeats + 1) * phrase_len]
+                == unit
+        {
+            repeats += 1;
+        }
+        if repeats >= REPEAT_FOLD_MIN_REPEATS {
+            let unit_chars = joined_char_len(unit);
+            let span_chars = repeats
+                .saturating_mul(unit_chars.saturating_add(1))
+                .saturating_sub(1);
+            if span_chars >= REPEAT_FOLD_MIN_SPAN_CHARS {
+                return Some((phrase_len, repeats));
+            }
+        }
+        if phrase_len == 1 {
+            phrase_len = repeats.saturating_add(1);
+        } else {
+            phrase_len += 1;
+        }
+    }
+    None
 }
 
 fn sanitized_checkpoint_line(text: &str, max_chars: usize) -> String {
