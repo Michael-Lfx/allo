@@ -776,7 +776,7 @@ async fn retry_run_enforces_fail_closed_matrix_and_preserves_schedule() {
     assert!(!after_manual.enabled);
     assert_eq!(after_manual.paused_reason, Some(PausedReason::User));
     assert_eq!(after_manual.next_run_at_ms, None);
-    assert!(h.service.history(manual.id, 1).unwrap().is_empty());
+    assert_eq!(h.service.history(manual.id, 1).unwrap().len(), 0);
 }
 
 fn late_inputs() -> [AutomationInput; 2] {

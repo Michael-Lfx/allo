@@ -302,7 +302,8 @@ impl AutomationService {
             // A successful trial must stay reserved until finish_trial.
             if let Some(run_id) = reviews.trials.get(&shown.id) {
                 let run = self.run(*run_id).ok()??;
-                if !run.status.is_final() || run.status == RunStatus::Succeeded {
+                if !run.status.is_final() || run.status == RunStatus::Succeeded
+                {
                     return None;
                 }
                 reviews.revoke(shown.id);

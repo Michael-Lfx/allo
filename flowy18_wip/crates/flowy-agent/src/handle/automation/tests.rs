@@ -270,8 +270,8 @@ fn t3c_foreign_account_blocks_agent_and_reminder_even_with_an_allowed_session()
             assert!(matches!(report.outcome, RunOutcome::Failed(_)));
         }
     }
-    assert!(handle.child_works(&router).is_empty());
-    assert!(handle.session_lines(&router).is_empty());
+    assert_eq!(handle.child_works(&router).len(), 0);
+    assert_eq!(handle.session_lines(&router).len(), 0);
 }
 
 #[test]
@@ -586,11 +586,12 @@ fn conversation_automations_report_host_state_for_the_router() {
     }
 
     handle.set_automation_account(Some("test-b".into()));
-    assert!(
+    assert_eq!(
         handle
             .inner
             .conversation_automations(&router_id, &home_outbound)
-            .is_empty()
+            .len(),
+        0
     );
     handle.set_automation_account(Some("test-a".into()));
     handle.set_automation_service(None);

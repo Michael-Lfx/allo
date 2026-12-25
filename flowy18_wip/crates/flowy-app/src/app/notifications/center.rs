@@ -432,7 +432,7 @@ fn automation_run_item(
     let detail = run
         .output
         .as_deref()
-        .or(run.error.as_deref().filter(|error| *error != "partial"))
+        .or_else(|| run.error.as_deref().filter(|error| *error != "partial"))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map_or_default(|s| sanitize_summary(i18n, s));

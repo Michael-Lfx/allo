@@ -2243,7 +2243,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             cx,
         );
         assert_ne!(app.studio.read(cx).notice, Some("auto.retry_started"));
-        assert!(service.history(reminder_chat_id, 1).unwrap().is_empty());
+        assert_eq!(service.history(reminder_chat_id, 1).unwrap().len(), 0);
         app.handle_automation_action(
             &AutomationUiAction::RunNow(reminder_chat_id),
             cx,
