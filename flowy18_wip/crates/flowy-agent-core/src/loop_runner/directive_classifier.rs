@@ -30,22 +30,61 @@ pub(super) fn has_non_final_disclaimer(text: &str) -> bool {
     DISCLAIMERS.iter().any(|marker| lower.contains(marker))
 }
 
+pub(super) fn has_hypothetical_or_trial_context(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const CJK_HYPOTHETICAL: &[&str] = &[
+        "仅作试算",
+        "仅作参考",
+        "仅供参考",
+        "试算",
+        "假如",
+        "假设",
+        "先试试",
+        "试试看",
+        "暂定",
+    ];
+    if CJK_HYPOTHETICAL.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    const ASCII_PHRASE_HYPOTHETICAL: &[&str] =
+        &["rough estimate", "what if", "example only"];
+    if ASCII_PHRASE_HYPOTHETICAL
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    const ASCII_WORD_HYPOTHETICAL: &[&str] =
+        &["trial", "hypothetical", "tentative", "placeholder"];
+    ASCII_WORD_HYPOTHETICAL
+        .iter()
+        .any(|marker| contains_standalone_ascii(&lower, marker))
+}
+
 pub(super) fn has_soft_trial_word(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    const CJK_TRIAL: &[&str] =
-        &["试算", "草稿", "草案", "假如", "假设", "暂定", "先试试"];
+    const CJK_TRIAL: &[&str] = &[
+        "试算",
+        "草稿",
+        "草案",
+        "假如",
+        "假设",
+        "暂定",
+        "先试试",
+        "试试看",
+    ];
     if CJK_TRIAL.iter().any(|marker| lower.contains(marker)) {
         return true;
     }
-    const ASCII_TRIAL: &[&str] = &[
-        "draft",
-        "trial",
-        "hypothetical",
-        "tentative",
-        "rough estimate",
-        "what if",
-        "placeholder",
-    ];
+    const ASCII_PHRASE_TRIAL: &[&str] = &["rough estimate", "what if"];
+    if ASCII_PHRASE_TRIAL
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    const ASCII_TRIAL: &[&str] =
+        &["draft", "trial", "hypothetical", "tentative", "placeholder"];
     ASCII_TRIAL
         .iter()
         .any(|marker| contains_standalone_ascii(&lower, marker))
@@ -59,8 +98,10 @@ fn contains_standalone_ascii(haystack: &str, needle: &str) -> bool {
         let end = start + needle.len();
         let before_ok =
             start == 0 || !is_identifier_or_path_byte(bytes[start - 1]);
-        let after_ok =
-            end == bytes.len() || !is_identifier_or_path_byte(bytes[end]);
+        let after_ok = end == bytes.len()
+            || !is_identifier_or_path_byte(bytes[end])
+            || (bytes[end] == b'.'
+                && !bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric));
         if before_ok && after_ok {
             return true;
         }
@@ -156,18 +197,86 @@ pub(super) fn is_human_correction(text: &str) -> bool {
         .any(|marker| cleaned.contains(marker))
 }
 
-pub(super) fn is_explicit_constraint(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    const CONSTRAINT_MARKERS: &[&str] = &[
-        "保留",
-        "务必",
-        "必须",
+fn has_prohibition_marker(cleaned_lower: &str) -> bool {
+    const PROHIBITION_MARKERS: &[&str] = &[
+        "暂不",
+        "先不发送",
+        "先不外发",
+        "先不提交",
+        "先不发布",
+        "先不推送",
+        "先不修改",
+        "先不改动",
+        "先不删除",
+        "先不覆盖",
+        "先不执行",
+        "先别",
         "不要",
         "不能",
         "不得",
         "禁止",
         "严禁",
         "不可",
+        "请勿",
+        "切勿",
+        "勿发",
+        "勿删",
+        "勿改",
+        "勿动",
+        "别发",
+        "别删",
+        "别改",
+        "别动",
+        "别覆盖",
+        "不发送",
+        "不外发",
+        "不提交",
+        "不发布",
+        "不推送",
+        "不删除",
+        "不覆盖",
+        "不修改",
+        "不改动",
+        "不执行",
+        "未经",
+        "do not",
+        "don't",
+        "never",
+        "must not",
+        "cannot",
+        "can't",
+        "shall not",
+        "forbid",
+        "prohibit",
+        "hold off",
+        "not send",
+        "no send",
+        "without confirmation",
+        "without approval",
+        "wait for confirmation",
+        "wait for approval",
+        "before sending",
+        "before publishing",
+    ];
+    PROHIBITION_MARKERS
+        .iter()
+        .any(|marker| cleaned_lower.contains(marker))
+}
+
+pub(super) fn is_prohibition_constraint(text: &str) -> bool {
+    let cleaned = strip_negated_disclaimers(&text.to_ascii_lowercase());
+    has_prohibition_marker(&cleaned)
+}
+
+pub(super) fn is_explicit_constraint(text: &str) -> bool {
+    let cleaned = strip_negated_disclaimers(&text.to_ascii_lowercase());
+    if has_prohibition_marker(&cleaned) {
+        return true;
+    }
+    const AFFIRMATIVE_CONSTRAINT_MARKERS: &[&str] = &[
+        "保留",
+        "务必",
+        "必须",
         "仅限",
         "只能",
         "保持",
@@ -176,26 +285,31 @@ pub(super) fn is_explicit_constraint(text: &str) -> bool {
         "约束",
         "规则",
         "公式",
+        "只读",
+        "严格",
+        "一律",
+        "待我确认",
+        "等我确认",
+        "需我确认",
+        "需要我确认",
+        "须经确认",
         "constraint",
         "must",
-        "do not",
-        "don't",
-        "never",
         "always",
         "keep",
         "preserve",
         "intact",
         "require",
-        "forbid",
-        "prohibit",
         "formula",
         "strictly",
         "read-only",
         "only use",
         "only modify",
         "only edit",
+        "only read",
+        "only touch",
     ];
-    CONSTRAINT_MARKERS
+    AFFIRMATIVE_CONSTRAINT_MARKERS
         .iter()
-        .any(|marker| lower.contains(marker))
+        .any(|marker| cleaned.contains(marker))
 }

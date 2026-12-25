@@ -36,6 +36,7 @@ use super::retry_stream_guard::wrap_stream_with_retry_boundary;
 use super::same_error_breaker::{SameErrorTrip, normalize_signature};
 use super::segmented_compaction::{
     BudgetedCompactionInput, prepare_budgeted_turn_messages,
+    verify_final_outbound_budget,
 };
 use super::turn_outcome::{
     collect_written_files, failure_detail, has_assistant_or_tool_output,
@@ -390,9 +391,7 @@ async fn run_turn_attempt(
             let rejection = Arc::clone(&rejection_for_transform);
             let tail = dynamic_context_tail.clone();
             Box::pin(async move {
-                *rejection
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                clear_budget_rejection(&rejection);
                 let current_tools = tools
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -415,6 +414,20 @@ async fn run_turn_attempt(
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .plan_turn(stable_count, tail, &current_tools);
                         if let Some(block) = layout.trailing_dynamic_block {
+                            if let Err(err) = verify_final_outbound_budget(
+                                &compacted,
+                                Some(block.as_str()),
+                                &system,
+                                &current_tools,
+                                context_window,
+                                max_output_tokens,
+                            ) {
+                                record_budget_rejection(
+                                    &rejection,
+                                    err.to_string(),
+                                );
+                                return Vec::new();
+                            }
                             compacted.push(AgentMessage::User(
                                 UserMessage::new(UserContent::Text(block), 0),
                             ));
@@ -422,9 +435,7 @@ async fn run_turn_attempt(
                         compacted
                     }
                     Err(err) => {
-                        *rejection.lock().unwrap_or_else(
-                            std::sync::PoisonError::into_inner,
-                        ) = Some(err.to_string());
+                        record_budget_rejection(&rejection, err.to_string());
                         Vec::new()
                     }
                 }
@@ -716,16 +727,30 @@ fn has_ephemeral_answer(messages: &[AgentMessage]) -> bool {
         && !last.content.iter().any(|part| matches!(part, Content::ToolCall(_)))
 }
 
+fn clear_budget_rejection(slot: &Mutex<Option<String>>) {
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+fn record_budget_rejection(slot: &Mutex<Option<String>>, reason: String) {
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reason);
+}
+
+fn active_budget_rejection(slot: &Mutex<Option<String>>) -> Option<String> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 fn wrap_stream_with_budget_guard(
     inner: StreamFn,
     budget_rejection_slot: Arc<Mutex<Option<String>>>,
 ) -> StreamFn {
     rpi_agent::stream_fn(move |requested, context, options| {
-        let rejection = budget_rejection_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(reason) = rejection {
+        if let Some(reason) = active_budget_rejection(&budget_rejection_slot) {
             let mut err = rpi_ai::types::AssistantMessage::empty(
                 requested.api.clone(),
                 requested.provider.clone(),
@@ -748,4 +773,39 @@ fn wrap_stream_with_budget_guard(
         }
         inner(requested, context, options)
     })
+}
+
+#[cfg(test)]
+mod budget_guard_tests {
+    use std::sync::Mutex;
+
+    use super::{
+        active_budget_rejection, clear_budget_rejection,
+        record_budget_rejection,
+    };
+
+    #[test]
+    fn budget_rejection_persists_across_retries_until_next_turn_clears_it() {
+        let slot = Mutex::new(None);
+        assert_eq!(active_budget_rejection(&slot), None);
+
+        record_budget_rejection(
+            &slot,
+            "context_limit_exceeded: estimated request exceeds 300000".into(),
+        );
+        // Repeated reads during stream retries must keep rejecting instead of
+        // draining the slot and forwarding empty messages to the provider.
+        let first = active_budget_rejection(&slot);
+        let second = active_budget_rejection(&slot);
+        assert_eq!(first, second);
+        assert!(
+            first
+                .as_deref()
+                .is_some_and(|msg| msg.contains("context_limit_exceeded"))
+        );
+
+        // Next turn's transform_context clears the slot before recalculating.
+        clear_budget_rejection(&slot);
+        assert_eq!(active_budget_rejection(&slot), None);
+    }
 }

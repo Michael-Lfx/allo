@@ -321,6 +321,7 @@ impl Default for SecurityPolicyTable {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct BudgetPolicyTable {
     max_read_file_lines: usize,
+    context_window_hard_cap_tokens: usize,
     compaction_token_threshold: usize,
     max_tool_steps_per_turn: u32,
     max_verify_repair_rounds: u8,
@@ -332,7 +333,16 @@ impl BudgetPolicyTable {
         self.max_read_file_lines
     }
 
-    /// Returns the token threshold that triggers branch-handoff compaction.
+    /// Returns the decimal hard context-window ceiling (`300_000` tokens) for
+    /// Main and standard Work turns.
+    pub const fn context_window_hard_cap_tokens(self) -> usize {
+        self.context_window_hard_cap_tokens
+    }
+
+    /// Returns the nominal soft-compaction trigger threshold (`238_000`, i.e.
+    /// 85% of `B = 280_000` at the 300,000 hard cap with 16,000 output reserve
+    /// and 4,000 safety margin). Runtime compaction computes 85%/55% dynamically
+    /// from each route's available input budget `B`.
     pub const fn compaction_token_threshold(self) -> usize {
         self.compaction_token_threshold
     }
@@ -352,7 +362,8 @@ impl Default for BudgetPolicyTable {
     fn default() -> Self {
         Self {
             max_read_file_lines: 2_000,
-            compaction_token_threshold: 150_000,
+            context_window_hard_cap_tokens: 300_000,
+            compaction_token_threshold: 238_000,
             max_tool_steps_per_turn: 32,
             max_verify_repair_rounds: 2,
         }
@@ -540,6 +551,8 @@ mod tests {
         assert_eq!(cfg.security().max_queued_work(), 16);
         assert_eq!(cfg.security().max_wal_entries_per_task(), 256);
         assert_eq!(cfg.budget().max_read_file_lines(), 2_000);
+        assert_eq!(cfg.budget().context_window_hard_cap_tokens(), 300_000);
+        assert_eq!(cfg.budget().compaction_token_threshold(), 238_000);
         assert_eq!(cfg.budget().max_verify_repair_rounds(), 2);
         assert!(!cfg.verification().allow_self_report_pass());
         assert!(cfg.verification().require_artifact_digest_binding());
