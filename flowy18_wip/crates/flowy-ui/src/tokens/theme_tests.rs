@@ -177,11 +177,11 @@ mod tests {
         );
 
         let light_primary = light.control_colors(ControlVariant::Primary);
-        assert_eq!(light_primary.background, rgb(0x0020_2020));
+        assert_eq!(light_primary.background, rgb(0x0020_2631));
         assert_eq!(light_primary.foreground, rgb(0x00fc_fcfc));
-        assert_eq!(light_primary.border, rgb(0x0020_2020));
-        assert_eq!(light_primary.hover, rgb(0x0020_2020).opacity(0.88));
-        assert_eq!(light_primary.hover_border, rgb(0x0020_2020).opacity(0.88));
+        assert_eq!(light_primary.border, rgb(0x0020_2631));
+        assert_eq!(light_primary.hover, rgb(0x0020_2631).opacity(0.88));
+        assert_eq!(light_primary.hover_border, rgb(0x0020_2631).opacity(0.88));
 
         let dark_primary = dark.control_colors(ControlVariant::Primary);
         assert_eq!(dark_primary.background, rgb(0x00ee_eeee));
@@ -631,10 +631,10 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.tab_idle(), rgb(0x0064_6464));
+        assert_eq!(light.tab_idle(), rgb(0x005e_6671));
         assert_eq!(light.tab_selected(), light.ink());
-        assert_eq!(light.tab_selected_bg(), rgb(0x0000_0000).opacity(0.08));
-        assert_eq!(light.toolbar_icon(), rgb(0x005d_5d5d));
+        assert_eq!(light.tab_selected_bg(), light.ink().opacity(0.08));
+        assert_eq!(light.toolbar_icon(), rgb(0x0058_606b));
         assert_ne!(light.tab_selected(), light.tab_idle());
     }
 
@@ -647,7 +647,7 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.library_selected(), rgb(0x0000_0000).opacity(0.08));
+        assert_eq!(light.library_selected(), light.ink().opacity(0.08));
 
         let dark = ResolvedTheme::resolve(
             ThemeOptions {
@@ -668,9 +668,18 @@ mod reference_tests {
             },
             false,
         );
-        assert_eq!(light.dock(), rgb(0x00f9_f9f9));
-        assert_eq!(light.dock_selected(), rgb(0x0000_0000).opacity(0.08));
-        assert_eq!(light.dock_hover(), rgb(0x0000_0000).opacity(0.05));
+        assert_eq!(light.card(), rgb(0x00fa_fbfd));
+        assert_eq!(light.account_menu_surface(), light.card());
+        assert_eq!(light.pill_surface(), light.card());
+        assert_eq!(light.soft(), rgb(0x00ec_eff3));
+        for surface in
+            [light.canvas(), light.card(), light.dock(), light.soft()]
+        {
+            assert!(surface.b - surface.r <= 7.1 / 255.);
+        }
+        assert_eq!(light.dock(), rgb(0x00f2_f4f7));
+        assert_eq!(light.dock_selected(), light.ink().opacity(0.08));
+        assert_eq!(light.dock_hover(), light.ink().opacity(0.05));
         assert_ne!(light.dock_selected(), light.dock_hover());
         let dark = ResolvedTheme::resolve(
             ThemeOptions {
@@ -789,7 +798,7 @@ mod reference_tests {
     }
 
     #[test]
-    fn unified_tokens_radii_strokes_type_scale_and_monochrome_palette() {
+    fn unified_tokens_radii_strokes_type_scale_and_surface_palette() {
         let light = ResolvedTheme::resolve(
             ThemeOptions {
                 mode: ThemeMode::Light,
@@ -874,7 +883,7 @@ mod reference_tests {
                 if theme.dark {
                     rgb(0x0018_1818)
                 } else {
-                    rgb(0x00ff_ffff)
+                    rgb(0x00f8_f9fb)
                 }
             );
             assert_eq!(theme.user_bubble(), theme.soft());
@@ -889,8 +898,12 @@ mod reference_tests {
                 theme.line(),
                 theme.tab_idle(),
             ] {
-                assert_eq!(color.r, color.g);
-                assert_eq!(color.g, color.b);
+                if theme.dark {
+                    assert_eq!(color.r, color.g);
+                    assert_eq!(color.g, color.b);
+                } else {
+                    assert!(color.r < color.g && color.g < color.b);
+                }
             }
             let pure_black = rgb(0x0000_0000);
             let pure_white = rgb(0x00ff_ffff);

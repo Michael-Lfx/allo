@@ -158,7 +158,7 @@ impl ResolvedTheme {
         self.body_size() * 4.
     }
     pub fn canvas(self) -> Rgba {
-        rgb(if self.dark { 0x0018_1818 } else { 0x00ff_ffff })
+        rgb(if self.dark { 0x0018_1818 } else { 0x00f8_f9fb })
     }
     pub fn library_ink(self) -> Rgba {
         self.ink()
@@ -174,21 +174,21 @@ impl ResolvedTheme {
         if self.dark {
             rgb(0x002a_2a2a)
         } else {
-            rgb(0x0000_0000).opacity(0.05)
+            self.ink().opacity(0.05)
         }
     }
     pub fn selected_bg(self) -> Rgba {
         if self.dark {
             rgb(0x0031_3131)
         } else {
-            rgb(0x0000_0000).opacity(0.08)
+            self.ink().opacity(0.08)
         }
     }
     pub fn pressed_bg(self) -> Rgba {
         if self.dark {
             rgb(0x003a_3a3a)
         } else {
-            rgb(0x0000_0000).opacity(0.10)
+            self.ink().opacity(0.10)
         }
     }
     pub fn selected_ink(self) -> Rgba {
@@ -216,7 +216,7 @@ impl ResolvedTheme {
         rgb(if self.dark { 0x0064_6464 } else { 0x0033_3333 })
     }
     pub fn dock(self) -> Rgba {
-        rgb(if self.dark { 0x0019_1919 } else { 0x00f9_f9f9 })
+        rgb(if self.dark { 0x0019_1919 } else { 0x00f2_f4f7 })
     }
     pub fn dock_selected(self) -> Rgba {
         self.selected_bg()
@@ -225,7 +225,7 @@ impl ResolvedTheme {
         self.hover_bg()
     }
     pub fn account_menu_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0021_2121 } else { 0x00ff_ffff })
+        self.card()
     }
     pub fn account_menu_hover(self) -> Rgba {
         self.hover_bg()
@@ -239,7 +239,7 @@ impl ResolvedTheme {
         rgb(0x00fc_fcfc)
     }
     pub fn card(self) -> Rgba {
-        rgb(if self.dark { 0x0021_2121 } else { 0x00fc_fcfc })
+        rgb(if self.dark { 0x0021_2121 } else { 0x00fa_fbfd })
     }
     pub fn user_bubble(self) -> Rgba {
         self.soft()
@@ -249,7 +249,7 @@ impl ResolvedTheme {
         self.ink()
     }
     pub fn ink(self) -> Rgba {
-        rgb(if self.dark { 0x00ee_eeee } else { 0x0020_2020 })
+        rgb(if self.dark { 0x00ee_eeee } else { 0x0020_2631 })
     }
     pub fn title_ink(self) -> Rgba {
         if self.dark {
@@ -259,11 +259,11 @@ impl ResolvedTheme {
         }
     }
     pub fn muted(self) -> Rgba {
-        rgb(if self.dark { 0x00b4_b4b4 } else { 0x0057_5757 })
+        rgb(if self.dark { 0x00b4_b4b4 } else { 0x004e_545e })
     }
     /// Unselected library tabs. Lighter than `muted`.
     pub fn tab_idle(self) -> Rgba {
-        rgb(if self.dark { 0x00b4_b4b4 } else { 0x0064_6464 })
+        rgb(if self.dark { 0x00b4_b4b4 } else { 0x005e_6671 })
     }
     /// Selected library tab label.
     pub fn tab_selected(self) -> Rgba {
@@ -275,21 +275,21 @@ impl ResolvedTheme {
     }
     /// Search, sort, and unselected view icons.
     pub fn toolbar_icon(self) -> Rgba {
-        rgb(if self.dark { 0x00b4_b4b4 } else { 0x005d_5d5d })
+        rgb(if self.dark { 0x00b4_b4b4 } else { 0x0058_606b })
     }
     /// Hairline around the library search field and toolbar buttons.
     pub fn chrome_line(self) -> Rgba {
-        rgb(if self.dark { 0x003a_3a3a } else { 0x00e6_e6e6 })
+        self.line()
     }
     /// Track behind the library view switch.
     pub fn chrome_track(self) -> Rgba {
         self.soft()
     }
     pub fn line(self) -> Rgba {
-        rgb(if self.dark { 0x003a_3a3a } else { 0x00e6_e6e6 })
+        rgb(if self.dark { 0x003a_3a3a } else { 0x00e2_e6ec })
     }
     pub fn border_strong(self) -> Rgba {
-        rgb(if self.dark { 0x0096_9696 } else { 0x0083_8383 })
+        rgb(if self.dark { 0x0096_9696 } else { 0x007d_838b })
     }
     /// Subtle overflow-only scrollbar thumb tokens derived from `ink()`.
     pub fn scrollbar_thumb(self) -> Rgba {
@@ -302,7 +302,7 @@ impl ResolvedTheme {
         self.ink().opacity(if self.dark { 0.64 } else { 0.56 })
     }
     fn stroke(self) -> Rgba {
-        rgb(if self.dark { 0x00ff_ffff } else { 0x0000_0000 })
+        rgb(if self.dark { 0x00ff_ffff } else { 0x0020_2631 })
     }
     /// Subtle 1px structural divider and light object-card stroke.
     pub fn hairline(self) -> Rgba {
@@ -321,7 +321,7 @@ impl ResolvedTheme {
         self.stroke().opacity(if self.dark { 0.14 } else { 0.10 })
     }
     pub fn soft(self) -> Rgba {
-        rgb(if self.dark { 0x0022_2222 } else { 0x00f3_f3f3 })
+        rgb(if self.dark { 0x0022_2222 } else { 0x00ec_eff3 })
     }
     /// Subtle surfaces in streamed and completed output.
     pub fn output_soft(self) -> Rgba {
@@ -534,7 +534,7 @@ impl ResolvedTheme {
     }
     /// Graphite surface behind the Chief Assistant / Router geometric mark.
     pub fn assistant_badge_bg(self) -> Rgba {
-        rgb(if self.dark { 0x0031_3131 } else { 0x0020_2020 })
+        rgb(if self.dark { 0x0031_3131 } else { 0x0020_2631 })
     }
     /// High-contrast neutral white glyph on top of [`Self::assistant_badge_bg`].
     pub fn assistant_badge_fg(self) -> Rgba {
@@ -573,7 +573,7 @@ impl ResolvedTheme {
     }
     /// Elevated capsule surface for floating pills above the composer.
     pub fn pill_surface(self) -> Rgba {
-        rgb(if self.dark { 0x0022_2222 } else { 0x00fc_fcfc })
+        rgb(if self.dark { 0x0022_2222 } else { 0x00fa_fbfd })
     }
     /// Identity tint for spreadsheet deliverables (XLSX / CSV).
     pub fn file_kind_sheet(self) -> Rgba {

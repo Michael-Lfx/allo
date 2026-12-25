@@ -839,7 +839,11 @@ impl WorkStageCanvasView {
             (
                 ("work-msg-user", ix),
                 i18n.t("work_stage.router_role_label"),
-                theme.output_soft().opacity(0.65),
+                if theme.dark {
+                    theme.output_soft().opacity(0.65)
+                } else {
+                    theme.card()
+                },
             )
         } else {
             (

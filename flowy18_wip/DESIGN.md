@@ -1,14 +1,14 @@
 ---
 name: Flowy 1.8
-description: Restrained, neutral monochrome native GPUI desktop workspace with outline-first controls.
+description: Restrained, cool off-white native GPUI desktop workspace with outline-first controls.
 colors:
-  canvas-light: "#ffffff"
-  dock-light: "#f9f9f9"
-  card-light: "#fcfcfc"
-  soft-light: "#f3f3f3"
-  ink-light: "#202020"
-  muted-light: "#575757"
-  accent-light: "#202020"
+  canvas-light: "#f8f9fb"
+  dock-light: "#f2f4f7"
+  card-light: "#fafbfd"
+  soft-light: "#eceff3"
+  ink-light: "#202631"
+  muted-light: "#4e545e"
+  accent-light: "#202631"
   on-accent-light: "#fcfcfc"
   canvas-dark: "#181818"
   dock-dark: "#191919"
@@ -139,7 +139,7 @@ Flowy 1.8 is a native local-first desktop workspace where users alternate betwee
 **Product Register and Structural Posture**
 
 - **Register**: `product` (task-first desktop utility; earned familiarity and cross-screen consistency over novelty).
-- **Color posture**: **Restrained Monochrome & Outline-First** Radix Gray ladder (`fill()`/`on_fill()` monochrome inversion reserved for `Primary`, transparent unfilled outline for `Secondary` & `Danger`, zero default cyan/teal AI-template accent).
+- **Color posture**: **Restrained Monochrome & Outline-First** Cool off-white ladder (`fill()`/`on_fill()` monochrome inversion reserved for `Primary`, transparent unfilled outline for `Secondary` & `Danger`, zero default cyan/teal AI-template accent).
 - **Geometry discipline**: unified 5-tier radius scale (`8 / 10 / 12 / 16 / 20px` plus `999px` pills), unified 3-tier stroke scale (`hairline` / `control_border` / `modal_border`), and pixel-isomorphic `32px`/`36px` form controls.
 - **Explicit rejections**: no saturated default cyan/blue accents, no gray cards wrapping every setting row, no `.border_l_2()` colored side-stripes, no fake CSS blur comments, no bounce or overshoot curves, and no browser layout assumptions.
 
@@ -150,38 +150,38 @@ All UI colors live in [`ResolvedTheme`](crates/flowy-ui/src/tokens/theme.rs), re
 ### Monochrome Restraint and Outline-First Discipline
 
 - **Monochrome `Primary` Fill Inversion**:
-  - Under `Accent::Default`, `fill()` / `accent()` resolve to `ink()` (`#202020` Light / `#eeeeee` Dark) and `on_fill()` / `on_accent()` resolve to `on_ink()` (`#fcfcfc` Light / `#181818` Dark), giving high-contrast monochrome inversion.
+  - Under `Accent::Default`, `fill()` / `accent()` resolve to `ink()` (`#202631` Light / `#eeeeee` Dark) and `on_fill()` / `on_accent()` resolve to `on_ink()` (`#fcfcfc` Light / `#181818` Dark), giving high-contrast monochrome inversion.
   - `ControlVariant::Primary` resolves to `fill()` + `on_fill()` (hover `fill().opacity(0.88)` under `Accent::Default`, contrast-preserving shift under user swatches), honoring user-picked `Accent::Blue|Green|Orange|Red|Purple` when explicitly selected.
 - **Unfilled Outline-First `Secondary` & `Danger`**:
   - `ControlVariant::Secondary` rests transparent (`card().opacity(0.)`) with `1px control_border()` and `ink()` foreground; hovering uses `hover_bg()` + `control_border_hover()`, compositing cleanly over `card()`, `canvas()`, `dock()`, and `soft()`.
   - `ControlVariant::Danger` rests transparent (`card().opacity(0.)`) with `danger()` foreground and outline (`62%` Light `#9f2d2d` / `72%` Dark `#f67e7e`), hovering to translucent `danger()` fill (`8%` Light / `10%` Dark) + full `danger()` border (`>= 4.5:1` composited contrast in both resting and hover states).
 - **Neutral interaction states**: Neutral controls, navigation, menus and list rows use `hover_bg()` on hover and `selected_bg()` with `selected_ink()` for selection. Keep the execution log transparent at rest, highlighting only the hovered or expanded header. Preserve keyboard focus rings. Semantic status hues remain strictly reserved for `status_verified` (green), `status_attention` (amber), `danger` (red), and `file_kind_*` identity badges.
-- **Radix Gray** — White reading canvas, neutral gray UI surfaces and graphite titles. Light interaction fills composite black over the underlying surface. Dark controls use opaque gray steps.
+- **Cool off-white** — Soft off-white reading canvas, subtly cool surfaces and graphite titles. Light interaction fills composite ink over the underlying surface. Dark controls use opaque gray steps.
 
 ### Surface, Ink, Status, and Identity Tokens
 
 | Role | Light | Dark | Semantic Usage |
 | --- | --- | --- | --- |
-| `canvas()` | `#ffffff` | `#181818` | Primary application stage backdrop |
-| `dock()` | `#f9f9f9` | `#191919` | Sidebar, workbench and modal left rail |
-| `hover_bg()` / `dock_hover()` | 5% black | `#2a2a2a` | Hovered neutral controls and rows |
-| `selected_bg()` / `dock_selected()` | 8% black | `#313131` | Selected rows |
-| `pressed_bg()` | 10% black | `#3a3a3a` | Pressed neutral buttons |
+| `canvas()` | `#f8f9fb` | `#181818` | Primary application stage backdrop |
+| `dock()` | `#f2f4f7` | `#191919` | Sidebar, workbench and modal left rail |
+| `hover_bg()` / `dock_hover()` | 5% ink | `#2a2a2a` | Hovered neutral controls and rows |
+| `selected_bg()` / `dock_selected()` | 8% ink | `#313131` | Selected rows |
+| `pressed_bg()` | 10% ink | `#3a3a3a` | Pressed neutral buttons |
 | `title_ink()` | `#1a1c1f` | `#eeeeee` | Shared heading text |
-| `card()` | `#fcfcfc` | `#212121` | Modal shells, popovers, selects, object cards (never `#ffffff`) |
-| `soft()` | `#f3f3f3` | `#222222` | Input wells, user bubbles, output surfaces, subtle chips and notices |
-| `pill_surface()` | `#fcfcfc` | `#222222` | Floating status capsules above composer |
-| `ink()` | `#202020` | `#eeeeee` | Primary readable text and primary icons |
+| `card()` | `#fafbfd` | `#212121` | Modal shells, popovers, selects, object cards (never `#ffffff`) |
+| `soft()` | `#eceff3` | `#222222` | Input wells, user bubbles, output surfaces, subtle chips and notices |
+| `pill_surface()` | `#fafbfd` | `#222222` | Floating status capsules above composer |
+| `ink()` | `#202631` | `#eeeeee` | Primary readable text and primary icons |
 | `on_ink()` | `#fcfcfc` | `#181818` | Foreground when placed on `ink()` fill |
-| `message_ink()` | `#202020` | `#eeeeee` | Conversation text on canvas and user bubbles |
-| `muted()` | `#575757` | `#b4b4b4` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
-| `toolbar_icon()` | `#5d5d5d` | `#b4b4b4` | Unselected toolbar icons and search magnifier |
-| `tab_idle()` / `selected_ink()` | `#646464` / `#202020` | `#b4b4b4` / `#eeeeee` | Filter tab text steps |
-| `tab_selected_bg()` | 8% black | `#313131` | Selected filter chip surface |
-| `accent()` / `fill()` / `auth_accent()` | `#202020` (`ink()`) | `#eeeeee` (`ink()`) | Monochrome `Primary` CTA & auth accent under `Accent::Default` (swatches follow preference) |
+| `message_ink()` | `#202631` | `#eeeeee` | Conversation text on canvas and user bubbles |
+| `muted()` | `#4e545e` | `#b4b4b4` | Secondary descriptions, helper text, metadata, and input placeholder copy (`>= 4.5:1`) |
+| `toolbar_icon()` | `#58606b` | `#b4b4b4` | Unselected toolbar icons and search magnifier |
+| `tab_idle()` / `selected_ink()` | `#5e6671` / `#202631` | `#b4b4b4` / `#eeeeee` | Filter tab text steps |
+| `tab_selected_bg()` | 8% ink | `#313131` | Selected filter chip surface |
+| `accent()` / `fill()` / `auth_accent()` | `#202631` (`ink()`) | `#eeeeee` (`ink()`) | Monochrome `Primary` CTA & auth accent under `Accent::Default` (swatches follow preference) |
 | `on_accent()` / `on_fill()` | `#fcfcfc` (`on_ink()`) | `#181818` (`on_ink()`) | Text/icon on `fill()` / `accent()` (never `#ffffff` or `#000000`) |
 | `focus_ring()` | `#484848` | `#cecece` | Restrained high-contrast neutral keyboard focus border (`>= 3.0:1`) |
-| `starter_ink()` | `#202020` (`ink()`) | `#eeeeee` (`ink()`) | Starter chip hover label & icon color (`muted()` at rest) |
+| `starter_ink()` | `#202631` (`ink()`) | `#eeeeee` (`ink()`) | Starter chip hover label & icon color (`muted()` at rest) |
 | `status_active()` / `_bg()` | `#3f434a` (`11%`) | `#c8cacf` (`16%`) | Restrained neutral-slate running task indicator & pulse dot (`>= 4.5:1`) |
 | `status_verified()` / `_bg()` | `#146b45` (`11%`) | `#34d399` (`16%`) | Verified receipt / completed check |
 | `status_attention()` / `_bg()` | `#91480d` (`12%`) | `#fbbf24` (`18%`) | Pending approval, warning, override notice |
@@ -206,7 +206,7 @@ Data-heavy surfaces (Progress Board, sparklines, heatmaps, model/credit rings, o
 | `viz_warn` (`Acorn`) | `#b88022` / `#7e5612` | `#d4a24c` / `#d8aa54` | Pending decision / approval states, `60%-79%` context pressure |
 | `viz_danger` (`Sun`) | `#cf5e3a` / `#a23514` | `#df7a5e` / `#e2846a` | Failed Work / error interrupts, `>= 80%` context pressure |
 | `viz_fawn` (`Fawn`) | `#b07f77` | `#c99b93` | Soft warm categorical slice (e.g., conversation history tokens) |
-| `viz_ctx_normal` | `#575757` | `#b4b4b4` | Calm neutral fill for normal `< 60%` capacity & context bars |
+| `viz_ctx_normal` | `#4e545e` | `#b4b4b4` | Calm neutral fill for normal `< 60%` capacity & context bars |
 | `viz_neutral_ramp(0..=4)` | `#303030` -> `#575757` -> `#737373` -> `#939393` -> `#b4b4b4` | `#dedede` -> `#b9b9b9` -> `#929292` -> `#717171` -> `#555555` | Ranked single-metric bar lists (deliverable formats, top skills/MCP) |
 | `heatmap_blue(0..=4)` | `#f0f0f0`, `#dbe5f3`, `#b6cae6`, `#8caad7`, `#5f82bc` | `5.5%` off-white, `viz_blue` at `22% / 44% / 68% / 100%` | Activity & credit-burn heatmaps |
 | `heatmap_green(0..=4)` | `#f0f0f0`, `#dcead9`, `#b4d2b2`, `#86b385`, `#558858` | `5.5%` off-white, `viz_green` at `22% / 44% / 68% / 100%` | Deliverable verification heatmaps |
@@ -376,7 +376,7 @@ Built in [`crates/flowy-ui/src/components/button.rs`](crates/flowy-ui/src/compon
 
 - **Geometry**: `radius_control()` (`8px`), height locked to `theme.control_height(size)` (`Small = 28px`, `Medium = 32px`, `Large = 36px`), horizontal padding via `theme.control_padding(size)` (`Small = 10px`, `Medium = 12px`, `Large = 16px` at `Compact`, scaling `+2px` / `+4px` with `Density`), tiered typography via `theme.control_text_size(size)` + `theme.control_line_height_for(size)` (`Small = helper_size() 12px / 18px`, `Medium`/`Large = body_size() 14px / 20px`) + `FontWeight::MEDIUM`, leading/trailing icon `gap(px(6.))`, single-line centered non-wrapping label. Compact toolbar/card peers (such as scope dropdown triggers and segmented controls) MUST align to `control_height(ControlSize::Small)` and `helper_size()` (`12px`), and compact card headers pairing a variable-length badge with a summary line MUST use a fixed two-row layout with single-line badge truncation rather than `flex_wrap` height jumps.
 - **Variants (`ControlVariant`)**:
-  - `Primary`: at most one per visible toolbar, card, or footer (`fill()` + `on_fill()`, `0.88` hover under `Accent::Default`; neutral `#202020` / `#fcfcfc` in Light and `#eeeeee` / `#181818` in Dark, honoring user-selected preference swatches).
+  - `Primary`: at most one per visible toolbar, card, or footer (`fill()` + `on_fill()`, `0.88` hover under `Accent::Default`; neutral `#202631` / `#fcfcfc` in Light and `#eeeeee` / `#181818` in Dark, honoring user-selected preference swatches).
   - `Secondary`: default safe outline action (`card().opacity(0.)` unfilled surface + `1px control_border()`, hovering to `hover_bg()` + `control_border_hover()`). When multiple action buttons share a horizontal settings/action row, apply a consistent minimum width (e.g. `px(72.)`) so right edges align cleanly.
   - `Ghost`: supporting toolbar tools, close triggers, copy/expand actions (`card().opacity(0.)` + transparent border, `hover_bg()` hover; `IconButton` always carries a localized `a11y_label`).
   - `Danger`: irreversible deletion only — unfilled red outline (`card().opacity(0.)` + `danger()` foreground + `62%`/`72%` `danger()` border, hovering to `8%`/`10%` `danger()` tint + full `danger()` border; stopping a task or closing a modal is `Secondary` or `Ghost`, not `Danger`).
