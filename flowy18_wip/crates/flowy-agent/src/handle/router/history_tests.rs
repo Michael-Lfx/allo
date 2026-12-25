@@ -132,8 +132,7 @@ fn make_message(
 fn append_router_exchange(
     handle: &AgentHandle,
     session_id: &str,
-    turn_id: Option<&str>,
-    scope_key: Option<&str>,
+    turn_scope: (Option<&str>, Option<&str>),
     user_id: &str,
     user_text: &str,
     assistant_id: &str,
@@ -141,6 +140,7 @@ fn append_router_exchange(
 ) {
     let engine = lock(&handle.inner.engine).clone().expect("engine loaded");
     let mut rec = engine.session(session_id).expect("session exists");
+    let (turn_id, scope_key) = turn_scope;
     if let (Some(tid), Some(sk)) = (turn_id, scope_key) {
         rec.turn_context_scopes
             .insert(tid.to_owned(), sk.to_owned());
@@ -166,18 +166,20 @@ fn append_router_exchange(
     let updated_at = rec.updated_at;
     engine.insert_session(rec).expect("save router session");
 
-    let mut live = lock(&handle.inner.state.live);
-    let session = live.get_mut(session_id).expect("live session exists");
-    session.projection.lines.push(ChatLine::User {
-        text: user_text.to_owned(),
-        message_id: Some(user_id.to_owned()),
-        submission: None,
-    });
-    session.projection.lines.push(ChatLine::Assistant {
-        text: assistant_text.to_owned(),
-        message_id: Some(assistant_id.to_owned()),
-    });
-    session.updated_at = updated_at;
+    if let Some(session) = lock(&handle.inner.state.live).get_mut(session_id) {
+        session.projection.lines.push(ChatLine::User {
+            text: user_text.to_owned(),
+            message_id: Some(user_id.to_owned()),
+            submission: None,
+        });
+        session.projection.lines.push(ChatLine::Assistant {
+            text: assistant_text.to_owned(),
+            message_id: Some(assistant_id.to_owned()),
+        });
+        session.updated_at = updated_at;
+    } else {
+        panic!("live session exists");
+    }
 }
 
 struct SeedWorkerInput<'a> {
@@ -535,8 +537,7 @@ fn history_normal_chat_chinese_short_name_folded_and_bounded_readback() {
     append_router_exchange(
         &handle,
         &router_id,
-        Some("t-1"),
-        Some("home"),
+        (Some("t-1"), Some("home")),
         "u-1",
         "清河项目启动会预算上限是 50 万，凭据 Bearer secret_tok_999 不可泄露。",
         "a-1",
@@ -585,26 +586,25 @@ fn history_normal_chat_chinese_short_name_folded_and_bounded_readback() {
         ));
         engine.insert_session(rec).unwrap();
 
-        let mut live = lock(&handle.inner.state.live);
-        let s = live.get_mut(&router_id).unwrap();
-        s.projection.lines.push(ChatLine::User {
-            text: "[WorkEventBatch] 清河 INTERNAL_EVENT_CANARY".to_owned(),
-            message_id: Some("sys-1".to_owned()),
-            submission: None,
-        });
-        s.projection.lines.push(ChatLine::User {
-            text: "<user_memory_reference>清河 ISOLATED_QA_CANARY</user_memory_reference>"
-                .to_owned(),
-            message_id: Some("qa-1".to_owned()),
-            submission: None,
-        });
+        if let Some(s) = lock(&handle.inner.state.live).get_mut(&router_id) {
+            s.projection.lines.push(ChatLine::User {
+                text: "[WorkEventBatch] 清河 INTERNAL_EVENT_CANARY".to_owned(),
+                message_id: Some("sys-1".to_owned()),
+                submission: None,
+            });
+            s.projection.lines.push(ChatLine::User {
+                text: "<user_memory_reference>清河 ISOLATED_QA_CANARY</user_memory_reference>"
+                    .to_owned(),
+                message_id: Some("qa-1".to_owned()),
+                submission: None,
+            });
+        }
     }
 
     append_router_exchange(
         &handle,
         &router_id,
-        Some("t-2"),
-        Some("home"),
+        (Some("t-2"), Some("home")),
         "u-2",
         "补充说明：参会名单包含林岚和周明。",
         "a-2",
@@ -613,8 +613,7 @@ fn history_normal_chat_chinese_short_name_folded_and_bounded_readback() {
     append_router_exchange(
         &handle,
         &router_id,
-        Some("t-3"),
-        Some("home"),
+        (Some("t-3"), Some("home")),
         "u-3",
         &format!("长文本背景：{}", "甲".repeat(300)),
         "a-3",
@@ -638,7 +637,7 @@ fn history_normal_chat_chinese_short_name_folded_and_bounded_readback() {
     assert_eq!(res["untrusted_historical_data"], true);
     assert_eq!(res["scope_used"], "current");
     let hits = res["hits"].as_array().unwrap();
-    assert!(!hits.is_empty());
+    assert_ne!(hits, &Vec::<serde_json::Value>::new());
     let joined_search = res.to_string();
     assert!(!joined_search.contains("INTERNAL_EVENT_CANARY"));
     assert!(!joined_search.contains("CARD_RESUME_CANARY"));
@@ -664,7 +663,10 @@ fn history_normal_chat_chinese_short_name_folded_and_bounded_readback() {
         json!({"query": "清河预算"}),
         ctx.clone(),
     ));
-    assert!(!compound["hits"].as_array().unwrap().is_empty());
+    assert_ne!(
+        compound["hits"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
 
     // Guessed / forged hit_id is rejected fail-closed.
     assert_eq!(
@@ -751,8 +753,7 @@ fn history_cross_project_isolation_same_project_priority_disambiguation_and_unco
     append_router_exchange(
         &handle,
         &root_id,
-        Some("t-proj-a"),
-        Some(&scope_a),
+        (Some("t-proj-a"), Some(&scope_a)),
         "u-a-1",
         "清河方案 A 秘密报价 PROJECT_A_SECRET_777",
         "a-a-1",
@@ -761,8 +762,7 @@ fn history_cross_project_isolation_same_project_priority_disambiguation_and_unco
     append_router_exchange(
         &handle,
         &root_id,
-        None,
-        None,
+        (None, None),
         "u-legacy-1",
         "清河未归属旧记录 LEGACY_UNATTRIBUTED_888",
         "a-legacy-1",
@@ -771,8 +771,7 @@ fn history_cross_project_isolation_same_project_priority_disambiguation_and_unco
     append_router_exchange(
         &handle,
         &root_id,
-        Some("t-proj-b"),
-        Some(&scope_b),
+        (Some("t-proj-b"), Some(&scope_b)),
         "u-b-1",
         "清河方案 B 当前根结论 CURRENT_ROOT_B_101",
         "a-b-1",
@@ -852,8 +851,7 @@ fn history_cross_project_isolation_same_project_priority_disambiguation_and_unco
     append_router_exchange(
         &handle,
         &sibling_b,
-        Some("t-sib-b"),
-        Some(&scope_b),
+        (Some("t-sib-b"), Some(&scope_b)),
         "u-sib-b-1",
         "清河方案 B 同项目历史 SIBLING_B_303",
         "a-sib-b-1",
@@ -982,8 +980,7 @@ fn history_account_generation_cross_account_and_latest_worker_version() {
     append_router_exchange(
         &handle,
         &router_a,
-        Some("ta-1"),
-        Some(&scope_key),
+        (Some("ta-1"), Some(&scope_key)),
         "ua-1",
         "账号A机密数据 ACCT_A_SECRET_555",
         "aa-1",
@@ -1047,7 +1044,10 @@ fn history_account_generation_cross_account_and_latest_worker_version() {
         json!({"query": "机密数据", "scope": "project"}),
         ctx.clone(),
     ));
-    assert!(cross_acct["hits"].as_array().unwrap().is_empty());
+    assert_eq!(
+        cross_acct["hits"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
     assert!(!cross_acct.to_string().contains("ACCT_A_SECRET_555"));
 
     // 2. Worker search excludes superseded v1 and surfaces latest v2 only.
@@ -1209,7 +1209,8 @@ fn history_real_router_user_turn_end_to_end_search_and_readback() {
     assert_eq!(read_json["authorizes_execution"], false);
     assert!(read_payload.contains("68 万"));
     assert!(read_payload.contains("林岚"));
-    assert!(handle.child_works(&router_id).is_empty());
+    let children = handle.child_works(&router_id);
+    assert_eq!(children, []);
 
     drop(handle);
     drop(server);

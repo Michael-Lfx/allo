@@ -284,8 +284,9 @@ impl AgentRuntime {
 
 impl AgentHandle {
     /// Re-verifies that `(session_id, message_id)` is a persisted plain-text user
-    /// message on a root `Router` session with a live in-memory direct-submission
-    /// attestation whose SHA-256 digest and `service_epoch` still match.
+    /// message on an active, route-allowed, non-archived, non-deleting root `Router`
+    /// session with a live in-memory direct-submission attestation whose SHA-256
+    /// digest and `service_epoch` still match.
     #[must_use]
     pub fn verify_direct_user_message(
         &self,
@@ -295,11 +296,21 @@ impl AgentHandle {
         if session_id.trim().is_empty() || message_id.trim().is_empty() {
             return None;
         }
+        let session_eligible = || {
+            self.inner.is_session_route_allowed(session_id)
+                && !self.inner.is_session_archived(session_id)
+                && !self.inner.state.artifact_store.get().is_some_and(|store| {
+                    store.active_deletion_plan_ids().contains(session_id)
+                })
+        };
         let current_epoch = self.service_epoch();
+        if !session_eligible() {
+            return None;
+        }
         let engine = lock(&self.inner.engine).clone()?;
         let (raw_text, bound_matter_id) =
             engine.with_session(session_id, |rec| {
-                if rec.role != SessionRole::Router {
+                if rec.role != SessionRole::Router || rec.archived {
                     return None;
                 }
                 let msg = rec.messages.iter().find(|m| m.id == message_id)?;
@@ -312,7 +323,7 @@ impl AgentHandle {
             raw_text.as_bytes(),
             current_epoch,
         )?;
-        if self.service_epoch() != current_epoch {
+        if self.service_epoch() != current_epoch || !session_eligible() {
             return None;
         }
         Some(VerifiedDirectUserMessage {

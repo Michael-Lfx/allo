@@ -1071,11 +1071,10 @@ fn collect_authorized_scope(
                 .to_owned(),
         ));
     }
-    let deleted_ids = harness
-        .state
-        .artifact_store
-        .get()
-        .map_or_else(HashSet::new, |store| store.active_deletion_plan_ids());
+    let deleted_ids = harness.state.artifact_store.get().map_or_else(
+        HashSet::new,
+        crate::artifact_store::ArtifactStore::active_deletion_plan_ids,
+    );
     if deleted_ids.contains(&binding.router_id) {
         return Err((
             "HISTORY_UNAVAILABLE",
@@ -1144,7 +1143,7 @@ fn collect_authorized_scope(
         let (live_archived, live_updated, live_title) = live_meta
             .get(&meta.id)
             .cloned()
-            .unwrap_or((false, meta.updated_at, meta.title.clone()));
+            .unwrap_or_else(|| (false, meta.updated_at, meta.title.clone()));
         let effective_title = if live_title.trim().is_empty() {
             meta.title
         } else {
@@ -1334,7 +1333,7 @@ fn collect_authorized_scope(
     })
 }
 
-fn is_query_separator(ch: char) -> bool {
+const fn is_query_separator(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(
             ch,
@@ -1450,7 +1449,7 @@ struct RankedHit {
     score: u32,
 }
 
-fn role_label_for_row_kind(kind: ChatHistoryRowKind) -> &'static str {
+const fn role_label_for_row_kind(kind: ChatHistoryRowKind) -> &'static str {
     match kind {
         ChatHistoryRowKind::User => "user",
         ChatHistoryRowKind::Assistant => "assistant",
@@ -1725,22 +1724,19 @@ fn execute_search_history(
 
     let mut issued_pairs: Vec<(String, RankedHit)> =
         Vec::with_capacity(selected.len());
-    {
-        let mut guard = lock(ledger);
-        for hit in selected {
-            let hit_id = guard.issue(IssuedHistoryHit {
-                session_id: hit.session_id.clone(),
-                root_session_id: hit.root_session_id.clone(),
-                work_id: hit.work_id.clone(),
-                source_kind: hit.source_kind,
-                message_id: hit.message_id.clone(),
-                expected_scope_key: binding.scope_key.clone(),
-                expected_worker_version: hit.worker_version,
-                in_folded_section: hit.in_folded_section,
-                fold_boundary_id: hit.fold_boundary_id.clone(),
-            });
-            issued_pairs.push((hit_id, hit));
-        }
+    for hit in selected {
+        let hit_id = lock(ledger).issue(IssuedHistoryHit {
+            session_id: hit.session_id.clone(),
+            root_session_id: hit.root_session_id.clone(),
+            work_id: hit.work_id.clone(),
+            source_kind: hit.source_kind,
+            message_id: hit.message_id.clone(),
+            expected_scope_key: binding.scope_key.clone(),
+            expected_worker_version: hit.worker_version,
+            in_folded_section: hit.in_folded_section,
+            fold_boundary_id: hit.fold_boundary_id.clone(),
+        });
+        issued_pairs.push((hit_id, hit));
     }
 
     let disambig_refs: Vec<(String, &RankedHit)> = issued_pairs
