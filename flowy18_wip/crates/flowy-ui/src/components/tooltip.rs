@@ -29,6 +29,8 @@ where
 {
     let theme = ui.snapshot(cx);
     let id = id.into();
+    // Keyed state already notifies the owning view. A window refresh here
+    // would also invalidate unrelated cached views such as the chat feed.
     let state = window.use_keyed_state(id.clone(), cx, |_, cx| TooltipState {
         focus: cx.focus_handle().tab_stop(true),
         hovered: false,
@@ -40,7 +42,7 @@ where
     if state.read(cx).subscriptions.is_empty() {
         let focus_in = state.downgrade();
         let focus_out = state.downgrade();
-        let entered = window.on_focus_in(&focus, cx, move |window, cx| {
+        let entered = window.on_focus_in(&focus, cx, move |_, cx| {
             let _ = focus_in.update(cx, |state, cx| {
                 if !state.focused && !state.hovered {
                     state.dismissed = false;
@@ -48,9 +50,8 @@ where
                 state.focused = true;
                 cx.notify();
             });
-            window.refresh();
         });
-        let left = window.on_focus_out(&focus, cx, move |_, window, cx| {
+        let left = window.on_focus_out(&focus, cx, move |_, _, cx| {
             let _ = focus_out.update(cx, |state, cx| {
                 state.focused = false;
                 if !state.hovered {
@@ -58,7 +59,6 @@ where
                 }
                 cx.notify();
             });
-            window.refresh();
         });
         state.update(cx, |state, _| state.subscriptions = vec![entered, left]);
     }
@@ -87,15 +87,13 @@ where
                     state.hovered = *value;
                     cx.notify();
                 });
-                window.refresh();
             })
-            .on_key_down(move |event, window, cx| {
+            .on_key_down(move |event, _, cx| {
                 if event.keystroke.key == "escape" {
                     dismissed.update(cx, |state, cx| {
                         state.dismissed = true;
                         cx.notify();
                     });
-                    window.refresh();
                     cx.stop_propagation();
                 }
             }),
@@ -106,12 +104,11 @@ where
     if shown {
         let dismiss_state = state.downgrade();
         ui.overlays.update(cx, |host, _| {
-            host.register_tooltip(std::rc::Rc::new(move |window, cx| {
+            host.register_tooltip(std::rc::Rc::new(move |_, cx| {
                 let _ = dismiss_state.update(cx, |state, cx| {
                     state.dismissed = true;
                     cx.notify();
                 });
-                window.refresh();
             }));
         });
         wrapper = wrapper.child(super::overlays::information_popover(

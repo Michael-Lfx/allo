@@ -90,11 +90,14 @@ impl RenderOnce for NavigationHover {
             0.
         };
         let theme = self.theme;
-        let button =
-            self.button.relative().on_hover(move |inside, window, cx| {
-                hovered.update(cx, |value, _| *value = *inside);
-                window.refresh();
+        let button = self.button.relative().on_hover(move |inside, _, cx| {
+            hovered.update(cx, |value, cx| {
+                if *value != *inside {
+                    *value = *inside;
+                    cx.notify();
+                }
             });
+        });
         let paint = move |el: crate::InteractiveDiv, phase: f32| {
             if self.active {
                 return el;

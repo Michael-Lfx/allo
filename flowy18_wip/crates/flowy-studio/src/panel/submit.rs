@@ -795,6 +795,33 @@ impl StudioPanel {
         }
     }
 
+    pub(crate) fn displayed_stop_targets(&self, sid: &str) -> Vec<StopTarget> {
+        // A session can open before the first authoritative board projection.
+        // In that interval an empty snapshot does not mean no workers exist.
+        let fallback;
+        let children = if let Some(session) = self
+            .read_snapshot
+            .sessions
+            .iter()
+            .find(|session| session.summary.id == sid)
+            && self.read_snapshot.engine_ready
+            && self.read_snapshot.task_versions
+                == Some((
+                    self.agent.context_generation(),
+                    self.agent.router_task_revision(),
+                )) {
+            session.child_works.as_slice()
+        } else {
+            fallback = self.agent.child_works(sid);
+            fallback.as_slice()
+        };
+        self.agent.stop_targets_from_snapshot(
+            sid,
+            children,
+            &self.visible_receipts,
+        )
+    }
+
     pub(crate) fn conversation_stop_targets(&self) -> Vec<StopTarget> {
         self.agent
             .active_session_id()

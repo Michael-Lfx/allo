@@ -207,6 +207,15 @@ fn stage3_composer_stop_control_stays_reachable_when_bg_workers_active_or_retryi
         panel.open_session("r-stop", cx);
         assert_eq!(panel.agent.active_session_id().as_deref(), Some("r-stop"));
         assert_eq!(panel.conversation_stop_targets().len(), 2);
+        assert_eq!(
+            panel.displayed_stop_targets("r-stop"),
+            panel.conversation_stop_targets()
+        );
+        panel.refresh_board_snapshot(cx);
+        assert_eq!(
+            panel.displayed_stop_targets("r-stop"),
+            panel.conversation_stop_targets()
+        );
         panel.stop_turn(cx);
     });
     cx.run_until_parked();
