@@ -210,3 +210,204 @@ fn historical_notifications_and_search_never_replace_the_active_root(
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[derive(Clone, Copy, Debug)]
+enum RunTarget {
+    Same,
+    AcrossProjects,
+    Historical,
+    Missing,
+}
+
+fn check_run_target(cx: &TestAppContext, target: RunTarget) {
+    use crate::app::Section;
+    use flowy_automation::{
+        Access, Action, Automation, AutomationId, AutomationStore, Run,
+        RunStatus, schedule::TriggerSpec,
+    };
+    use flowy_studio::AutomationView;
+
+    let root = test_root("run-target");
+    let a = root.join("A");
+    let b = root.join("B");
+    for (dir, text) in [
+        (&a, "离线重试仍然失败（A-472）"),
+        (&b, "已全部通过（B-819）"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("测试记录.md"), text).unwrap();
+    }
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_frames(&mut vcx);
+    let (owner, current, ids, cross) = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.section = Section::Studio;
+        app.stop_automation_runtime(cx);
+        let agent = app.studio.read(cx).agent.clone();
+        let owner = agent.create_router_session().unwrap();
+        let current =
+            if matches!(target, RunTarget::Historical | RunTarget::Missing) {
+                agent.create_router_session().unwrap()
+            } else {
+                owner.clone()
+            };
+        app.studio.update(cx, |panel, cx| {
+            panel.open_session(&current, cx);
+            panel.bind_draft_workspace(&a, cx).unwrap();
+        });
+        let scope = flowy_agent::TurnScope::project(None, a.clone());
+        let store =
+            AutomationStore::open(&root.join("automation/automations.sqlite3"))
+                .unwrap();
+        let ids = [1, 2].map(|i| {
+            let task = Automation {
+                id: AutomationId::generate(),
+                conversation_id: owner.clone(),
+                title: "Scheduled".into(),
+                action: Action::Reminder {
+                    text: "Hello".into(),
+                },
+                trigger: TriggerSpec::Once { scheduled_at_ms: i },
+                access: Access::Read,
+                enabled: false,
+                paused_reason: None,
+                grant: None,
+                next_run_at_ms: None,
+                created_at_ms: i,
+                updated_at_ms: i,
+                context_scope_json: Some(
+                    serde_json::to_string(&scope).unwrap(),
+                ),
+            };
+            store.save(&task).unwrap();
+            let mut run = Run::started(task.id, i * 10);
+            run.finished_at_ms = Some(i * 10 + 1);
+            run.status = RunStatus::Succeeded;
+            if i != 1 || !matches!(target, RunTarget::Missing) {
+                store.save_run(&run).unwrap();
+            }
+            run.id
+        });
+        drop(store);
+        app.start_automation(cx);
+        let service = app.automations.read(cx).service().unwrap().clone();
+        assert_eq!(
+            service.run(ids[0]).unwrap().is_none(),
+            matches!(target, RunTarget::Missing)
+        );
+        assert!(service.run(ids[1]).unwrap().is_some());
+        let cross = matches!(target, RunTarget::AcrossProjects);
+        if cross {
+            app.studio.update(cx, |panel, cx| {
+                panel.bind_draft_workspace(&b, cx).unwrap();
+                panel.fill_prompt("B draft", cx);
+                panel.attach_staged_file(
+                    flowy_agent::AttachmentReference {
+                        path: b.join("测试记录.md"),
+                        display_name: "测试记录.md".into(),
+                        mime: "text/markdown".into(),
+                        byte_len: "已全部通过（B-819）".len() as u64,
+                        staged: false,
+                    },
+                    cx,
+                );
+            });
+        }
+        (owner, current, ids, cross)
+    });
+    settle_frames(&mut vcx);
+    let (section, page, reads, preserved) = app.update(&mut vcx, |app, cx| {
+        let agent = app.studio.read(cx).agent.clone();
+        let keys =
+            ids.map(|id| NotificationItem::automation_run_key(&id.to_string()));
+        for (i, key) in keys.iter().enumerate() {
+            assert!(app.notifications.inbox_mut().ingest(
+                NotificationItem {
+                    event_key: key.clone(),
+                    kind: NotificationKind::AutomationFinished,
+                    title: "Scheduled".into(),
+                    summary: "Finished".into(),
+                    created_at_ms: 9_000_000_000_000
+                        + u64::try_from(i).unwrap(),
+                    read: false,
+                    root_session_id: Some(owner.clone()),
+                    action: NotificationAction::AutomationRun {
+                        run_id: ids[i].to_string(),
+                        conversation_id: Some(owner.clone())
+                    }
+                },
+                false
+            ));
+        }
+        let reads = |app: &crate::app::FlowyApp| {
+            keys.each_ref().map(|key| {
+                app.notifications
+                    .items(NotificationTab::All)
+                    .into_iter()
+                    .find(|item| item.event_key == *key)
+                    .unwrap()
+                    .read
+            })
+        };
+        if cross {
+            let draft = app.studio.read(cx).compiled_draft_submission(cx);
+            assert_eq!(draft.text, "B draft", "before activation");
+            assert_eq!(draft.attachments.len(), 1);
+            assert_eq!(draft.attachments[0].path, b.join("测试记录.md"));
+        }
+        assert_eq!(reads(app), [false, false]);
+        app.activate_notification_by_key(&keys[0], cx);
+        assert_eq!(
+            agent.active_session_id().as_deref(),
+            Some(current.as_str())
+        );
+        let draft = app.studio.read(cx).compiled_draft_submission(cx);
+        let preserved = !cross
+            || (draft.text == "B draft"
+                && draft.attachments.len() == 1
+                && draft.attachments[0].path == b.join("测试记录.md"));
+        (
+            app.section,
+            app.automations.read(cx).test_page(),
+            reads(app),
+            preserved,
+        )
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+    if matches!(target, RunTarget::Missing) {
+        assert_eq!((section, reads), (Section::Studio, [false, false]));
+        return;
+    }
+    let loaded = page.runs.iter().map(|run| run.id).collect::<Vec<_>>();
+    assert_eq!(
+        (section, page.view, loaded, reads, preserved),
+        (
+            Section::Automation,
+            AutomationView::Run(ids[0]),
+            vec![ids[0]],
+            [true, false],
+            true
+        )
+    );
+}
+
+#[gpui::test]
+fn t1_same_project(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same);
+}
+
+#[gpui::test]
+fn t1_across_projects(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::AcrossProjects);
+}
+
+#[gpui::test]
+fn t1_historical(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Historical);
+}
+
+#[gpui::test]
+fn t1_missing(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Missing);
+}

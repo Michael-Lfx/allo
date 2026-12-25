@@ -290,6 +290,11 @@ impl AutomationRuntime {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn test_page(&self) -> AutomationPage {
+        self.automation_page()
+    }
+
     /// Builds the full [`AutomationPage`] snapshot for the active `view` and
     /// `feedback`.
     #[must_use]
@@ -776,5 +781,65 @@ mod tests {
         drop(runtime);
         drop(handle);
         let _ = std::fs::remove_dir_all(helper_root);
+    }
+    fn check_pending(access: Access) {
+        let root = crate::app::test_support::test_root("pending-action");
+        let handle =
+            AgentHandle::with_config(root.clone(), LlmConfig::default());
+        let executor = Arc::new(CountingExecutor::default());
+        let store = Arc::new(AutomationStore::open_in_memory().unwrap());
+        let worker = Worker::start(
+            store.clone(),
+            executor.clone(),
+            WorkerConfig::default(),
+            handle.runtime_handle(),
+        );
+        let service = Arc::new(AutomationService::new(store, worker));
+        let task = service
+            .create_pending_in_scope(
+                "r-main",
+                flowy_automation::AutomationInput {
+                    title: "Daily".into(),
+                    action: Action::AgentTask {
+                        prompt: "inspect notes".into(),
+                    },
+                    access,
+                    trigger: TriggerSpec::Once {
+                        scheduled_at_ms: flowy_automation::now_ms() + 3_600_000,
+                    },
+                },
+                &serde_json::to_string(&TurnScope::home()).unwrap(),
+            )
+            .unwrap();
+        let key = flowy_agent::automation_context_scope_key(&task).unwrap();
+        service.set_signed_in(true);
+        let mut runtime = AutomationRuntime::new(root.clone());
+        runtime.service = Some(service.clone());
+        let _ = runtime.handle_automation_action(
+            &super::AutomationUiAction::RunNow(task.id),
+            Some("r-main"),
+            Some(&key),
+            false,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let actual = (
+            runtime.feedback(),
+            service.history(task.id, 10).unwrap().len(),
+            executor.runs.load(Ordering::SeqCst),
+        );
+        runtime.stop();
+        drop(handle);
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(actual, (Some("auto.not_verified"), 0, 0));
+    }
+
+    #[test]
+    fn t3d_pending_read() {
+        check_pending(Access::Read);
+    }
+
+    #[test]
+    fn t3d_pending_write() {
+        check_pending(Access::Write);
     }
 }
