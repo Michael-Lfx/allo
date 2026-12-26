@@ -77,8 +77,19 @@ pub(super) fn relocate_and_validate(
     }
 
     validate_and_relocate_runtime_sqlite(stage, old_roots, new)?;
-    for file in ["automation/automations.sqlite3", "skills/market.sqlite3"] {
-        validate_sqlite(&stage.join(file), file)?;
+    validate_sqlite(
+        &stage.join("skills/market.sqlite3"),
+        "skills/market.sqlite3",
+    )?;
+    let automation = stage.join("automation");
+    if fs::exists(&automation)? {
+        validate_automation_store(&automation)?;
+        for entry in fs::read_dir(&automation)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                validate_automation_store(&entry.path())?;
+            }
+        }
     }
 
     verify_artifacts(&stage.join("artifacts"))
@@ -193,6 +204,19 @@ fn runtime_has_receipt_snapshots(
             |row| row.get(0),
         )
         .map_err(invalid)
+}
+
+fn validate_automation_store(dir: &Path) -> io::Result<()> {
+    let path = dir.join("automations.sqlite3");
+    if !fs::exists(&path)? {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            if fs::exists(dir.join(format!("automations.sqlite3{suffix}")))? {
+                return Err(invalid("orphan automation database sidecar"));
+            }
+        }
+        return Ok(());
+    }
+    validate_sqlite(&path, "automations.sqlite3")
 }
 
 fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {

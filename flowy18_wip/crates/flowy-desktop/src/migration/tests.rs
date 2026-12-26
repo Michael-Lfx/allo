@@ -1631,11 +1631,51 @@ fn review_r14_rejects_corrupt_partitioned_automation_stores() {
         let file = format!("automation/{key}/automations.sqlite3");
         write(&fixture.old, &file, b"not SQLite");
         assert_eq!(
-            prepare(&fixture.new, &fixture.old).err().map(|error| error.kind()),
+            prepare(&fixture.new, &fixture.old)
+                .err()
+                .map(|error| error.kind()),
             Some(ErrorKind::InvalidData),
             "corrupt partition: {key}"
         );
-        assert!(!fixture.new.join(MARKER).exists());
+        assert!(!flowy_core::fs::exists(fixture.new.join(MARKER)).unwrap());
         assert_eq!(fs::read(fixture.old.join(file)).unwrap(), b"not SQLite");
     }
+}
+
+#[test]
+fn review_r14_recovers_partition_wal_and_rejects_orphan_sidecars() {
+    let fixture = Fixture::new();
+    let dir = "automation/0123456789abcdef";
+    let old = fixture.old.join(dir);
+    fs::create_dir_all(&old).unwrap();
+    let database = "automations.sqlite3";
+    let wal = "automations.sqlite3-wal";
+    let seed = fixture.temp.0.join(database);
+    let writer = open_test_sqlite(&seed);
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+         PRAGMA wal_autocheckpoint = 0;
+         CREATE TABLE runs(run_id TEXT);
+         PRAGMA wal_checkpoint(TRUNCATE);
+         INSERT INTO runs VALUES ('wal-only');",
+        )
+        .unwrap();
+    fs::copy(fixture.temp.0.join(wal), old.join(wal)).unwrap();
+    assert!(fs::metadata(old.join(wal)).unwrap().len() > 0);
+    assert_eq!(
+        prepare(&fixture.new, &fixture.old)
+            .err()
+            .map(|error| error.kind()),
+        Some(ErrorKind::InvalidData),
+    );
+    assert!(!flowy_core::fs::exists(fixture.new.join(MARKER)).unwrap());
+    fs::copy(&seed, old.join(database)).unwrap();
+    drop(writer);
+    drop(prepare(&fixture.new, &fixture.old).unwrap());
+    let migrated = open_test_sqlite(fixture.new.join(dir).join(database));
+    let id: String = migrated
+        .query_row("SELECT run_id FROM runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "wal-only");
 }

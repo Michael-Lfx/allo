@@ -96,6 +96,40 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
 }
 
+// A new account service can open the same store while the old worker
+// is still finishing cancellation. Register before writing Running and
+// keep the lease in the spawned future, including before its first poll.
+static LIVE_RUNS: std::sync::LazyLock<Mutex<std::collections::HashSet<RunId>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+pub(crate) struct LiveRun(RunId);
+
+impl LiveRun {
+    pub(crate) fn register(id: RunId) -> Self {
+        LIVE_RUNS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        Self(id)
+    }
+
+    fn contains(id: RunId) -> bool {
+        LIVE_RUNS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&id)
+    }
+}
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        LIVE_RUNS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
 pub struct AutomationStore {
     conn: Mutex<Connection>,
     runs_revision: AtomicU64,
@@ -425,23 +459,41 @@ impl AutomationStore {
         &self,
         now_ms: i64,
     ) -> Result<Vec<Run>, StoreError> {
-        let interrupted = self.runs("WHERE status = 'running'", [])?;
-        self.lock().execute(
-            "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1 \
-             WHERE status = 'running'",
-            [now_ms],
+        // A worker cannot commit a final status between this read and
+        // the update. Never hold the process registry lock during I/O.
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(
+            rusqlite::TransactionBehavior::Immediate,
         )?;
-        if !interrupted.is_empty() {
-            self.bump_runs_revision();
-        }
-        Ok(interrupted
-            .into_iter()
-            .map(|mut run| {
+        let mut pending = tx
+            .prepare(&format!(
+                "SELECT {RUN_COLUMNS} FROM runs WHERE status = 'running' \
+             OR (status = 'interrupted' AND delivered_at_ms IS NULL)"
+            ))?
+            .query_map([], run_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        pending.retain(|run| !LiveRun::contains(run.id));
+        let mut changed = false;
+        for run in &mut pending {
+            // A previous account switch may have rejected the delivery.
+            // Retry only the message, preserving the first interruption.
+            if run.status == RunStatus::Running {
+                tx.execute(
+                    "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1 \
+                     WHERE run_id = ?2 AND status = 'running'",
+                    params![now_ms, run.id.to_string()],
+                )?;
                 run.status = RunStatus::Interrupted;
                 run.finished_at_ms = Some(now_ms);
-                run
-            })
-            .collect())
+                changed = true;
+            }
+        }
+        tx.commit()?;
+        drop(conn);
+        if changed {
+            self.bump_runs_revision();
+        }
+        Ok(pending)
     }
 
     /// Keeps the newest `keep` runs of each automation; running runs are

@@ -410,19 +410,53 @@ fn v3_migrates_to_v4_with_scoped_rows_immutable_across_updates_and_reopen() {
 }
 
 #[test]
+fn review_r9_v2_archive_preserves_rows_without_synthesizing_grants() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    fs::create_dir_all(root).unwrap();
+    let old = open_sqlite(&path).unwrap();
+    old.execute_batch(SCHEMA_V2).unwrap();
+    old.execute_batch(
+        "INSERT INTO automations VALUES
+        (1,'old','router','private','{}','{}','write',1,NULL,1,1);
+        INSERT INTO runs VALUES (1,'run','old','succeeded',NULL,1,2,3,NULL);",
+    )
+    .unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    let snapshot =
+        open_sqlite(&root.join("unassigned/automations.sqlite3")).unwrap();
+    for db in [&old, &snapshot] {
+        assert_eq!(user_version(db).unwrap(), 2);
+        assert!(db.prepare("SELECT grant_json FROM automations").is_err());
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM automations JOIN runs USING(automation_id)
+            WHERE automation_id='old' AND run_id='run' AND access='write' AND enabled=1",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(count, 1);
+    }
+    drop(snapshot);
+    drop(old);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn review_r9_quarantines_shared_tasks_with_wal_history_once() {
     let path = temp_db();
     let root = path.parent().unwrap();
     let source = AutomationStore::open(&path).unwrap();
-    source.lock().execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;").unwrap();
+    source
+        .lock()
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
     let task = automation("private", "r-legacy", 1);
     source.save(&task).unwrap();
     let run = finished(&task, 2);
     source.save_run(&run).unwrap();
-    assert!(root.join("automations.sqlite3-wal").is_file());
+    assert!(fs::is_file(root.join("automations.sqlite3-wal")));
     assert!(migrate_legacy_store(root).unwrap());
     let archive = root.join("unassigned/automations.sqlite3");
-    assert!(archive.is_file());
+    assert!(fs::is_file(&archive));
     assert_eq!(source.get(task.id).unwrap(), Some(task.clone()));
     assert_eq!(source.run(run.id).unwrap(), Some(run.clone()));
     source.delete(task.id).unwrap();
@@ -430,7 +464,14 @@ fn review_r9_quarantines_shared_tasks_with_wal_history_once() {
     let snapshot = AutomationStore::open(&archive).unwrap();
     assert_eq!(snapshot.get(task.id).unwrap(), Some(task));
     assert_eq!(snapshot.run(run.id).unwrap(), Some(run));
-    assert_eq!(std::fs::read_dir(root).unwrap().flatten().filter(|e| e.path().is_dir()).count(), 1);
+    assert_eq!(
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| fs::is_dir(e.path()))
+            .count(),
+        1
+    );
     drop(snapshot);
     drop(source);
     std::fs::remove_dir_all(root).unwrap();
@@ -444,6 +485,6 @@ fn review_r9_rejects_corrupt_shared_store_without_replacing_it() {
     std::fs::write(&path, b"not SQLite").unwrap();
     assert!(migrate_legacy_store(root).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"not SQLite");
-    assert!(!root.join("unassigned/automations.sqlite3").exists());
+    assert!(!fs::exists(root.join("unassigned/automations.sqlite3")).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }

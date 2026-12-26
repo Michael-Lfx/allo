@@ -128,6 +128,41 @@ pub(super) fn is_non_interactive_worker_record(worker: &SessionRecord) -> bool {
 }
 
 impl AgentRuntime {
+    fn deliver_interruption(
+        &self,
+        owner: &Weak<AutomationService>,
+        task: &Automation,
+        run: &Run,
+    ) -> std::io::Result<bool> {
+        if run.automation_id != task.id
+            || !self.is_session_route_allowed(&task.conversation_id)
+            || self.is_session_archived(&task.conversation_id)
+        {
+            return Ok(false);
+        }
+        // Serialize the final append with detaching the account. Release
+        // this lock before any retry and recheck the stored task each time.
+        let current = lock(&self.state.automation);
+        let Some(service) = current.as_ref() else {
+            return Ok(false);
+        };
+        if !Weak::ptr_eq(owner, &Arc::downgrade(service))
+            || !service.get(task.id).is_ok_and(|live| {
+                live.paused_reason
+                    != Some(flowy_automation::PausedReason::Archived)
+                    && live.conversation_id == task.conversation_id
+                    && live.context_scope_json == task.context_scope_json
+                    && live.action == task.action
+                    && live.access == task.access
+            })
+        {
+            return Ok(false);
+        }
+        let delivered = self.deliver_run(task, run);
+        drop(current);
+        delivered
+    }
+
     /// The service and owning conversation for this turn's automation tools.
     /// Only read-write Workers in a conversation qualify; Workers started by
     /// a run never do, so an automation cannot create automations.
@@ -655,23 +690,9 @@ impl RunExecutor for AgentRunExecutor {
                 match self
                     .blocking(move |harness| {
                         if let Some(owner) = owner {
-                            if !harness.is_session_route_allowed(
-                                &owned.conversation_id,
-                            ) {
-                                return Ok(false);
-                            }
-                            // Serialize the final append with detaching the
-                            // account. Never hold this lock across a retry.
-                            let current = lock(&harness.state.automation);
-                            if !current.as_ref().is_some_and(|service| {
-                                Weak::ptr_eq(&owner, &Arc::downgrade(service))
-                            }) {
-                                return Ok(false);
-                            }
-                            let delivered =
-                                harness.deliver_run(&owned, &finished);
-                            drop(current);
-                            return delivered;
+                            return harness.deliver_interruption(
+                                &owner, &owned, &finished,
+                            );
                         }
                         if Some(harness.service_epoch()) != expected_epoch {
                             return Ok(false);

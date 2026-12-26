@@ -853,6 +853,8 @@
   "auto.unavailable": "이 자동화 또는 실행을 사용할 수 없습니다.",
   "auto.invalid": "필수 항목과 현재 실행 상태를 확인하세요.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "이전 작업은 automation/unassigned에 보관되었습니다. 소유자를 확인한 후 다시 만드세요.",
+  "auto.identity_pending": "계정 확인이 완료될 때까지 작업을 사용할 수 없습니다.",
   "auto.load_error": "자동화 저장소를 사용할 수 없거나 가득 찼습니다. 복구된 후 다시 시도하세요.",
   "auto.state_enabled": "활성화됨",
   "auto.state_paused": "일시중지됨",

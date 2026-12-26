@@ -594,12 +594,16 @@ fn review_r4_relogin_recovers_unpolled_own_run(cx: &TestAppContext) {
 }
 
 #[gpui::test]
-fn review_r10_incomplete_profile_never_opens_an_email_automation_store(cx: &TestAppContext) {
+fn review_r10_incomplete_profile_never_opens_an_email_automation_store(
+    cx: &TestAppContext,
+) {
     check_account_run_recovery(cx, RunLogin::Incomplete);
 }
 
 #[gpui::test]
-fn review_r15_verified_title_survives_six_new_runs_and_inbox_reload(cx: &TestAppContext) {
+fn review_r15_verified_title_survives_six_new_runs_and_inbox_reload(
+    cx: &TestAppContext,
+) {
     check_account_run_recovery(cx, RunLogin::Historical);
 }
 
@@ -698,7 +702,7 @@ fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
             let incomplete = crate::session::Session {user_id: None, ..a.clone()};
             let fallback = crate::disk::account_storage_key(None, &incomplete.email);
             let path = crate::app::runtime::automation_runtime::automation_store_path(&root, Some(&fallback));
-            assert!(!path.exists());
+            assert!(!flowy_core::fs::exists(&path).unwrap());
             // An inbox written by an older email-fallback build must stay
             // untouched until ownership can be established.
             let mut old = store.load_or_init(&fallback, 1);
@@ -710,7 +714,7 @@ fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
             let original = std::fs::read(&old_path).unwrap();
             app.auth.update(cx, |auth, _| auth.set_session_for_test(Some(incomplete.clone())));
             app.on_auth_event(&super::AuthEvent::SignedIn(incomplete), cx);
-            assert!(!path.exists(), "missing profile split a single account's tasks into an email store");
+            assert!(!flowy_core::fs::exists(&path).unwrap(), "missing profile split a single account's tasks into an email store");
             assert!(app.automations.read(cx).service().is_none());
             assert!(!has_run(app));
             assert_eq!(app.visible_notification_count(cx), 0);

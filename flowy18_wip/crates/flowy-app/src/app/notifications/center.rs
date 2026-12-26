@@ -12,8 +12,8 @@ use flowy_studio::StudioSurface;
 use flowy_studio::ports::{now_epoch_ms, redact_trace_text};
 
 use crate::app::runtime::ota::UpdateStatus;
+use crate::app::verified_account_key;
 use crate::app::{Screen, Section};
-use crate::disk::account_storage_key;
 use crate::i18n::I18n;
 use crate::notifications::{
     NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
@@ -111,11 +111,10 @@ impl NotificationCenter {
         session: Option<&Session>,
         sync: &NotificationSyncContext<'_>,
     ) -> bool {
-        let Some(session) = session else {
+        let Some(key) = session.and_then(verified_account_key) else {
             self.clear_for_sign_out();
             return true;
         };
-        let key = account_storage_key(session.user_id, &session.email);
         let store = NotificationStore::new(sync.store_root.to_path_buf());
         let now = now_epoch_ms();
         self.inbox = store.load_or_init(&key, now);
@@ -208,11 +207,9 @@ impl NotificationCenter {
                     conversation_id: Some(owner),
                 },
             ) => {
-                let session = session?;
-                let key = account_storage_key(session.user_id, &session.email);
+                let key = verified_account_key(session?)?;
                 let run = RunId::parse(run_id).ok()?;
-                if key == "local"
-                    || self.inbox.account_key() != Some(key.as_str())
+                if self.inbox.account_key() != Some(key.as_str())
                     || owner.trim().is_empty()
                     || item.root_session_id.as_deref() != Some(owner.as_str())
                     || run.to_string() != *run_id
@@ -362,6 +359,31 @@ impl NotificationCenter {
                     run_tasks.insert(item.event_key.clone(), auto.id);
                     changed |= self.inbox.ingest(item, false);
                 }
+            }
+        }
+        // Revalidate only existing reminders beyond the five-run sync window.
+        // Never ingest older runs or trust a title from the inbox on disk.
+        for item in self.inbox.items(NotificationTab::All) {
+            if item.kind == NotificationKind::AutomationFinished
+                && !run_tasks.contains_key(&item.event_key)
+                && let NotificationAction::AutomationRun {
+                    run_id,
+                    conversation_id: Some(owner),
+                } = &item.action
+                && let Ok(id) = RunId::parse(run_id)
+                && let Ok(Some(run)) = service.run(id)
+                && let Some(expected) = automation_run_item(
+                    sync.i18n,
+                    baseline_ms,
+                    &title,
+                    owner,
+                    &run,
+                )
+                && expected.event_key == item.event_key
+                && expected.action == item.action
+                && expected.root_session_id == item.root_session_id
+            {
+                run_tasks.insert(item.event_key.clone(), run.automation_id);
             }
         }
         self.run_tasks = run_tasks;

@@ -853,6 +853,8 @@
   "auto.unavailable": "Questa automazione o esecuzione non è disponibile.",
   "auto.invalid": "Controlla i campi obbligatori e lo stato di esecuzione corrente.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Le attività precedenti sono archiviate in automation/unassigned. Verifica la proprietà prima di ricrearle.",
+  "auto.identity_pending": "Le attività non sono disponibili fino alla verifica dell’account.",
   "auto.load_error": "Lo spazio di archiviazione dell'automazione non è disponibile o è pieno. Riprovare dopo il ripristino.",
   "auto.state_enabled": "Abilitato",
   "auto.state_paused": "In pausa",

@@ -1,7 +1,6 @@
 //! Standalone GPUI entity owning the automation store, worker, service,
 //! polling loop, and UI action dispatch behind the automation page and worker
-//! tools. Runs report inside their own conversation, so there are no separate
-//! run notifications here.
+//! tools. The host synchronizes notifications when runs change.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -61,6 +60,7 @@ pub(in crate::app) struct AutomationRuntime {
     agent: Option<AgentHandle>,
     view: AutomationView,
     feedback: Option<&'static str>,
+    startup_notice: Option<&'static str>,
     poll_task: Option<Task<()>>,
     generation: u64,
     store_root: PathBuf,
@@ -89,6 +89,7 @@ impl AutomationRuntime {
             agent: None,
             view: AutomationView::List,
             feedback: None,
+            startup_notice: None,
             poll_task: None,
             generation: 0,
             store_root,
@@ -103,11 +104,16 @@ impl AutomationRuntime {
         &mut self,
         agent: &AgentHandle,
         account_key: Option<&str>,
+        signed_in: bool,
         cx: &Context<'_, Self>,
     ) {
         // Detach the previous worker before any fallible operation. A failed
         // account switch must never leave the old service attached.
         self.stop();
+        if signed_in && account_key.is_none() {
+            self.startup_notice = Some("auto.identity_pending");
+            return;
+        }
         if account_key.is_some_and(|key| {
             key.len() != 16 || !key.bytes().all(|b| b.is_ascii_hexdigit())
         }) {
@@ -131,6 +137,19 @@ impl AutomationRuntime {
                 return;
             }
         };
+        if signed_in {
+            self.startup_notice =
+                match flowy_automation::store::migrate_legacy_store(
+                    &self.store_root.join("automation"),
+                ) {
+                    Ok(true) => Some("auto.legacy_archive"),
+                    Ok(false) => None,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not archive unassigned automations");
+                        Some("auto.load_error")
+                    }
+                };
+        }
         let interrupted = match store.mark_running_interrupted(now_ms()) {
             Ok(runs) => runs,
             Err(error) => {
@@ -217,6 +236,7 @@ impl AutomationRuntime {
             agent.set_automation_service(None);
         }
         self.account_key = None;
+        self.startup_notice = None;
         service.set_signed_in(false);
         if let Ok(items) = service.list() {
             for item in items {
@@ -238,6 +258,7 @@ impl AutomationRuntime {
     pub(in crate::app) fn stop(&mut self) {
         self.set_view(AutomationView::List);
         self.account_key = None;
+        self.startup_notice = None;
         if let Some(service) = &self.service {
             service.set_signed_in(false);
         }
@@ -381,7 +402,7 @@ impl AutomationRuntime {
             ..AutomationPage::default()
         };
         let Some(service) = &self.service else {
-            page.error = Some("auto.load_error");
+            page.error = Some(self.startup_notice.unwrap_or("auto.load_error"));
             return page;
         };
         // A selected run can outlive the workspace or the conversation.
@@ -398,6 +419,7 @@ impl AutomationRuntime {
         };
         let loaded = match view {
             AutomationView::List => {
+                page.feedback = page.feedback.or(self.startup_notice);
                 service.list().map(|tasks| (tasks, Vec::new()))
             }
             AutomationView::Detail(id) => target(id).and_then(|task| {
@@ -426,6 +448,7 @@ impl AutomationRuntime {
         let page = self.automation_page();
         (page.view != AutomationView::List
             || !page.automations.is_empty()
+            || self.startup_notice.is_some()
             || page.error.is_some())
         .then_some(page)
     }
@@ -860,6 +883,7 @@ mod tests {
             agent: Some(handle.clone()),
             view: AutomationView::List,
             feedback: None,
+            startup_notice: None,
             poll_task: None,
             generation: 0,
             store_root: std::path::PathBuf::new(),
@@ -882,20 +906,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn review_r9_legacy_store_is_recoverable_but_never_attached(cx: &gpui::TestAppContext) {
+    fn review_r9_legacy_store_is_recoverable_but_never_attached(
+        cx: &gpui::TestAppContext,
+    ) {
         use crate::app::test_support::{open_sized_app, test_root};
         let root = test_root("unassigned-automations");
         let dir = root.join("automation");
-        let db = AutomationStore::open(&dir.join("automations.sqlite3")).unwrap();
+        let db =
+            AutomationStore::open(&dir.join("automations.sqlite3")).unwrap();
         let task = Automation {
             id: AutomationId::generate(),
             conversation_id: "legacy-router".into(),
             title: "private legacy title".into(),
-            action: Action::Reminder { text: "private reminder".into() },
-            trigger: TriggerSpec::Once { scheduled_at_ms: 1000 },
+            action: Action::Reminder {
+                text: "private reminder".into(),
+            },
+            trigger: TriggerSpec::Once {
+                scheduled_at_ms: 1000,
+            },
             access: Access::Read,
-            enabled: true, paused_reason: None, grant: None,
-            next_run_at_ms: Some(1000), created_at_ms: 100, updated_at_ms: 100,
+            enabled: true,
+            paused_reason: None,
+            grant: None,
+            next_run_at_ms: Some(1000),
+            created_at_ms: 100,
+            updated_at_ms: 100,
             context_scope_json: None,
         };
         db.save(&task).unwrap();
@@ -903,25 +938,34 @@ mod tests {
         db.save_run(&run).unwrap();
         drop(db);
         for id in [101, 202] {
-            crate::session::SessionStore::new(root.clone()).save(&crate::session::Session {
-                user_id: Some(id), email: format!("{id}@example.com"),
-                access_token: "test".into(), display_name: "local".into(),
-            }).unwrap();
+            crate::session::SessionStore::new(root.clone())
+                .save(&crate::session::Session {
+                    user_id: Some(id),
+                    email: format!("{id}@example.com"),
+                    access_token: "test".into(),
+                    display_name: "local".into(),
+                })
+                .unwrap();
             let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
             app.update(&mut vcx, |app, cx| {
-                app.cloud_sync.update(cx, crate::app::runtime::cloud_sync::CloudSyncRuntime::reset);
+                app.cloud_sync.update(
+                    cx,
+                    crate::app::runtime::cloud_sync::CloudSyncRuntime::reset,
+                );
                 let rt = app.automations.read(cx);
                 let service = rt.service().unwrap();
                 assert_eq!(service.list().unwrap().len(), 0);
                 assert_eq!(service.run(run.id).unwrap(), None);
-                let page = rt.visible_automation_page().expect("show a non-sensitive recovery notice");
+                let page = rt
+                    .visible_automation_page()
+                    .expect("show a non-sensitive recovery notice");
                 assert_eq!(page.feedback, Some("auto.legacy_archive"));
                 assert_eq!(page.automations.len(), 0);
                 assert_eq!(page.runs.len(), 0);
             });
         }
         let archived = dir.join("unassigned/automations.sqlite3");
-        assert!(archived.is_file());
+        assert!(flowy_core::fs::is_file(&archived));
         let snapshot = AutomationStore::open(&archived).unwrap();
         assert_eq!(snapshot.get(task.id).unwrap(), Some(task));
         assert_eq!(snapshot.run(run.id).unwrap(), Some(run));

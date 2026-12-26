@@ -5,7 +5,12 @@ use std::sync::Arc;
 struct NeverPolled;
 
 impl RunExecutor for NeverPolled {
-    fn run<'a>(&'a self, _: &'a Automation, _: RunId, _: CancelToken) -> RunFuture<'a> {
+    fn run<'a>(
+        &'a self,
+        _: &'a Automation,
+        _: RunId,
+        _: CancelToken,
+    ) -> RunFuture<'a> {
         panic!("cancelled before the first poll")
     }
 }
@@ -16,7 +21,12 @@ async fn review_r11_relogin_does_not_interrupt_a_worker_still_writing_back() {
     let store = Arc::new(AutomationStore::open(&path).unwrap());
     let owner = automation("task", "router", 1);
     store.save(&owner).unwrap();
-    let worker = Worker::start(store, Arc::new(NeverPolled), WorkerConfig::default(), tokio::runtime::Handle::current());
+    let worker = Worker::start(
+        store,
+        Arc::new(NeverPolled),
+        WorkerConfig::default(),
+        tokio::runtime::Handle::current(),
+    );
     worker.resume();
     let run = worker.run_now(&owner).unwrap();
     // No yield until the new connection has scanned the same database.
@@ -26,7 +36,10 @@ async fn review_r11_relogin_does_not_interrupt_a_worker_still_writing_back() {
     assert_eq!(reopened.mark_running_interrupted(now_ms()).unwrap(), vec![]);
     assert_eq!(reopened.run(run.id).unwrap(), Some(run.clone()));
     tokio::task::yield_now().await;
-    assert_eq!(reopened.run(run.id).unwrap().unwrap().status, RunStatus::Cancelled);
+    assert_eq!(
+        reopened.run(run.id).unwrap().unwrap().status,
+        RunStatus::Cancelled
+    );
     assert_eq!(reopened.mark_running_interrupted(now_ms()).unwrap(), vec![]);
 }
 

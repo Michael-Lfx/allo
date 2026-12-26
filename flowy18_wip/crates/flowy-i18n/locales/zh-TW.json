@@ -853,6 +853,8 @@
   "auto.unavailable": "此自動化或運行不可用。",
   "auto.invalid": "檢查必填欄位和目前運作狀態。",
   "auto.not_verified": "此自動化尚無成功的測試執行，請先測試並修復後再確認。",
+  "auto.legacy_archive": "舊任務已封存至 automation/unassigned。請確認擁有權後重新建立。",
+  "auto.identity_pending": "確認帳號身分前，任務暫時無法使用。",
   "auto.load_error": "自動化儲存不可用或已滿。恢復後再試一次。",
   "auto.state_enabled": "啟用",
   "auto.state_paused": "已暫停",

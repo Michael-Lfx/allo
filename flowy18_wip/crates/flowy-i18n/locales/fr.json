@@ -853,6 +853,8 @@
   "auto.unavailable": "Cette automatisation ou exécution n'est pas disponible.",
   "auto.invalid": "Vérifiez les champs obligatoires et l'état d'exécution actuel.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Les anciennes tâches sont archivées dans automation/unassigned. Vérifiez leur propriétaire avant de les recréer.",
+  "auto.identity_pending": "Les tâches sont indisponibles tant que votre compte n’est pas vérifié.",
   "auto.load_error": "Le stockage d’automatisation est indisponible ou plein. Réessayez après la récupération.",
   "auto.state_enabled": "Activé",
   "auto.state_paused": "En pause",

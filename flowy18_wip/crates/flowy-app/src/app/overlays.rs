@@ -224,13 +224,7 @@ impl FlowyApp {
         self.auth
             .read(cx)
             .session()
-            .map(|session| {
-                crate::disk::account_storage_key(
-                    session.user_id,
-                    &session.email,
-                )
-            })
-            .filter(|key| key != "local")
+            .and_then(super::verified_account_key)
     }
 
     pub(in crate::app) fn notification_account_matches(

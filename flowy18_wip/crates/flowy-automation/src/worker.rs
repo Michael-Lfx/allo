@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 
 use crate::executor::{CancelToken, RunExecutor, RunOutcome, RunReport};
 use crate::model::{Automation, AutomationId, Run, RunId, RunStatus, now_ms};
-use crate::store::{AutomationStore, StoreError};
+use crate::store::{AutomationStore, LiveRun, StoreError};
 
 /// An occurrence this many ticks late counts as missed rather than due.
 const MISSED_AFTER_TICKS: u32 = 2;
@@ -198,6 +198,7 @@ impl WorkerState {
             } else {
                 Run::started(automation.id, now)
             };
+            let lease = LiveRun::register(run.id);
             if !self.store.claim(&automation, next, &run)? {
                 continue;
             }
@@ -209,6 +210,7 @@ impl WorkerState {
             let inner = Arc::clone(self);
             self.runtime.spawn(async move {
                 inner.execute(automation, run, cancel).await;
+                drop(lease);
             });
         }
         Ok(())
@@ -227,6 +229,7 @@ impl WorkerState {
             return Err(StartError::NotReady);
         }
         let run = Run::started(automation.id, now_ms());
+        let lease = LiveRun::register(run.id);
         let cancel = CancelToken::default();
         {
             let mut inflight = self.inflight();
@@ -243,6 +246,7 @@ impl WorkerState {
         let (automation, started) = (automation.clone(), run.clone());
         self.runtime.spawn(async move {
             inner.execute(automation, started, cancel).await;
+            drop(lease);
         });
         Ok(run)
     }

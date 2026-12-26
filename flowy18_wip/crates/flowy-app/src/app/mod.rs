@@ -143,6 +143,13 @@ impl std::fmt::Debug for FlowyApp {
     }
 }
 
+// A profile may briefly lack a UID. Never create an alternate email-based
+// store or expose an older inbox during that interval.
+fn verified_account_key(session: &crate::session::Session) -> Option<String> {
+    let uid = session.user_id?;
+    Some(crate::disk::account_storage_key(Some(uid), &session.email))
+}
+
 impl FlowyApp {
     pub fn note(&mut self, key: &'static str, cx: &mut Context<'_, Self>) {
         self.notice = Some(key);
@@ -576,11 +583,12 @@ impl FlowyApp {
 
     pub(in crate::app) fn start_automation(&self, cx: &mut Context<'_, Self>) {
         let agent = self.studio.read(cx).agent.clone();
-        let key = self.auth.read(cx).session().map(|session| {
-            crate::disk::account_storage_key(session.user_id, &session.email)
+        let session = self.auth.read(cx).session();
+        let key = session.and_then(verified_account_key);
+        let signed_in = session.is_some();
+        self.automations.update(cx, |rt, cx| {
+            rt.start(&agent, key.as_deref(), signed_in, cx);
         });
-        self.automations
-            .update(cx, |rt, cx| rt.start(&agent, key.as_deref(), cx));
     }
 
     pub(in crate::app) fn stop_automation_runtime(
