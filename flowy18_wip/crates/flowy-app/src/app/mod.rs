@@ -143,6 +143,16 @@ impl std::fmt::Debug for FlowyApp {
     }
 }
 
+// A profile may briefly lack a UID. Never create an alternate email-based
+// store or expose an older inbox during that interval.
+fn verified_account_key(session: &crate::session::Session) -> Option<String> {
+    let uid = session.user_id?;
+    let key = crate::disk::account_storage_key(Some(uid), &session.email);
+    let origin = flowy_auth::Config::default().effective_base_url();
+    // Even the default issuer cannot claim an unmarked UID-only partition.
+    Some(crate::disk::fnv1a_hex16(&format!("{key}|{origin}")))
+}
+
 impl FlowyApp {
     pub fn note(&mut self, key: &'static str, cx: &mut Context<'_, Self>) {
         self.notice = Some(key);
@@ -181,7 +191,8 @@ impl FlowyApp {
         self.cloud_sync
             .update(cx, runtime::cloud_sync::CloudSyncRuntime::reset);
         self.local_engine.update(cx, |rt, _| rt.stop());
-        self.automations.read(cx).pause_all_for_service_switch();
+        self.automations
+            .update(cx, |rt, _| rt.pause_all_for_service_switch());
         self.studio.update(cx, |panel, cx| {
             panel.prepare_for_sign_out(Self::disconnected_config(), cx);
         });
@@ -239,6 +250,13 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
+            auth::AuthEvent::ProfileReady => {
+                if self.screen == Screen::Main {
+                    self.start_automation(cx);
+                    self.load_account_notifications(cx);
+                    cx.notify();
+                }
+            }
             auth::AuthEvent::SignedIn(_session) => {
                 // Always run the shared service-boundary reset so direct
                 // account switches (`A -> B` or `A -> B -> A`) advance
@@ -253,7 +271,7 @@ impl FlowyApp {
                         settings::SettingsController::reset_for_sign_out,
                     );
                 }
-                self.set_automation_signed_in(true, cx);
+                self.start_automation(cx);
                 self.load_account_notifications(cx);
                 self.notice = None;
                 self.screen = Screen::Main;
@@ -575,17 +593,12 @@ impl FlowyApp {
 
     pub(in crate::app) fn start_automation(&self, cx: &mut Context<'_, Self>) {
         let agent = self.studio.read(cx).agent.clone();
-        let signed_in = self.auth.read(cx).is_signed_in();
-        self.automations
-            .update(cx, |rt, cx| rt.start(&agent, signed_in, cx));
-    }
-
-    pub(in crate::app) fn set_automation_signed_in(
-        &self,
-        signed_in: bool,
-        cx: &Context<'_, Self>,
-    ) {
-        self.automations.read(cx).set_signed_in(signed_in);
+        let session = self.auth.read(cx).session();
+        let key = session.and_then(verified_account_key);
+        let signed_in = session.is_some();
+        self.automations.update(cx, |rt, cx| {
+            rt.start(&agent, key.as_deref(), signed_in, cx);
+        });
     }
 
     pub(in crate::app) fn stop_automation_runtime(

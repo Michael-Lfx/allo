@@ -257,6 +257,35 @@ impl NotificationInbox {
         self.state.baseline_ms
     }
 
+    /// Legacy inbox files could contain output or titles copied from the
+    /// shared store. Preserve acknowledgements but never render that text.
+    pub(crate) fn redact_automation_previews(
+        &mut self,
+        title: &str,
+        unavailable: &str,
+        statuses: &[String],
+    ) {
+        for item in &mut self.state.items {
+            if item.kind != NotificationKind::AutomationFinished
+                && !matches!(
+                    item.action,
+                    NotificationAction::AutomationRun { .. }
+                )
+            {
+                continue;
+            }
+            if item.title != title {
+                title.clone_into(&mut item.title);
+                self.dirty = true;
+            }
+            if item.summary != unavailable && !statuses.contains(&item.summary)
+            {
+                unavailable.clone_into(&mut item.summary);
+                self.dirty = true;
+            }
+        }
+    }
+
     #[must_use]
     pub fn account_key(&self) -> Option<&str> {
         self.account_key.as_deref()
@@ -405,15 +434,11 @@ impl NotificationInbox {
         changed
     }
 
+    /// Visiting a conversation never acknowledges individual run details.
     pub fn mark_session_read(&mut self, root_session_id: &str) -> bool {
         self.mark_matching_read(|item| {
-            item.root_session_id.as_deref() == Some(root_session_id)
-        })
-    }
-
-    pub fn mark_all_automations_read(&mut self) -> bool {
-        self.mark_matching_read(|item| {
-            item.kind == NotificationKind::AutomationFinished
+            item.kind == NotificationKind::SessionCompleted
+                && item.root_session_id.as_deref() == Some(root_session_id)
         })
     }
 

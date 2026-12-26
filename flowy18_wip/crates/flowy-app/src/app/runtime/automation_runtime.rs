@@ -1,10 +1,9 @@
 //! Standalone GPUI entity owning the automation store, worker, service,
 //! polling loop, and UI action dispatch behind the automation page and worker
-//! tools. Runs report inside their own conversation, so there are no separate
-//! run notifications here.
+//! tools. The host synchronizes notifications when runs change.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +16,18 @@ use flowy_studio::{
     AutomationPage, AutomationUiAction, AutomationView, ConversationAutomation,
 };
 use gpui::{Context, EventEmitter, Task};
+
+/// Keep the pre-partition database untouched. Its rows carry no account
+/// identity, so neither a first login nor a timestamp can claim its results.
+pub(in crate::app) fn automation_store_path(
+    root: &Path,
+    account_key: Option<&str>,
+) -> PathBuf {
+    let key = account_key.unwrap_or("signed-out");
+    root.join("automation")
+        .join(key)
+        .join("automations.sqlite3")
+}
 
 /// Finished runs kept per automation.
 const KEEP_RUNS: usize = 20;
@@ -45,8 +56,11 @@ pub(in crate::app) enum AutomationRuntimeEvent {
 /// worker, view/feedback state, and periodic polling.
 pub(in crate::app) struct AutomationRuntime {
     service: Option<Arc<AutomationService>>,
+    account_key: Option<String>,
+    agent: Option<AgentHandle>,
     view: AutomationView,
     feedback: Option<&'static str>,
+    startup_notice: Option<&'static str>,
     poll_task: Option<Task<()>>,
     generation: u64,
     store_root: PathBuf,
@@ -71,8 +85,11 @@ impl AutomationRuntime {
     pub(in crate::app) const fn new(store_root: PathBuf) -> Self {
         Self {
             service: None,
+            account_key: None,
+            agent: None,
             view: AutomationView::List,
             feedback: None,
+            startup_notice: None,
             poll_task: None,
             generation: 0,
             store_root,
@@ -86,13 +103,33 @@ impl AutomationRuntime {
     pub(in crate::app) fn start(
         &mut self,
         agent: &AgentHandle,
+        account_key: Option<&str>,
         signed_in: bool,
         cx: &Context<'_, Self>,
     ) {
-        let path = self
-            .store_root
-            .join("automation")
-            .join("automations.sqlite3");
+        // Detach the previous worker before any fallible operation. A failed
+        // account switch must never leave the old service attached.
+        self.stop();
+        if signed_in && account_key.is_none() {
+            self.startup_notice = Some("auto.identity_pending");
+            return;
+        }
+        if account_key.is_some_and(|key| {
+            key.len() != 16 || !key.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return;
+        }
+        let path = automation_store_path(&self.store_root, account_key);
+        if crate::disk::path_is_link_or_reparse(
+            &self.store_root.join("automation"),
+        ) || path
+            .parent()
+            .is_some_and(crate::disk::path_is_link_or_reparse)
+            || crate::disk::path_is_link_or_reparse(&path)
+        {
+            tracing::warn!("unsafe automation store path");
+            return;
+        }
         let store = match AutomationStore::open(&path) {
             Ok(store) => Arc::new(store),
             Err(error) => {
@@ -100,6 +137,19 @@ impl AutomationRuntime {
                 return;
             }
         };
+        if signed_in {
+            self.startup_notice =
+                match flowy_automation::store::migrate_legacy_store(
+                    &self.store_root.join("automation"),
+                ) {
+                    Ok(true) => Some("auto.legacy_archive"),
+                    Ok(false) => None,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not archive unassigned automations");
+                        Some("auto.load_error")
+                    }
+                };
+        }
         let interrupted = match store.mark_running_interrupted(now_ms()) {
             Ok(runs) => runs,
             Err(error) => {
@@ -117,27 +167,29 @@ impl AutomationRuntime {
         let runtime = agent.runtime_handle();
         let worker = Worker::start(
             Arc::clone(&store),
-            Arc::clone(&executor),
+            executor,
             WorkerConfig::default(),
             runtime.clone(),
         );
         let pending_deliveries =
             collect_interrupted_deliveries(&store, interrupted);
-        if !pending_deliveries.is_empty() {
-            let store_for_delivery = Arc::clone(&store);
-            let executor_for_delivery = Arc::clone(&executor);
+        let service =
+            Arc::new(AutomationService::new(Arc::clone(&store), worker));
+        self.account_key = account_key.map(str::to_owned);
+        self.agent = Some(agent.clone());
+        service.set_signed_in(account_key.is_some());
+        agent.set_automation_service(Some(Arc::clone(&service)));
+        if account_key.is_some() && !pending_deliveries.is_empty() {
+            let executor_for_delivery = agent.automation_executor();
             runtime.spawn(async move {
                 deliver_interrupted_runs(
-                    store_for_delivery,
+                    store,
                     executor_for_delivery,
                     pending_deliveries,
                 )
                 .await;
             });
         }
-        let service = Arc::new(AutomationService::new(store, worker));
-        service.set_signed_in(signed_in);
-        agent.set_automation_service(Some(Arc::clone(&service)));
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.service = Some(service);
@@ -160,20 +212,31 @@ impl AutomationRuntime {
         }));
     }
 
-    /// Runs only happen while signed in; signing out cancels them.
-    pub(in crate::app) fn set_signed_in(&self, signed_in: bool) {
-        if let Some(service) = &self.service {
-            service.set_signed_in(signed_in);
+    /// Compare the host identity with the service that actually opened the
+    /// account file, even while an authentication event is pending.
+    pub(in crate::app) fn service_for_account(
+        &self,
+        account_key: Option<&str>,
+    ) -> Option<&Arc<AutomationService>> {
+        if self.account_key.as_deref()? != account_key? {
+            return None;
         }
+        self.service()
     }
 
     /// Cancels in-flight runs and durably pauses all enabled automations on
     /// sign-out or account/service switch so re-signing in (including
     /// `A -> B -> A`) NEVER auto-revives prior automations.
-    pub(in crate::app) fn pause_all_for_service_switch(&self) {
+    pub(in crate::app) fn pause_all_for_service_switch(&mut self) {
+        self.set_view(AutomationView::List);
         let Some(service) = &self.service else {
             return;
         };
+        if let Some(agent) = &self.agent {
+            agent.set_automation_service(None);
+        }
+        self.account_key = None;
+        self.startup_notice = None;
         service.set_signed_in(false);
         if let Ok(items) = service.list() {
             for item in items {
@@ -193,7 +256,15 @@ impl AutomationRuntime {
     /// Stops scheduled runs, cancels in-flight runs, and drops the worker and
     /// refresh task before agent shutdown flushes session state.
     pub(in crate::app) fn stop(&mut self) {
-        self.set_signed_in(false);
+        self.set_view(AutomationView::List);
+        self.account_key = None;
+        self.startup_notice = None;
+        if let Some(service) = &self.service {
+            service.set_signed_in(false);
+        }
+        if let Some(agent) = self.agent.take() {
+            agent.set_automation_service(None);
+        }
         self.generation = self.generation.wrapping_add(1);
         self.poll_task = None;
         self.service = None;
@@ -290,33 +361,82 @@ impl AutomationRuntime {
         }
     }
 
-    /// Builds the full [`AutomationPage`] snapshot for the active `view` and
-    /// `feedback`.
-    #[must_use]
+    #[cfg(test)]
+    pub(in crate::app) fn test_page(&self) -> AutomationPage {
+        self.automation_page()
+    }
+
+    /// Resolve the exact persisted result without changing the current view.
+    /// A different active workspace is fine. Never substitute it for an
+    /// unavailable owner scope or fall back to the latest run.
+    pub(in crate::app) fn notification_page(
+        &self,
+        run_id: flowy_automation::RunId,
+        conversation_id: &str,
+    ) -> Option<AutomationPage> {
+        let mut page = self.load_page(AutomationView::Run(run_id));
+        let [run] = page.runs.as_slice() else {
+            return None;
+        };
+        if page.error.is_some() || run.id != run_id || !run.status.is_final() {
+            return None;
+        }
+        if !page.automations.iter().any(|task| {
+            task.id == run.automation_id
+                && task.conversation_id == conversation_id
+        }) {
+            return None;
+        }
+        page.feedback = None;
+        Some(page)
+    }
+
     fn automation_page(&self) -> AutomationPage {
-        let view = self.view();
+        self.load_page(self.view())
+    }
+
+    fn load_page(&self, view: AutomationView) -> AutomationPage {
         let mut page = AutomationPage {
             view,
             feedback: self.feedback,
             ..AutomationPage::default()
         };
         let Some(service) = &self.service else {
-            page.error = Some("auto.load_error");
+            page.error = Some(self.startup_notice.unwrap_or("auto.load_error"));
             return page;
         };
-        let loaded = service.list().and_then(|automations| {
-            page.automations = automations;
-            page.runs = match view {
-                AutomationView::List => Vec::new(),
-                AutomationView::Detail(id) => service.history(id, KEEP_RUNS)?,
-                AutomationView::Run(run_id) => {
-                    service.run(run_id)?.into_iter().collect()
-                }
-            };
-            Ok(())
-        });
-        if loaded.is_err() {
+        // A selected run can outlive the workspace or the conversation.
+        // Recheck its owner on every refresh, not just on notification clicks.
+        let target = |id| {
+            let task = service.get(id)?;
+            self.agent
+                .as_ref()
+                .is_some_and(|agent| {
+                    agent.automation_target_is_available(&task)
+                })
+                .then_some(task)
+                .ok_or(ServiceError::NotFound)
+        };
+        let loaded = match view {
+            AutomationView::List => {
+                page.feedback = page.feedback.or(self.startup_notice);
+                service.list().map(|tasks| (tasks, Vec::new()))
+            }
+            AutomationView::Detail(id) => target(id).and_then(|task| {
+                Ok((vec![task], service.history(id, KEEP_RUNS)?))
+            }),
+            AutomationView::Run(id) => service.run(id).and_then(|run| {
+                let run = run.ok_or(ServiceError::NotFound)?;
+                Ok((vec![target(run.automation_id)?], vec![run]))
+            }),
+        };
+        if let Ok((tasks, runs)) = loaded {
+            page.automations = tasks;
+            page.runs = runs;
+        } else {
+            page.view = AutomationView::List;
             page.error = Some("auto.load_error");
+            page.feedback = None;
         }
         page
     }
@@ -328,6 +448,7 @@ impl AutomationRuntime {
         let page = self.automation_page();
         (page.view != AutomationView::List
             || !page.automations.is_empty()
+            || self.startup_notice.is_some()
             || page.error.is_some())
         .then_some(page)
     }
@@ -754,9 +875,15 @@ mod tests {
             handle.runtime_handle(),
         );
         let runtime = AutomationRuntime {
-            service: Some(Arc::new(AutomationService::new(store, worker))),
+            service: Some(Arc::new(AutomationService::new(
+                Arc::clone(&store),
+                worker,
+            ))),
+            account_key: None,
+            agent: Some(handle.clone()),
             view: AutomationView::List,
             feedback: None,
+            startup_notice: None,
             poll_task: None,
             generation: 0,
             store_root: std::path::PathBuf::new(),
@@ -776,5 +903,73 @@ mod tests {
         drop(runtime);
         drop(handle);
         let _ = std::fs::remove_dir_all(helper_root);
+    }
+
+    #[gpui::test]
+    fn review_r9_legacy_store_is_recoverable_but_never_attached(
+        cx: &gpui::TestAppContext,
+    ) {
+        use crate::app::test_support::{open_sized_app, test_root};
+        let root = test_root("unassigned-automations");
+        let dir = root.join("automation");
+        let db =
+            AutomationStore::open(&dir.join("automations.sqlite3")).unwrap();
+        let task = Automation {
+            id: AutomationId::generate(),
+            conversation_id: "legacy-router".into(),
+            title: "private legacy title".into(),
+            action: Action::Reminder {
+                text: "private reminder".into(),
+            },
+            trigger: TriggerSpec::Once {
+                scheduled_at_ms: 1000,
+            },
+            access: Access::Read,
+            enabled: true,
+            paused_reason: None,
+            grant: None,
+            next_run_at_ms: Some(1000),
+            created_at_ms: 100,
+            updated_at_ms: 100,
+            context_scope_json: None,
+        };
+        db.save(&task).unwrap();
+        let run = Run::started(task.id, 200);
+        db.save_run(&run).unwrap();
+        drop(db);
+        for id in [101, 202] {
+            crate::session::SessionStore::new(root.clone())
+                .save(&crate::session::Session {
+                    user_id: Some(id),
+                    email: format!("{id}@example.com"),
+                    access_token: "test".into(),
+                    display_name: "local".into(),
+                })
+                .unwrap();
+            let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+            app.update(&mut vcx, |app, cx| {
+                app.cloud_sync.update(
+                    cx,
+                    crate::app::runtime::cloud_sync::CloudSyncRuntime::reset,
+                );
+                let rt = app.automations.read(cx);
+                let service = rt.service().unwrap();
+                assert_eq!(service.list().unwrap().len(), 0);
+                assert_eq!(service.run(run.id).unwrap(), None);
+                let page = rt
+                    .visible_automation_page()
+                    .expect("show a non-sensitive recovery notice");
+                assert_eq!(page.feedback, Some("auto.legacy_archive"));
+                assert_eq!(page.automations.len(), 0);
+                assert_eq!(page.runs.len(), 0);
+            });
+        }
+        let archived = dir.join("unassigned/automations.sqlite3");
+        assert!(flowy_core::fs::is_file(&archived));
+        let snapshot = AutomationStore::open(&archived).unwrap();
+        assert_eq!(snapshot.get(task.id).unwrap(), Some(task));
+        assert_eq!(snapshot.run(run.id).unwrap(), Some(run));
+        drop(snapshot);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

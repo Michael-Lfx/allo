@@ -853,6 +853,8 @@
   "auto.unavailable": "Tự động hóa hoặc chạy này không có sẵn.",
   "auto.invalid": "Kiểm tra các trường bắt buộc và trạng thái chạy hiện tại.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Tác vụ cũ được lưu trữ trong automation/unassigned. Hãy xác minh chủ sở hữu trước khi tạo lại.",
+  "auto.identity_pending": "Tác vụ chưa khả dụng cho đến khi tài khoản được xác minh.",
   "auto.load_error": "Bộ nhớ tự động hóa không khả dụng hoặc đã đầy. Hãy thử lại sau khi nó phục hồi.",
   "auto.state_enabled": "Đã bật",
   "auto.state_paused": "Đã tạm dừng",

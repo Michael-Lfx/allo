@@ -263,7 +263,7 @@ impl FlowyApp {
             deliverables_open,
             user_initial,
             user_menu_open: self.user_menu,
-            unread_notifications: self.notifications.unread_count(),
+            unread_notifications: self.visible_notification_count(cx),
             env_needs_attention,
             narrow_nav: is_narrow_nav(self.shell_width_px),
             draggable: !self.custom_caption_bar,
@@ -387,15 +387,45 @@ impl FlowyApp {
         section: Section,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.record_section_transition(section, cx) {
+            self.apply_section(section, cx);
+        }
+    }
+
+    fn record_section_transition(
+        &mut self,
+        section: Section,
+        cx: &Context<'_, Self>,
+    ) -> bool {
         let studio_surface = self.studio.read(cx).surface;
         let PushSectionAction::Transition { back_entry } =
             decide_push_section(self.section, section, studio_surface)
         else {
-            return;
+            return false;
         };
         self.nav_back.push(back_entry);
         self.nav_forward.clear();
-        self.apply_section(section, cx);
+        true
+    }
+
+    /// Install the validated snapshot synchronously, even when already on the
+    /// automation page. A second database read here could lose the target
+    /// between validation and delivery.
+    pub(super) fn open_notification_page(
+        &mut self,
+        page: flowy_studio::AutomationPage,
+        cx: &mut Context<'_, Self>,
+    ) {
+        use super::runtime::automation_runtime::AutomationRuntimeEvent;
+
+        if self.record_section_transition(Section::Automation, cx) {
+            self.apply_section_shell(Section::Automation, cx);
+        }
+        self.automations.update(cx, |rt, _| rt.set_view(page.view));
+        self.on_automation_event(
+            &AutomationRuntimeEvent::PageUpdated(Some(page)),
+            cx,
+        );
     }
 
     pub(in crate::app) fn on_creation_event(
@@ -428,6 +458,17 @@ impl FlowyApp {
     }
 
     pub(in crate::app) fn apply_section(
+        &mut self,
+        section: Section,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.apply_section_shell(section, cx);
+        if section == Section::Automation {
+            self.refresh_automation(cx);
+        }
+    }
+
+    fn apply_section_shell(
         &mut self,
         section: Section,
         cx: &mut Context<'_, Self>,
@@ -637,7 +678,7 @@ impl FlowyApp {
                 studio.host_env_needs_attention(),
             )
         };
-        let unread_notifications = self.notifications.unread_count();
+        let unread_notifications = self.visible_notification_count(cx);
         let weak = cx.entity().downgrade();
         let on_action: shell::account_menu_view::AccountMenuActionHandler =
             Rc::new(move |action, _window, cx| {

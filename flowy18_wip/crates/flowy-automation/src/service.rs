@@ -43,6 +43,33 @@ impl std::fmt::Debug for AutomationService {
 }
 
 impl AutomationService {
+    pub fn pending_interruptions(
+        &self,
+        conversation: &str,
+    ) -> Result<Vec<(Automation, Run)>, ServiceError> {
+        self.store
+            .pending_interruptions(conversation)?
+            .into_iter()
+            .map(|run| {
+                let task = self.get(run.automation_id)?;
+                Ok((task, run))
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn is_interruption_pending(&self, id: RunId) -> bool {
+        self.store.is_interruption_pending(id)
+    }
+
+    pub fn mark_delivered(
+        &self,
+        id: RunId,
+        now: i64,
+    ) -> Result<bool, ServiceError> {
+        Ok(self.store.mark_delivered(id, now)?)
+    }
+
     pub const fn new(store: Arc<AutomationStore>, worker: Worker) -> Self {
         Self { store, worker }
     }

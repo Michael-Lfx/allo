@@ -78,6 +78,21 @@ fn validated_automation_scope(
 }
 
 impl AgentHandle {
+    /// Run previews and details must remain bound to a live Router and its
+    /// recorded scope. A different window may already have archived it.
+    #[must_use]
+    pub fn automation_target_is_available(&self, task: &Automation) -> bool {
+        let owner = &task.conversation_id;
+        let router = lock(&self.inner.state.live)
+            .get(owner)
+            .is_some_and(|session| session.role == SessionRole::Router);
+        router
+            && task.paused_reason
+                != Some(flowy_automation::PausedReason::Archived)
+            && !self.inner.is_session_archived(owner)
+            && validated_automation_scope(task).is_some()
+    }
+
     /// Installs the service behind the automation tools. `None` removes the
     /// tools from later turns.
     pub fn set_automation_service(
@@ -91,8 +106,39 @@ impl AgentHandle {
     pub fn automation_executor(&self) -> Arc<dyn RunExecutor> {
         Arc::new(AgentRunExecutor {
             harness: Arc::downgrade(&self.inner),
+            recovery_service: lock(&self.inner.state.automation)
+                .as_ref()
+                .map(Arc::downgrade),
             run_epochs: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
+    }
+
+    /// Recheck only stored interruptions after an explicit route confirmation.
+    /// No worker is started and no scheduling state is changed.
+    pub(super) fn retry_interrupted_messages(&self, root: String) {
+        let Some(service) = lock(&self.inner.state.automation).clone() else {
+            return;
+        };
+        let executor = AgentRunExecutor {
+            harness: Arc::downgrade(&self.inner),
+            recovery_service: Some(Arc::downgrade(&service)),
+            run_epochs: std::sync::Mutex::new(std::collections::HashMap::new()),
+        };
+        self.runtime_handle().spawn(async move {
+            let source = Arc::clone(&service);
+            let Ok(Ok(pending)) = tokio::task::spawn_blocking(move || {
+                source.pending_interruptions(&root)
+            }).await else {
+                return;
+            };
+            for (task, run) in pending {
+                if executor.deliver(&task, &run).await
+                    && let Err(error) = service.mark_delivered(run.id, flowy_automation::now_ms())
+                {
+                    tracing::warn!(%error, "could not record interrupted message delivery");
+                }
+            }
+        });
     }
 
     /// The agent's runtime, for the automation worker.
@@ -110,6 +156,43 @@ pub(super) fn is_non_interactive_worker_record(worker: &SessionRecord) -> bool {
 }
 
 impl AgentRuntime {
+    fn deliver_interruption(
+        &self,
+        owner: &Weak<AutomationService>,
+        task: &Automation,
+        run: &Run,
+    ) -> std::io::Result<bool> {
+        if run.automation_id != task.id
+            || !self.is_session_route_allowed(&task.conversation_id)
+            || self.is_session_archived(&task.conversation_id)
+        {
+            return Ok(false);
+        }
+        // Serialize the final append with detaching the account. Release
+        // this lock before any retry and recheck the stored task each time.
+        let current = lock(&self.state.automation);
+        let Some(service) = current.as_ref() else {
+            return Ok(false);
+        };
+        if !Weak::ptr_eq(owner, &Arc::downgrade(service))
+            || !service.is_interruption_pending(run.id)
+            || !service.get(task.id).is_ok_and(|live| {
+                live.paused_reason
+                    != Some(flowy_automation::PausedReason::Archived)
+                    && live.conversation_id == task.conversation_id
+                    && live.context_scope_json == task.context_scope_json
+                    && live.title == task.title
+                    && live.action == task.action
+                    && live.access == task.access
+            })
+        {
+            return Ok(false);
+        }
+        let delivered = self.deliver_run(task, run);
+        drop(current);
+        delivered
+    }
+
     /// The service and owning conversation for this turn's automation tools.
     /// Only read-write Workers in a conversation qualify; Workers started by
     /// a run never do, so an automation cannot create automations.
@@ -526,6 +609,9 @@ impl AgentRuntime {
 struct AgentRunExecutor {
     /// Weak so the worker never keeps the agent (and its runtime) alive.
     harness: Weak<AgentRuntime>,
+    /// The host creates a dedicated recovery executor after attaching its
+    /// account's service. Normal workers start earlier and use run epochs.
+    recovery_service: Option<Weak<AutomationService>>,
     /// Binds each dispatched automation `RunId` to the runtime `service_epoch`
     /// in which it started so late `deliver()` calls drop across switches.
     run_epochs: std::sync::Mutex<std::collections::HashMap<RunId, u64>>,
@@ -595,59 +681,50 @@ impl RunExecutor for AgentRunExecutor {
                 // became invalid before the verification result is delivered.
                 return false;
             }
-            // Drop delivery and verification-confirm if the service epoch
-            // advanced since this run started (or, for cold-recovered runs,
-            // if the conversation route is not currently allowed).
-            let conv_id = automation.conversation_id.clone();
-            let route_still_valid = self
-                .blocking(move |harness| match expected_epoch {
-                    Some(epoch) => harness.service_epoch() == epoch,
-                    None => harness.is_session_route_allowed(&conv_id),
-                })
-                .await
-                .unwrap_or(false);
-            if !route_still_valid {
-                return false;
-            }
-            // A test run that succeeded on the current definition enables
-            // the automation, before the result reaches the conversation.
-            if run.status == RunStatus::Succeeded
-                && matches!(automation.action, Action::AgentTask { .. })
-            {
-                let id = automation.id;
-                let conv_id = automation.conversation_id.clone();
-                let confirmed = self
-                    .blocking(move |harness| {
-                        let valid = match expected_epoch {
-                            Some(epoch) => harness.service_epoch() == epoch,
-                            None => harness.is_session_route_allowed(&conv_id),
-                        };
-                        if !valid {
-                            return false;
-                        }
-                        let service = lock(&harness.state.automation).clone();
-                        if let Some(service) = service {
-                            let _ = service.confirm_if_verified(id);
-                        }
-                        true
-                    })
-                    .await
-                    .unwrap_or(false);
-                if !confirmed {
+            // Only crash recovery can deliver without a live dispatch.
+            // Do not infer its account from the current conversation route.
+            let recovery = if let Some(epoch) = expected_epoch {
+                if run.status == RunStatus::Succeeded {
+                    let id = automation.id;
+                    let confirmed = self
+                        .blocking(move |harness| {
+                            let service =
+                                lock(&harness.state.automation).clone();
+                            if harness.service_epoch() != epoch {
+                                return false;
+                            }
+                            if let Some(service) = service {
+                                let _ = service.confirm_if_verified(id);
+                            }
+                            true
+                        })
+                        .await
+                        .unwrap_or(false);
+                    if !confirmed {
+                        return false;
+                    }
+                }
+                None
+            } else {
+                if run.status != RunStatus::Interrupted {
                     return false;
                 }
-            }
+                let Some(owner) = self.recovery_service.clone() else {
+                    return false;
+                };
+                Some(owner)
+            };
             for _ in 0..DELIVER_ATTEMPTS {
                 let (owned, finished) = (automation.clone(), run.clone());
+                let owner = recovery.clone();
                 match self
                     .blocking(move |harness| {
-                        let valid = match expected_epoch {
-                            Some(epoch) => harness.service_epoch() == epoch,
-                            None => harness.is_session_route_allowed(
-                                &owned.conversation_id,
-                            ),
-                        };
-                        if !valid {
+                        if let Some(owner) = owner {
+                            return harness.deliver_interruption(
+                                &owner, &owned, &finished,
+                            );
+                        }
+                        if Some(harness.service_epoch()) != expected_epoch {
                             return Ok(false);
                         }
                         harness.deliver_run(&owned, &finished)
@@ -734,8 +811,7 @@ impl AgentRunExecutor {
         {
             None => return report(None, failed("agent unavailable")),
             Some(None) => return report(None, RunOutcome::Cancelled),
-            Some(Some((_, Err(code)))) => return report(None, failed(code)),
-            Some(Some((epoch, Ok(work_id)))) => (epoch, work_id),
+            Some(Some(result)) => result,
         };
         {
             let mut epochs = self
@@ -747,6 +823,10 @@ impl AgentRunExecutor {
             }
             epochs.insert(run_id, run_epoch);
         }
+        let work_id = match work_id {
+            Ok(id) => id,
+            Err(code) => return report(None, failed(code)),
+        };
         let outcome = self
             .wait(&automation.conversation_id, &work_id, run_epoch, cancel)
             .await;

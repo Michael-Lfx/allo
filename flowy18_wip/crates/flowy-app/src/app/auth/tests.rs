@@ -575,3 +575,364 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[gpui::test]
+fn t8a_switch_does_not_import_previous_accounts_runs(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::Switch);
+}
+
+#[gpui::test]
+fn review_r1_cold_boot_after_session_save_does_not_import_foreign_runs(
+    cx: &TestAppContext,
+) {
+    check_account_run_recovery(cx, RunLogin::ColdSwitch);
+}
+
+#[gpui::test]
+fn review_r4_relogin_recovers_unpolled_own_run(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::Same);
+}
+
+#[gpui::test]
+fn review_r10_incomplete_profile_never_opens_an_email_automation_store(
+    cx: &TestAppContext,
+) {
+    check_account_run_recovery(cx, RunLogin::Incomplete);
+}
+
+#[gpui::test]
+fn review_r15_verified_title_survives_six_new_runs_and_inbox_reload(
+    cx: &TestAppContext,
+) {
+    check_account_run_recovery(cx, RunLogin::Historical);
+}
+
+#[derive(Clone, Copy)]
+enum RunLogin {
+    Incomplete,
+    Historical,
+    Switch,
+    ColdSwitch,
+    Same,
+}
+
+fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
+    use crate::notifications::{
+        NotificationItem, NotificationStore, NotificationTab,
+    };
+    use flowy_automation::{
+        Access, Action, AutomationInput, AutomationStore, Run, RunStatus,
+        schedule::TriggerSpec,
+    };
+    use flowy_studio::AutomationView;
+
+    let root = test_root("switch-run-inbox");
+    let account = |id| crate::session::Session {
+        access_token: format!("test-{id}"),
+        email: format!("{id}@example.com"),
+        display_name: format!("User {id}"),
+        user_id: Some(id),
+    };
+    let a = account(101);
+    let b = account(202);
+    let store = NotificationStore::new(root.clone());
+    for session in [&a, &b] {
+        let key = crate::app::verified_account_key(session).unwrap();
+        let _ = store.load_or_init(&key, 1);
+    }
+    SessionStore::new(root.clone()).save(&a).unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    app.update(&mut vcx, |app, cx| {
+        let owner = app.studio.read(cx).agent.create_router_session().unwrap();
+        let service = app.automations.read(cx).service().unwrap().clone();
+        let task = service
+            .create_pending_in_scope(
+                &owner,
+                AutomationInput {
+                    title: "A only".into(),
+                    action: Action::Reminder {
+                        text: "Private".into(),
+                    },
+                    trigger: TriggerSpec::Once {
+                        scheduled_at_ms: 9_000_000_000_000,
+                    },
+                    access: Access::Read,
+                },
+                &serde_json::to_string(&flowy_agent::TurnScope::project(
+                    None,
+                    root.clone(),
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        let db = AutomationStore::open(
+            &crate::app::runtime::automation_runtime::automation_store_path(
+                &root,
+                crate::app::verified_account_key(&a).as_deref(),
+            ),
+        )
+        .unwrap();
+        let mut run = Run::started(task.id, 10);
+        run.status = RunStatus::Succeeded;
+        run.finished_at_ms = Some(11);
+        db.save_run(&run).unwrap();
+        let key = NotificationItem::automation_run_key(&run.id.to_string());
+        let has_run = |app: &FlowyApp| {
+            app.notifications
+                .items(NotificationTab::All)
+                .iter()
+                .any(|item| item.event_key == key)
+        };
+        if matches!(login, RunLogin::Same) {
+            // Finished in SQLite, but not yet observed by the polling loop.
+            assert!(!has_run(app));
+            app.sign_out(cx);
+            app.auth.update(cx, |auth, _| {
+                auth.set_session_for_test(Some(a.clone()));
+            });
+            app.on_auth_event(&super::AuthEvent::SignedIn(a), cx);
+            assert!(has_run(app), "same-account re-login lost a completed run");
+            assert_eq!(app.notifications.unread_count(), 1);
+            return;
+        }
+        app.load_account_notifications(cx);
+        assert!(has_run(app));
+        if matches!(login, RunLogin::Incomplete) {
+            let incomplete = crate::session::Session {user_id: None, ..a.clone()};
+            let fallback = crate::disk::account_storage_key(None, &incomplete.email);
+            let path = crate::app::runtime::automation_runtime::automation_store_path(&root, Some(&fallback));
+            assert!(!flowy_core::fs::exists(&path).unwrap());
+            // An inbox written by an older email-fallback build must stay
+            // untouched until ownership can be established.
+            let mut old = store.load_or_init(&fallback, 1);
+            let item = app.notifications.items(NotificationTab::All).into_iter()
+                .find(|item| item.event_key == key).unwrap().clone();
+            assert!(old.ingest(item, false));
+            store.save_if_dirty(&mut old).unwrap();
+            let old_path = store.path_for_account(&fallback);
+            let original = std::fs::read(&old_path).unwrap();
+            app.auth.update(cx, |auth, _| auth.set_session_for_test(Some(incomplete.clone())));
+            app.on_auth_event(&super::AuthEvent::SignedIn(incomplete), cx);
+            assert!(!flowy_core::fs::exists(&path).unwrap(), "missing profile split a single account's tasks into an email store");
+            assert!(app.automations.read(cx).service().is_none());
+            assert!(!has_run(app));
+            assert_eq!(app.visible_notification_count(cx), 0);
+            app.activate_notification_by_key(&key, cx);
+            app.mark_all_notifications_read(cx);
+            assert_eq!(std::fs::read(&old_path).unwrap(), original);
+            assert_eq!(app.automations.read(cx).test_page().view, AutomationView::List);
+            app.auth.update(cx, |auth, _| auth.set_session_for_test(Some(a.clone())));
+            app.on_auth_event(&super::AuthEvent::SignedIn(a), cx);
+            assert!(has_run(app));
+            let restored = app.automations.read(cx).service().unwrap();
+            assert_eq!(restored.get(task.id).unwrap().title, task.title);
+            assert_eq!(restored.run(run.id).unwrap(), Some(run));
+            return;
+        }
+        if matches!(login, RunLogin::Historical) {
+            for i in 1..=6 {
+                let mut later = Run::started(task.id, 10 + i * 10);
+                later.status = RunStatus::Succeeded;
+                later.finished_at_ms = Some(11 + i * 10);
+                db.save_run(&later).unwrap();
+            }
+            app.load_account_notifications(cx);
+            let items = app.notification_items_for_display(NotificationTab::All, cx);
+            // 1 already-persisted notification plus the most recent 5.
+            // The unseen intervening run must not be backfilled here.
+            assert_eq!(items.iter().filter(|i| i.kind == crate::notifications::NotificationKind::AutomationFinished).count(), 6);
+            let item = items.iter().find(|item| item.event_key == key).unwrap();
+            assert!(!item.read);
+            assert_eq!(item.title, task.title);
+            app.activate_notification_by_key(&key, cx);
+            assert_eq!(app.automations.read(cx).test_page().view, AutomationView::Run(run.id));
+            assert_eq!(app.notifications.unread_count(), 5);
+            return;
+        }
+        if matches!(login, RunLogin::ColdSwitch) {
+            // A crash after auth persistence leaves B's older notification file intact.
+            let sessions = SessionStore::new(root.clone());
+            sessions.save(&b).unwrap();
+            app.stop_automation_runtime(cx);
+            app.auth.update(cx, |auth, _| {
+                auth.set_session_for_test(sessions.load());
+            });
+            app.start_automation(cx);
+            app.load_account_notifications(cx);
+            assert!(!has_run(app), "B imported A's result on cold startup");
+            assert!(
+                app.automations
+                    .read(cx)
+                    .service()
+                    .unwrap()
+                    .run(run.id)
+                    .unwrap()
+                    .is_none()
+            );
+            return;
+        }
+        app.activate_notification_by_key(&key, cx);
+        assert_eq!(
+            app.automations.read(cx).test_page().view,
+            AutomationView::Run(run.id)
+        );
+
+        app.auth
+            .update(cx, |auth, _| auth.set_session_for_test(Some(b.clone())));
+        app.on_auth_event(&super::AuthEvent::SignedIn(b), cx);
+        assert!(!has_run(app));
+        app.load_account_notifications(cx);
+        assert!(!has_run(app));
+        app.activate_notification_by_key(&key, cx);
+        assert_eq!(
+            app.automations.read(cx).test_page().view,
+            AutomationView::List
+        );
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn pending_profile() -> crate::session::Session {
+    crate::session::Session {
+        email: "local@example.test".into(),
+        display_name: "Local".into(),
+        user_id: None,
+        access_token: "profile-retry-test".into(),
+    }
+}
+
+#[test]
+fn review_r19_profile_and_account_bound_to_origin() {
+    const PARENT: &str = "FLOWY_TEST_ORIGIN_868";
+    let user = crate::session::Session {
+        user_id: Some(42),
+        ..pending_profile()
+    };
+    if let Some(root) = std::env::var_os(PARENT) {
+        let store = SessionStore::new(root.into());
+        let key = crate::app::verified_account_key(&user).unwrap();
+        assert_ne!(key, std::env::var("FLOWY_TEST_PARENT_KEY_868").unwrap());
+        assert_ne!(
+            key,
+            crate::disk::account_storage_key(Some(42), &user.email)
+        );
+        assert!(
+            store.load().is_none(),
+            "different origin reused a bearer token"
+        );
+        return;
+    }
+    let root = test_root("origin-868");
+    assert_ne!(
+        crate::app::verified_account_key(&user).unwrap(),
+        crate::disk::account_storage_key(Some(42), &user.email),
+        "an unmarked legacy partition cannot establish the original issuer"
+    );
+    let store = SessionStore::new(root.clone());
+    store.save(&user).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "app::auth::tests::review_r19_profile_and_account_bound_to_origin",
+        ])
+        .env("FLOWY_API_BASE_URL", "https://other.example.test/claw")
+        .env(
+            "FLOWY_TEST_PARENT_KEY_868",
+            crate::app::verified_account_key(&user).unwrap(),
+        )
+        .env(PARENT, &root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(store.load(), Some(user));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn review_r17_incomplete_session_recovers_from_transient_me_error(
+    cx: &TestAppContext,
+) {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    const CHILD: &str = "FLOWY_TEST_ME_868";
+    if std::env::var_os(CHILD).is_some() {
+        let root = test_root("me-868");
+        let store = SessionStore::new(root.clone());
+        store.save(&pending_profile()).unwrap();
+        let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+        let deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(Duration::from_secs(12));
+        while std::time::Instant::now() < deadline {
+            vcx.executor().advance_clock(Duration::from_millis(100));
+            vcx.run_until_parked();
+            if store.load().unwrap().user_id == Some(42) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(store.load().unwrap().user_id, Some(42));
+        app.update(&mut vcx, |app, cx| {
+            assert_eq!(app.auth.read(cx).session().unwrap().user_id, Some(42));
+            assert!(app.automations.read(cx).service().is_some());
+        });
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::auth::tests::review_r17_incomplete_session_recovers_from_transient_me_error"])
+        .env("FLOWY_API_BASE_URL", format!("http://{}", listener.local_addr().unwrap()))
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env(CHILD, "1")
+        .spawn().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut attempts = 0;
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(Duration::from_secs(45));
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("profile recovery timed out");
+        }
+        let Ok((mut stream, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut buf = [0; 4096];
+        let mut size = 0;
+        while size < buf.len()
+            && !buf[..size].windows(4).any(|w| w == b"\r\n\r\n")
+        {
+            let Ok(n) = stream.read(&mut buf[size..]) else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            size += n;
+        }
+        let request =
+            String::from_utf8_lossy(&buf[..size]).to_ascii_lowercase();
+        if request.starts_with("get /user/me ")
+            && request.contains("bearer profile-retry-test")
+        {
+            attempts += 1;
+        }
+        let body = if attempts >= 2 && request.starts_with("get /user/me ") {
+            r#"{"code":200,"msg":"ok","data":{"id":42}}"#
+        } else {
+            r#"{"code":503,"msg":"temporary"}"#
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(attempts, 2);
+}

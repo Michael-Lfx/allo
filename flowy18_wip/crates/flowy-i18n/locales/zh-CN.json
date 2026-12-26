@@ -853,6 +853,8 @@
   "auto.unavailable": "此自动化或运行不可用。",
   "auto.invalid": "请检查必填字段和当前运行状态。",
   "auto.not_verified": "此自动化尚无成功的测试运行，请先测试并修复后再确认。",
+  "auto.legacy_archive": "旧任务已归档至 automation/unassigned。请核实归属后重新创建。",
+  "auto.identity_pending": "账号身份确认前，任务暂不可用。",
   "auto.load_error": "自动化存储暂不可用或已满。请等待恢复后重试。",
   "auto.state_enabled": "已启用",
   "auto.state_paused": "已暂停",

@@ -853,6 +853,8 @@
   "auto.unavailable": "Tato automatizace nebo běh není k dispozici.",
   "auto.invalid": "Zkontrolujte požadovaná pole a aktuální stav běhu.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Starší úlohy jsou archivovány v automation/unassigned. Před opětovným vytvořením ověřte vlastníka.",
+  "auto.identity_pending": "Úlohy nejsou dostupné do ověření účtu.",
   "auto.load_error": "Úložiště automatizace je nedostupné nebo plné. Zkuste to znovu, až se obnoví.",
   "auto.state_enabled": "Povoleno",
   "auto.state_paused": "Pozastaveno",

@@ -103,16 +103,10 @@ impl FlowyApp {
                     cx,
                 );
             }
-            Section::Automation => {
-                self.studio.update(cx, |panel, cx| {
-                    panel.close_all_popovers();
-                    panel.close_board_drawer(cx);
-                    panel.set_notice(notice, cx);
-                });
-                self.refresh_automation(cx);
-                self.mark_automation_notifications_read(cx);
-            }
-            Section::Library | Section::Creation | Section::AiHardware => {
+            Section::Automation
+            | Section::Library
+            | Section::Creation
+            | Section::AiHardware => {
                 self.studio.update(cx, |panel, cx| {
                     panel.close_all_popovers();
                     panel.close_board_drawer(cx);

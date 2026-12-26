@@ -610,12 +610,13 @@ impl AgentHandle {
                 }
                 let root_id = self.inner.root_session_id_for(&token.session_id);
                 lock(&self.inner.state.confirmed_session_routes).insert(
-                    root_id,
+                    root_id.clone(),
                     ConfirmedSessionRoute {
                         route_key: live.current_route_key.clone(),
                         service_epoch: live.service_epoch,
                     },
                 );
+                self.retry_interrupted_messages(root_id);
                 Ok(live.current_route_key)
             }
             SessionRouteStatus::Unconfigured

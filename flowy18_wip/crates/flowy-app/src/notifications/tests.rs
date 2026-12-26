@@ -354,8 +354,9 @@ fn session_unread_counts_distinguish_automation_and_session_items() {
 
     assert!(inbox.mark_session_read("s1"));
     let s1_after = inbox.session_unread_summary("s1");
-    assert_eq!(s1_after.total, 0);
-    assert_eq!(s1_after.automation, 0);
+    assert_eq!(s1_after.total, 2);
+    assert_eq!(s1_after.automation, 2);
+    assert!(!inbox.mark_session_read("s1"));
     assert_eq!(inbox.session_unread_summary("s2").total, 1);
 }
 
@@ -502,5 +503,38 @@ fn store_forward_compat_incompatible_future_and_quarantine_failure_fail_closed()
         "failed quarantine must never overwrite the unquarantined corrupt file"
     );
 
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn legacy_automation_previews_are_scrubbed_without_consuming_notifications() {
+    let root = temp_root("legacy-preview");
+    let store = NotificationStore::new(root.clone());
+    let key = account_storage_key(Some(101), "alice@example.com");
+    let mut inbox = store.load_or_init(&key, 100);
+    for id in ["one", "two"] {
+        let mut item = automation_item(id, Some("s1"), "private title", 200);
+        item.summary = "private result".into();
+        assert!(inbox.ingest(item, false));
+    }
+    assert!(inbox.mark_read(&NotificationItem::automation_run_key("one")));
+    store.save_if_dirty(&mut inbox).unwrap();
+    let mut loaded = store.load_or_init(&key, 300);
+    loaded.redact_automation_previews("Task", "Unavailable", &[]);
+    store.save_if_dirty(&mut loaded).unwrap();
+    let raw = fs::read_to_string(store.path_for_account(&key)).unwrap();
+    assert!(!raw.contains("private"));
+    let restored = store.load_or_init(&key, 400);
+    assert_eq!(restored.unread_count(), 1);
+    let items = restored.items(NotificationTab::All);
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert_eq!(
+            item.read,
+            item.event_key == NotificationItem::automation_run_key("one")
+        );
+        assert_eq!(item.title, "Task");
+        assert_eq!(item.summary, "Unavailable");
+    }
     let _ = fs::remove_dir_all(root);
 }

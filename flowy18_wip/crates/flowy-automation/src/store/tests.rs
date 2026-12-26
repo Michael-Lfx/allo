@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use crate::schedule::TriggerSpec;
 
@@ -318,6 +320,7 @@ fn runs_revision_advances_across_all_run_mutations() {
 
     store.save_run(&done2).unwrap();
     assert!(store.runs_revision() > rev);
+    assert!(store.mark_delivered(claimed_run.id, 32).unwrap());
     rev = store.runs_revision();
     assert_eq!(store.prune(1).unwrap(), 2);
     assert!(store.runs_revision() > rev);
@@ -405,4 +408,146 @@ fn v3_migrates_to_v4_with_scoped_rows_immutable_across_updates_and_reopen() {
     assert_eq!(kept.title, "renamed");
     assert_eq!(kept.context_scope_json, Some(scope_a));
     let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn review_r9_v2_archive_preserves_rows_without_synthesizing_grants() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    fs::create_dir_all(root).unwrap();
+    let old = open_sqlite(&path).unwrap();
+    old.execute_batch(SCHEMA_V2).unwrap();
+    old.execute_batch(
+        "INSERT INTO automations VALUES
+        (1,'old','router','private','{}','{}','write',1,NULL,1,1);
+        INSERT INTO runs VALUES (1,'run','old','succeeded',NULL,1,2,3,NULL);",
+    )
+    .unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    let snapshot =
+        open_sqlite(&root.join("unassigned/automations.sqlite3")).unwrap();
+    for db in [&old, &snapshot] {
+        assert_eq!(user_version(db).unwrap(), 2);
+        assert!(db.prepare("SELECT grant_json FROM automations").is_err());
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM automations JOIN runs USING(automation_id)
+            WHERE automation_id='old' AND run_id='run' AND access='write' AND enabled=1",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(count, 1);
+    }
+    drop(snapshot);
+    drop(old);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn review_r9_quarantines_shared_tasks_with_wal_history_once() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    let source = AutomationStore::open(&path).unwrap();
+    source
+        .lock()
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    let task = automation("private", "r-legacy", 1);
+    source.save(&task).unwrap();
+    let run = finished(&task, 2);
+    source.save_run(&run).unwrap();
+    assert!(fs::is_file(root.join("automations.sqlite3-wal")));
+    assert!(migrate_legacy_store(root).unwrap());
+    let archive = root.join("unassigned/automations.sqlite3");
+    assert!(fs::is_file(&archive));
+    assert_eq!(source.get(task.id).unwrap(), Some(task.clone()));
+    assert_eq!(source.run(run.id).unwrap(), Some(run.clone()));
+    source.delete(task.id).unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    let snapshot = AutomationStore::open(&archive).unwrap();
+    assert_eq!(snapshot.get(task.id).unwrap(), Some(task));
+    assert_eq!(snapshot.run(run.id).unwrap(), Some(run));
+    assert_eq!(
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| fs::is_dir(e.path()))
+            .count(),
+        1
+    );
+    drop(snapshot);
+    drop(source);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn review_r9_rejects_corrupt_shared_store_without_replacing_it() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(&path, b"not SQLite").unwrap();
+    assert!(migrate_legacy_store(root).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not SQLite");
+    assert!(!fs::exists(root.join("unassigned/automations.sqlite3")).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn review_r16_recover_only_selected_history_without_grants() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    let source = AutomationStore::open(&path).unwrap();
+    let owner = automation("verified", "router", 1);
+    let other = automation("unrelated", "router", 2);
+    source.save(&owner).unwrap();
+    source.save(&other).unwrap();
+    let run = finished(&owner, 3);
+    source.save_run(&run).unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    let export = root.join("history.json");
+    legacy::export_legacy_history(root, owner.id, &export).unwrap();
+    let contents = fs::read_to_string(&export).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&contents).unwrap();
+    assert_eq!(report["task"]["automation_id"], owner.id.to_string());
+    assert_eq!(report["runs"][0]["run_id"], run.id.to_string());
+    assert!(!contents.contains("unrelated"));
+    for key in ["grant_json", "enabled", "access"] {
+        assert!(report["task"].get(key).is_none());
+    }
+    assert!(legacy::export_legacy_history(root, other.id, &export).is_err());
+    assert_eq!(fs::read_to_string(&export).unwrap(), contents);
+    assert_eq!(source.get(owner.id).unwrap(), Some(owner));
+}
+
+#[test]
+fn review_r25_rearchive_new_history_after_a_downgrade() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    let source = AutomationStore::open(&path).unwrap();
+    let first = automation("verified", "router", 1);
+    source.save(&first).unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    let second = automation("later", "router", 2);
+    source.save(&second).unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    assert!(migrate_legacy_store(root).unwrap());
+    let archives = fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("unassigned")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(archives.len(), 2);
+    drop(source);
+    fs::remove_file(&path).unwrap();
+    for task in [first, second] {
+        legacy::export_legacy_history(
+            root,
+            task.id,
+            &root.join(format!("{}.json", task.id)),
+        )
+        .unwrap();
+    }
 }

@@ -853,6 +853,8 @@
   "auto.unavailable": "Ця автоматизація або запуск недоступні.",
   "auto.invalid": "Перевірте обов’язкові поля та поточний стан запуску.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Старі завдання архівовано в automation/unassigned. Перевірте власника перед повторним створенням.",
+  "auto.identity_pending": "Завдання недоступні до підтвердження облікового запису.",
   "auto.load_error": "Сховище автоматизації недоступне або заповнене. Повторіть спробу після відновлення.",
   "auto.state_enabled": "Увімкнено",
   "auto.state_paused": "Призупинено",

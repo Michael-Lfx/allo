@@ -361,7 +361,8 @@ impl Render for FlowyApp {
             }
             _ => personalization::MemoryPicker::None,
         };
-        let notification_popover = self.notifications.popover_open();
+        let notification_popover = self.notifications.popover_open()
+            && self.notification_account_matches(cx);
         let session_menu =
             self.conversation_actions.read(cx).session_menu().cloned();
         let skills_create_menu = self.skills.read(cx).create_menu();
@@ -1021,6 +1022,7 @@ impl FlowyApp {
             });
         notifications::NotificationsPopover::from_center(
             &self.notifications,
+            self.notification_items_for_display(self.notifications.tab(), cx),
             self.i18n.clone(),
             self.ui.clone(),
             on_action,

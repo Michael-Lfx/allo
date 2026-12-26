@@ -853,6 +853,8 @@
   "auto.unavailable": "Otomatisasi atau pengoperasian ini tidak tersedia.",
   "auto.invalid": "Periksa bidang yang wajib diisi dan status pengoperasian saat ini.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Tugas lama diarsipkan di automation/unassigned. Verifikasi kepemilikan sebelum membuatnya kembali.",
+  "auto.identity_pending": "Tugas belum tersedia hingga akun Anda terverifikasi.",
   "auto.load_error": "Penyimpanan otomatisasi tidak tersedia atau penuh. Coba lagi setelah pulih.",
   "auto.state_enabled": "Diaktifkan",
   "auto.state_paused": "Dijeda",

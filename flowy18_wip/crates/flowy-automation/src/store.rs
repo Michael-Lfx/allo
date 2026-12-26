@@ -5,9 +5,11 @@
 //! recognise is moved aside and replaced with an empty one.
 
 use flowy_core::fs;
+use std::collections::HashMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Weak};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::types::Type;
@@ -96,10 +98,51 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
 }
 
+// During rapid re-login both workers can own a connection to one file.
+// Share revision notifications and task leases through the last write-back.
+// Never reuse an activity registry across different databases.
+#[derive(Default)]
+struct Activity {
+    live: Mutex<HashMap<AutomationId, RunId>>,
+    revision: AtomicU64,
+}
+
+impl Activity {
+    fn for_database(path: &Path) -> Result<Arc<Self>, StoreError> {
+        static FILES: LazyLock<Mutex<HashMap<PathBuf, Weak<Activity>>>> =
+            LazyLock::new(Mutex::default);
+        let key = fs::canonicalize(path)?;
+        let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        files.retain(|_, activity| activity.strong_count() != 0);
+        if let Some(activity) = files.get(&key).and_then(Weak::upgrade) {
+            return Ok(activity);
+        }
+        let activity = Arc::new(Self::default());
+        files.insert(key, Arc::downgrade(&activity));
+        drop(files);
+        Ok(activity)
+    }
+
+    fn live(&self) -> MutexGuard<'_, HashMap<AutomationId, RunId>> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(crate) struct LiveRun(Arc<Activity>, AutomationId);
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        self.0.live().remove(&self.1);
+    }
+}
+
 pub struct AutomationStore {
     conn: Mutex<Connection>,
-    runs_revision: AtomicU64,
+    activity: Arc<Activity>,
 }
+
+const PENDING: &str = "status = 'interrupted' AND delivered_at_ms IS NULL
+    AND run_id NOT IN (SELECT run_id FROM invalidated_interruptions)";
 
 impl std::fmt::Debug for AutomationStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -129,11 +172,11 @@ impl AutomationStore {
                 // leaves the valid v2 file untouched and is surfaced, never
                 // mistaken for an unknown database that should be replaced.
                 migrate_v2_to_v4(&mut conn)?;
-                return Self::init(conn);
+                return Self::init(conn, Activity::for_database(path)?);
             }
             Some(3) => {
                 migrate_v3_to_v4(&mut conn)?;
-                return Self::init(conn);
+                return Self::init(conn, Activity::for_database(path)?);
             }
             _ => {}
         }
@@ -144,20 +187,32 @@ impl AutomationStore {
             fs::rename(path, &backup)?;
             conn = open_sqlite(path)?;
         }
-        Self::init(conn)
+        Self::init(conn, Activity::for_database(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, Arc::default())
     }
 
-    fn init(conn: Connection) -> Result<Self, StoreError> {
+    fn init(
+        conn: Connection,
+        activity: Arc<Activity>,
+    ) -> Result<Self, StoreError> {
         if user_version(&conn)? == 0 {
             conn.execute_batch(SCHEMA)?;
         }
+        // An edit must durably invalidate pending cards without inventing a
+        // delivery timestamp or removing their original run from history.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS invalidated_interruptions (
+                run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE
+             );",
+        )?;
+        activity.revision.fetch_add(1, Ordering::Release);
         Ok(Self {
             conn: Mutex::new(conn),
-            runs_revision: AtomicU64::new(1),
+            activity,
         })
     }
 
@@ -165,11 +220,44 @@ impl AutomationStore {
     /// Allows UI pollers to skip idle SQLite reads in O(1).
     #[must_use]
     pub fn runs_revision(&self) -> u64 {
-        self.runs_revision.load(Ordering::Acquire)
+        self.activity.revision.load(Ordering::Acquire)
     }
 
     fn bump_runs_revision(&self) {
-        self.runs_revision.fetch_add(1, Ordering::Release);
+        self.activity.revision.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn try_lease(&self, run: &Run) -> Option<LiveRun> {
+        let mut live = self.activity.live();
+        let std::collections::hash_map::Entry::Vacant(slot) =
+            live.entry(run.automation_id)
+        else {
+            return None;
+        };
+        slot.insert(run.id);
+        drop(live);
+        Some(LiveRun(Arc::clone(&self.activity), run.automation_id))
+    }
+
+    pub(crate) fn pending_interruptions(
+        &self,
+        conversation: &str,
+    ) -> Result<Vec<Run>, StoreError> {
+        self.runs(
+            &format!(
+                "WHERE {PENDING} AND automation_id IN
+            (SELECT automation_id FROM automations WHERE conversation_id = ?1)
+            ORDER BY created_at_ms, id"
+            ),
+            [conversation],
+        )
+    }
+
+    pub(crate) fn is_interruption_pending(&self, id: RunId) -> bool {
+        self.lock().query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM runs WHERE {PENDING} AND run_id = ?1)"),
+            [id.to_string()], |row| row.get(0),
+        ).unwrap_or(false)
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -186,7 +274,24 @@ impl AutomationStore {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        self.lock().execute(
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO invalidated_interruptions(run_id)
+             SELECT r.run_id FROM runs r JOIN automations a USING(automation_id)
+             WHERE a.automation_id = ?1 AND r.delivered_at_ms IS NULL
+             AND r.status IN ('running', 'interrupted')
+             AND (a.title != ?2 OR a.action != ?3 OR a.access != ?4)",
+            params![
+                automation.id.to_string(),
+                automation.title,
+                action,
+                automation.access.as_str()
+            ],
+        )?;
+        tx.execute(
             &format!(
                 "INSERT INTO automations ({AUTOMATION_COLUMNS}) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
@@ -214,6 +319,8 @@ impl AutomationStore {
                 automation.context_scope_json,
             ],
         )?;
+        tx.commit()?;
+        drop(conn);
         Ok(())
     }
 
@@ -425,22 +532,45 @@ impl AutomationStore {
         &self,
         now_ms: i64,
     ) -> Result<Vec<Run>, StoreError> {
-        let interrupted = self.runs("WHERE status = 'running'", [])?;
-        self.lock().execute(
-            "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1 \
-             WHERE status = 'running'",
-            [now_ms],
+        // A worker cannot commit a final status between this read and
+        // the update. Never hold the process registry lock during I/O.
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(
+            rusqlite::TransactionBehavior::Immediate,
         )?;
-        if !interrupted.is_empty() {
-            self.bump_runs_revision();
-        }
-        Ok(interrupted
-            .into_iter()
-            .map(|mut run| {
+        let mut pending = tx
+            .prepare(&format!(
+                "SELECT {RUN_COLUMNS}, run_id NOT IN (SELECT run_id FROM invalidated_interruptions)
+                 FROM runs WHERE status = 'running' OR ({PENDING})"
+            ))?
+            .query_map([], |row| Ok((run_from_row(row)?,row.get::<_,bool>(10)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        pending.retain(|(run, _)| {
+            self.activity.live().get(&run.automation_id) != Some(&run.id)
+        });
+        let mut changed = false;
+        for (run, _) in &mut pending {
+            // A previous account switch may have rejected the delivery.
+            // Retry only the message, preserving the first interruption.
+            if run.status == RunStatus::Running {
+                tx.execute(
+                    "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1 \
+                     WHERE run_id = ?2 AND status = 'running'",
+                    params![now_ms, run.id.to_string()],
+                )?;
                 run.status = RunStatus::Interrupted;
                 run.finished_at_ms = Some(now_ms);
-                run
-            })
+                changed = true;
+            }
+        }
+        tx.commit()?;
+        drop(conn);
+        if changed {
+            self.bump_runs_revision();
+        }
+        Ok(pending
+            .into_iter()
+            .filter_map(|(run, valid)| valid.then_some(run))
             .collect())
     }
 
@@ -448,10 +578,10 @@ impl AutomationStore {
     /// never removed.
     pub fn prune(&self, keep: usize) -> Result<usize, StoreError> {
         let pruned = self.lock().execute(
-            "DELETE FROM runs WHERE status != 'running' \
+            &format!("DELETE FROM runs WHERE status != 'running' AND NOT ({PENDING}) \
              AND id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER ( \
              PARTITION BY automation_id ORDER BY created_at_ms DESC, id DESC \
-             ) AS position FROM runs) WHERE position <= ?1)",
+             ) AS position FROM runs) WHERE position <= ?1)"),
             [i64::try_from(keep).unwrap_or(i64::MAX)],
         )?;
         if pruned > 0 {
@@ -599,3 +729,9 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
 
 #[cfg(test)]
 mod tests;
+
+mod legacy;
+pub use legacy::{
+    export_legacy_history, legacy_task_ids, migrate_legacy_store,
+    validate_automation_database,
+};

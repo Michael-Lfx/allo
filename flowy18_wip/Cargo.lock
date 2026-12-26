@@ -2763,6 +2763,7 @@ dependencies = [
  "flowy-agent",
  "flowy-agent-core",
  "flowy-app",
+ "flowy-automation",
  "flowy-board",
  "flowy-composer",
  "flowy-core",

@@ -853,6 +853,8 @@
   "auto.unavailable": "यह स्वचालन या रन अनुपलब्ध है.",
   "auto.invalid": "आवश्यक फ़ील्ड और वर्तमान रन स्थिति की जाँच करें।",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "पुराने कार्य automation/unassigned में संग्रहीत हैं। दोबारा बनाने से पहले स्वामित्व जाँचें।",
+  "auto.identity_pending": "खाते की पुष्टि होने तक कार्य उपलब्ध नहीं हैं।",
   "auto.load_error": "स्वचालन भंडारण अनुपलब्ध या पूर्ण है. ठीक होने के बाद पुनः प्रयास करें.",
   "auto.state_enabled": "सक्रिय",
   "auto.state_paused": "रुका हुआ",

@@ -853,6 +853,8 @@
   "auto.unavailable": "Deze automatisering of uitvoering is niet beschikbaar.",
   "auto.invalid": "Controleer de vereiste velden en de huidige uitvoeringsstatus.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Oudere taken zijn gearchiveerd in automation/unassigned. Controleer de eigenaar voordat je ze opnieuw aanmaakt.",
+  "auto.identity_pending": "Taken zijn pas beschikbaar nadat je account is geverifieerd.",
   "auto.load_error": "Automatiseringsopslag is niet beschikbaar of vol. Probeer het opnieuw nadat het is hersteld.",
   "auto.state_enabled": "Ingeschakeld",
   "auto.state_paused": "Gepauzeerd",

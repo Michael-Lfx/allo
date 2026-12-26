@@ -853,6 +853,8 @@
   "auto.unavailable": "This automation or run is unavailable.",
   "auto.invalid": "Check the required fields and current run state.",
   "auto.not_verified": "This automation has no successful test run yet. Test it and fix any failure before confirming.",
+  "auto.legacy_archive": "Older tasks are archived in automation/unassigned. Verify ownership before recreating them.",
+  "auto.identity_pending": "Tasks are unavailable until your account is verified.",
   "auto.load_error": "Automation storage is unavailable or full. Try again after it recovers.",
   "auto.state_enabled": "Enabled",
   "auto.state_paused": "Paused",

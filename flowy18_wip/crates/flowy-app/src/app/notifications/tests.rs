@@ -1,3 +1,5 @@
+mod run_fixture;
+
 use super::popover_view::{
     NOTIFICATION_POPOVER_HEIGHT, NOTIFICATION_POPOVER_WIDTH,
 };
@@ -16,7 +18,11 @@ fn notification_popover_stays_fixed_372x440_across_tabs_and_narrow_max_dock(
     cx: &TestAppContext,
 ) {
     let root = test_root("notif-popover-bounds");
+    crate::session::SessionStore::new(root.clone())
+        .save(&test_session(1))
+        .unwrap();
     let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_notification_boot(&app, &mut vcx);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
@@ -199,13 +205,656 @@ fn historical_notifications_and_search_never_replace_the_active_root(
             },
             false
         ));
+        let before = app.section;
         app.activate_notification_by_key(&run_key, cx);
-        assert_eq!(app.section, crate::app::Section::Automation);
+        assert_eq!(app.section, before);
         assert_eq!(
             agent.active_session_id().as_deref(),
             Some(current.as_str())
         );
-        assert_eq!(app.notifications.session_unread_summary(&old).total, 1);
+        assert_eq!(app.notifications.session_unread_summary(&old).total, 2);
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RunTarget {
+    Same,
+    AcrossProjects,
+    Historical,
+    Missing,
+    WrongAccount,
+    OfflineStore,
+    LostDirectory,
+    LegacyScope,
+    StaleView,
+    LostSummary,
+    Archived,
+}
+
+fn test_session(user_id: i64) -> flowy_auth::Session {
+    flowy_auth::Session {
+        access_token: "test-token".into(),
+        email: format!("test-{user_id}@example.com"),
+        display_name: "test".into(),
+        user_id: Some(user_id),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Seed(&'a std::path::Path),
+    Studio,
+    List,
+    Library,
+    RuntimeRestart,
+}
+
+#[derive(Clone, Copy)]
+enum FirstClick {
+    Earlier,
+    Later,
+}
+
+// Boot can restore the active Router asynchronously. Let the studio consume
+// Initialized before selecting the test conversation or checking restored state.
+fn settle_notification_boot(
+    app: &gpui::Entity<crate::app::FlowyApp>,
+    vcx: &mut gpui::VisualTestContext,
+) {
+    use std::time::{Duration, Instant};
+    // A synthetic local session cannot authenticate to the cloud. Cancel the
+    // unrelated startup requests before processing their asynchronous replies.
+    app.update(vcx, |app, cx| {
+        app.cloud_sync.update(
+            cx,
+            crate::app::runtime::cloud_sync::CloudSyncRuntime::reset,
+        );
+    });
+    let agent = app.read_with(vcx, |app, cx| app.studio.read(cx).agent.clone());
+    let deadline =
+        Instant::now() + flowy_core::test_wait_timeout(Duration::from_secs(10));
+    while agent.is_initializing() {
+        assert!(Instant::now() < deadline, "agent boot timed out");
+        std::thread::sleep(Duration::from_millis(2));
+        settle_frames(vcx);
+    }
+    vcx.executor().advance_clock(Duration::from_millis(33));
+    settle_frames(vcx);
+}
+
+fn check_run_target(
+    cx: &TestAppContext,
+    target: RunTarget,
+    entry: Entry<'_>,
+    first: FirstClick,
+) {
+    use crate::app::Section;
+    use flowy_studio::AutomationView;
+
+    let root = if let Entry::Seed(path) = entry {
+        path.to_path_buf()
+    } else {
+        test_root("run-target")
+    };
+    let a = root.join("A");
+    let b = root.join("B");
+    for (dir, text) in [
+        (&a, "离线重试仍然失败（A-472）"),
+        (&b, "已全部通过（B-819）"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("测试记录.md"), text).unwrap();
+    }
+    crate::session::SessionStore::new(root.clone())
+        .save(&test_session(1))
+        .unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_notification_boot(&app, &mut vcx);
+    let run_fixture::Seed {
+        current,
+        ids,
+        control,
+        workspace,
+        scope_key,
+    } = app.update(&mut vcx, |app, cx| {
+        assert_eq!(app.screen, Screen::Main);
+        assert_eq!(app.section, Section::Studio);
+        run_fixture::seed(app, cx, &root, target)
+    });
+    settle_frames(&mut vcx);
+    let keys =
+        ids.map(|id| NotificationItem::automation_run_key(&id.to_string()));
+    let reads = |app: &crate::app::FlowyApp| {
+        if let Some(control) = control {
+            let key =
+                NotificationItem::automation_run_key(&control.to_string());
+            assert!(app.notifications.items(NotificationTab::All).iter().any(
+                |item| item.event_key == key
+                    && item.root_session_id.as_deref()
+                        == Some(current.as_str())
+                    && !item.read
+            ));
+        }
+        keys.each_ref().map(|key| {
+            let items = app.notifications.items(NotificationTab::All);
+            let mut matched =
+                items.into_iter().filter(|item| item.event_key == *key);
+            let item =
+                matched.next().expect("persisted run must reach the inbox");
+            assert!(matched.next().is_none(), "duplicate run notification");
+            assert!(!item.summary.contains("A-472"));
+            item.read
+        })
+    };
+    let assert_context = |app: &crate::app::FlowyApp, cx: &gpui::App| {
+        let panel = app.studio.read(cx);
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some(current.as_str())
+        );
+        if matches!(target, RunTarget::AcrossProjects) {
+            assert_eq!(panel.draft_workspace.as_ref(), Some(&workspace));
+            assert_eq!(
+                flowy_core::fs::canonicalize(&workspace).unwrap(),
+                flowy_core::fs::canonicalize(&b).unwrap()
+            );
+            assert_eq!(panel.agent.active_context_scope_key(), scope_key);
+            let draft = panel.compiled_draft_submission(cx);
+            assert_eq!(draft.text, "B draft");
+            assert_eq!(draft.attachments.len(), 1);
+            assert_eq!(draft.attachments[0].path, b.join("测试记录.md"));
+        }
+    };
+    if matches!(target, RunTarget::StaleView) {
+        app.update(&mut vcx, |app, cx| {
+            app.activate_notification_by_key(&keys[0], cx);
+            assert_eq!(
+                app.automation_view.read(cx).test_page().unwrap().view,
+                AutomationView::Run(ids[0])
+            );
+            app.select_navigation("chat", Section::Studio, cx);
+            std::fs::rename(&a, root.join("moved")).unwrap();
+            app.select_navigation("automation", Section::Automation, cx);
+            app.refresh_automation(cx);
+            assert_eq!(app.section, Section::Automation);
+            assert_eq!(reads(app), [true, false]);
+            assert!(!app.automation_view.read(cx).test_page().is_some_and(
+                |page| page.runs.iter().any(|run| run.id == ids[0])
+            ));
+        });
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
+    if matches!(entry, Entry::Seed(_)) {
+        app.read_with(&vcx, |app, _| assert_eq!(reads(app), [false, false]));
+        crate::session::SessionStore::new(root.clone())
+            .save(&test_session(1))
+            .unwrap();
+        let runs = [ids[0], ids[1], control.unwrap()];
+        std::fs::write(
+            root.join("expected-runs.json"),
+            serde_json::to_vec(&runs).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
+    let index = match first {
+        FirstClick::Earlier => 0,
+        FirstClick::Later => 1,
+    };
+    let success = matches!(
+        target,
+        RunTarget::Same | RunTarget::AcrossProjects | RunTarget::Historical
+    );
+    let before = app.update(&mut vcx, |app, cx| {
+        assert_eq!(reads(app), [false, false]);
+        match target {
+            RunTarget::Archived => {
+                let service = app.automations.read(cx).service().unwrap();
+                assert_eq!(service.archive_conversation(&current).unwrap(), 2);
+                assert!(
+                    app.studio
+                        .read(cx)
+                        .agent
+                        .list_sessions()
+                        .iter()
+                        .any(|session| session.id == current
+                            && !session.archived)
+                );
+            }
+            RunTarget::LostSummary => {
+                std::fs::rename(&a, root.join("moved")).unwrap();
+                app.load_account_notifications(cx);
+                assert!(
+                    app.notifications
+                        .items(NotificationTab::All)
+                        .iter()
+                        .all(|item| !item.summary.contains("A-472"))
+                );
+            }
+            RunTarget::Missing => {
+                let service =
+                    app.automations.read(cx).service().unwrap().clone();
+                service
+                    .delete(service.run(ids[0]).unwrap().unwrap().automation_id)
+                    .unwrap();
+                assert!(service.run(ids[0]).unwrap().is_none());
+            }
+            RunTarget::WrongAccount => app.auth.update(cx, |auth, _| {
+                auth.set_session_for_test(Some(test_session(2)));
+            }),
+            RunTarget::OfflineStore => app.stop_automation_runtime(cx),
+            RunTarget::LostDirectory => {
+                std::fs::rename(&a, root.join("moved")).unwrap();
+            }
+            _ => {}
+        }
+        let expected = match entry {
+            Entry::Studio | Entry::Seed(_) => Section::Studio,
+            Entry::List => {
+                app.select_navigation("automation", Section::Automation, cx);
+                Section::Automation
+            }
+            Entry::Library => {
+                app.select_navigation("library", Section::Library, cx);
+                Section::Library
+            }
+            Entry::RuntimeRestart => {
+                app.stop_automation_runtime(cx);
+                app.start_automation(cx);
+                app.load_account_notifications(cx);
+                Section::Studio
+            }
+        };
+        let displayed =
+            app.notification_items_for_display(NotificationTab::All, cx);
+        if matches!(target, RunTarget::WrongAccount) {
+            assert!(
+                displayed.is_empty(),
+                "account transition exposed old inbox"
+            );
+            assert_eq!(app.visible_notification_count(cx), 0);
+            app.mark_all_notifications_read(cx);
+            assert_eq!(reads(app), [false, false]);
+        }
+        if success {
+            for key in &keys {
+                let item = displayed
+                    .iter()
+                    .find(|item| item.event_key == *key)
+                    .unwrap();
+                assert_eq!(item.title, "Scheduled");
+                assert_eq!(
+                    item.summary,
+                    app.t("notifications.automation_succeeded")
+                );
+            }
+        } else {
+            assert!(
+                displayed.iter().all(|item| !item.summary.contains("A-472"))
+            );
+            assert!(
+                displayed
+                    .iter()
+                    .filter(|item| item.event_key == keys[index])
+                    .all(|item| item.title != "Scheduled")
+            );
+        }
+        assert_eq!(app.section, expected);
+        assert_context(app, cx);
+        assert_eq!(reads(app), [false, false]);
+        let before = app.automation_view.read(cx).test_page().cloned();
+        app.activate_notification_by_key(&keys[index], cx);
+        before
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        assert_context(app, cx);
+        let delivered = app.automation_view.read(cx).test_page();
+        if !success {
+            assert_eq!(
+                (app.section, reads(app)),
+                (Section::Studio, [false, false])
+            );
+            assert_eq!(delivered, before.as_ref());
+            return;
+        }
+        let page = app.automations.read(cx).test_page();
+        assert_eq!(
+            delivered,
+            Some(&page),
+            "PageUpdated must reach the manager"
+        );
+        assert_eq!(app.section, Section::Automation);
+        assert_eq!(page.view, AutomationView::Run(ids[index]));
+        assert_eq!(page.runs[0].output.as_deref(), Some("A-472"));
+        assert_eq!(page.error, None);
+        assert!(!page.loading);
+        assert_eq!(
+            page.runs.iter().map(|run| run.id).collect::<Vec<_>>(),
+            vec![ids[index]]
+        );
+        assert_eq!(reads(app), [index == 0, index == 1]);
+    });
+    if success {
+        app.update(&mut vcx, |app, cx| {
+            app.load_account_notifications(cx);
+            assert_eq!(reads(app), [index == 0, index == 1]);
+            app.activate_notification_by_key(&keys[index], cx);
+            app.reconcile_notifications(cx);
+        });
+        settle_frames(&mut vcx);
+        app.read_with(&vcx, |app, cx| {
+            assert_context(app, cx);
+            assert_eq!(reads(app), [index == 0, index == 1]);
+            assert_eq!(
+                app.automation_view.read(cx).test_page().unwrap().view,
+                AutomationView::Run(ids[index])
+            );
+            let service = app.automations.read(cx).service().unwrap();
+            for id in ids {
+                let run = service.run(id).unwrap().unwrap();
+                assert_eq!(
+                    service.history(run.automation_id, 2).unwrap(),
+                    vec![run]
+                );
+            }
+        });
+        let other = 1 - index;
+        app.update(&mut vcx, |app, cx| {
+            app.activate_notification_by_key(&keys[other], cx);
+        });
+        settle_frames(&mut vcx);
+        app.read_with(&vcx, |app, cx| {
+            assert_context(app, cx);
+            assert_eq!(app.section, Section::Automation);
+            let page = app.automation_view.read(cx).test_page().unwrap();
+            assert_eq!(page.view, AutomationView::Run(ids[other]));
+            assert_eq!(page.runs.len(), 1);
+            assert_eq!(page.runs[0].id, ids[other]);
+            assert_eq!(reads(app), [true, true]);
+        });
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn t1_same_project(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same, Entry::Studio, FirstClick::Earlier);
+}
+
+#[gpui::test]
+fn t1_same_project_from_list(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same, Entry::List, FirstClick::Later);
+}
+
+#[gpui::test]
+fn t1_same_project_from_library(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Same, Entry::Library, FirstClick::Earlier);
+}
+
+#[gpui::test]
+fn t1_same_project_runtime_restart(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::Same,
+        Entry::RuntimeRestart,
+        FirstClick::Later,
+    );
+}
+
+#[gpui::test]
+fn t1_across_projects(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::AcrossProjects,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t1_across_projects_from_list(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::AcrossProjects,
+        Entry::List,
+        FirstClick::Later,
+    );
+}
+
+#[gpui::test]
+fn t1_across_projects_from_library(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::AcrossProjects,
+        Entry::Library,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t1_across_projects_runtime_restart(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::AcrossProjects,
+        Entry::RuntimeRestart,
+        FirstClick::Later,
+    );
+}
+
+#[gpui::test]
+fn t1_historical(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::Historical,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t1_historical_from_list(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Historical, Entry::List, FirstClick::Later);
+}
+
+#[gpui::test]
+fn t1_historical_from_library(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::Historical,
+        Entry::Library,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t1_historical_runtime_restart(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::Historical,
+        Entry::RuntimeRestart,
+        FirstClick::Later,
+    );
+}
+
+#[gpui::test]
+fn t1_missing(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::Missing,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t8a_wrong_account(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::WrongAccount,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t8a_unavailable_store(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::OfflineStore,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t8a_lost_directory(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::LostDirectory,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn t8a_legacy_scope(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::LegacyScope,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+
+#[gpui::test]
+fn review_r2_reentry_requires_valid_scope(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::StaleView,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+#[gpui::test]
+fn review_r3_invalid_scope_hides_output(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::LostSummary,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+#[gpui::test]
+fn review_r5_archived_task_with_stale_session(cx: &TestAppContext) {
+    check_run_target(
+        cx,
+        RunTarget::Archived,
+        Entry::Studio,
+        FirstClick::Earlier,
+    );
+}
+#[gpui::test]
+fn review_r6_same_router_has_distinct_folder_scopes(cx: &TestAppContext) {
+    let root = test_root("folder-scope");
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_notification_boot(&app, &mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            let owner = panel.agent.create_router_session().unwrap();
+            panel.open_session(&owner, cx);
+            let keys = ["A", "B"].map(|name| {
+                let dir = root.join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let bound = panel.bind_draft_workspace(&dir, cx).unwrap();
+                let expected = flowy_agent::turn_context_scope_key(
+                    &flowy_agent::TurnScope::project(None, bound),
+                )
+                .unwrap();
+                assert_eq!(
+                    panel.agent.active_context_scope_key(),
+                    Some(expected.clone())
+                );
+                expected
+            });
+            assert_ne!(keys[0], keys[1]);
+        });
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Seed the actual GPUI host in a separate process. No runtime, `AgentHandle` or
+/// in-memory inbox survives from the writer to the reader.
+#[gpui::test]
+fn t1_historical_process_restart(cx: &TestAppContext) {
+    use flowy_automation::RunId;
+    use flowy_studio::AutomationView;
+    const ROOT: &str = "FLOWY_TEST_868_RESTART_ROOT";
+    if let Some(path) = std::env::var_os(ROOT) {
+        let path = std::path::PathBuf::from(path);
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("flowy-app-notification-restart-")
+        );
+        check_run_target(
+            cx,
+            RunTarget::Historical,
+            Entry::Seed(&path),
+            FirstClick::Earlier,
+        );
+        return;
+    }
+    let root = test_root("notification-restart");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "app::notifications::tests::t1_historical_process_restart",
+            "--test-threads=1",
+        ])
+        .env(ROOT, &root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let ids: [RunId; 3] = serde_json::from_slice(
+        &std::fs::read(root.join("expected-runs.json")).unwrap(),
+    )
+    .unwrap();
+    let keys =
+        ids.map(|id| NotificationItem::automation_run_key(&id.to_string()));
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_notification_boot(&app, &mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        let reads = |app: &crate::app::FlowyApp| {
+            keys.each_ref().map(|key| {
+                app.notifications
+                    .items(NotificationTab::All)
+                    .into_iter()
+                    .find(|item| item.event_key == *key)
+                    .unwrap()
+                    .read
+            })
+        };
+        assert_eq!(reads(app), [false; 3]);
+        let agent = app.studio.read(cx).agent.clone();
+        let current = agent.active_session_id();
+        app.activate_notification_by_key(&keys[0], cx);
+        let page = app.automation_view.read(cx).test_page().unwrap();
+        assert_eq!(page.view, AutomationView::Run(ids[0]));
+        assert_eq!(page.runs.len(), 1);
+        assert_eq!(page.runs[0].id, ids[0]);
+        assert_eq!(agent.active_session_id(), current);
+        assert_eq!(reads(app), [true, false, false]);
+        app.load_account_notifications(cx);
+        assert_eq!(reads(app), [true, false, false]);
     });
     drop(app);
     let _ = std::fs::remove_dir_all(root);
