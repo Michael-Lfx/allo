@@ -220,6 +220,56 @@ impl FlowyApp {
         cx.notify();
     }
 
+    fn automation_account_key(&self, cx: &gpui::App) -> Option<String> {
+        self.auth
+            .read(cx)
+            .session()
+            .map(|session| {
+                crate::disk::account_storage_key(
+                    session.user_id,
+                    &session.email,
+                )
+            })
+            .filter(|key| key != "local")
+    }
+
+    pub(in crate::app) fn notification_account_matches(
+        &self,
+        cx: &gpui::App,
+    ) -> bool {
+        self.notifications
+            .belongs_to(self.automation_account_key(cx).as_deref())
+    }
+
+    pub(in crate::app) fn visible_notification_count(
+        &self,
+        cx: &gpui::App,
+    ) -> usize {
+        if self.notification_account_matches(cx) {
+            self.notifications.unread_count()
+        } else {
+            0
+        }
+    }
+
+    pub(in crate::app) fn notification_items_for_display(
+        &self,
+        tab: NotificationTab,
+        cx: &gpui::App,
+    ) -> Vec<crate::notifications::NotificationItem> {
+        let key = self.automation_account_key(cx);
+        let service = self
+            .automations
+            .read(cx)
+            .service_for_account(key.as_deref());
+        self.notifications.display_items(
+            tab,
+            key.as_deref(),
+            service.map(AsRef::as_ref),
+            &self.studio.read(cx).agent,
+        )
+    }
+
     fn with_notification_sync(
         &mut self,
         cx: &mut Context<'_, Self>,
@@ -230,7 +280,12 @@ impl FlowyApp {
     ) {
         let agent = self.studio.read(cx).agent.clone();
         let studio_surface = self.studio.read(cx).surface;
-        let auto_service = self.automations.read(cx).service().cloned();
+        let key = self.automation_account_key(cx);
+        let auto_service = self
+            .automations
+            .read(cx)
+            .service_for_account(key.as_deref())
+            .cloned();
         let ota_status = self.ota.read(cx).status().clone();
         let sync = notifications::NotificationSyncContext {
             store_root: self.store.root(),
@@ -240,6 +295,7 @@ impl FlowyApp {
             active_section: self.section,
             studio_surface,
             agent: &agent,
+            automation_account: key.as_deref(),
             automation_service: auto_service.as_deref(),
             ota_status: &ota_status,
         };
@@ -250,12 +306,11 @@ impl FlowyApp {
 
     pub(in crate::app) fn load_account_notifications(
         &mut self,
-        signed_in_now: bool,
         cx: &mut Context<'_, Self>,
     ) {
         let session = self.auth.read(cx).session().cloned();
         self.with_notification_sync(cx, |center, sync| {
-            center.load_account(session.as_ref(), sync, signed_in_now)
+            center.load_account(session.as_ref(), sync)
         });
     }
 
@@ -310,7 +365,9 @@ impl FlowyApp {
         &mut self,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.notifications.mark_all_read(self.store.root()) {
+        if self.notification_account_matches(cx)
+            && self.notifications.mark_all_read(self.store.root())
+        {
             cx.notify();
         }
     }
@@ -338,16 +395,12 @@ impl FlowyApp {
                 run_id,
                 conversation_id,
             )) => {
+                let runtime = self.automations.read(cx);
+                let account = self.automation_account_key(cx);
                 if self.screen == super::Screen::Main
-                    && let Some(page) = self
-                        .automations
-                        .read(cx)
-                        .notification_page(run_id, &conversation_id)
-                    && self.studio.read(cx).agent.list_sessions().iter().any(
-                        |session| {
-                            session.id == conversation_id && !session.archived
-                        },
-                    )
+                    && runtime.service_for_account(account.as_deref()).is_some()
+                    && let Some(page) =
+                        runtime.notification_page(run_id, &conversation_id)
                 {
                     self.open_notification_page(page, cx);
                     self.notifications

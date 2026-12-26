@@ -50,12 +50,12 @@ pub(in crate::app) struct NotificationsPopover {
 impl NotificationsPopover {
     pub(in crate::app) fn from_center(
         center: &NotificationCenter,
+        items: Vec<NotificationItem>,
         i18n: I18n,
         ui: UiContext,
         on_action: NotificationsPopoverActionHandler,
     ) -> Self {
         let active_tab = center.tab();
-        let items = center.items(active_tab).into_iter().cloned().collect();
         let unread_counts = [
             center.unread_count_for(NotificationTab::All),
             center.unread_count_for(NotificationTab::SystemNotices),

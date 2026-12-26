@@ -165,9 +165,6 @@ pub struct NotificationState {
     /// session or automation completions with `created_at_ms <= baseline_ms`
     /// are ignored so pre-existing history never floods unread counters.
     pub baseline_ms: u64,
-    /// Only import runs started after the most recent explicit sign-in.
-    /// Older inbox files default to zero and keep the first-boot watermark.
-    pub automation_baseline_ms: u64,
     pub items: Vec<NotificationItem>,
     /// Ordered FIFO keys already acknowledged as read, kept durable across
     /// restarts so reconciliation never resurrects a cleared unread badge.
@@ -214,7 +211,6 @@ impl NotificationInbox {
                 version: SCHEMA_VERSION,
                 min_reader_version: SCHEMA_VERSION,
                 baseline_ms,
-                automation_baseline_ms: 0,
                 items: Vec::new(),
                 read_keys: Vec::new(),
                 dismissed_keys: Vec::new(),
@@ -261,15 +257,32 @@ impl NotificationInbox {
         self.state.baseline_ms
     }
 
-    #[must_use]
-    pub fn automation_baseline_ms(&self) -> u64 {
-        self.state.automation_baseline_ms.max(self.baseline_ms())
-    }
-
-    pub fn advance_automation_baseline(&mut self, now_ms: u64) {
-        if now_ms > self.automation_baseline_ms() {
-            self.state.automation_baseline_ms = now_ms;
-            self.dirty = true;
+    /// Legacy inbox files could contain output or titles copied from the
+    /// shared store. Preserve acknowledgements but never render that text.
+    pub(crate) fn redact_automation_previews(
+        &mut self,
+        title: &str,
+        unavailable: &str,
+        statuses: &[String],
+    ) {
+        for item in &mut self.state.items {
+            if item.kind != NotificationKind::AutomationFinished
+                && !matches!(
+                    item.action,
+                    NotificationAction::AutomationRun { .. }
+                )
+            {
+                continue;
+            }
+            if item.title != title {
+                title.clone_into(&mut item.title);
+                self.dirty = true;
+            }
+            if item.summary != unavailable && !statuses.contains(&item.summary)
+            {
+                unavailable.clone_into(&mut item.summary);
+                self.dirty = true;
+            }
         }
     }
 
@@ -507,7 +520,6 @@ impl NotificationInbox {
             version: SCHEMA_VERSION,
             min_reader_version: SCHEMA_VERSION,
             baseline_ms: now_ms,
-            automation_baseline_ms: 0,
             items: Vec::new(),
             read_keys: Vec::new(),
             dismissed_keys: Vec::new(),

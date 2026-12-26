@@ -254,8 +254,8 @@ impl FlowyApp {
                         settings::SettingsController::reset_for_sign_out,
                     );
                 }
-                self.set_automation_signed_in(true, cx);
-                self.load_account_notifications(true, cx);
+                self.start_automation(cx);
+                self.load_account_notifications(cx);
                 self.notice = None;
                 self.screen = Screen::Main;
                 self.sync_studio_shell_nav(cx);
@@ -576,17 +576,11 @@ impl FlowyApp {
 
     pub(in crate::app) fn start_automation(&self, cx: &mut Context<'_, Self>) {
         let agent = self.studio.read(cx).agent.clone();
-        let signed_in = self.auth.read(cx).is_signed_in();
+        let key = self.auth.read(cx).session().map(|session| {
+            crate::disk::account_storage_key(session.user_id, &session.email)
+        });
         self.automations
-            .update(cx, |rt, cx| rt.start(&agent, signed_in, cx));
-    }
-
-    pub(in crate::app) fn set_automation_signed_in(
-        &self,
-        signed_in: bool,
-        cx: &Context<'_, Self>,
-    ) {
-        self.automations.read(cx).set_signed_in(signed_in);
+            .update(cx, |rt, cx| rt.start(&agent, key.as_deref(), cx));
     }
 
     pub(in crate::app) fn stop_automation_runtime(

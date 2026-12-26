@@ -587,7 +587,7 @@ impl FlowyApp {
             setup.update(cx, |state, cx| state.start_environment(None, cx));
         }
         app.start_automation(cx);
-        app.load_account_notifications(false, cx);
+        app.load_account_notifications(cx);
         app.load_library(cx);
         app.sync_studio_skills(cx);
         tracing::debug!(

@@ -1681,7 +1681,7 @@ fn cold_interrupted_delivery_is_bound_to_the_original_account_service() {
     handle.set_automation_service(None);
     install_service(&handle);
     assert!(!handle.runtime_handle().block_on(pending));
-    assert!(record(&handle, &router).messages.is_empty());
+    assert_eq!(record(&handle, &router).messages.len(), 0);
 
     handle.set_automation_service(Some(previous));
     let current = handle.automation_executor();

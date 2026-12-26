@@ -123,9 +123,15 @@ impl AgentRuntime {
                 }),
             None => (SessionOrigin::Home, None),
         };
+        // Directory-bound drafts have no legacy project ID. Only an explicit
+        // project origin makes such a directory part of the active scope.
+        let project_draft = matches!(
+            *lock(&self.state.origin_for_new_sessions),
+            SessionOrigin::Project { .. }
+        );
         let draft = lock(&self.state.workspace_for_new_sessions)
             .clone()
-            .filter(|ws| !ws.project_id.trim().is_empty());
+            .filter(|ws| project_draft || !ws.project_id.trim().is_empty());
         let scope = match origin {
             SessionOrigin::Unknown => return None,
             SessionOrigin::Project { project_id } => {

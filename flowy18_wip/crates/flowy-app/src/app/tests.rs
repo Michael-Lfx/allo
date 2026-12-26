@@ -1994,14 +1994,25 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     }
 
     let root = test_root();
+    let session = crate::session::Session {
+        access_token: "automation-test".into(),
+        email: "automation@example.com".into(),
+        display_name: "Automation".into(),
+        user_id: Some(42),
+    };
+    let key = crate::disk::account_storage_key(session.user_id, &session.email);
+    SessionStore::new(root.clone()).save(&session).unwrap();
+    let _ = NotificationStore::new(root.clone()).load_or_init(&key, 1_000);
     let (app, cx) = cx.add_window_view(|window, cx| {
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
+        app.cloud_sync.update(
+            cx,
+            crate::app::runtime::cloud_sync::CloudSyncRuntime::reset,
+        );
         app.screen = Screen::Main;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
-        *app.notifications.inbox_mut() = NotificationStore::new(root.clone())
-            .load_or_init("test-account-auto", 1_000);
         app
     });
     draw(cx);
@@ -2292,7 +2303,11 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         assert!(service.get(archived_task_id).unwrap().enabled);
 
         // Sync Interrupted run on conv_b (unselected) into NotificationInbox.
-        let store_path = root.join("automation").join("automations.sqlite3");
+        let store_path =
+            crate::app::runtime::automation_runtime::automation_store_path(
+                &root,
+                Some(&key),
+            );
         let store =
             flowy_automation::AutomationStore::open(&store_path).unwrap();
         let mut interrupted =

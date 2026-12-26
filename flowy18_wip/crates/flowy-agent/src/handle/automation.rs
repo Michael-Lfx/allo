@@ -62,13 +62,6 @@ pub fn context_scope_key(scope: &TurnScope) -> Option<String> {
     )
 }
 
-/// Recheck the stored owner workspace before revealing a run from a
-/// notification. Never substitute the currently selected project.
-#[must_use]
-pub fn automation_scope_is_valid(automation: &Automation) -> bool {
-    validated_automation_scope(automation).is_some()
-}
-
 /// Parses and live-validates an automation's persisted scope before dispatch,
 /// delivery, reminder append, or readiness gating.
 fn validated_automation_scope(
@@ -85,6 +78,21 @@ fn validated_automation_scope(
 }
 
 impl AgentHandle {
+    /// Run previews and details must remain bound to a live Router and its
+    /// recorded scope. A different window may already have archived it.
+    #[must_use]
+    pub fn automation_target_is_available(&self, task: &Automation) -> bool {
+        let owner = &task.conversation_id;
+        let router = lock(&self.inner.state.live)
+            .get(owner)
+            .is_some_and(|session| session.role == SessionRole::Router);
+        router
+            && task.paused_reason
+                != Some(flowy_automation::PausedReason::Archived)
+            && !self.inner.is_session_archived(owner)
+            && validated_automation_scope(task).is_some()
+    }
+
     /// Installs the service behind the automation tools. `None` removes the
     /// tools from later turns.
     pub fn set_automation_service(
@@ -98,6 +106,9 @@ impl AgentHandle {
     pub fn automation_executor(&self) -> Arc<dyn RunExecutor> {
         Arc::new(AgentRunExecutor {
             harness: Arc::downgrade(&self.inner),
+            recovery_service: lock(&self.inner.state.automation)
+                .as_ref()
+                .map(Arc::downgrade),
             run_epochs: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -533,6 +544,9 @@ impl AgentRuntime {
 struct AgentRunExecutor {
     /// Weak so the worker never keeps the agent (and its runtime) alive.
     harness: Weak<AgentRuntime>,
+    /// The host creates a dedicated recovery executor after attaching its
+    /// account's service. Normal workers start earlier and use run epochs.
+    recovery_service: Option<Weak<AutomationService>>,
     /// Binds each dispatched automation `RunId` to the runtime `service_epoch`
     /// in which it started so late `deliver()` calls drop across switches.
     run_epochs: std::sync::Mutex<std::collections::HashMap<RunId, u64>>,
@@ -602,59 +616,64 @@ impl RunExecutor for AgentRunExecutor {
                 // became invalid before the verification result is delivered.
                 return false;
             }
-            // Drop delivery and verification-confirm if the service epoch
-            // advanced since this run started (or, for cold-recovered runs,
-            // if the conversation route is not currently allowed).
-            let conv_id = automation.conversation_id.clone();
-            let route_still_valid = self
-                .blocking(move |harness| match expected_epoch {
-                    Some(epoch) => harness.service_epoch() == epoch,
-                    None => harness.is_session_route_allowed(&conv_id),
-                })
-                .await
-                .unwrap_or(false);
-            if !route_still_valid {
-                return false;
-            }
-            // A test run that succeeded on the current definition enables
-            // the automation, before the result reaches the conversation.
-            if run.status == RunStatus::Succeeded
-                && matches!(automation.action, Action::AgentTask { .. })
-            {
-                let id = automation.id;
-                let conv_id = automation.conversation_id.clone();
-                let confirmed = self
-                    .blocking(move |harness| {
-                        let valid = match expected_epoch {
-                            Some(epoch) => harness.service_epoch() == epoch,
-                            None => harness.is_session_route_allowed(&conv_id),
-                        };
-                        if !valid {
-                            return false;
-                        }
-                        let service = lock(&harness.state.automation).clone();
-                        if let Some(service) = service {
-                            let _ = service.confirm_if_verified(id);
-                        }
-                        true
-                    })
-                    .await
-                    .unwrap_or(false);
-                if !confirmed {
+            // Only crash recovery can deliver without a live dispatch.
+            // Do not infer its account from the current conversation route.
+            let recovery = if let Some(epoch) = expected_epoch {
+                if run.status == RunStatus::Succeeded {
+                    let id = automation.id;
+                    let confirmed = self
+                        .blocking(move |harness| {
+                            let service =
+                                lock(&harness.state.automation).clone();
+                            if harness.service_epoch() != epoch {
+                                return false;
+                            }
+                            if let Some(service) = service {
+                                let _ = service.confirm_if_verified(id);
+                            }
+                            true
+                        })
+                        .await
+                        .unwrap_or(false);
+                    if !confirmed {
+                        return false;
+                    }
+                }
+                None
+            } else {
+                if run.status != RunStatus::Interrupted {
                     return false;
                 }
-            }
+                let Some(owner) = self.recovery_service.clone() else {
+                    return false;
+                };
+                Some(owner)
+            };
             for _ in 0..DELIVER_ATTEMPTS {
                 let (owned, finished) = (automation.clone(), run.clone());
+                let owner = recovery.clone();
                 match self
                     .blocking(move |harness| {
-                        let valid = match expected_epoch {
-                            Some(epoch) => harness.service_epoch() == epoch,
-                            None => harness.is_session_route_allowed(
+                        if let Some(owner) = owner {
+                            if !harness.is_session_route_allowed(
                                 &owned.conversation_id,
-                            ),
-                        };
-                        if !valid {
+                            ) {
+                                return Ok(false);
+                            }
+                            // Serialize the final append with detaching the
+                            // account. Never hold this lock across a retry.
+                            let current = lock(&harness.state.automation);
+                            if !current.as_ref().is_some_and(|service| {
+                                Weak::ptr_eq(&owner, &Arc::downgrade(service))
+                            }) {
+                                return Ok(false);
+                            }
+                            let delivered =
+                                harness.deliver_run(&owned, &finished);
+                            drop(current);
+                            return delivered;
+                        }
+                        if Some(harness.service_epoch()) != expected_epoch {
                             return Ok(false);
                         }
                         harness.deliver_run(&owned, &finished)
@@ -741,8 +760,7 @@ impl AgentRunExecutor {
         {
             None => return report(None, failed("agent unavailable")),
             Some(None) => return report(None, RunOutcome::Cancelled),
-            Some(Some((_, Err(code)))) => return report(None, failed(code)),
-            Some(Some((epoch, Ok(work_id)))) => (epoch, work_id),
+            Some(Some(result)) => result,
         };
         {
             let mut epochs = self
@@ -754,6 +772,10 @@ impl AgentRunExecutor {
             }
             epochs.insert(run_id, run_epoch);
         }
+        let work_id = match work_id {
+            Ok(id) => id,
+            Err(code) => return report(None, failed(code)),
+        };
         let outcome = self
             .wait(&automation.conversation_id, &work_id, run_epoch, cancel)
             .await;

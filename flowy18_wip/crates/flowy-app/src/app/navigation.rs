@@ -263,7 +263,7 @@ impl FlowyApp {
             deliverables_open,
             user_initial,
             user_menu_open: self.user_menu,
-            unread_notifications: self.notifications.unread_count(),
+            unread_notifications: self.visible_notification_count(cx),
             env_needs_attention,
             narrow_nav: is_narrow_nav(self.shell_width_px),
             draggable: !self.custom_caption_bar,
@@ -678,7 +678,7 @@ impl FlowyApp {
                 studio.host_env_needs_attention(),
             )
         };
-        let unread_notifications = self.notifications.unread_count();
+        let unread_notifications = self.visible_notification_count(cx);
         let weak = cx.entity().downgrade();
         let on_action: shell::account_menu_view::AccountMenuActionHandler =
             Rc::new(move |action, _window, cx| {
