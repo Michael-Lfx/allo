@@ -1429,7 +1429,7 @@ fn dm22_stale_page_reply_same_message_id_and_session_switch_never_leak(
     let _ = std::fs::remove_dir_all(root);
 }
 
-struct MockH1Server {
+pub(super) struct MockH1Server {
     addr: SocketAddr,
     base_url: String,
     stop: Arc<AtomicBool>,
@@ -1440,7 +1440,28 @@ struct MockH1Server {
 }
 
 impl MockH1Server {
-    fn start() -> Self {
+    pub(super) fn llm(&self) -> LlmConfig {
+        LlmConfig {
+            api_key: Some("k".into()),
+            base_url: self.base_url.clone(),
+            model: "m".into(),
+            provider: "openai".into(),
+            ..LlmConfig::default()
+        }
+    }
+    pub(super) fn route(&self) -> ServiceRouteDescriptor {
+        ServiceRouteDescriptor {
+            channel: "byok".into(),
+            issuer: "local-test".into(),
+            service: "openai".into(),
+            endpoint: self.base_url.clone(),
+            verified_subject: Some("u".into()),
+            billing_identity: "byok".into(),
+            credential_ref_version: None,
+        }
+    }
+
+    pub(super) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -1596,7 +1617,7 @@ impl MockH1Server {
             .unwrap_or_default()
     }
 
-    fn wait_bg_started(&self) {
+    pub(super) fn wait_bg_started(&self) {
         let (lock, cvar) = &*self.bg_started;
         let mut guard = lock.lock().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1611,7 +1632,7 @@ impl MockH1Server {
         assert!(started, "background task did not reach mock server");
     }
 
-    fn release_bg(&self) {
+    pub(super) fn release_bg(&self) {
         let (lock, cvar) = &*self.bg_release;
         *lock.lock().unwrap() = true;
         cvar.notify_all();
@@ -1645,22 +1666,8 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
     let att_path = root.join("h1-spec.txt");
     std::fs::write(&att_path, "h1 attachment body").unwrap();
     let server = MockH1Server::start();
-    let make_llm = || LlmConfig {
-        api_key: Some("k".into()),
-        base_url: server.base_url.clone(),
-        model: "m".into(),
-        provider: "openai".into(),
-        ..LlmConfig::default()
-    };
-    let make_route = || ServiceRouteDescriptor {
-        channel: "byok".into(),
-        issuer: "local-test".into(),
-        service: "openai".into(),
-        endpoint: server.base_url.clone(),
-        verified_subject: Some("u".into()),
-        billing_identity: "byok".into(),
-        credential_ref_version: None,
-    };
+    let make_llm = || server.llm();
+    let make_route = || server.route();
 
     let memory = MemoryService::open(MemoryService::default_db_path(&root))
         .expect("open memory service");

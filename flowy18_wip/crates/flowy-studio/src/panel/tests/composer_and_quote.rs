@@ -646,6 +646,16 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     let (panel, root) = submission_panel(cx, "composer-context-ring");
     let mut vcx = VisualTestContext::from_window(cx.windows()[0], cx);
 
+    // Keep the real turn open until the telemetry-only assertions finish.
+    // GPUI parking alone cannot stop a Tokio completion between frames.
+    let server = super::long_chat_window::MockH1Server::start();
+    panel.update(&mut vcx, |panel, _| {
+        panel
+            .agent
+            .apply_config_with_route(server.llm(), Some(server.route()))
+            .unwrap();
+    });
+
     // Home surface must never render the composer context ring.
     vcx.refresh().expect("render home");
     assert!(
@@ -675,10 +685,11 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
     panel.update(&mut vcx, |panel, cx| {
         panel.cloud_ready = true;
         panel.close_drawer(cx);
-        panel.fill_prompt("summarize quarterly metrics", cx);
+        panel.fill_prompt("BG_HOLD_TASK summarize quarterly metrics", cx);
         panel.send_prompt(cx);
     });
     vcx.run_until_parked();
+    server.wait_bg_started();
     panel.update(&mut vcx, |panel, cx| {
         panel.refresh_chat(cx);
         panel.refresh_board_snapshot(cx);
@@ -735,6 +746,8 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             .active_session_id()
             .expect("active session id");
         panel.diagnostics_cache.cached_active_context_reports = None;
+        assert!(panel.status.is_busy(), "telemetry probe must run mid-turn");
+        assert_eq!(panel.status, panel.agent.turn_status());
         let gen_before = panel.board_generation;
         panel.diagnostics_cache.last_context_telemetry_revision =
             panel.agent.telemetry_revision().wrapping_add(1);
@@ -744,6 +757,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             }],
             cx,
         );
+        assert!(panel.status.is_busy(), "turn ended during telemetry probe");
         assert_eq!(
             panel.board_generation, gen_before,
             "telemetry-only drift must not rebuild the full global board snapshot"
@@ -791,6 +805,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
         );
     });
 
+    server.release_bg();
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
