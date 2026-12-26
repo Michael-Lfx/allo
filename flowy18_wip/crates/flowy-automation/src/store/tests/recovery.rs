@@ -59,3 +59,82 @@ fn review_r12_recover_undelivered_interruption_without_rewriting_its_time() {
     reopened.mark_delivered(run.id, 13).unwrap();
     assert_eq!(reopened.mark_running_interrupted(15).unwrap(), vec![]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn review_r18_relogin_keeps_same_task_exclusive_until_cancelled() {
+    let path = temp_db();
+    let owner = automation("task", "router", 1);
+    let start = || {
+        let store = Arc::new(AutomationStore::open(&path).unwrap());
+        store.save(&owner).unwrap();
+        let worker = Worker::start(store, Arc::new(NeverPolled), WorkerConfig::default(), tokio::runtime::Handle::current());
+        worker.resume();
+        worker
+    };
+    let old = start();
+    let run = old.run_now(&owner).unwrap();
+    old.pause();
+    drop(old);
+    let new = start();
+    assert!(matches!(new.run_now(&owner), Err(crate::StartError::AlreadyRunning)));
+    tokio::task::yield_now().await;
+    let fresh = new.run_now(&owner).unwrap();
+    assert_ne!(fresh.id, run.id);
+    new.pause();
+    tokio::task::yield_now().await;
+}
+
+#[test]
+fn review_r20_revision_observes_prior_connection_finishing() {
+    let path = temp_db();
+    let old = AutomationStore::open(&path).unwrap();
+    let owner = automation("task", "router", 1);
+    old.save(&owner).unwrap();
+    let mut run = Run::started(owner.id, 2);
+    old.save_run(&run).unwrap();
+    let new = AutomationStore::open(&path).unwrap();
+    let before = new.runs_revision();
+    run.status = RunStatus::Succeeded;
+    run.finished_at_ms = Some(3);
+    old.save_run(&run).unwrap();
+    assert_eq!(new.run(run.id).unwrap(), Some(run));
+    assert!(new.runs_revision() > before);
+    assert_eq!(new.runs_revision(), new.runs_revision());
+}
+
+#[test]
+fn review_r21_pending_interruption_survives_retention() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let owner = automation("task", "router", 1);
+    store.save(&owner).unwrap();
+    let run = Run::started(owner.id, 2);
+    store.save_run(&run).unwrap();
+    let pending = store.mark_running_interrupted(3).unwrap();
+    for time in 4..24 {
+        store.save_run(&finished(&owner, time)).unwrap();
+    }
+    assert_eq!(store.prune(20).unwrap(), 0);
+    assert_eq!(store.mark_running_interrupted(25).unwrap(), pending);
+    assert!(store.mark_delivered(run.id, 26).unwrap());
+    assert_eq!(store.prune(20).unwrap(), 1);
+}
+
+#[test]
+fn review_r23_edited_definition_cannot_relabel_historical_interruption() {
+    let path = temp_db();
+    let store = AutomationStore::open(&path).unwrap();
+    let mut owner = automation("task", "router", 1);
+    store.save(&owner).unwrap();
+    let run = Run::started(owner.id, 2);
+    store.save_run(&run).unwrap();
+    assert_eq!(store.mark_running_interrupted(3).unwrap().len(), 1);
+    owner.title = "replacement".into();
+    owner.action = Action::AgentTask {prompt:"changed".into()};
+    store.save(&owner).unwrap();
+    drop(store);
+    let reopened = AutomationStore::open(&path).unwrap();
+    assert!(reopened.mark_running_interrupted(4).unwrap().is_empty());
+    let preserved = reopened.run(run.id).unwrap().unwrap();
+    assert_eq!(preserved.status, RunStatus::Interrupted);
+    assert_eq!(preserved.delivered_at_ms, None);
+}

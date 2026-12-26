@@ -103,3 +103,7 @@ fn snapshot(
     fs::hard_link(temp, archive)?;
     Ok(true)
 }
+
+pub fn export_legacy_history(_dir: &Path, _task: super::AutomationId, _output: &Path) -> Result<(), StoreError> {
+    Err(invalid().into())
+}

@@ -793,3 +793,90 @@ fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn pending_profile() -> crate::session::Session {
+    crate::session::Session {
+        email: "local@example.test".into(),
+        display_name: "Local".into(),
+        user_id: None,
+        access_token: "profile-retry-test".into(),
+    }
+}
+
+#[test]
+fn review_r19_profile_and_account_bound_to_origin() {
+    const PARENT: &str = "FLOWY_TEST_ORIGIN_868";
+    let user = crate::session::Session { user_id: Some(42), ..pending_profile() };
+    if let Some(root) = std::env::var_os(PARENT) {
+        let store = SessionStore::new(root.into());
+        let key = crate::app::verified_account_key(&user).unwrap();
+        assert_ne!(key, crate::disk::account_storage_key(Some(42), &user.email));
+        assert!(store.load().is_none(), "different origin reused a bearer token");
+        return;
+    }
+    let root = test_root("origin-868");
+    let store = SessionStore::new(root.clone());
+    store.save(&user).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::auth::tests::review_r19_profile_and_account_bound_to_origin"])
+        .env("FLOWY_API_BASE_URL", "https://other.example.test/claw")
+        .env(PARENT, &root)
+        .output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(store.load(), Some(user));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn review_r17_incomplete_session_recovers_from_transient_me_error(cx: &TestAppContext) {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    const CHILD: &str = "FLOWY_TEST_ME_868";
+    if std::env::var_os(CHILD).is_some() {
+        let root = test_root("me-868");
+        let store = SessionStore::new(root.clone());
+        store.save(&pending_profile()).unwrap();
+        let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+        for _ in 0..150 {
+            vcx.executor().advance_clock(Duration::from_millis(100));
+            vcx.run_until_parked();
+            if store.load().unwrap().user_id == Some(42) { break; }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(store.load().unwrap().user_id, Some(42));
+        app.update(&mut vcx, |app, cx| {
+            assert_eq!(app.auth.read(cx).session().unwrap().user_id, Some(42));
+            assert!(app.automations.read(cx).service().is_some());
+        });
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::auth::tests::review_r17_incomplete_session_recovers_from_transient_me_error"])
+        .env("FLOWY_API_BASE_URL", format!("http://{}", listener.local_addr().unwrap()))
+        .env(CHILD, "1")
+        .spawn().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut attempts = 0;
+    while child.try_wait().unwrap().is_none() {
+        let Ok((mut stream, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0; 4096];
+        let Ok(size) = stream.read(&mut buf) else {continue;};
+        let request = String::from_utf8_lossy(&buf[..size]).to_ascii_lowercase();
+        if request.starts_with("get /user/me ") && request.contains("bearer profile-retry-test") {
+            attempts += 1;
+        }
+        let body = if attempts >= 2 && request.starts_with("get /user/me ") {
+            r#"{"code":200,"msg":"ok","data":{"id":42}}"#
+        } else {
+            r#"{"code":503,"msg":"temporary"}"#
+        };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(attempts, 2);
+}

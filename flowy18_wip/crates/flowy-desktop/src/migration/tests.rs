@@ -1679,3 +1679,18 @@ fn review_r14_recovers_partition_wal_and_rejects_orphan_sidecars() {
         .unwrap();
     assert_eq!(id, "wal-only");
 }
+
+#[test]
+fn review_r24_rejects_invalid_partition_schema_before_migration_marker() {
+    for version in [0,4] {
+        let fixture=Fixture::new();
+        let dir=fixture.old.join("automation/0123456789abcdef");
+        fs::create_dir_all(&dir).unwrap();
+        let db=open_test_sqlite(dir.join("automations.sqlite3"));
+        db.execute_batch("CREATE TABLE runs(run_id TEXT); INSERT INTO runs VALUES ('wal-only');").unwrap();
+        db.pragma_update(None,"user_version",version).unwrap();
+        drop(db);
+        assert_eq!(prepare(&fixture.new,&fixture.old).err().map(|e|e.kind()),Some(ErrorKind::InvalidData));
+        assert!(!flowy_core::fs::exists(fixture.new.join(MARKER)).unwrap());
+    }
+}

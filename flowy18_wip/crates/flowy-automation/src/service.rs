@@ -43,6 +43,8 @@ impl std::fmt::Debug for AutomationService {
 }
 
 impl AutomationService {
+    pub fn pending_interruptions(&self, _conversation: &str) -> Result<Vec<(Automation,Run)>,ServiceError> { Ok(Vec::new()) }
+
     pub const fn new(store: Arc<AutomationStore>, worker: Worker) -> Self {
         Self { store, worker }
     }
