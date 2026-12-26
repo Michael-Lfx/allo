@@ -593,8 +593,20 @@ fn review_r4_relogin_recovers_unpolled_own_run(cx: &TestAppContext) {
     check_account_run_recovery(cx, RunLogin::Same);
 }
 
+#[gpui::test]
+fn review_r10_incomplete_profile_never_opens_an_email_automation_store(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::Incomplete);
+}
+
+#[gpui::test]
+fn review_r15_verified_title_survives_six_new_runs_and_inbox_reload(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::Historical);
+}
+
 #[derive(Clone, Copy)]
 enum RunLogin {
+    Incomplete,
+    Historical,
     Switch,
     ColdSwitch,
     Same,
@@ -682,6 +694,58 @@ fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
         }
         app.load_account_notifications(cx);
         assert!(has_run(app));
+        if matches!(login, RunLogin::Incomplete) {
+            let incomplete = crate::session::Session {user_id: None, ..a.clone()};
+            let fallback = crate::disk::account_storage_key(None, &incomplete.email);
+            let path = crate::app::runtime::automation_runtime::automation_store_path(&root, Some(&fallback));
+            assert!(!path.exists());
+            // An inbox written by an older email-fallback build must stay
+            // untouched until ownership can be established.
+            let mut old = store.load_or_init(&fallback, 1);
+            let item = app.notifications.items(NotificationTab::All).into_iter()
+                .find(|item| item.event_key == key).unwrap().clone();
+            assert!(old.ingest(item, false));
+            store.save_if_dirty(&mut old).unwrap();
+            let old_path = store.path_for_account(&fallback);
+            let original = std::fs::read(&old_path).unwrap();
+            app.auth.update(cx, |auth, _| auth.set_session_for_test(Some(incomplete.clone())));
+            app.on_auth_event(&super::AuthEvent::SignedIn(incomplete), cx);
+            assert!(!path.exists(), "missing profile split a single account's tasks into an email store");
+            assert!(app.automations.read(cx).service().is_none());
+            assert!(!has_run(app));
+            assert_eq!(app.visible_notification_count(cx), 0);
+            app.activate_notification_by_key(&key, cx);
+            app.mark_all_notifications_read(cx);
+            assert_eq!(std::fs::read(&old_path).unwrap(), original);
+            assert_eq!(app.automations.read(cx).test_page().view, AutomationView::List);
+            app.auth.update(cx, |auth, _| auth.set_session_for_test(Some(a.clone())));
+            app.on_auth_event(&super::AuthEvent::SignedIn(a), cx);
+            assert!(has_run(app));
+            let restored = app.automations.read(cx).service().unwrap();
+            assert_eq!(restored.get(task.id).unwrap().title, task.title);
+            assert_eq!(restored.run(run.id).unwrap(), Some(run));
+            return;
+        }
+        if matches!(login, RunLogin::Historical) {
+            for i in 1..=6 {
+                let mut later = Run::started(task.id, 10 + i * 10);
+                later.status = RunStatus::Succeeded;
+                later.finished_at_ms = Some(11 + i * 10);
+                db.save_run(&later).unwrap();
+            }
+            app.load_account_notifications(cx);
+            let items = app.notification_items_for_display(NotificationTab::All, cx);
+            // 1 already-persisted notification plus the most recent 5.
+            // The unseen intervening run must not be backfilled here.
+            assert_eq!(items.iter().filter(|i| i.kind == crate::notifications::NotificationKind::AutomationFinished).count(), 6);
+            let item = items.iter().find(|item| item.event_key == key).unwrap();
+            assert!(!item.read);
+            assert_eq!(item.title, task.title);
+            app.activate_notification_by_key(&key, cx);
+            assert_eq!(app.automations.read(cx).test_page().view, AutomationView::Run(run.id));
+            assert_eq!(app.notifications.unread_count(), 5);
+            return;
+        }
         if matches!(login, RunLogin::ColdSwitch) {
             // A crash after auth persistence leaves B's older notification file intact.
             let sessions = SessionStore::new(root.clone());

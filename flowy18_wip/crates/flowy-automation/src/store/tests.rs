@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use crate::schedule::TriggerSpec;
 
@@ -405,4 +407,43 @@ fn v3_migrates_to_v4_with_scoped_rows_immutable_across_updates_and_reopen() {
     assert_eq!(kept.title, "renamed");
     assert_eq!(kept.context_scope_json, Some(scope_a));
     let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn review_r9_quarantines_shared_tasks_with_wal_history_once() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    let source = AutomationStore::open(&path).unwrap();
+    source.lock().execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;").unwrap();
+    let task = automation("private", "r-legacy", 1);
+    source.save(&task).unwrap();
+    let run = finished(&task, 2);
+    source.save_run(&run).unwrap();
+    assert!(root.join("automations.sqlite3-wal").is_file());
+    assert!(migrate_legacy_store(root).unwrap());
+    let archive = root.join("unassigned/automations.sqlite3");
+    assert!(archive.is_file());
+    assert_eq!(source.get(task.id).unwrap(), Some(task.clone()));
+    assert_eq!(source.run(run.id).unwrap(), Some(run.clone()));
+    source.delete(task.id).unwrap();
+    assert!(migrate_legacy_store(root).unwrap());
+    let snapshot = AutomationStore::open(&archive).unwrap();
+    assert_eq!(snapshot.get(task.id).unwrap(), Some(task));
+    assert_eq!(snapshot.run(run.id).unwrap(), Some(run));
+    assert_eq!(std::fs::read_dir(root).unwrap().flatten().filter(|e| e.path().is_dir()).count(), 1);
+    drop(snapshot);
+    drop(source);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn review_r9_rejects_corrupt_shared_store_without_replacing_it() {
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(&path, b"not SQLite").unwrap();
+    assert!(migrate_legacy_store(root).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not SQLite");
+    assert!(!root.join("unassigned/automations.sqlite3").exists());
+    std::fs::remove_dir_all(root).unwrap();
 }

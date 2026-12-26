@@ -1623,3 +1623,19 @@ fn open_test_sqlite(path: impl AsRef<Path>) -> rusqlite::Connection {
     )]
     rusqlite::Connection::open(open_path).unwrap()
 }
+
+#[test]
+fn review_r14_rejects_corrupt_partitioned_automation_stores() {
+    for key in ["0123456789abcdef", "unassigned", "signed-out"] {
+        let fixture = Fixture::new();
+        let file = format!("automation/{key}/automations.sqlite3");
+        write(&fixture.old, &file, b"not SQLite");
+        assert_eq!(
+            prepare(&fixture.new, &fixture.old).err().map(|error| error.kind()),
+            Some(ErrorKind::InvalidData),
+            "corrupt partition: {key}"
+        );
+        assert!(!fixture.new.join(MARKER).exists());
+        assert_eq!(fs::read(fixture.old.join(file)).unwrap(), b"not SQLite");
+    }
+}

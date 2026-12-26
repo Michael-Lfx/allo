@@ -1692,3 +1692,36 @@ fn cold_interrupted_delivery_is_bound_to_the_original_account_service() {
     );
     assert_eq!(record(&handle, &router).messages.len(), 1);
 }
+
+#[test]
+fn review_r13_cold_recovery_rechecks_archived_task_and_router() {
+    let root = Scratch::new("recovery-archived");
+    let handle = echo_handle(&root.0);
+    let router = handle.create_router_session().unwrap();
+    install_service(&handle);
+    let service = lock(&handle.inner.state.automation).clone().unwrap();
+    let template = automation(&router, Access::Read);
+    let task = service.create_in_scope(&router, flowy_automation::AutomationInput {
+        title: template.title,
+        action: template.action,
+        trigger: template.trigger,
+        access: template.access,
+    }, template.context_scope_json.as_deref().unwrap()).unwrap();
+    let interrupted = Run {
+        status: RunStatus::Interrupted,
+        finished_at_ms: Some(11),
+        ..Run::started(task.id, 10)
+    };
+    let executor = handle.automation_executor();
+    let pending = executor.deliver(&task, &interrupted);
+    assert_eq!(service.archive_conversation(&router).unwrap(), 1);
+    assert!(!handle.runtime_handle().block_on(pending));
+    assert_eq!(record(&handle, &router).messages.len(), 0);
+    service.unarchive_conversation(&router).unwrap();
+    handle.set_session_archived(&router, true).unwrap();
+    assert!(!handle.runtime_handle().block_on(executor.deliver(&task, &interrupted)));
+    handle.set_session_archived(&router, false).unwrap();
+    assert_eq!(record(&handle, &router).messages.len(), 0);
+    assert!(handle.runtime_handle().block_on(executor.deliver(&task, &interrupted)));
+    assert_eq!(record(&handle, &router).messages.len(), 1);
+}

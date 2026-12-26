@@ -880,4 +880,52 @@ mod tests {
         drop(handle);
         let _ = std::fs::remove_dir_all(helper_root);
     }
+
+    #[gpui::test]
+    fn review_r9_legacy_store_is_recoverable_but_never_attached(cx: &gpui::TestAppContext) {
+        use crate::app::test_support::{open_sized_app, test_root};
+        let root = test_root("unassigned-automations");
+        let dir = root.join("automation");
+        let db = AutomationStore::open(&dir.join("automations.sqlite3")).unwrap();
+        let task = Automation {
+            id: AutomationId::generate(),
+            conversation_id: "legacy-router".into(),
+            title: "private legacy title".into(),
+            action: Action::Reminder { text: "private reminder".into() },
+            trigger: TriggerSpec::Once { scheduled_at_ms: 1000 },
+            access: Access::Read,
+            enabled: true, paused_reason: None, grant: None,
+            next_run_at_ms: Some(1000), created_at_ms: 100, updated_at_ms: 100,
+            context_scope_json: None,
+        };
+        db.save(&task).unwrap();
+        let run = Run::started(task.id, 200);
+        db.save_run(&run).unwrap();
+        drop(db);
+        for id in [101, 202] {
+            crate::session::SessionStore::new(root.clone()).save(&crate::session::Session {
+                user_id: Some(id), email: format!("{id}@example.com"),
+                access_token: "test".into(), display_name: "local".into(),
+            }).unwrap();
+            let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+            app.update(&mut vcx, |app, cx| {
+                app.cloud_sync.update(cx, crate::app::runtime::cloud_sync::CloudSyncRuntime::reset);
+                let rt = app.automations.read(cx);
+                let service = rt.service().unwrap();
+                assert_eq!(service.list().unwrap().len(), 0);
+                assert_eq!(service.run(run.id).unwrap(), None);
+                let page = rt.visible_automation_page().expect("show a non-sensitive recovery notice");
+                assert_eq!(page.feedback, Some("auto.legacy_archive"));
+                assert_eq!(page.automations.len(), 0);
+                assert_eq!(page.runs.len(), 0);
+            });
+        }
+        let archived = dir.join("unassigned/automations.sqlite3");
+        assert!(archived.is_file());
+        let snapshot = AutomationStore::open(&archived).unwrap();
+        assert_eq!(snapshot.get(task.id).unwrap(), Some(task));
+        assert_eq!(snapshot.run(run.id).unwrap(), Some(run));
+        drop(snapshot);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -599,3 +599,6 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
 
 #[cfg(test)]
 mod tests;
+
+mod legacy;
+pub use legacy::migrate_legacy_store;
