@@ -1660,3 +1660,35 @@ impl AgentHandle {
         );
     }
 }
+
+#[test]
+fn cold_interrupted_delivery_is_bound_to_the_original_account_service() {
+    let root = Scratch::new("cold-interrupted-account");
+    let handle = echo_handle(&root.0);
+    let router = handle.create_router_session().unwrap();
+    let task = automation(&router, Access::Read);
+    let interrupted = Run {
+        status: RunStatus::Interrupted,
+        output: Some("account-a-private".into()),
+        finished_at_ms: Some(11),
+        ..Run::started(task.id, 10)
+    };
+    install_service(&handle);
+    let original = handle.automation_executor();
+    let pending = original.deliver(&task, &interrupted);
+    // Keep the old service alive to model an in-flight callback.
+    let previous = lock(&handle.inner.state.automation).clone().unwrap();
+    handle.set_automation_service(None);
+    install_service(&handle);
+    assert!(!handle.runtime_handle().block_on(pending));
+    assert!(record(&handle, &router).messages.is_empty());
+
+    handle.set_automation_service(Some(previous));
+    let current = handle.automation_executor();
+    assert!(
+        handle
+            .runtime_handle()
+            .block_on(current.deliver(&task, &interrupted))
+    );
+    assert_eq!(record(&handle, &router).messages.len(), 1);
+}
