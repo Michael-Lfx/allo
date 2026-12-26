@@ -578,6 +578,23 @@ fn codex_r2_select_tier_install_failure_preserves_route_config_and_ui_consistenc
 
 #[gpui::test]
 fn t8a_switch_does_not_import_previous_accounts_runs(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::Switch);
+}
+
+#[gpui::test]
+fn review_r1_cold_boot_after_session_save_does_not_import_foreign_runs(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::ColdSwitch);
+}
+
+#[gpui::test]
+fn review_r4_relogin_recovers_unpolled_own_run(cx: &TestAppContext) {
+    check_account_run_recovery(cx, RunLogin::Same);
+}
+
+#[derive(Clone, Copy)]
+enum RunLogin { Switch, ColdSwitch, Same }
+
+fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
     use crate::notifications::{
         NotificationItem, NotificationStore, NotificationTab,
     };
@@ -635,14 +652,36 @@ fn t8a_switch_does_not_import_previous_accounts_runs(cx: &TestAppContext) {
         run.finished_at_ms = Some(11);
         db.save_run(&run).unwrap();
         let key = NotificationItem::automation_run_key(&run.id.to_string());
-        app.load_account_notifications(false, cx);
         let has_run = |app: &FlowyApp| {
             app.notifications
                 .items(NotificationTab::All)
                 .iter()
                 .any(|item| item.event_key == key)
         };
+        if matches!(login, RunLogin::Same) {
+            // Finished in SQLite, but not yet observed by the polling loop.
+            assert!(!has_run(app));
+            app.sign_out(cx);
+            app.auth.update(cx, |auth, _| auth.set_session_for_test(Some(a.clone())));
+            app.on_auth_event(&super::AuthEvent::SignedIn(a), cx);
+            assert!(has_run(app), "same-account re-login lost a completed run");
+            assert_eq!(app.notifications.unread_count(), 1);
+            return;
+        }
+        app.load_account_notifications(false, cx);
         assert!(has_run(app));
+        if matches!(login, RunLogin::ColdSwitch) {
+            // A crash after auth persistence leaves B's older notification file intact.
+            let sessions = SessionStore::new(root.clone());
+            sessions.save(&b).unwrap();
+            app.stop_automation_runtime(cx);
+            app.auth.update(cx, |auth, _| auth.set_session_for_test(sessions.load()));
+            app.start_automation(cx);
+            app.load_account_notifications(false, cx);
+            assert!(!has_run(app), "B imported A's result on cold startup");
+            assert!(app.automations.read(cx).service().unwrap().run(run.id).unwrap().is_none());
+            return;
+        }
         app.activate_notification_by_key(&key, cx);
         assert_eq!(
             app.automations.read(cx).test_page().view,

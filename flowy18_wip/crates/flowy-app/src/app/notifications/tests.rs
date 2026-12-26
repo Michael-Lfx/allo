@@ -222,6 +222,9 @@ enum RunTarget {
     OfflineStore,
     LostDirectory,
     LegacyScope,
+    StaleView,
+    LostSummary,
+    Archived,
 }
 
 fn test_session(user_id: i64) -> flowy_auth::Session {
@@ -292,9 +295,11 @@ fn check_run_target(cx: &TestAppContext, target: RunTarget, sample: usize) {
                     action: Action::Reminder {
                         text: "Hello".into(),
                     },
-                    trigger: TriggerSpec::Once { scheduled_at_ms: i },
+                    trigger: TriggerSpec::Once {
+                        scheduled_at_ms: baseline + i * 100_000,
+                    },
                     access: Access::Read,
-                    enabled: false,
+                    enabled: matches!(target, RunTarget::Archived),
                     paused_reason: None,
                     grant: None,
                     next_run_at_ms: None,
@@ -310,6 +315,7 @@ fn check_run_target(cx: &TestAppContext, target: RunTarget, sample: usize) {
                 let mut run = Run::started(task.id, baseline + i * 10);
                 run.finished_at_ms = Some(baseline + i * 10 + 1);
                 run.status = RunStatus::Succeeded;
+                run.output = Some("A-472".into());
                 store.save_run(&run).unwrap();
                 run.id
             });
@@ -375,6 +381,27 @@ fn check_run_target(cx: &TestAppContext, target: RunTarget, sample: usize) {
             assert_eq!(draft.attachments[0].path, b.join("测试记录.md"));
         }
     };
+    if matches!(target, RunTarget::StaleView) {
+        app.update(&mut vcx, |app, cx| {
+            app.activate_notification_by_key(&keys[0], cx);
+            assert_eq!(
+                app.automation_view.read(cx).test_page().unwrap().view,
+                AutomationView::Run(ids[0])
+            );
+            app.select_navigation("chat", Section::Studio, cx);
+            std::fs::rename(&a, root.join("moved")).unwrap();
+            app.select_navigation("automation", Section::Automation, cx);
+            app.refresh_automation(cx);
+            assert_eq!(app.section, Section::Automation);
+            assert_eq!(reads(app), [true, false]);
+            assert!(!app.automation_view.read(cx).test_page().is_some_and(
+                |page| page.runs.iter().any(|run| run.id == ids[0])
+            ));
+        });
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+        return;
+    }
     let index = sample % 2;
     let success = matches!(
         target,
@@ -383,6 +410,29 @@ fn check_run_target(cx: &TestAppContext, target: RunTarget, sample: usize) {
     let before = app.update(&mut vcx, |app, cx| {
         assert_eq!(reads(app), [false, false]);
         match target {
+            RunTarget::Archived => {
+                let service = app.automations.read(cx).service().unwrap();
+                assert_eq!(service.archive_conversation(&current).unwrap(), 2);
+                assert!(
+                    app.studio
+                        .read(cx)
+                        .agent
+                        .list_sessions()
+                        .iter()
+                        .any(|session| session.id == current
+                            && !session.archived)
+                );
+            }
+            RunTarget::LostSummary => {
+                std::fs::rename(&a, root.join("moved")).unwrap();
+                app.load_account_notifications(false, cx);
+                assert!(
+                    app.notifications
+                        .items(NotificationTab::All)
+                        .iter()
+                        .all(|item| !item.summary.contains("A-472"))
+                );
+            }
             RunTarget::Missing => {
                 let service =
                     app.automations.read(cx).service().unwrap().clone();
@@ -576,4 +626,45 @@ fn t8a_lost_directory(cx: &TestAppContext) {
 #[gpui::test]
 fn t8a_legacy_scope(cx: &TestAppContext) {
     check_run_target(cx, RunTarget::LegacyScope, 0);
+}
+
+#[gpui::test]
+fn review_r2_reentry_requires_valid_scope(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::StaleView, 0);
+}
+#[gpui::test]
+fn review_r3_invalid_scope_hides_output(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::LostSummary, 0);
+}
+#[gpui::test]
+fn review_r5_archived_task_with_stale_session(cx: &TestAppContext) {
+    check_run_target(cx, RunTarget::Archived, 0);
+}
+#[gpui::test]
+fn review_r6_same_router_has_distinct_folder_scopes(cx: &TestAppContext) {
+    let root = test_root("folder-scope");
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            let owner = panel.agent.create_router_session().unwrap();
+            panel.open_session(&owner, cx);
+            let keys = ["A", "B"].map(|name| {
+                let dir = root.join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let bound = panel.bind_draft_workspace(&dir, cx).unwrap();
+                let expected = flowy_agent::turn_context_scope_key(
+                    &flowy_agent::TurnScope::project(None, bound),
+                )
+                .unwrap();
+                assert_eq!(
+                    panel.agent.active_context_scope_key(),
+                    Some(expected.clone())
+                );
+                expected
+            });
+            assert_ne!(keys[0], keys[1]);
+        });
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
 }
