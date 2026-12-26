@@ -67,7 +67,12 @@ async fn review_r18_relogin_keeps_same_task_exclusive_until_cancelled() {
     let start = || {
         let store = Arc::new(AutomationStore::open(&path).unwrap());
         store.save(&owner).unwrap();
-        let worker = Worker::start(store, Arc::new(NeverPolled), WorkerConfig::default(), tokio::runtime::Handle::current());
+        let worker = Worker::start(
+            store,
+            Arc::new(NeverPolled),
+            WorkerConfig::default(),
+            tokio::runtime::Handle::current(),
+        );
         worker.resume();
         worker
     };
@@ -76,7 +81,10 @@ async fn review_r18_relogin_keeps_same_task_exclusive_until_cancelled() {
     old.pause();
     drop(old);
     let new = start();
-    assert!(matches!(new.run_now(&owner), Err(crate::StartError::AlreadyRunning)));
+    assert!(matches!(
+        new.run_now(&owner),
+        Err(crate::StartError::AlreadyRunning)
+    ));
     tokio::task::yield_now().await;
     let fresh = new.run_now(&owner).unwrap();
     assert_ne!(fresh.id, run.id);
@@ -129,12 +137,69 @@ fn review_r23_edited_definition_cannot_relabel_historical_interruption() {
     store.save_run(&run).unwrap();
     assert_eq!(store.mark_running_interrupted(3).unwrap().len(), 1);
     owner.title = "replacement".into();
-    owner.action = Action::AgentTask {prompt:"changed".into()};
+    owner.action = Action::AgentTask {
+        prompt: "changed".into(),
+    };
     store.save(&owner).unwrap();
     drop(store);
     let reopened = AutomationStore::open(&path).unwrap();
-    assert!(reopened.mark_running_interrupted(4).unwrap().is_empty());
+    assert_eq!(
+        reopened.mark_running_interrupted(4).unwrap(),
+        Vec::<Run>::new()
+    );
     let preserved = reopened.run(run.id).unwrap().unwrap();
     assert_eq!(preserved.status, RunStatus::Interrupted);
     assert_eq!(preserved.delivered_at_ms, None);
+}
+
+#[test]
+fn review_r24_missing_unique_keys_cannot_be_migrated() {
+    for key in ["automation_id", "run_id"] {
+        let db = Connection::open_in_memory().unwrap();
+        let column = format!("{key} TEXT NOT NULL");
+        db.execute_batch(&SCHEMA.replace(&format!("{column} UNIQUE"), &column))
+            .unwrap();
+        assert!(legacy::validate_automation_database(&db).is_err(), "{key}");
+    }
+}
+
+struct BlockDelivery;
+impl RunExecutor for BlockDelivery {
+    fn run<'a>(
+        &'a self,
+        _: &'a Automation,
+        _: RunId,
+        _: CancelToken,
+    ) -> RunFuture<'a> {
+        Box::pin(async {
+            crate::RunReport::new(None, crate::RunOutcome::Succeeded)
+        })
+    }
+    fn deliver<'a>(
+        &'a self,
+        _: &'a Automation,
+        _: &'a Run,
+    ) -> crate::DeliverFuture<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+#[tokio::test(flavor = "current_thread")]
+async fn review_r18_finished_run_releases_lease_before_delivery() {
+    let store = Arc::new(AutomationStore::open_in_memory().unwrap());
+    let task = automation("task", "router", 1);
+    store.save(&task).unwrap();
+    let worker = Worker::start(
+        Arc::clone(&store),
+        Arc::new(BlockDelivery),
+        WorkerConfig::default(),
+        tokio::runtime::Handle::current(),
+    );
+    worker.resume();
+    let first = worker.run_now(&task).unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        store.run(first.id).unwrap().unwrap().status,
+        RunStatus::Succeeded
+    );
+    assert_ne!(worker.run_now(&task).unwrap().id, first.id);
 }

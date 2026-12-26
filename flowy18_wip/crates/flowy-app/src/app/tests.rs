@@ -2000,7 +2000,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         display_name: "Automation".into(),
         user_id: Some(42),
     };
-    let key = crate::disk::account_storage_key(session.user_id, &session.email);
+    let key = crate::app::verified_account_key(&session).unwrap();
     SessionStore::new(root.clone()).save(&session).unwrap();
     let _ = NotificationStore::new(root.clone()).load_or_init(&key, 1_000);
     let (app, cx) = cx.add_window_view(|window, cx| {

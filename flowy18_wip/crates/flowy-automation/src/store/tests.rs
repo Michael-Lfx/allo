@@ -320,6 +320,7 @@ fn runs_revision_advances_across_all_run_mutations() {
 
     store.save_run(&done2).unwrap();
     assert!(store.runs_revision() > rev);
+    assert!(store.mark_delivered(claimed_run.id, 32).unwrap());
     rev = store.runs_revision();
     assert_eq!(store.prune(1).unwrap(), 2);
     assert!(store.runs_revision() > rev);
@@ -491,46 +492,62 @@ fn review_r9_rejects_corrupt_shared_store_without_replacing_it() {
 
 #[test]
 fn review_r16_recover_only_selected_history_without_grants() {
-    let path=temp_db();
-    let root=path.parent().unwrap();
-    let source=AutomationStore::open(&path).unwrap();
-    let owner=automation("verified", "router", 1);
-    let other=automation("unrelated", "router", 2);
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    let source = AutomationStore::open(&path).unwrap();
+    let owner = automation("verified", "router", 1);
+    let other = automation("unrelated", "router", 2);
     source.save(&owner).unwrap();
     source.save(&other).unwrap();
-    let run=finished(&owner, 3);
+    let run = finished(&owner, 3);
     source.save_run(&run).unwrap();
     assert!(migrate_legacy_store(root).unwrap());
-    let export=root.join("history.json");
-    legacy::export_legacy_history(root,owner.id,&export).unwrap();
-    let contents=fs::read_to_string(&export).unwrap();
-    let report:serde_json::Value=serde_json::from_str(&contents).unwrap();
-    assert_eq!(report["task"]["automation_id"],owner.id.to_string());
-    assert_eq!(report["runs"][0]["run_id"],run.id.to_string());
+    let export = root.join("history.json");
+    legacy::export_legacy_history(root, owner.id, &export).unwrap();
+    let contents = fs::read_to_string(&export).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&contents).unwrap();
+    assert_eq!(report["task"]["automation_id"], owner.id.to_string());
+    assert_eq!(report["runs"][0]["run_id"], run.id.to_string());
     assert!(!contents.contains("unrelated"));
-    for key in ["grant_json","enabled","access"] { assert!(report["task"].get(key).is_none()); }
-    assert!(legacy::export_legacy_history(root,other.id,&export).is_err());
-    assert_eq!(fs::read_to_string(&export).unwrap(),contents);
+    for key in ["grant_json", "enabled", "access"] {
+        assert!(report["task"].get(key).is_none());
+    }
+    assert!(legacy::export_legacy_history(root, other.id, &export).is_err());
+    assert_eq!(fs::read_to_string(&export).unwrap(), contents);
     assert_eq!(source.get(owner.id).unwrap(), Some(owner));
 }
 
 #[test]
 fn review_r25_rearchive_new_history_after_a_downgrade() {
-    let path=temp_db();
-    let root=path.parent().unwrap();
-    let source=AutomationStore::open(&path).unwrap();
-    let first=automation("verified", "router", 1);
+    let path = temp_db();
+    let root = path.parent().unwrap();
+    let source = AutomationStore::open(&path).unwrap();
+    let first = automation("verified", "router", 1);
     source.save(&first).unwrap();
     assert!(migrate_legacy_store(root).unwrap());
-    let second=automation("later", "router", 2);
+    let second = automation("later", "router", 2);
     source.save(&second).unwrap();
     assert!(migrate_legacy_store(root).unwrap());
     assert!(migrate_legacy_store(root).unwrap());
-    let archives=fs::read_dir(root).unwrap().flatten().filter(|entry|entry.file_name().to_string_lossy().starts_with("unassigned")).collect::<Vec<_>>();
-    assert_eq!(archives.len(),2);
+    let archives = fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("unassigned")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(archives.len(), 2);
     drop(source);
     fs::remove_file(&path).unwrap();
-    for task in [first,second] {
-        legacy::export_legacy_history(root,task.id,&root.join(format!("{}.json",task.id))).unwrap();
+    for task in [first, second] {
+        legacy::export_legacy_history(
+            root,
+            task.id,
+            &root.join(format!("{}.json", task.id)),
+        )
+        .unwrap();
     }
 }

@@ -113,6 +113,34 @@ impl AgentHandle {
         })
     }
 
+    /// Recheck only stored interruptions after an explicit route confirmation.
+    /// No worker is started and no scheduling state is changed.
+    pub(super) fn retry_interrupted_messages(&self, root: String) {
+        let Some(service) = lock(&self.inner.state.automation).clone() else {
+            return;
+        };
+        let executor = AgentRunExecutor {
+            harness: Arc::downgrade(&self.inner),
+            recovery_service: Some(Arc::downgrade(&service)),
+            run_epochs: std::sync::Mutex::new(std::collections::HashMap::new()),
+        };
+        self.runtime_handle().spawn(async move {
+            let source = Arc::clone(&service);
+            let Ok(Ok(pending)) = tokio::task::spawn_blocking(move || {
+                source.pending_interruptions(&root)
+            }).await else {
+                return;
+            };
+            for (task, run) in pending {
+                if executor.deliver(&task, &run).await
+                    && let Err(error) = service.mark_delivered(run.id, flowy_automation::now_ms())
+                {
+                    tracing::warn!(%error, "could not record interrupted message delivery");
+                }
+            }
+        });
+    }
+
     /// The agent's runtime, for the automation worker.
     #[must_use]
     pub fn runtime_handle(&self) -> tokio::runtime::Handle {
@@ -147,11 +175,13 @@ impl AgentRuntime {
             return Ok(false);
         };
         if !Weak::ptr_eq(owner, &Arc::downgrade(service))
+            || !service.is_interruption_pending(run.id)
             || !service.get(task.id).is_ok_and(|live| {
                 live.paused_reason
                     != Some(flowy_automation::PausedReason::Archived)
                     && live.conversation_id == task.conversation_id
                     && live.context_scope_json == task.context_scope_json
+                    && live.title == task.title
                     && live.action == task.action
                     && live.access == task.access
             })

@@ -147,7 +147,10 @@ impl std::fmt::Debug for FlowyApp {
 // store or expose an older inbox during that interval.
 fn verified_account_key(session: &crate::session::Session) -> Option<String> {
     let uid = session.user_id?;
-    Some(crate::disk::account_storage_key(Some(uid), &session.email))
+    let key = crate::disk::account_storage_key(Some(uid), &session.email);
+    let origin = flowy_auth::Config::default().effective_base_url();
+    // Even the default issuer cannot claim an unmarked UID-only partition.
+    Some(crate::disk::fnv1a_hex16(&format!("{key}|{origin}")))
 }
 
 impl FlowyApp {
@@ -247,6 +250,13 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
+            auth::AuthEvent::ProfileReady => {
+                if self.screen == Screen::Main {
+                    self.start_automation(cx);
+                    self.load_account_notifications(cx);
+                    cx.notify();
+                }
+            }
             auth::AuthEvent::SignedIn(_session) => {
                 // Always run the shared service-boundary reset so direct
                 // account switches (`A -> B` or `A -> B -> A`) advance

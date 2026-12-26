@@ -216,7 +216,8 @@ fn validate_automation_store(dir: &Path) -> io::Result<()> {
         }
         return Ok(());
     }
-    validate_sqlite(&path, "automations.sqlite3")
+    let db = open_validated_sqlite(&path, "automations.sqlite3")?;
+    flowy_automation::store::validate_automation_database(&db).map_err(invalid)
 }
 
 fn validate_sqlite(path: &Path, label: &str) -> io::Result<()> {

@@ -24,7 +24,7 @@ fn persist_runs(
         RunStatus, schedule::TriggerSpec,
     };
     let session = test_session(1);
-    let key = crate::disk::account_storage_key(session.user_id, &session.email);
+    let key = crate::app::verified_account_key(&session).unwrap();
     let store = AutomationStore::open(
         &crate::app::runtime::automation_runtime::automation_store_path(
             root,

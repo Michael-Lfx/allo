@@ -42,7 +42,7 @@ fn echo_handle(root: &std::path::Path) -> AgentHandle {
 }
 
 /// Installs a service whose worker never ticks, so only the host is tested.
-fn install_service(handle: &AgentHandle) {
+fn install_service(handle: &AgentHandle) -> Arc<AutomationStore> {
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let worker = Worker::start(
         Arc::clone(&store),
@@ -54,8 +54,10 @@ fn install_service(handle: &AgentHandle) {
         handle.runtime_handle(),
     );
     handle.set_automation_service(Some(Arc::new(AutomationService::new(
-        store, worker,
+        Arc::clone(&store),
+        worker,
     ))));
+    store
 }
 
 fn automation(conversation: &str, access: Access) -> Automation {
@@ -1666,7 +1668,7 @@ fn cold_interrupted_delivery_is_bound_to_the_original_account_service() {
     let root = Scratch::new("cold-interrupted-account");
     let handle = echo_handle(&root.0);
     let router = handle.create_router_session().unwrap();
-    install_service(&handle);
+    let store = install_service(&handle);
     let service = lock(&handle.inner.state.automation).clone().unwrap();
     let template = automation(&router, Access::Read);
     let task = service
@@ -1687,6 +1689,7 @@ fn cold_interrupted_delivery_is_bound_to_the_original_account_service() {
         finished_at_ms: Some(11),
         ..Run::started(task.id, 10)
     };
+    store.save_run(&interrupted).unwrap();
     let original = handle.automation_executor();
     let pending = original.deliver(&task, &interrupted);
     // Keep the old service alive to model an in-flight callback.
@@ -1711,7 +1714,7 @@ fn review_r13_cold_recovery_rechecks_archived_task_and_router() {
     let root = Scratch::new("recovery-archived");
     let handle = echo_handle(&root.0);
     let router = handle.create_router_session().unwrap();
-    install_service(&handle);
+    let store = install_service(&handle);
     let service = lock(&handle.inner.state.automation).clone().unwrap();
     let template = automation(&router, Access::Read);
     let task = service
@@ -1731,6 +1734,7 @@ fn review_r13_cold_recovery_rechecks_archived_task_and_router() {
         finished_at_ms: Some(11),
         ..Run::started(task.id, 10)
     };
+    store.save_run(&interrupted).unwrap();
     let executor = handle.automation_executor();
     let pending = executor.deliver(&task, &interrupted);
     assert_eq!(service.archive_conversation(&router).unwrap(), 1);
@@ -1758,34 +1762,68 @@ fn review_r22_confirming_route_retries_only_interrupted_messages() {
     let root = Scratch::new("route-recovery");
     let handle = echo_handle(&root.0);
     let router = handle.create_router_session().unwrap();
-    handle.set_service_route(Some(crate::route_identity::ServiceRouteDescriptor {
-        channel: "flowy_cloud".into(),
-        issuer: "https://issuer.example.com".into(),
-        service: "flowy".into(),
-        endpoint: "https://api.example.com/v1".into(),
-        verified_subject: Some("uid:101".into()),
-        billing_identity: "flowy_cloud_jwt".into(),
-        credential_ref_version: None,
-    })).unwrap();
-    let crate::SessionRouteStatus::ConfirmationRequired { confirmation, .. } =
-        handle.session_route_status(&router) else { panic!("route must require confirmation") };
+    handle
+        .set_service_route(Some(
+            crate::route_identity::ServiceRouteDescriptor {
+                channel: "flowy_cloud".into(),
+                issuer: "https://issuer.example.com".into(),
+                service: "flowy".into(),
+                endpoint: "https://api.example.com/v1".into(),
+                verified_subject: Some("uid:101".into()),
+                billing_identity: "flowy_cloud_jwt".into(),
+                credential_ref_version: None,
+            },
+        ))
+        .unwrap();
+    let crate::SessionRouteStatus::ConfirmationRequired {
+        confirmation, ..
+    } = handle.session_route_status(&router)
+    else {
+        panic!("route must require confirmation")
+    };
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
     let task = automation(&router, Access::Read);
     store.save(&task).unwrap();
     let run = Run::started(task.id, 10);
     store.save_run(&run).unwrap();
     let interrupted = store.mark_running_interrupted(11).unwrap().remove(0);
-    let worker = Worker::start(Arc::clone(&store),handle.automation_executor(), WorkerConfig::default(),handle.runtime_handle());
-    handle.set_automation_service(Some(Arc::new(AutomationService::new(Arc::clone(&store),worker))));
-    assert!(!handle.runtime_handle().block_on(handle.automation_executor().deliver(&task, &interrupted)));
-    assert!(record(&handle, &router).messages.is_empty());
+    let worker = Worker::start(
+        Arc::clone(&store),
+        handle.automation_executor(),
+        WorkerConfig::default(),
+        handle.runtime_handle(),
+    );
+    handle.set_automation_service(Some(Arc::new(AutomationService::new(
+        Arc::clone(&store),
+        worker,
+    ))));
+    assert!(
+        !handle.runtime_handle().block_on(
+            handle.automation_executor().deliver(&task, &interrupted)
+        )
+    );
+    assert_eq!(record(&handle, &router).messages.len(), 0);
     handle.confirm_session_route(&confirmation).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while store.run(run.id).unwrap().unwrap().delivered_at_ms.is_none() && std::time::Instant::now() < deadline {
+    while store
+        .run(run.id)
+        .unwrap()
+        .unwrap()
+        .delivered_at_ms
+        .is_none()
+        && std::time::Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(store.run(run.id).unwrap().unwrap().delivered_at_ms.is_some());
+    assert!(
+        store
+            .run(run.id)
+            .unwrap()
+            .unwrap()
+            .delivered_at_ms
+            .is_some()
+    );
     assert_eq!(record(&handle, &router).messages.len(), 1);
-    assert_eq!(store.runs_for(task.id,10).unwrap().len(), 1);
+    assert_eq!(store.runs_for(task.id, 10).unwrap().len(), 1);
     assert!(handle.confirm_session_route(&confirmation).is_err());
 }

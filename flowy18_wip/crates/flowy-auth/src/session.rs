@@ -23,6 +23,9 @@ pub struct SessionStore {
 #[derive(Serialize, Deserialize)]
 struct SessionFile {
     version: u32,
+    // Deliberately required. An older file has no evidence of its issuer;
+    // require sign-in rather than replaying that token to the current host.
+    api_base_url: String,
     access_token: String,
     email: String,
     display_name: String,
@@ -44,7 +47,11 @@ impl SessionStore {
     #[must_use]
     pub fn load(&self) -> Option<Session> {
         let file: SessionFile = read_json(&self.path())?;
-        if file.version != FORMAT_VERSION || file.access_token.is_empty() {
+        if file.version != FORMAT_VERSION
+            || file.access_token.is_empty()
+            || file.api_base_url
+                != crate::Config::default().effective_base_url()
+        {
             return None;
         }
         Some(Session {
@@ -58,6 +65,7 @@ impl SessionStore {
     pub fn save(&self, session: &Session) -> Result<(), AuthError> {
         let file = SessionFile {
             version: FORMAT_VERSION,
+            api_base_url: crate::Config::default().effective_base_url(),
             access_token: session.access_token.clone(),
             email: session.email.clone(),
             display_name: session.display_name.clone(),
@@ -105,6 +113,23 @@ mod tests {
             .join(format!("flowy-auth-session-{nanos}-{id}"));
         let _ = std::fs::remove_dir_all(&root);
         SessionStore::new(root)
+    }
+
+    #[test]
+    fn review_r19_session_without_issuer_requires_login() {
+        let store = temp_store();
+        let path = store.path();
+        super::write_json(
+            &path,
+            &serde_json::json!({
+                "version": 2, "access_token": "unknown", "user_id": 42,
+                "email": "local@example.test", "display_name": "Local"
+            }),
+        )
+        .unwrap();
+        assert!(store.load().is_none());
+        assert!(flowy_core::fs::is_file(path));
+        std::fs::remove_dir_all(store.root()).unwrap();
     }
 
     #[test]

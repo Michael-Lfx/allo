@@ -21,6 +21,7 @@ use crate::session::{Session, SessionStore};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum AuthEvent {
     SignedIn(Session),
+    ProfileReady,
 }
 
 /// Owns email OTP login state, persisted session storage, and auth tasks.
@@ -74,7 +75,7 @@ impl AuthController {
                 this.on_otp_changed(cx);
             }),
         ];
-        Self {
+        let mut controller = Self {
             session: initial_session,
             email,
             code,
@@ -91,7 +92,9 @@ impl AuthController {
             store: SessionStore::new(store_root),
             pending_inputs,
             _subscriptions: subscriptions,
-        }
+        };
+        controller.schedule_profile(1, cx);
+        controller
     }
 
     pub(in crate::app) const fn session(&self) -> Option<&Session> {
@@ -219,6 +222,7 @@ impl AuthController {
                         ctrl.message = Some("login.success");
                         ctrl.pending_req_no = None;
                         ctrl.cancel_cooldown();
+                        ctrl.schedule_profile(1, cx);
                         cx.emit(AuthEvent::SignedIn(session));
                     }
                     Err(AuthError::InvalidCode) => {
@@ -318,6 +322,71 @@ impl AuthController {
                     "login.diagnose_failed"
                 });
                 cx.notify();
+            },
+        ) {
+            self.task = Some(task);
+        }
+    }
+
+    // A successful OTP exchange may precede the first successful /user/me.
+    // Reuse the login task slot so signing out cancels both timers and polling.
+    fn schedule_profile(&mut self, delay: u64, cx: &Context<'_, Self>) {
+        if self.session.as_ref().is_none_or(|s| s.user_id.is_some()) {
+            return;
+        }
+        let generation = self.generation;
+        self.task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(delay))
+                .await;
+            let _ = weak.update(cx, |ctrl, cx| {
+                if ctrl.generation == generation {
+                    ctrl.fetch_profile(delay, cx);
+                }
+            });
+        }));
+    }
+
+    fn fetch_profile(&mut self, delay: u64, cx: &mut Context<'_, Self>) {
+        let Some(original) =
+            self.session.clone().filter(|s| s.user_id.is_none())
+        else {
+            return;
+        };
+        let generation = self.generation;
+        let token = original.access_token.clone();
+        let client = AuthClient::from_env();
+        if let Some(task) = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-auth-me",
+            move || client.fetch_me(&token),
+            |failure| Err(AuthError::Server(failure.to_string())),
+            move |ctrl, result, cx| {
+                if ctrl.generation != generation
+                    || ctrl.session.as_ref() != Some(&original)
+                {
+                    return;
+                }
+                match result {
+                    Ok(profile) => {
+                        let session = Session {
+                            user_id: Some(profile.id),
+                            ..original
+                        };
+                        if ctrl.store.save(&session).is_ok() {
+                            ctrl.session = Some(session);
+                            cx.emit(AuthEvent::ProfileReady);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    Err(
+                        AuthError::SessionExpired | AuthError::AuthRequired,
+                    ) => return,
+                    Err(_) => {}
+                }
+                ctrl.schedule_profile((delay * 2).min(60), cx);
             },
         ) {
             self.task = Some(task);

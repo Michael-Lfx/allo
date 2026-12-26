@@ -151,11 +151,33 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
     write(&fixture.old, "logs/old.log", b"diagnostics");
     let rules = fixture.old.join("automation");
     fs::create_dir(&rules).unwrap();
-    let db = open_test_sqlite(rules.join("automations.sqlite3"));
-    db.execute_batch(
-        "CREATE TABLE runs(id TEXT); INSERT INTO runs VALUES('run-1');",
+    let db = flowy_automation::AutomationStore::open(
+        &rules.join("automations.sqlite3"),
     )
     .unwrap();
+    let task = flowy_automation::Automation {
+        id: flowy_automation::AutomationId::generate(),
+        conversation_id: "migration-router".into(),
+        title: "History".into(),
+        action: flowy_automation::Action::Reminder {
+            text: "test".into(),
+        },
+        trigger: flowy_automation::schedule::TriggerSpec::Once {
+            scheduled_at_ms: 2,
+        },
+        access: flowy_automation::Access::Read,
+        enabled: false,
+        paused_reason: None,
+        grant: None,
+        next_run_at_ms: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        context_scope_json: None,
+    };
+    db.save(&task).unwrap();
+    let run = flowy_automation::Run::started(task.id, 1);
+    db.save_run(&run).unwrap();
+    assert_eq!(db.run(run.id).unwrap().as_ref(), Some(&run));
     drop(db);
     write(
         &fixture.old,
@@ -209,6 +231,13 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
     assert_eq!(current.messages[0].text(), text);
     assert_eq!(index.sessions[1].workspace.as_ref().unwrap().root, external);
     assert_eq!(SessionStore::new(fixture.new.clone()).load(), Some(auth));
+    let migrated = flowy_automation::AutomationStore::open(
+        &fixture.new.join("automation/automations.sqlite3"),
+    )
+    .unwrap();
+    assert_eq!(migrated.get(task.id).unwrap(), Some(task));
+    assert_eq!(migrated.run(run.id).unwrap(), Some(run));
+    drop(migrated);
     let entries = AcceptanceQueue::new(&fixture.new).replay().unwrap();
     assert_eq!(entries[0].id, receipt.id);
     assert_eq!(entries[0].completed_at_ms, Some(3));
@@ -1651,16 +1680,21 @@ fn review_r14_recovers_partition_wal_and_rejects_orphan_sidecars() {
     let database = "automations.sqlite3";
     let wal = "automations.sqlite3-wal";
     let seed = fixture.temp.0.join(database);
+    drop(flowy_automation::AutomationStore::open(&seed).unwrap());
     let writer = open_test_sqlite(&seed);
     writer
         .execute_batch(
             "PRAGMA journal_mode = WAL;
          PRAGMA wal_autocheckpoint = 0;
-         CREATE TABLE runs(run_id TEXT);
          PRAGMA wal_checkpoint(TRUNCATE);
-         INSERT INTO runs VALUES ('wal-only');",
+         INSERT INTO runs(run_id,automation_id,status,created_at_ms) VALUES ('wal-only','test','running',1);",
         )
         .unwrap();
+    let run = flowy_automation::Run::started(
+        flowy_automation::AutomationId::generate(),
+        2,
+    );
+    writer.execute("INSERT INTO runs(run_id,automation_id,status,created_at_ms,started_at_ms) VALUES (?1,?2,'running',2,2)",[run.id.to_string(),run.automation_id.to_string()]).unwrap();
     fs::copy(fixture.temp.0.join(wal), old.join(wal)).unwrap();
     assert!(fs::metadata(old.join(wal)).unwrap().len() > 0);
     assert_eq!(
@@ -1675,22 +1709,31 @@ fn review_r14_recovers_partition_wal_and_rejects_orphan_sidecars() {
     drop(prepare(&fixture.new, &fixture.old).unwrap());
     let migrated = open_test_sqlite(fixture.new.join(dir).join(database));
     let id: String = migrated
-        .query_row("SELECT run_id FROM runs", [], |row| row.get(0))
+        .query_row("SELECT run_id FROM runs ORDER BY id", [], |row| row.get(0))
         .unwrap();
     assert_eq!(id, "wal-only");
+    drop(migrated);
+    let store = flowy_automation::AutomationStore::open(
+        &fixture.new.join(dir).join(database),
+    )
+    .unwrap();
+    assert_eq!(store.run(run.id).unwrap(), Some(run));
 }
 
 #[test]
 fn review_r24_rejects_invalid_partition_schema_before_migration_marker() {
-    for version in [0,4] {
-        let fixture=Fixture::new();
-        let dir=fixture.old.join("automation/0123456789abcdef");
+    for version in [0, 4] {
+        let fixture = Fixture::new();
+        let dir = fixture.old.join("automation/0123456789abcdef");
         fs::create_dir_all(&dir).unwrap();
-        let db=open_test_sqlite(dir.join("automations.sqlite3"));
+        let db = open_test_sqlite(dir.join("automations.sqlite3"));
         db.execute_batch("CREATE TABLE runs(run_id TEXT); INSERT INTO runs VALUES ('wal-only');").unwrap();
-        db.pragma_update(None,"user_version",version).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
         drop(db);
-        assert_eq!(prepare(&fixture.new,&fixture.old).err().map(|e|e.kind()),Some(ErrorKind::InvalidData));
+        assert_eq!(
+            prepare(&fixture.new, &fixture.old).err().map(|e| e.kind()),
+            Some(ErrorKind::InvalidData)
+        );
         assert!(!flowy_core::fs::exists(fixture.new.join(MARKER)).unwrap());
     }
 }

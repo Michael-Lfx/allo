@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 
 use crate::executor::{CancelToken, RunExecutor, RunOutcome, RunReport};
 use crate::model::{Automation, AutomationId, Run, RunId, RunStatus, now_ms};
-use crate::store::{AutomationStore, LiveRun, StoreError};
+use crate::store::{AutomationStore, StoreError};
 
 /// An occurrence this many ticks late counts as missed rather than due.
 const MISSED_AFTER_TICKS: u32 = 2;
@@ -189,16 +189,16 @@ impl WorkerState {
             if !self.active.load(Ordering::Acquire) {
                 break;
             }
-            let overlapping =
-                inflight.values().any(|(id, _)| *id == automation.id);
-            let run = if missed {
-                Run::not_run(automation.id, RunStatus::Missed, now)
-            } else if overlapping {
-                Run::not_run(automation.id, RunStatus::Skipped, now)
+            let mut run = Run::started(automation.id, now);
+            let lease = if missed {
+                run = Run::not_run(automation.id, RunStatus::Missed, now);
+                None
+            } else if let Some(lease) = self.store.try_lease(&run) {
+                Some(lease)
             } else {
-                Run::started(automation.id, now)
+                run = Run::not_run(automation.id, RunStatus::Skipped, now);
+                None
             };
-            let lease = LiveRun::register(run.id);
             if !self.store.claim(&automation, next, &run)? {
                 continue;
             }
@@ -209,8 +209,7 @@ impl WorkerState {
             drop(inflight);
             let inner = Arc::clone(self);
             self.runtime.spawn(async move {
-                inner.execute(automation, run, cancel).await;
-                drop(lease);
+                inner.execute(automation, run, cancel, lease).await;
             });
         }
         Ok(())
@@ -229,7 +228,10 @@ impl WorkerState {
             return Err(StartError::NotReady);
         }
         let run = Run::started(automation.id, now_ms());
-        let lease = LiveRun::register(run.id);
+        let lease = self
+            .store
+            .try_lease(&run)
+            .ok_or(StartError::AlreadyRunning)?;
         let cancel = CancelToken::default();
         {
             let mut inflight = self.inflight();
@@ -245,8 +247,9 @@ impl WorkerState {
         let inner = Arc::clone(self);
         let (automation, started) = (automation.clone(), run.clone());
         self.runtime.spawn(async move {
-            inner.execute(automation, started, cancel).await;
-            drop(lease);
+            inner
+                .execute(automation, started, cancel, Some(lease))
+                .await;
         });
         Ok(run)
     }
@@ -256,6 +259,7 @@ impl WorkerState {
         automation: Automation,
         mut run: Run,
         cancel: CancelToken,
+        lease: Option<crate::store::LiveRun>,
     ) {
         let report = self.run_with_timeout(&automation, run.id, cancel).await;
         self.inflight().remove(&run.id);
@@ -272,6 +276,8 @@ impl WorkerState {
             tracing::warn!(%error, run = %run.id, "saving automation run failed");
             return;
         }
+        // Delivery can wait for a busy conversation after the run is final.
+        drop(lease);
         if run.status != RunStatus::Cancelled
             && self.executor.deliver(&automation, &run).await
             && let Err(error) = self.store.mark_delivered(run.id, now_ms())
