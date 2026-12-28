@@ -149,7 +149,7 @@ flowy-mcp = { path = "crates/flowy-mcp" }
 flowy-local-engine = { path = "crates/flowy-local-engine" }
 flowy-dylib = { path = "crates/flowy-dylib" }
 rusqlite = { version = "0.32", features = ["bundled"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 reqwest = { version = "0.12", default-features = false, features = [
