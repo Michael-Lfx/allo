@@ -1690,15 +1690,12 @@ fn bound_opus_cannot_be_redirected_by_an_unrelated_project_picker(
         ));
         // Windows TEMP can use an 8.3 alias while workspace roots are
         // resolved to long paths. Compare both actual directory identities.
-        let actual = draft
-            .workspace
-            .as_ref()
-            .unwrap()
-            .root
-            .canonicalize()
-            .unwrap();
-        assert_eq!(actual, project_a.canonicalize().unwrap());
-        assert_ne!(actual, bound_b.canonicalize().unwrap());
+        let actual = flowy_core::fs::canonicalize(
+            &draft.workspace.as_ref().unwrap().root,
+        )
+        .unwrap();
+        assert_eq!(actual, flowy_core::fs::canonicalize(&project_a).unwrap());
+        assert_ne!(actual, flowy_core::fs::canonicalize(&bound_b).unwrap());
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
