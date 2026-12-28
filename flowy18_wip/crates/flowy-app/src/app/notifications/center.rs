@@ -1,7 +1,7 @@
 //! Multi-source Notification Center state, cold-start reconciliation,
 //! cross-page unread clearing, and per-account lifecycle management.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use flowy_agent::{AgentHandle, SettledSessionResult};
@@ -11,6 +11,9 @@ use flowy_automation::{
 use flowy_studio::StudioSurface;
 use flowy_studio::ports::{now_epoch_ms, redact_trace_text};
 
+use super::toast_ledger::{
+    AutomationToastCandidate, ToastLedger, classify_automation_toast,
+};
 use crate::app::runtime::ota::UpdateStatus;
 use crate::app::verified_account_key;
 use crate::app::{Screen, Section};
@@ -55,6 +58,12 @@ pub(in crate::app) struct NotificationCenter {
     // Derived from this account's run store only. Never trust cached inbox
     // strings to identify or display an automation from an older database.
     run_tasks: HashMap<String, AutomationId>,
+    // Actionable automation runs discovered during sync that still need
+    // cross-process dedup claiming and OS toast dispatch.
+    pending_automation_toasts: Vec<AutomationToastCandidate>,
+    // Deferred toast tag captured when an OS toast reopens a closed window
+    // before the background agent finishes initializing.
+    pending_toast_tag: Option<String>,
 }
 
 impl NotificationCenter {
@@ -115,6 +124,10 @@ impl NotificationCenter {
             self.clear_for_sign_out();
             return true;
         };
+        if self.inbox.account_key() != Some(key.as_str()) {
+            self.pending_toast_tag = None;
+        }
+        self.pending_automation_toasts.clear();
         let store = NotificationStore::new(sync.store_root.to_path_buf());
         let now = now_epoch_ms();
         self.inbox = store.load_or_init(&key, now);
@@ -306,7 +319,82 @@ impl NotificationCenter {
         self.tab = NotificationTab::All;
         self.last_automation_runs_rev = 0;
         self.run_tasks.clear();
+        self.pending_automation_toasts.clear();
+        self.pending_toast_tag = None;
         self.inbox.clear_for_sign_out(now_epoch_ms());
+    }
+
+    pub(in crate::app) fn set_pending_toast_tag(&mut self, tag: String) {
+        self.pending_toast_tag = Some(tag);
+    }
+
+    pub(in crate::app) const fn take_pending_toast_tag(
+        &mut self,
+    ) -> Option<String> {
+        self.pending_toast_tag.take()
+    }
+
+    pub(in crate::app) fn clear_pending_automation_toasts(&mut self) {
+        self.pending_automation_toasts.clear();
+    }
+
+    /// Atomically claims pending automation OS toast candidates against the
+    /// per-account cross-process ledger and returns only the entries that
+    /// should be dispatched as OS toasts.
+    ///
+    /// When `notify_enabled` is `false` (app muted), candidates are still
+    /// claimed on disk so re-enabling notifications later never bursts old
+    /// historical toasts, while every notification remains unread in-app.
+    pub(in crate::app) fn drain_automation_toasts(
+        &mut self,
+        store_root: &Path,
+        account_key: Option<&str>,
+        notify_enabled: bool,
+    ) -> Vec<AutomationToastCandidate> {
+        let candidates = std::mem::take(&mut self.pending_automation_toasts);
+        if candidates.is_empty() || !self.belongs_to(account_key) {
+            return Vec::new();
+        }
+        let Some(account_key) = account_key else {
+            return Vec::new();
+        };
+        let mut eligible = Vec::new();
+        let mut keys = Vec::new();
+        let mut seen = HashSet::new();
+        for candidate in candidates {
+            if candidate.account_key != account_key
+                || !seen.insert(candidate.event_key.clone())
+            {
+                continue;
+            }
+            let still_unread =
+                self.inbox.items(NotificationTab::TaskMessages).iter().any(
+                    |item| item.event_key == candidate.event_key && !item.read,
+                );
+            if still_unread {
+                keys.push(candidate.event_key.clone());
+                eligible.push(candidate);
+            }
+        }
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let claimed = ToastLedger::new(store_root.to_path_buf()).claim_batch(
+            account_key,
+            &keys,
+            now_epoch_ms(),
+        );
+        if !notify_enabled || claimed.is_empty() {
+            return Vec::new();
+        }
+        let claimed_set: HashSet<&str> =
+            claimed.iter().map(String::as_str).collect();
+        eligible
+            .into_iter()
+            .filter(|candidate| {
+                claimed_set.contains(candidate.event_key.as_str())
+            })
+            .collect()
     }
 
     fn redact_previews(&mut self, sync: &NotificationSyncContext<'_>) {
@@ -331,8 +419,11 @@ impl NotificationCenter {
             return false;
         };
         let rev = service.runs_revision();
-        if self.inbox.account_key().is_none()
-            || self.inbox.account_key() != sync.automation_account
+        let Some(account_key) = self.inbox.account_key().map(ToOwned::to_owned)
+        else {
+            return false;
+        };
+        if Some(account_key.as_str()) != sync.automation_account
             || self.last_automation_runs_rev == rev
         {
             return false;
@@ -342,18 +433,21 @@ impl NotificationCenter {
         };
         // Another process may have acknowledged more than history(5)
         // since our last sync. Reload the durable inbox before reconciliation.
-        let mut changed = false;
-        if let Some(key) = self.inbox.account_key() {
-            let latest = NotificationStore::new(sync.store_root.to_path_buf())
-                .load_or_init(key, now_epoch_ms());
-            changed = self.inbox.refresh_from(latest);
-            self.redact_previews(sync);
-        }
+        let latest = NotificationStore::new(sync.store_root.to_path_buf())
+            .load_or_init(&account_key, now_epoch_ms());
+        let mut changed = self.inbox.refresh_from(latest);
+        self.redact_previews(sync);
         let mut pending = HashMap::new();
         let mut complete = true;
         let baseline_ms = self.inbox.baseline_ms();
         let title = sync.i18n.t("dock.automation");
         let mut run_tasks = HashMap::new();
+        let mut toast_candidates: Vec<AutomationToastCandidate> = Vec::new();
+        let mut queued_toast_keys: HashSet<String> = self
+            .pending_automation_toasts
+            .iter()
+            .map(|candidate| candidate.event_key.clone())
+            .collect();
         for auto in automations.into_iter().filter(|task| service.owns(task)) {
             let (Ok(runs), Ok(backlog)) = (
                 service.history(auto.id, 5),
@@ -377,20 +471,47 @@ impl NotificationCenter {
                     &run,
                 );
                 if let Some(item) = item {
+                    let event_key = item.event_key.clone();
+                    let created_at_ms = item.created_at_ms;
                     // Neither an open conversation nor the automation list
                     // proves that this particular run has been viewed.
                     if outstanding {
-                        pending.insert(item.event_key.clone(), run.id);
+                        pending.insert(event_key.clone(), run.id);
                     }
-                    run_tasks.insert(item.event_key.clone(), auto.id);
+                    run_tasks.insert(event_key.clone(), auto.id);
                     changed |= if explicit {
                         self.inbox.ingest_pending_occurrence(item)
                     } else {
                         self.inbox.ingest(item, false)
                     };
+                    if let Some(kind) =
+                        classify_automation_toast(&auto.action, &run)
+                        && self
+                            .inbox
+                            .items(NotificationTab::TaskMessages)
+                            .iter()
+                            .any(|entry| {
+                                entry.event_key == event_key && !entry.read
+                            })
+                        && queued_toast_keys.insert(event_key.clone())
+                    {
+                        toast_candidates.push(AutomationToastCandidate {
+                            account_key: account_key.clone(),
+                            run_id: run.id,
+                            event_key,
+                            kind,
+                            created_at_ms,
+                        });
+                    }
                 }
             }
         }
+        toast_candidates.sort_by(|a, b| {
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
+                .then_with(|| a.event_key.cmp(&b.event_key))
+        });
+        self.pending_automation_toasts.extend(toast_candidates);
         // Acknowledge only durable entries that survived inbox trimming.
         // A crash before acknowledgement replays the same stable event key.
         if !pending.is_empty() {

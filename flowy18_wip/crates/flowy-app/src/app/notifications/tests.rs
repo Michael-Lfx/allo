@@ -1,3 +1,4 @@
+mod os_toast_tests;
 mod run_fixture;
 
 use super::popover_view::{

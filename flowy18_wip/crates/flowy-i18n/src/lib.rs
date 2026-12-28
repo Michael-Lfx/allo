@@ -1164,4 +1164,52 @@ mod tests {
             "内容已更新，请重新选择"
         );
     }
+
+    #[test]
+    fn automation_os_toast_copy_is_localized_and_redacted_across_all_locales() {
+        let mut i18n = I18n::embedded("Flowy");
+        let keys = [
+            "shell.notify_automation_reminder_title",
+            "shell.notify_automation_reminder_body",
+            "shell.notify_automation_failed_title",
+            "shell.notify_automation_failed_body",
+            "shell.notify_automation_interrupted_title",
+            "shell.notify_automation_interrupted_body",
+            "shell.notify_automation_missed_title",
+            "shell.notify_automation_missed_body",
+        ];
+        for locale in Locale::ALL {
+            i18n.set_locale(locale);
+            for key in keys {
+                let text = i18n.t(key);
+                assert!(!text.trim().is_empty(), "{}: {key}", locale.code());
+                assert_ne!(text, key, "{}: {key}", locale.code());
+                assert!(
+                    !text.contains("{product}") && !text.contains('{'),
+                    "{}: {key} has unresolved placeholder: {text}",
+                    locale.code()
+                );
+                assert!(
+                    !text.contains('\u{00b7}'),
+                    "{}: {key} must not contain U+00B7",
+                    locale.code()
+                );
+                if key.ends_with("_body") {
+                    assert!(
+                        text.contains("Flowy"),
+                        "{}: {key} must interpolate product name: {text}",
+                        locale.code()
+                    );
+                }
+                if locale != Locale::En {
+                    assert_ne!(
+                        i18n.messages[&locale][key],
+                        i18n.messages[&Locale::En][key],
+                        "{}: {key} fell back to English",
+                        locale.code()
+                    );
+                }
+            }
+        }
+    }
 }

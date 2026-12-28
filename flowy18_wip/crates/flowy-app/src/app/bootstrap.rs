@@ -42,6 +42,11 @@ fn sanitize_notify_title(raw: &str) -> Option<String> {
 
 const CARD_TAG: &str = "task-attention:";
 
+fn is_handled_task_notification_tag(tag: &str) -> bool {
+    tag.starts_with(CARD_TAG)
+        || tag.starts_with(super::notifications::AUTO_RUN_TAG_PREFIX)
+}
+
 pub(super) fn notification_target(
     tag: &str,
 ) -> Option<flowy_studio::AttentionNavTarget> {
@@ -146,7 +151,10 @@ impl FlowyApp {
     }
 
     pub(super) fn maybe_notify_card(&self, owner: &str, card: &str, cx: &App) {
-        if !self.prefs.notify_browser || cx.active_window().is_some() {
+        if self.screen != super::Screen::Main
+            || !self.prefs.notify_browser
+            || cx.active_window().is_some()
+        {
             return;
         }
         if let Some(tag) = self.pending_card_tag(owner, card, cx) {
@@ -160,11 +168,76 @@ impl FlowyApp {
         }
     }
 
+    pub(in crate::app) fn maybe_notify_automation_runs(
+        &mut self,
+        cx: &Context<'_, Self>,
+    ) {
+        if self.screen != super::Screen::Main {
+            self.notifications.clear_pending_automation_toasts();
+            return;
+        }
+        let account = self.automation_account_key(cx);
+        let winners = self.notifications.drain_automation_toasts(
+            self.store.root(),
+            account.as_deref(),
+            self.prefs.notify_browser,
+        );
+        if winners.is_empty() {
+            return;
+        }
+        let open_label = self.t("shell.notify_open");
+        for candidate in winners {
+            let Some(tag) = super::notifications::format_automation_run_tag(
+                &candidate.account_key,
+                candidate.run_id,
+            ) else {
+                continue;
+            };
+            let (title, body) = super::notifications::automation_toast_copy(
+                &self.i18n,
+                candidate.kind,
+            );
+            flowy_shell::show_task_notification(
+                cx,
+                &tag,
+                &title,
+                &body,
+                &open_label,
+            );
+        }
+    }
+
     pub(super) fn open_task_notification(
         &mut self,
         tag: &str,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.screen != super::Screen::Main {
+            return;
+        }
+        if let Some((tag_account, run_id)) =
+            super::notifications::parse_automation_run_tag(tag)
+        {
+            let Some(current_account) = self.automation_account_key(cx) else {
+                return;
+            };
+            if current_account != tag_account
+                || !self.notification_account_matches(cx)
+            {
+                return;
+            }
+            if self.studio.read(cx).agent.is_initializing() {
+                self.notifications.set_pending_toast_tag(tag.to_owned());
+                return;
+            }
+            self.sync_automation_notifications(cx);
+            let event_key =
+                crate::notifications::NotificationItem::automation_run_key(
+                    &run_id.to_string(),
+                );
+            self.activate_notification_by_key(&event_key, cx);
+            return;
+        }
         let Some(target) = notification_target(tag) else {
             return;
         };
@@ -179,7 +252,10 @@ impl FlowyApp {
         title: Option<&str>,
         cx: &App,
     ) {
-        if !self.prefs.notify_browser || cx.active_window().is_some() {
+        if self.screen != super::Screen::Main
+            || !self.prefs.notify_browser
+            || cx.active_window().is_some()
+        {
             return;
         }
         let still_busy = self.studio.read(cx).total_active_work_count() > 0;
@@ -588,7 +664,7 @@ fn try_acquire_opening_guard(cx: &mut App) -> Option<OpeningMainWindowGuard> {
 pub(super) fn install_shell(cx: &mut App) {
     flowy_shell::on_notification_opened(
         |tag, cx| {
-            if tag.starts_with(CARD_TAG)
+            if is_handled_task_notification_tag(tag)
                 && let Some(window) = existing_main_window(cx)
             {
                 let _ = window.update(cx, |app, _, cx| {
@@ -877,6 +953,226 @@ mod notify_tests {
         assert_eq!(title, "Task complete");
         assert!(body.contains("Weather"));
         assert!(body.contains("Flowy"));
+    }
+
+    #[gpui::test]
+    fn closed_window_automation_toast_click_reopens_single_window_and_opens_exact_run(
+        cx: &gpui::TestAppContext,
+    ) {
+        use flowy_automation::{
+            Access, Action, Automation, AutomationId, AutomationStore, Run,
+            RunStatus, schedule::TriggerSpec,
+        };
+        use flowy_studio::AutomationView;
+        use gpui::SystemNotificationResponse;
+
+        let root = crate::app::test_support::test_root(
+            "p06b-closed-window-toast-reopen",
+        );
+        let dir_a = root.join("A");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::write(dir_a.join("测试记录.md"), "离线重试仍然失败（A-472）")
+            .unwrap();
+        let session = flowy_auth::Session {
+            access_token: "test-token".into(),
+            email: "toast-reopen@example.com".into(),
+            display_name: "test".into(),
+            user_id: Some(77),
+        };
+        let acct = crate::app::verified_account_key(&session).unwrap();
+        crate::session::SessionStore::new(root.clone())
+            .save(&session)
+            .unwrap();
+
+        cx.update(|cx| {
+            cx.set_app_identity(
+                crate::brand::bundle_id(),
+                crate::brand::product(),
+            );
+            cx.set_global(super::DesktopDataRoot(root.clone()));
+            super::install_shell(cx);
+        });
+
+        // Open initial window, seed a fixed reminder run, then close the window
+        // cleanly so 0 windows remain open (tray-resident / closed state).
+        let (app, mut vcx) =
+            crate::app::test_support::open_sized_app(cx, &root, 960., 680.);
+        let first_window = cx
+            .read(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<crate::app::FlowyApp>())
+            })
+            .expect("initial FlowyApp window");
+        cx.update(|cx| super::bind_shell_main_window(first_window, cx));
+        {
+            let deadline = std::time::Instant::now()
+                + flowy_core::test_wait_timeout(
+                    std::time::Duration::from_secs(10),
+                );
+            let agent = app
+                .read_with(&vcx, |app, cx| app.studio.read(cx).agent.clone());
+            while agent.is_initializing() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                crate::app::test_support::settle_frames(&mut vcx);
+            }
+        }
+
+        let (task_id, run_id) = app.update(&mut vcx, |app, cx| {
+            app.stop_automation_runtime(cx);
+            let baseline =
+                i64::try_from(app.notifications.inbox_mut().baseline_ms())
+                    .unwrap();
+            let agent = app.studio.read(cx).agent.clone();
+            let conv = agent.create_router_session().unwrap();
+            let ws = app.studio.update(cx, |panel, cx| {
+                panel.open_session(&conv, cx);
+                panel.bind_draft_workspace(&dir_a, cx).unwrap()
+            });
+            let scope = flowy_agent::TurnScope::project(None, ws);
+            let owner_key = agent.automation_executor().account_key().unwrap();
+            let store = AutomationStore::open(
+                &crate::app::runtime::automation_runtime::automation_store_path(
+                    &root,
+                    Some(&acct),
+                ),
+            )
+            .unwrap();
+            store.bind_host(&owner_key).unwrap();
+            let task = Automation {
+                id: AutomationId::generate(),
+                owner_key: Some(owner_key),
+                conversation_id: conv,
+                title: "Closed Window Reminder".into(),
+                action: Action::Reminder {
+                    text: "Wake up".into(),
+                },
+                trigger: TriggerSpec::Once {
+                    scheduled_at_ms: baseline + 100,
+                },
+                access: Access::Read,
+                enabled: false,
+                paused_reason: None,
+                grant: None,
+                next_run_at_ms: None,
+                created_at_ms: baseline + 100,
+                updated_at_ms: baseline + 100,
+                context_scope_json: Some(
+                    serde_json::to_string(&scope).unwrap(),
+                ),
+            };
+            store.save(&task).unwrap();
+            let mut run = Run::started(task.id, baseline + 100);
+            run.status = RunStatus::Succeeded;
+            run.finished_at_ms = Some(baseline + 105);
+            run.scheduled_at_ms = Some(baseline + 100);
+            run.output = Some("A-472".into());
+            store.save_run(&run).unwrap();
+            drop(store);
+            app.start_automation(cx);
+            app.load_account_notifications(cx);
+            (task.id, run.id)
+        });
+        crate::app::test_support::settle_frames(&mut vcx);
+
+        let tag =
+            crate::app::notifications::format_automation_run_tag(&acct, run_id)
+                .unwrap();
+
+        // Close the main window completely (0 live windows).
+        drop(app);
+        vcx.update(|window, _cx| window.remove_window());
+        vcx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 0);
+
+        // Simulate Windows Toast click while closed:
+        // ensure_main_window -> open_main_window -> NotificationOpened -> open_task_notification.
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: tag.into(),
+            action_id: Some("open".into()),
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.read(|cx| cx.windows().len()),
+            1,
+            "toast click while closed must reopen exactly one main window"
+        );
+        let reopened = cx
+            .read(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<crate::app::FlowyApp>())
+            })
+            .expect("reopened main FlowyApp window");
+        let mut reopened_vcx =
+            gpui::VisualTestContext::from_window(reopened.into(), cx);
+        reopened
+            .update(&mut reopened_vcx, |app, _, cx| {
+                app.cloud_sync.update(
+                    cx,
+                    crate::app::runtime::cloud_sync::CloudSyncRuntime::reset,
+                );
+            })
+            .unwrap();
+        let reopen_deadline = std::time::Instant::now()
+            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(10));
+        loop {
+            reopened_vcx
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            crate::app::test_support::settle_frames(&mut reopened_vcx);
+            let done = reopened
+                .read_with(&reopened_vcx, |app, cx| {
+                    !app.studio.read(cx).agent.is_initializing()
+                        && app.automation_view.read(cx).test_page().is_some_and(
+                            |p| p.view == AutomationView::Run(run_id),
+                        )
+                })
+                .unwrap_or(false);
+            if done {
+                break;
+            }
+            if std::time::Instant::now() >= reopen_deadline {
+                let diag = reopened
+                    .read_with(&reopened_vcx, |app, cx| {
+                        format!(
+                            "screen={:?} section={:?} init={} unread={} page={:?}",
+                            app.screen,
+                            app.section,
+                            app.studio.read(cx).agent.is_initializing(),
+                            app.notifications.unread_count(),
+                            app.automation_view
+                                .read(cx)
+                                .test_page()
+                                .map(|p| p.view)
+                        )
+                    })
+                    .unwrap_or_else(|e| format!("read_err={e:?}"));
+                panic!(
+                    "timed out waiting for reopened window to land on exact run detail: {diag}"
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        reopened
+            .read_with(&reopened_vcx, |app, cx| {
+                assert_eq!(app.section, crate::app::Section::Automation);
+                let page = app.automation_view.read(cx).test_page().unwrap();
+                assert_eq!(page.view, AutomationView::Run(run_id));
+                assert_eq!(page.runs.len(), 1);
+                assert_eq!(page.runs[0].id, run_id);
+                assert_eq!(app.notifications.unread_count(), 0);
+                let service = app.automations.read(cx).service().unwrap();
+                assert_eq!(service.history(task_id, 5).unwrap().len(), 1);
+            })
+            .unwrap();
+
+        reopened_vcx.update(|window, _cx| window.remove_window());
+        reopened_vcx.run_until_parked();
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 

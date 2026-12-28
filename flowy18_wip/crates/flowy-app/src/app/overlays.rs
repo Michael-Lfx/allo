@@ -220,7 +220,10 @@ impl FlowyApp {
         cx.notify();
     }
 
-    fn automation_account_key(&self, cx: &gpui::App) -> Option<String> {
+    pub(in crate::app) fn automation_account_key(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<String> {
         self.auth
             .read(cx)
             .session()
@@ -306,6 +309,7 @@ impl FlowyApp {
         self.with_notification_sync(cx, |center, sync| {
             center.load_account(session.as_ref(), sync)
         });
+        self.maybe_notify_automation_runs(cx);
     }
 
     pub(in crate::app) fn reconcile_notifications(
@@ -316,6 +320,16 @@ impl FlowyApp {
             cx,
             notifications::NotificationCenter::reconcile,
         );
+        self.maybe_notify_automation_runs(cx);
+        self.flush_pending_toast_tag(cx);
+    }
+
+    fn flush_pending_toast_tag(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.studio.read(cx).agent.is_initializing()
+            && let Some(tag) = self.notifications.take_pending_toast_tag()
+        {
+            self.open_task_notification(&tag, cx);
+        }
     }
 
     pub(in crate::app) fn toggle_notification_popover(
@@ -426,6 +440,8 @@ impl FlowyApp {
         self.with_notification_sync(cx, |center, sync| {
             center.sync_automation_notifications(sync)
         });
+        self.maybe_notify_automation_runs(cx);
+        self.flush_pending_toast_tag(cx);
     }
 
     pub(in crate::app) fn sync_ota_notification(
