@@ -208,6 +208,13 @@ impl FlowyApp {
                 if weak.upgrade().is_none() {
                     break;
                 }
+                if !flowy_shell::is_isolated_e2e()
+                    && cx.update(|cx| {
+                        !cx.is_test() && cx.active_window().is_none()
+                    })
+                {
+                    let _ = flowy_shell::observe_external_foreground();
+                }
                 if enqueue_wake_signal(flowy_shell::take_wake(&store_root)) {
                     cx.update(ensure_shell_main_window);
                 }
@@ -481,27 +488,71 @@ const fn decide_close_disposition(
     }
 }
 
+fn apply_close_disposition(
+    disposition: CloseDisposition,
+    was_active: bool,
+    window: &gpui::Window,
+    cx: &App,
+) -> Option<flowy_shell::FocusRestoreOutcome> {
+    match disposition {
+        CloseDisposition::Quit => {
+            flowy_shell::clear_recorded_external_foreground();
+            cx.quit();
+            None
+        }
+        CloseDisposition::HideApp => {
+            flowy_shell::clear_recorded_external_foreground();
+            cx.hide();
+            None
+        }
+        CloseDisposition::MinimizeWindow => {
+            // Hand foreground activation back to the recorded external window
+            // while Flowy still owns Windows foreground permission, then
+            // minimize Flowy asynchronously so OS Z-order does not jump to the
+            // taskbar.
+            let outcome =
+                flowy_shell::restore_previous_focus_after_minimize(was_active);
+            tracing::debug!(
+                target: "flowy.boot",
+                stage = "handle_main_window_close",
+                was_active,
+                ?outcome,
+                "minimizing main window to tray"
+            );
+            // `gpui-pre`'s headless `TestWindow::minimize` panics with
+            // `not implemented`; desktop hosts perform the real OS minimize.
+            if !cx.is_test() {
+                window.minimize_window();
+            }
+            Some(outcome)
+        }
+    }
+}
+
 /// Shared close behavior for both OS `WM_CLOSE`/close triggers and the custom
 /// window caption bar's close button:
 /// - Login screen or no tray icon: quit cleanly.
 /// - macOS with tray icon: hide the application (`cx.hide()`) so Dock/tray
 ///   re-activation restores cleanly without an orphaned minimized tile.
-/// - Windows/Linux with tray icon: minimize (`window.minimize_window()`), since
-///   `gpui-pre` has no `Window::set_visible`.
+/// - Windows/Linux with tray icon: return focus to the prior external
+///   foreground window (when Flowy itself is active) and minimize
+///   (`window.minimize_window()`), since `gpui-pre` has no `Window::set_visible`.
 pub(super) fn handle_main_window_close(
     is_login: bool,
     window: &gpui::Window,
     cx: &App,
 ) {
-    match decide_close_disposition(
+    let disposition = decide_close_disposition(
         is_login,
         flowy_shell::tray_available(),
         cfg!(target_os = "macos"),
-    ) {
-        CloseDisposition::Quit => cx.quit(),
-        CloseDisposition::HideApp => cx.hide(),
-        CloseDisposition::MinimizeWindow => window.minimize_window(),
-    }
+    );
+    let _ = apply_close_disposition(
+        disposition,
+        window.is_window_active(),
+        window,
+        cx,
+    );
 }
 
 /// Per-`App` main window lifecycle tracker stored as a GPUI `Global` so each
@@ -614,26 +665,50 @@ pub(super) fn install_shell(cx: &mut App) {
 
 fn ensure_shell_main_window(cx: &mut App) {
     ensure_window_close_watcher(cx);
+    flowy_shell::capture_external_foreground_before_activate();
     if let Some(window) = existing_main_window(cx) {
+        let mut needs_app_activate = false;
         if window
-            .update(cx, |_app, window, _cx| {
-                // gpui-pre has no `set_visible`; bringing the live window to
-                // the front (or unhiding on macOS via `cx.activate(true)`) is
-                // sufficient.
-                window.activate_window();
+            .update(cx, |_app, window, cx| {
+                // Avoid redundant activation when our own window is already
+                // foreground and unminimized: on Windows `gpui-pre` synthesizes
+                // a `VK_MENU` input inside `activate_window()`, which could
+                // disturb active draft editing or pending approval cards.
+                let already_foreground = window.is_window_active()
+                    && (cx.is_test()
+                        || flowy_shell::is_app_window_foreground_unminimized());
+                if !already_foreground {
+                    // gpui-pre has no `set_visible`; bringing the live window
+                    // to the front (or unhiding on macOS via `cx.activate(true)`)
+                    // is sufficient.
+                    window.activate_window();
+                    needs_app_activate = true;
+                }
             })
             .is_ok()
         {
-            cx.activate(true);
+            if needs_app_activate {
+                cx.activate(true);
+            }
         } else {
             // Window is alive in `cx.windows()` but currently leased out by an
             // enclosing `window.update(...)` frame; defer activation instead of
             // spawning a duplicate window.
             cx.defer(move |cx| {
-                let _ = window.update(cx, |_app, window, _cx| {
-                    window.activate_window();
+                let mut deferred_activate = false;
+                let _ = window.update(cx, |_app, window, cx| {
+                    let already_foreground = window.is_window_active()
+                        && (cx.is_test()
+                            || flowy_shell::is_app_window_foreground_unminimized(
+                            ));
+                    if !already_foreground {
+                        window.activate_window();
+                        deferred_activate = true;
+                    }
                 });
-                cx.activate(true);
+                if deferred_activate {
+                    cx.activate(true);
+                }
             });
         }
         return;
@@ -884,10 +959,16 @@ mod notify_tests {
 mod lifecycle_tests {
     use super::{
         CloseDisposition, DesktopDataRoot, ShellMainWindow,
-        bind_shell_main_window, decide_close_disposition,
-        ensure_shell_main_window, try_acquire_opening_guard,
+        apply_close_disposition, bind_shell_main_window,
+        decide_close_disposition, ensure_shell_main_window,
+        existing_main_window, try_acquire_opening_guard,
     };
-    use crate::app::{FlowyApp, test_support};
+    use crate::app::{FlowyApp, Screen, Section, test_support};
+    use gpui::AppContext as _;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use std::time::Duration;
 
     fn test_brand() -> flowy_shell::Brand {
         flowy_shell::Brand {
@@ -1129,6 +1210,484 @@ mod lifecycle_tests {
             let _ = reopened.update(cx, |_, window, _| window.remove_window());
         });
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[derive(Debug)]
+    struct FakeDesktop {
+        foreground: Option<flowy_shell::NativeWindowId>,
+        z_order: Vec<flowy_shell::NativeWindowId>,
+        windows:
+            HashMap<flowy_shell::NativeWindowId, flowy_shell::WindowCandidate>,
+        restored: Vec<flowy_shell::NativeWindowId>,
+    }
+
+    #[derive(Clone, Debug)]
+    struct TestFocusBackend(Rc<RefCell<FakeDesktop>>);
+
+    impl flowy_shell::FocusBackend for TestFocusBackend {
+        fn current_process_id(&self) -> u32 {
+            4242
+        }
+
+        fn foreground_window(&self) -> Option<flowy_shell::WindowCandidate> {
+            let state = self.0.borrow();
+            let id = state.foreground?;
+            state.windows.get(&id).cloned()
+        }
+
+        fn top_level_windows_z_order(
+            &self,
+        ) -> Vec<flowy_shell::WindowCandidate> {
+            let state = self.0.borrow();
+            state
+                .z_order
+                .iter()
+                .filter_map(|id| state.windows.get(id).cloned())
+                .collect()
+        }
+
+        fn inspect_window(
+            &self,
+            id: flowy_shell::NativeWindowId,
+        ) -> Option<flowy_shell::WindowCandidate> {
+            self.0.borrow().windows.get(&id).cloned()
+        }
+
+        fn set_foreground_window(
+            &self,
+            id: flowy_shell::NativeWindowId,
+        ) -> bool {
+            let mut state = self.0.borrow_mut();
+            state.restored.push(id);
+            if state.windows.contains_key(&id) {
+                state.foreground = Some(id);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    fn make_candidate(
+        id: flowy_shell::NativeWindowId,
+        process_id: u32,
+        class_name: &str,
+    ) -> flowy_shell::WindowCandidate {
+        flowy_shell::WindowCandidate {
+            id,
+            process_id,
+            class_name: class_name.to_owned(),
+            visible: true,
+            minimized: false,
+            is_tool_window: false,
+            is_topmost: false,
+        }
+    }
+
+    #[gpui::test]
+    fn t7a_twenty_tray_roundtrips_preserve_draft_attachments_approvals_and_return_focus(
+        cx: &gpui::TestAppContext,
+    ) {
+        let root = test_support::test_root("t7a-20-roundtrips");
+        let sessions_dir = root.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+        let approval_card = flowy_agent::PendingCard::ToolApproval {
+            card_id: "t7a-approval-1".into(),
+            tool_name: "powershell".into(),
+            command_preview: "Get-ChildItem".into(),
+            args_hash: "t7a-hash-1".into(),
+            risk_reason: "inspect local workspace".into(),
+            target_summary: "workspace".into(),
+            created_at_ms: 1_760_000_000_500,
+        };
+        std::fs::write(
+            sessions_dir.join("history.json"),
+            serde_json::json!({
+                "active": "r-t7a",
+                "sessions": [
+                    {
+                        "id": "r-t7a",
+                        "title": "T7a 托盘往返会话",
+                        "titled": true,
+                        "updated_at": 1_760_000_000_600_u64,
+                        "role": "router",
+                        "status": { "kind": "waiting_for_user" },
+                        "pending_cards": [approval_card],
+                        "messages": [
+                            {
+                                "id": "t7a-u1",
+                                "role": "user",
+                                "content": [{ "type": "text", "text": "帮我检查项目 A" }],
+                                "source": { "kind": "user" }
+                            }
+                        ]
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write t7a history");
+
+        let attachment_path = root.join("t7a-draft-note.txt");
+        std::fs::write(&attachment_path, "draft attachment payload")
+            .expect("write attachment");
+
+        cx.update(|cx| {
+            cx.set_global(DesktopDataRoot(root.clone()));
+        });
+        let (app, mut vcx) =
+            test_support::open_sized_app(cx, &root, 1280., 820.);
+        let main_window = cx
+            .read(|cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|w| w.downcast::<FlowyApp>())
+            })
+            .expect("main FlowyApp window");
+
+        let draft_text = "项目 B 草稿内容：保留未发送文本与附件";
+        vcx.update(|window, cx| {
+            bind_shell_main_window(main_window, cx);
+            flowy_shell::install(test_brand(), ensure_shell_main_window, cx);
+            app.update(cx, |app, cx| {
+                app.screen = Screen::Main;
+                app.inspecting_work = true;
+                app.section = Section::Studio;
+                app.ota.update(cx, |ota, _| ota.set_checked(true));
+                let agent = app.studio.read(cx).agent.clone();
+                while agent.is_initializing() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                app.studio.update(cx, |panel, cx| {
+                    panel.open_session("r-t7a", cx);
+                    panel.fill_prompt(draft_text, cx);
+                    panel.attach_staged_file(
+                        flowy_agent::AttachmentReference {
+                            path: attachment_path.clone(),
+                            display_name: "t7a-draft-note.txt".into(),
+                            mime: "text/plain".into(),
+                            byte_len: 24,
+                            staged: false,
+                        },
+                        cx,
+                    );
+                });
+            });
+            window.activate_window();
+        });
+        test_support::settle_frames(&mut vcx);
+
+        let initial_line_count = vcx.read_entity(&app, |app, cx| {
+            let panel = app.studio.read(cx);
+            assert_eq!(panel.agent.root_pending_cards("r-t7a").len(), 1);
+            panel.agent.lines().len()
+        });
+
+        let flowy_hwnd = flowy_shell::NativeWindowId(100);
+        let tray_hidden = flowy_shell::NativeWindowId(101);
+        let taskbar_primary = flowy_shell::NativeWindowId(200);
+        let taskbar_secondary = flowy_shell::NativeWindowId(201);
+        let overflow = flowy_shell::NativeWindowId(202);
+        let editor = flowy_shell::NativeWindowId(301);
+        let browser = flowy_shell::NativeWindowId(302);
+        let explorer = flowy_shell::NativeWindowId(303);
+        let second_screen = flowy_shell::NativeWindowId(304);
+        let approval_origin = flowy_shell::NativeWindowId(305);
+
+        let desktop = Rc::new(RefCell::new(FakeDesktop {
+            foreground: Some(editor),
+            z_order: Vec::new(),
+            windows: HashMap::from([
+                (flowy_hwnd, make_candidate(flowy_hwnd, 4242, "FlowyMain")),
+                (
+                    tray_hidden,
+                    make_candidate(
+                        tray_hidden,
+                        4242,
+                        "gpui-tray-hidden-window-class",
+                    ),
+                ),
+                (
+                    taskbar_primary,
+                    make_candidate(taskbar_primary, 500, "Shell_TrayWnd"),
+                ),
+                (
+                    taskbar_secondary,
+                    make_candidate(
+                        taskbar_secondary,
+                        500,
+                        "Shell_SecondaryTrayWnd",
+                    ),
+                ),
+                (
+                    overflow,
+                    make_candidate(
+                        overflow,
+                        500,
+                        "TopLevelWindowForOverflowXamlIsland",
+                    ),
+                ),
+                (editor, make_candidate(editor, 2001, "Chrome_WidgetWin_1")),
+                (browser, make_candidate(browser, 2002, "MozillaWindowClass")),
+                (explorer, make_candidate(explorer, 500, "CabinetWClass")),
+                (
+                    second_screen,
+                    make_candidate(second_screen, 2003, "Notepad"),
+                ),
+                (
+                    approval_origin,
+                    make_candidate(approval_origin, 2004, "Chrome_WidgetWin_1"),
+                ),
+            ]),
+            restored: Vec::new(),
+        }));
+        let _focus_guard = flowy_shell::ScopedFocusBackend::install(Box::new(
+            TestFocusBackend(Rc::clone(&desktop)),
+        ));
+
+        let scenarios = [
+            ("editor", editor, taskbar_primary),
+            ("browser", browser, tray_hidden),
+            ("file-explorer", explorer, overflow),
+            ("multi-monitor", second_screen, taskbar_secondary),
+            ("during-approval", approval_origin, approval_origin),
+        ];
+
+        let mut completed_roundtrips = 0;
+        for cycle in 0..4 {
+            for &(label, caller, click_surface) in &scenarios {
+                {
+                    let mut d = desktop.borrow_mut();
+                    d.foreground = Some(caller);
+                    d.z_order = vec![click_surface, caller, flowy_hwnd];
+                }
+                assert_eq!(
+                    flowy_shell::observe_external_foreground(),
+                    Some(caller)
+                );
+
+                // User clicks tray icon; taskbar / tray menu briefly takes foreground.
+                desktop.borrow_mut().foreground = Some(click_surface);
+                cx.update(|cx| {
+                    cx.dispatch_action(&flowy_shell::ShowMainWindow);
+                });
+                vcx.run_until_parked();
+
+                // Simulate Flowy now holding OS foreground.
+                desktop.borrow_mut().foreground = Some(flowy_hwnd);
+
+                assert_eq!(
+                    cx.read(|cx| cx.windows().len()),
+                    1,
+                    "cycle {cycle} {label}: must keep single window"
+                );
+                assert_eq!(
+                    flowy_shell::recorded_external_foreground(),
+                    Some(caller),
+                    "cycle {cycle} {label}: must remember external caller"
+                );
+
+                // Verify draft, attachment, pending approval card, and zero duplicate submits.
+                vcx.read_entity(&app, |app, cx| {
+                    let panel = app.studio.read(cx);
+                    let compiled = panel.compiled_draft_submission(cx);
+                    assert_eq!(
+                        compiled.text, draft_text,
+                        "cycle {cycle} {label}: draft text loss must be 0"
+                    );
+                    assert_eq!(
+                        compiled.attachments.len(),
+                        1,
+                        "cycle {cycle} {label}: attachment loss must be 0"
+                    );
+                    assert_eq!(
+                        compiled.attachments[0].display_name,
+                        "t7a-draft-note.txt"
+                    );
+                    let cards = panel.agent.root_pending_cards("r-t7a");
+                    assert_eq!(
+                        cards.len(),
+                        1,
+                        "cycle {cycle} {label}: pending approval card must stay intact"
+                    );
+                    assert_eq!(cards[0].card.card_id(), "t7a-approval-1");
+                    assert_eq!(
+                        panel.agent.lines().len(),
+                        initial_line_count,
+                        "cycle {cycle} {label}: duplicate submit count must be 0"
+                    );
+                    assert!(!panel.agent.session_status("r-t7a").is_busy());
+                });
+
+                // Minimize back to tray while Flowy is active -> returns focus to caller.
+                let outcome = vcx.update(|window, cx| {
+                    apply_close_disposition(
+                        CloseDisposition::MinimizeWindow,
+                        true,
+                        window,
+                        cx,
+                    )
+                });
+                assert_eq!(
+                    outcome,
+                    Some(flowy_shell::FocusRestoreOutcome::Restored(caller)),
+                    "cycle {cycle} {label}: focus must return to caller"
+                );
+                assert_eq!(desktop.borrow().foreground, Some(caller));
+                completed_roundtrips += 1;
+            }
+        }
+        assert_eq!(completed_roundtrips, 20);
+        assert_eq!(desktop.borrow().restored.len(), 20);
+
+        // Non-stealing guard: if the user switched away to Browser before a
+        // minimize fires, focus must NOT be stolen back to Editor.
+        {
+            let mut d = desktop.borrow_mut();
+            d.foreground = Some(editor);
+            d.z_order = vec![editor, browser, flowy_hwnd];
+        }
+        cx.update(|cx| {
+            cx.dispatch_action(&flowy_shell::ShowMainWindow);
+        });
+        vcx.run_until_parked();
+        desktop.borrow_mut().foreground = Some(browser);
+        let outcome = vcx.update(|window, cx| {
+            apply_close_disposition(
+                CloseDisposition::MinimizeWindow,
+                false,
+                window,
+                cx,
+            )
+        });
+        assert_eq!(
+            outcome,
+            Some(flowy_shell::FocusRestoreOutcome::SkippedNotForeground)
+        );
+        assert_eq!(desktop.borrow().restored.len(), 20);
+        assert_eq!(desktop.borrow().foreground, Some(browser));
+
+        drop(app);
+        vcx.update(|window, _cx| window.remove_window());
+        vcx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn t7b_and_t7d_tray_unavailable_degrades_cleanly_and_wake_reopens_window(
+        cx: &gpui::TestAppContext,
+    ) {
+        let root = test_support::test_root("t7b-degrade-wake");
+        cx.update(|cx| {
+            cx.set_global(DesktopDataRoot(root.clone()));
+            flowy_shell::install(test_brand(), ensure_shell_main_window, cx);
+        });
+
+        // In headless tests (and isolated E2E), tray is unavailable with a
+        // structured reason, explicit fallback entries, and close -> Quit.
+        assert!(!flowy_shell::tray_available());
+        assert_eq!(
+            flowy_shell::tray_status(),
+            flowy_shell::TrayStatus::Unavailable(
+                flowy_shell::TrayUnavailableReason::IsolatedOrTest
+            )
+        );
+        assert_ne!(flowy_shell::tray_unavailable_hint(), "");
+        assert!(flowy_shell::tray_fallback_entries().contains(
+            &flowy_shell::TrayFallbackEntry::SingleInstanceRelaunchWake
+        ));
+        assert_eq!(
+            decide_close_disposition(
+                false,
+                flowy_shell::tray_available(),
+                false
+            ),
+            CloseDisposition::Quit
+        );
+        assert_eq!(
+            flowy_shell::global_hotkey_status(),
+            flowy_shell::GlobalHotkeyStatus::Deferred
+        );
+
+        // Fallback entry: single-instance relaunch wake brings the main window up
+        // even when no tray icon exists.
+        flowy_shell::signal_wake(&root, &[]).expect("signal wake");
+        let wake =
+            flowy_shell::take_wake(&root).expect("queued wake must be drained");
+        assert_eq!(wake.urls, Vec::<String>::new());
+        cx.update(ensure_shell_main_window);
+        cx.run_until_parked();
+
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        let reopened = cx
+            .update(existing_main_window)
+            .expect("wake fallback must open main window");
+        cx.update(|cx| {
+            let _ = reopened.update(cx, |_, window, _| window.remove_window());
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn notification_click_reopens_closed_window_synchronously_before_handler(
+        cx: &gpui::TestAppContext,
+    ) {
+        struct OpenedRecord {
+            tag: Option<String>,
+            window_present_during_handler: bool,
+        }
+        impl gpui::Global for OpenedRecord {}
+
+        let root = test_support::test_root("toast-reopen-contract");
+        cx.update(|cx| {
+            cx.set_global(DesktopDataRoot(root.clone()));
+            cx.set_global(OpenedRecord {
+                tag: None,
+                window_present_during_handler: false,
+            });
+            flowy_shell::on_notification_opened(
+                |tag, cx| {
+                    let has_window = existing_main_window(cx).is_some();
+                    let record = cx.global_mut::<OpenedRecord>();
+                    record.tag = Some(tag.to_owned());
+                    record.window_present_during_handler = has_window;
+                },
+                cx,
+            );
+            flowy_shell::install(test_brand(), ensure_shell_main_window, cx);
+        });
+
+        assert_eq!(cx.read(|cx| cx.windows().len()), 0);
+        cx.simulate_system_notification_response(
+            gpui::SystemNotificationResponse {
+                tag: "task-attention:[\"r1\",\"w1\",\"c1\"]".into(),
+                action_id: Some("open".into()),
+            },
+        );
+        cx.run_until_parked();
+
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        cx.read(|cx| {
+            let record = cx.global::<OpenedRecord>();
+            assert_eq!(
+                record.tag.as_deref(),
+                Some("task-attention:[\"r1\",\"w1\",\"c1\"]")
+            );
+            assert!(
+                record.window_present_during_handler,
+                "ensure_main_window must make main window synchronously visible to NotificationOpened"
+            );
+        });
+
+        if let Some(window) = cx.update(existing_main_window) {
+            cx.update(|cx| {
+                let _ =
+                    window.update(cx, |_, window, _| window.remove_window());
+            });
+            cx.run_until_parked();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

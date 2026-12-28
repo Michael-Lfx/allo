@@ -2,6 +2,7 @@
 
 mod autostart;
 mod deep_link;
+pub mod focus;
 mod notify;
 #[cfg(target_os = "macos")]
 mod open_panel_warm;
@@ -43,6 +44,110 @@ const TRAY_UNAVAILABLE_HINT: &str = "the icon needs a StatusNotifier/AppIndicato
 thread_local! {
     static TRAY: RefCell<Option<gpui_tray::Tray>> =
         const { RefCell::new(None) };
+    static TRAY_STATUS: RefCell<TrayStatus> =
+        const { RefCell::new(TrayStatus::NotInstalled) };
+}
+
+/// Availability state of the native system tray integration (Issue #864 T7b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayStatus {
+    /// `flowy_shell::install` has not run yet on this thread.
+    NotInstalled,
+    /// Native system tray icon is active and ready.
+    Available,
+    /// Native system tray icon is unavailable; callers must rely on
+    /// [`tray_fallback_entries`] and close-to-quit degradation.
+    Unavailable(TrayUnavailableReason),
+}
+
+/// Structured reason why the native system tray icon is unavailable (T7b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrayUnavailableReason {
+    /// Skipped intentionally in isolated E2E (`FLOWY_E2E_ISOLATED=1`) or
+    /// headless test sessions.
+    IsolatedOrTest,
+    /// Windows shell refused `Shell_NotifyIconW` (`os error 5` / `ACCESS_DENIED`),
+    /// typically because the binary runs at Low Mandatory Level from a
+    /// sandboxed directory.
+    WindowsLowIntegrity { detail: String },
+    /// Platform tray host is missing or refused icon registration.
+    PlatformHostUnavailable { detail: String },
+    /// Tray was explicitly closed via [`close_tray`] or application quit.
+    Closed,
+}
+
+/// Documented fallback entry points guaranteed when the system tray is
+/// unavailable (Issue #864 T7b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayFallbackEntry {
+    /// OS taskbar (Windows/Linux) or Dock (macOS) restores and focuses the live window.
+    TaskbarOrDock,
+    /// Relaunching the desktop shortcut signals the running instance via
+    /// [`signal_wake`] and brings the main window forward.
+    SingleInstanceRelaunchWake,
+    /// Closing the main window exits cleanly instead of hiding into an
+    /// unreachable tray state.
+    CloseButtonQuitsCleanly,
+    /// Explicit quit shortcut (`Ctrl+Q` on Windows/Linux, `Cmd+Q` on macOS).
+    QuitShortcut,
+}
+
+const TRAY_FALLBACK_ENTRIES: &[TrayFallbackEntry] = &[
+    TrayFallbackEntry::TaskbarOrDock,
+    TrayFallbackEntry::SingleInstanceRelaunchWake,
+    TrayFallbackEntry::CloseButtonQuitsCleanly,
+    TrayFallbackEntry::QuitShortcut,
+];
+
+/// Status of OS-wide global hotkey registration (Issue #864 T7d).
+///
+/// Explicitly deferred in Phase 1: passing system tray roundtrips (T7a) never
+/// substitutes for T7d. Future implementation must separately verify hotkey
+/// registration, conflict handling, clean unregistration, and returning focus
+/// to the prior external window via [`focus`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalHotkeyStatus {
+    /// Not registered in Phase 1; explicitly deferred.
+    Deferred,
+}
+
+/// Returns the current global hotkey capability status (`Deferred` in Phase 1).
+#[must_use]
+pub const fn global_hotkey_status() -> GlobalHotkeyStatus {
+    GlobalHotkeyStatus::Deferred
+}
+
+/// Classify a tray creation error into a structured [`TrayUnavailableReason`].
+#[must_use]
+pub fn classify_tray_error(error_detail: &str) -> TrayUnavailableReason {
+    let lower = error_detail.to_ascii_lowercase();
+    if cfg!(target_os = "windows")
+        && (lower.contains("os error 5")
+            || lower.contains("access is denied")
+            || lower.contains("access_denied")
+            || lower.contains("shell_notifyiconw"))
+    {
+        return TrayUnavailableReason::WindowsLowIntegrity {
+            detail: error_detail.to_owned(),
+        };
+    }
+    TrayUnavailableReason::PlatformHostUnavailable {
+        detail: error_detail.to_owned(),
+    }
+}
+
+/// Returns the platform-specific remediation hint logged when tray creation
+/// fails.
+#[must_use]
+pub const fn tray_unavailable_hint() -> &'static str {
+    TRAY_UNAVAILABLE_HINT
+}
+
+/// Returns the documented fallback entry points available when the system tray
+/// is unavailable (Issue #864 T7b).
+#[must_use]
+pub const fn tray_fallback_entries() -> &'static [TrayFallbackEntry] {
+    TRAY_FALLBACK_ENTRIES
 }
 
 static BRAND: OnceLock<Brand> = OnceLock::new();
@@ -80,6 +185,14 @@ pub use autostart::{
 pub use deep_link::{
     DeepLink, parse as parse_deep_link,
     parse_with_scheme as parse_deep_link_with_scheme, take_pending,
+};
+pub use focus::{
+    FocusBackend, FocusRestoreOutcome, FocusTracker, NativeWindowId,
+    ScopedFocusBackend, WindowCandidate,
+    capture_external_foreground_before_activate,
+    clear_recorded_external_foreground, is_app_window_foreground_unminimized,
+    observe_external_foreground, recorded_external_foreground,
+    restore_previous_focus_after_minimize,
 };
 pub use notify::{
     NotifyKind, show_task_notification, show_update_notification,
@@ -165,7 +278,10 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
     cx.set_global(ShellInstalled);
     // Defer out of `App::dispatch_action` so an active window leased via
     // `Option::take` is returned to `cx.windows` before `open_main` runs.
+    // Capture the prior external foreground window before the deferred open
+    // brings Flowy forward so minimizing back to tray can return focus.
     cx.on_action(|_: &ShowMainWindow, cx| {
+        capture_external_foreground_before_activate();
         cx.defer(ensure_main_window);
     });
     cx.on_action(|_: &QuitApp, cx| {
@@ -199,6 +315,9 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
     if is_isolated_e2e() || cx.is_test() {
         // Keep machine-global URL scheme registry entries and tray icons
         // untouched during isolated E2E and headless test sessions.
+        set_tray_status(TrayStatus::Unavailable(
+            TrayUnavailableReason::IsolatedOrTest,
+        ));
         tracing::info!(
             target: "flowy.boot",
             stage = "shell::install",
@@ -226,6 +345,7 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
                 TRAY.with(|slot| {
                     *slot.borrow_mut() = Some(handle);
                 });
+                set_tray_status(TrayStatus::Available);
                 tracing::debug!(
                     target: "flowy.boot",
                     stage = "shell::tray::build",
@@ -233,11 +353,16 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
                 );
             }
             Err(error) => {
+                let detail = error.to_string();
+                let reason = classify_tray_error(&detail);
+                set_tray_status(TrayStatus::Unavailable(reason.clone()));
                 tracing::warn!(
                     target: "flowy.boot",
                     stage = "shell::tray::build",
                     %error,
-                    "system tray unavailable"
+                    ?reason,
+                    fallbacks = ?tray_fallback_entries(),
+                    "system tray unavailable; degraded to fallback entry points"
                 );
                 // Windows rejects a notification icon with ACCESS_DENIED when the
                 // process runs at a lower integrity level than the shell. That is
@@ -265,6 +390,18 @@ pub fn install(brand: Brand, open_main: fn(&mut App), cx: &mut App) {
     );
 }
 
+fn set_tray_status(status: TrayStatus) {
+    TRAY_STATUS.with(|slot| {
+        *slot.borrow_mut() = status;
+    });
+}
+
+/// Returns the structured availability status of the system tray on this thread.
+#[must_use]
+pub fn tray_status() -> TrayStatus {
+    TRAY_STATUS.with(|slot| slot.borrow().clone())
+}
+
 /// Whether the tray icon was created on this thread.
 ///
 /// The close button hides the window instead of quitting, so callers must
@@ -280,6 +417,8 @@ pub fn close_tray() {
     TRAY.with(|slot| {
         drop(slot.borrow_mut().take());
     });
+    set_tray_status(TrayStatus::Unavailable(TrayUnavailableReason::Closed));
+    clear_recorded_external_foreground();
 }
 
 fn close_tray_with_app(cx: &mut App) {
@@ -295,6 +434,8 @@ fn close_tray_with_app(cx: &mut App) {
             );
         }
     });
+    set_tray_status(TrayStatus::Unavailable(TrayUnavailableReason::Closed));
+    clear_recorded_external_foreground();
 }
 
 pub fn ensure_main_window(cx: &mut App) {
@@ -307,6 +448,7 @@ pub fn ensure_main_window(cx: &mut App) {
         );
         return;
     };
+    capture_external_foreground_before_activate();
     tracing::debug!(
         target: "flowy.boot",
         stage = "shell::ensure_main_window",
@@ -318,8 +460,11 @@ pub fn ensure_main_window(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        close_tray, notification_response_should_open, parse_isolated_flag,
-        tray_available,
+        GlobalHotkeyStatus, TrayFallbackEntry, TrayStatus,
+        TrayUnavailableReason, classify_tray_error, close_tray,
+        global_hotkey_status, notification_response_should_open,
+        parse_isolated_flag, tray_available, tray_fallback_entries,
+        tray_status, tray_unavailable_hint,
     };
 
     #[test]
@@ -348,7 +493,59 @@ mod tests {
     fn close_tray_is_safe_and_idempotent_without_active_tray() {
         close_tray();
         assert!(!tray_available());
+        assert_eq!(
+            tray_status(),
+            TrayStatus::Unavailable(TrayUnavailableReason::Closed)
+        );
         close_tray();
         assert!(!tray_available());
+    }
+
+    #[test]
+    fn t7b_tray_unavailable_classification_hint_and_fallbacks_are_explicit() {
+        assert_ne!(tray_unavailable_hint(), "");
+        let entries = tray_fallback_entries();
+        assert_eq!(
+            entries,
+            &[
+                TrayFallbackEntry::TaskbarOrDock,
+                TrayFallbackEntry::SingleInstanceRelaunchWake,
+                TrayFallbackEntry::CloseButtonQuitsCleanly,
+                TrayFallbackEntry::QuitShortcut,
+            ]
+        );
+
+        let generic = classify_tray_error("status notifier host unreachable");
+        assert_eq!(
+            generic,
+            TrayUnavailableReason::PlatformHostUnavailable {
+                detail: "status notifier host unreachable".to_owned(),
+            }
+        );
+
+        let win_denied = classify_tray_error(
+            "Shell_NotifyIconW operation 0 failed (os error 5)",
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            win_denied,
+            TrayUnavailableReason::WindowsLowIntegrity {
+                detail: "Shell_NotifyIconW operation 0 failed (os error 5)"
+                    .to_owned(),
+            }
+        );
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(
+            win_denied,
+            TrayUnavailableReason::PlatformHostUnavailable {
+                detail: "Shell_NotifyIconW operation 0 failed (os error 5)"
+                    .to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn t7d_global_hotkey_is_explicitly_deferred() {
+        assert_eq!(global_hotkey_status(), GlobalHotkeyStatus::Deferred);
     }
 }
