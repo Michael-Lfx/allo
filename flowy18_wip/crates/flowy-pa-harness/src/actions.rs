@@ -11,7 +11,7 @@ use super::{
 pub const SHOW: &str = "core:show_file";
 const DESCRIPTION: &str = "Copy an existing local file into chat. It does not create, research or edit a document.";
 const PATH: &str =
-    "Exact filename returned by write in this task's working folder.";
+    "Exact filename returned by write or edit in this task's working folder.";
 
 pub fn tools() -> [(&'static str, &'static str, Value); 4] {
     let mut args = schema(&["path"]);
@@ -37,7 +37,7 @@ pub fn tools() -> [(&'static str, &'static str, Value); 4] {
         ),
         (
             "execute_action",
-            "Execute one available action with object arguments in json_args. Only core:show_file is available. Call after write with the path it returned.",
+            "Execute one available action with object arguments in json_args. Only core:show_file is available. Use the exact path returned by write or edit.",
             json!({
                 "type":"object","properties":{"action_name":{"type":"string","enum":[SHOW]},"json_args":args},
                 "required":["action_name","json_args"],"additionalProperties":false

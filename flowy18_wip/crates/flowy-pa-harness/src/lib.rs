@@ -122,19 +122,32 @@ impl Harness {
 
     /// Persist before accepting. Work chats do not use the main input queue.
     pub fn submit(&self, text: &str) -> Outcome<String> {
+        self.submit_once(&id(), text)
+    }
+
+    /// Reuse the caller's message ID after an uncertain acknowledgement.
+    /// This confirms durable intake only. A retry never resumes a task.
+    pub fn submit_once(&self, key: &str, text: &str) -> Outcome<String> {
         if text.trim().is_empty() {
             return Err("empty message".into());
         }
-        let msg = Message::input(text);
-        let key = msg.id.clone();
+        if !uuid::Uuid::try_parse(key)
+            .is_ok_and(|v| v.get_version_num() == 7 && v.to_string() == key)
+        {
+            return Err("invalid message id".into());
+        }
         let store = self.inner.store()?;
+        if store.accepted(key, text)? {
+            return Ok(key.to_owned());
+        }
+        let msg = Message::input(key, text);
         store.add(&msg)?;
         self.inner
             .incoming
             .send(concierge::Turn::User(msg))
             .map_err(|_| "main chat unavailable".to_owned())?;
         drop(store);
-        Ok(key)
+        Ok(key.to_owned())
     }
 
     pub fn snapshot(&self) -> Outcome<Snapshot> {

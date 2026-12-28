@@ -116,7 +116,7 @@ impl AgentEmitter for Turn {
                         && self.skipped_write.swap(false, Ordering::AcqRel))
             }
             AgentEvent::ToolExecutionStart { tool_name, .. } => {
-                if tool_name == "write" {
+                if matches!(tool_name.as_str(), "write" | "edit") {
                     self.write_seen.store(true, Ordering::Release);
                 }
                 self.calls.fetch_add(1, Ordering::Relaxed) >= MAX_TOOLS

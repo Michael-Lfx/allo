@@ -311,7 +311,7 @@ fn main_tools(
         ),
         (
             "chat_start",
-            "Start one independent task chat for a complete goal. Use the original request as the brief. The task runs while you keep talking. Its result is pushed to you as a later <task_events> message. Acknowledge the start, then end your turn. Do not wait, read back, or poll.",
+            "Start one independent task chat for a complete goal. Use the original request as the brief. The task runs while you keep talking. Its result is pushed to you as a later <task_events> message. After success call say to confirm the request has been recorded, then end your turn. Do not wait, read back, or poll.",
             &["title", "brief"],
         ),
         (
@@ -556,7 +556,7 @@ fn dispatch(
     let mut receipt = summary(&task);
     if matches!(name, "chat_start" | "chat_send") {
         receipt["next"] = json!(
-            "Queued, not yet received. Use say now to acknowledge this task. Do not wait, poll, or claim delivery."
+            "Call say now. Confirm the recorded request and name this task. For an edit name the change. This receipt is internal. Avoid present-tense claims about progress or worker receipt. Do not poll."
         );
     }
     Ok(receipt.to_string())

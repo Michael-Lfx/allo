@@ -13,6 +13,8 @@ use gpui_kit::base::{
     TestSupportExt as _,
     input::{InputEvent, InputState},
 };
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -70,13 +72,15 @@ pub struct PaWindow {
     client: Client,
     strings: I18n,
     prompt: Entity<InputState>,
-    submitted: Option<String>,
+    submitted: Option<(uuid::Uuid, String)>,
+    retry: Option<(uuid::Uuid, String)>,
     acknowledged: bool,
     snapshot: Snapshot,
     feed: ScrollHandle,
     opening: Option<(u64, bool)>,
     reader: Option<(String, SharedString)>,
     error: Option<String>,
+    observe: Option<Box<dyn Fn(Value)>>,
     _input_events: gpui::Subscription,
     _updates: gpui::Task<()>,
 }
@@ -102,6 +106,8 @@ impl PaWindow {
             |view: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     view.send(cx);
+                } else if matches!(event, InputEvent::Change) {
+                    view.observe_input(cx);
                 }
             },
         );
@@ -118,6 +124,7 @@ impl PaWindow {
             strings: I18n::embedded("Flowy"),
             prompt,
             submitted: None,
+            retry: None,
             acknowledged: false,
             snapshot: Snapshot {
                 messages: vec![],
@@ -127,8 +134,30 @@ impl PaWindow {
             opening: None,
             reader: None,
             error: None,
+            observe: None,
             _input_events: events,
             _updates: updates,
+        }
+    }
+
+    /// Opt-in evidence for the isolated synthetic example. Observations never
+    /// submit a prompt, open a document, or change the account's request cap.
+    #[must_use]
+    pub fn observe_synthetic(
+        mut self,
+        observe: impl Fn(Value) + 'static,
+    ) -> Self {
+        self.observe = Some(Box::new(observe));
+        self
+    }
+
+    fn observe_input(&self, cx: &Context<'_, Self>) {
+        if let Some(record) = &self.observe {
+            let value = self.prompt.read(cx).value();
+            record(json!({
+                "event":"input","chars":value.chars().count(),
+                "sha256":format!("{:x}", Sha256::digest(value.as_bytes()))
+            }));
         }
     }
 
@@ -138,8 +167,13 @@ impl PaWindow {
             return;
         }
         self.error = None;
-        if self.client.submit(text.clone()) {
-            self.submitted = Some(text);
+        let key = self
+            .retry
+            .take()
+            .filter(|(_, prior)| *prior == text)
+            .map_or_else(uuid::Uuid::now_v7, |(key, _)| key);
+        if self.client.submit_once(key, text.clone()) {
+            self.submitted = Some((key, text));
         } else {
             self.error = Some(self.strings.t("auto.failed"));
         }
@@ -148,6 +182,20 @@ impl PaWindow {
 
     fn poll(&mut self, cx: &mut Context<'_, Self>) {
         while let Some(update) = self.client.poll() {
+            if let Some(record) = &self.observe {
+                match &update {
+                    Update::Snapshot(view) => record(json!({"view": view})),
+                    Update::Submitted(Ok(id)) => record(json!({"accepted":id})),
+                    Update::Submitted(Err(_)) => {
+                        record(json!({"client_error":"submit"}));
+                    }
+                    Update::FileError(_) => {
+                        record(json!({"client_error":"open"}));
+                    }
+                    Update::Closed => record(json!({"client_error":"closed"})),
+                    Update::File { .. } => {}
+                }
+            }
             match update {
                 Update::Snapshot(snapshot) => {
                     if !self.client.read_only
@@ -155,6 +203,16 @@ impl PaWindow {
                             <= px(1.)
                     {
                         self.feed.scroll_to_bottom();
+                    }
+                    if self.submitted.as_ref().is_some_and(|(key, text)| {
+                        let id = key.to_string();
+                        snapshot.messages.iter().any(|m| {
+                            m.reply_to.is_none()
+                                && m.id == id
+                                && m.text == *text
+                        })
+                    }) {
+                        self.acknowledged = true;
                     }
                     self.snapshot = snapshot;
                 }
@@ -165,9 +223,8 @@ impl PaWindow {
                     asset,
                 } => {
                     if let Some((revision, shortcut)) = self.opening.take() {
-                        if self.client.read_only {
-                            use sha2::{Digest, Sha256};
-                            cx.emit(ReopenEvent::PreviewLoaded {
+                        if self.client.read_only || self.observe.is_some() {
+                            let event = ReopenEvent::PreviewLoaded {
                                 parent,
                                 asset,
                                 revision,
@@ -176,7 +233,16 @@ impl PaWindow {
                                     "{:x}",
                                     Sha256::digest(text.as_bytes())
                                 ),
-                            });
+                            };
+                            if let Some(record) = &self.observe {
+                                let mut result = json!(event);
+                                result["title"] = json!(title);
+                                result["preview"] = json!(text);
+                                record(result);
+                            }
+                            if self.client.read_only {
+                                cx.emit(event);
+                            }
                         }
                         self.reader = Some((
                             format!("{title} · v{revision}"),
@@ -190,12 +256,21 @@ impl PaWindow {
                     self.opening = None;
                     self.reader = None;
                     self.submitted = None;
+                    self.retry = None;
                     self.error = None;
                     cx.emit(AccountClosed);
                 }
-                Update::Submitted(Ok(_)) => self.acknowledged = true,
+                Update::Submitted(Ok(id)) => {
+                    if self
+                        .submitted
+                        .as_ref()
+                        .is_some_and(|(key, _)| key.to_string() == id)
+                    {
+                        self.acknowledged = true;
+                    }
+                }
                 Update::Submitted(Err(error)) => {
-                    self.submitted = None;
+                    self.retry = self.submitted.take();
                     self.error = Some(error);
                 }
                 Update::FileError(error) => {
@@ -311,7 +386,10 @@ impl PaWindow {
         let mut progress = HashMap::<&str, Vec<&Task>>::new();
         let mut shortcuts = HashMap::<&str, Vec<(&str, &Asset)>>::new();
         for task in &self.snapshot.tasks {
-            if let Some(request) = task.requests.last() {
+            progress.entry(&task.source).or_default().push(task);
+            if let Some(request) = task.requests.last()
+                && request.parent != task.source
+            {
                 progress.entry(&request.parent).or_default().push(task);
             }
             if let Some(link) = latest_revision(task, &replies) {
@@ -342,10 +420,14 @@ impl PaWindow {
             );
             // Concierge settlement and work completion are separate facts.
             if parent.status != "done" {
+                let label = self.status(&parent.status);
                 turn = turn.child(
                     div()
+                        .id(format!("pa-parent-status-{}", parent.id))
+                        .role(Role::Paragraph)
+                        .aria_label(label.clone())
                         .text_color(theme.muted())
-                        .child(self.status(&parent.status)),
+                        .child(label),
                 );
             }
             for task in progress.remove(parent.id.as_str()).unwrap_or_default()
@@ -353,7 +435,7 @@ impl PaWindow {
                 let label = self.progress(task);
                 turn = turn.child(
                     div()
-                        .id(format!("pa-status-{}", task.id))
+                        .id(format!("pa-status-{}-{}", task.id, parent.id))
                         .role(Role::Paragraph)
                         .aria_label(label.clone())
                         .text_size(theme.helper_size())
@@ -371,7 +453,13 @@ impl PaWindow {
             }
             for reply in replies.remove(parent.id.as_str()).unwrap_or_default()
             {
-                turn = turn.child(div().child(reply.text.clone()));
+                turn = turn.child(
+                    div()
+                        .id(reply.id.clone())
+                        .role(Role::Paragraph)
+                        .aria_label(reply.text.clone())
+                        .child(reply.text.clone()),
+                );
                 for asset in &reply.assets {
                     turn =
                         turn.child(h_flex().child(
@@ -427,6 +515,9 @@ impl PaWindow {
                                 if view.client.read_only {
                                     cx.emit(ReopenEvent::PreviewClosed);
                                 }
+                                if let Some(record) = &view.observe {
+                                    record(json!(ReopenEvent::PreviewClosed));
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -456,13 +547,14 @@ impl Render for PaWindow {
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         if std::mem::take(&mut self.acknowledged)
-            && let Some(sent) = self.submitted.take()
+            && let Some((_, sent)) = self.submitted.take()
         {
             self.prompt.update(cx, |field, cx| {
                 if field.value().as_str() == sent {
                     field.set_value("", window, cx);
                 }
             });
+            self.observe_input(cx);
             window.focus(&self.prompt.read(cx).focus_handle(cx), cx);
         }
         let theme = cx.theme();
@@ -574,6 +666,64 @@ mod tests {
         });
         cx.update(gpui_kit::base::init);
         cx.add_window_view(|window, cx| PaWindow::new(client, window, cx))
+    }
+
+    #[gpui::test]
+    fn retry_of_uncertain_input_reuses_its_key_but_a_new_commission_does_not(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, stream) = crate::fixture::sample();
+        let (view, cx) = open_window(cx, model, stream);
+        let text = "帮我整理SQLite调研文档";
+        let send = cx.read_entity(&view, |v, _| v.strings.t("studio.send"));
+        let submit = |cx: &mut VisualTestContext| {
+            let button = visible(cx, &send);
+            cx.simulate_input(text);
+            cx.simulate_click(button.center(), Modifiers::none());
+        };
+        submit(cx);
+        visible(cx, "fts5.md · v1");
+        let key =
+            cx.read_entity(&view, |v, _| v.snapshot.tasks[0].source.clone());
+        // The first request reached the store, but the caller retained only its original key.
+        cx.update(|_, cx| {
+            view.update(cx, |v, _| {
+                v.retry =
+                    Some((uuid::Uuid::parse_str(&key).unwrap(), text.into()));
+            });
+        });
+        submit(cx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.read_entity(&view, |v, _| v.submitted.is_some()) {
+            assert!(Instant::now() < deadline);
+            cx.executor().advance_clock(POLL);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            std::thread::yield_now();
+        }
+        cx.read_entity(&view, |v, _| {
+            assert_eq!(v.snapshot.tasks.len(), 1);
+            assert_eq!(
+                v.snapshot
+                    .messages
+                    .iter()
+                    .filter(|m| m.reply_to.is_none())
+                    .count(),
+                1
+            );
+            assert!(v.retry.is_none());
+        });
+        submit(cx);
+        while cx.read_entity(&view, |v, _| v.snapshot.tasks.len() < 2) {
+            assert!(Instant::now() < deadline);
+            cx.executor().advance_clock(POLL);
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        cx.read_entity(&view, |v, _| {
+            assert_ne!(v.snapshot.tasks[1].source, key);
+        });
+        cx.update(|window, _| window.remove_window());
     }
 
     #[gpui::test]

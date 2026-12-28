@@ -1,6 +1,6 @@
 use super::{Asset, Outcome, id};
 use flowy_core::{fs, persistence::ensure_no_symlink_components};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 use tokio_util::sync::CancellationToken;
@@ -15,9 +15,9 @@ pub struct Message {
 }
 
 impl Message {
-    pub(super) fn input(text: &str) -> Self {
+    pub(super) fn input(key: &str, text: &str) -> Self {
         Self {
-            id: id(),
+            id: key.to_owned(),
             reply_to: None,
             text: text.to_owned(),
             assets: vec![],
@@ -169,6 +169,17 @@ impl Store {
         })
     }
 
+    pub(super) fn accepted(&self, id: &str, text: &str) -> Outcome<bool> {
+        let matches = self.db.query_row(
+            "SELECT parent IS NULL AND json_extract(body,'$.text')=?1 FROM chat_message WHERE id=?2
+             UNION ALL SELECT 0 FROM task_chat WHERE id=?2 ORDER BY 1 LIMIT 1",
+            params![text, id], |row| row.get::<_, bool>(0),
+        ).optional().map_err(err)?;
+        match matches {
+            Some(false) => Err("message id already in use".into()),
+            _ => Ok(matches.is_some()),
+        }
+    }
     pub(super) fn add(&self, msg: &Message) -> Outcome<()> {
         insert(&self.db, msg)
     }

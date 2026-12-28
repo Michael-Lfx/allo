@@ -9,7 +9,7 @@ use std::{
 use tokio::runtime::Handle;
 
 enum Input {
-    Text(String),
+    Text(uuid::Uuid, String),
     Open(String, String),
 }
 
@@ -36,7 +36,11 @@ pub struct Client {
 }
 impl Client {
     pub fn submit(&self, text: String) -> bool {
-        !self.read_only && self.send.send(Input::Text(text)).is_ok()
+        self.submit_once(uuid::Uuid::now_v7(), text)
+    }
+    /// Reuse the original key on transport retry, never on a new commission.
+    pub fn submit_once(&self, key: uuid::Uuid, text: String) -> bool {
+        !self.read_only && self.send.send(Input::Text(key, text)).is_ok()
     }
     pub fn open(&self, parent: String, asset: String) -> bool {
         self.send.send(Input::Open(parent, asset)).is_ok()
@@ -156,12 +160,12 @@ fn attach(
                     let _ = tx.send(Update::Closed);
                     break;
                 }
-                Ok(Input::Text(_)) if read_only => {
+                Ok(Input::Text(..)) if read_only => {
                     Update::Submitted(Err("read-only journey".into()))
                 }
-                Ok(Input::Text(input)) => {
-                    Update::Submitted(harness.submit(&input))
-                }
+                Ok(Input::Text(key, input)) => Update::Submitted(
+                    harness.submit_once(&key.to_string(), &input),
+                ),
                 Ok(Input::Open(parent, asset)) => {
                     read(&harness, &parent, &asset)
                         .unwrap_or_else(Update::FileError)
