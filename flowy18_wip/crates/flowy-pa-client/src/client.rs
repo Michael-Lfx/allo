@@ -15,7 +15,12 @@ enum Input {
 pub enum Update {
     Closed,
     Snapshot(Snapshot),
-    File { title: String, text: String },
+    File {
+        parent: String,
+        asset: String,
+        title: String,
+        text: String,
+    },
     Submitted(Result<String, String>),
     FileError(String),
 }
@@ -132,7 +137,12 @@ fn read(h: &Harness, parent: &str, key: &str) -> Result<Update, String> {
     } else {
         body
     };
-    Ok(Update::File { title, text })
+    Ok(Update::File {
+        parent: parent.into(),
+        asset: key.into(),
+        title,
+        text,
+    })
 }
 
 // Only inert text from the selected snapshot reaches GPUI. There is no webview,

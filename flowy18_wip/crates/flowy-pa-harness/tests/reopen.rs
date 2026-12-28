@@ -100,7 +100,9 @@ fn next(ctx: &Context, results: &Results) -> Content {
             json!({"action_name":"core:show_file","json_args":{"path":NAME}}),
         ),
         "execute_action" => Content::text("通知已整理。"),
-        "" if has("say") => call("say", json!({"text":"请查看通知。"})),
+        "" if has("say") => {
+            call("say", json!({"text":"请查看通知。","complete":true}))
+        }
         "say" | "chat_start" | "chat_send" => Content::text("已处理。"),
         _ => panic!("unexpected step {last}"),
     }

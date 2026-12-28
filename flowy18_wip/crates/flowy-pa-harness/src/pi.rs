@@ -1,7 +1,7 @@
 //! One Pi turn for the supplied conversation. The host owns tool effects.
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use futures_util::future::BoxFuture;
@@ -79,13 +79,46 @@ impl AgentTool for LocalTool {
 struct Turn {
     signal: CancellationToken,
     calls: AtomicUsize,
+    write_seen: AtomicBool,
+    skipped_write: AtomicBool,
 }
 
 impl AgentEmitter for Turn {
     fn emit(&self, event: AgentEvent) -> BoxFuture<'static, ()> {
         let stop = match event {
-            AgentEvent::ToolExecutionEnd { is_error, .. } => is_error,
-            AgentEvent::ToolExecutionStart { .. } => {
+            // Pi fails the whole Length batch before executing any calls.
+            // Only a first, single write is eligible for a shorter replacement.
+            AgentEvent::MessageEnd {
+                message: AgentMessage::Assistant(message),
+                ..
+            } => {
+                let mut calls =
+                    message.content.iter().filter_map(|b| match b {
+                        Content::ToolCall(c) => Some(c.name.as_str()),
+                        _ => None,
+                    });
+                self.skipped_write.store(
+                    message.stop_reason == StopReason::Length
+                        && calls.next() == Some("write")
+                        && calls.next().is_none()
+                        && !self.write_seen.load(Ordering::Acquire),
+                    Ordering::Release,
+                );
+                false
+            }
+            AgentEvent::ToolExecutionEnd {
+                is_error,
+                tool_name,
+                ..
+            } => {
+                is_error
+                    && !(tool_name == "write"
+                        && self.skipped_write.swap(false, Ordering::AcqRel))
+            }
+            AgentEvent::ToolExecutionStart { tool_name, .. } => {
+                if tool_name == "write" {
+                    self.write_seen.store(true, Ordering::Release);
+                }
                 self.calls.fetch_add(1, Ordering::Relaxed) >= MAX_TOOLS
             }
             _ => false,
@@ -117,7 +150,28 @@ fn config(
         transform_context: None,
         get_api_key: None,
         prepare_next_turn: None,
-        after_tool_results: None,
+        after_tool_results: Some(Arc::new(|ctx| {
+            // A successful show_file seals this revision. The next turn still
+            // has to summarize it; exposing write again can only lose the result.
+            let sealed = ctx.tool_results.iter().any(|t| {
+                !t.is_error
+                    && t.tool_name == "execute_action"
+                    && serde_json::from_str::<Value>(&Content::text_only(
+                        &t.content, "",
+                    ))
+                    .is_ok_and(|result| {
+                        result["status"] == "ok"
+                            && result["data"]["asset"].is_string()
+                    })
+            });
+            let update = sealed.then(|| {
+                let mut context=ctx.context.clone();
+                context.tools.clear();
+                context.system_prompt.push_str("\nThe document is now staged. No further actions are available. Finish with a short plain-text summary of the actual file for the Concierge. State any gaps. Do not claim user delivery.");
+                rpi_agent::AgentLoopTurnUpdate {context:Some(context),model:None,thinking_level:None}
+            });
+            Box::pin(async move { update })
+        })),
         get_steering_messages: None,
         get_follow_up_messages: None,
         pending_message_count: None,
@@ -177,6 +231,8 @@ pub async fn run(
     let events = Arc::new(Turn {
         signal: signal.clone(),
         calls: AtomicUsize::new(0),
+        write_seen: AtomicBool::new(false),
+        skipped_write: AtomicBool::new(false),
     });
     let context = AgentContext {
         system_prompt: system,
@@ -206,13 +262,28 @@ pub async fn run(
     if events.calls.load(Ordering::Relaxed) > MAX_TOOLS {
         return Err("tool call limit reached".into());
     }
-    for message in &messages {
-        if let AgentMessage::ToolResult(result) = message
-            && result.is_error
-        {
+    let mut missing_write = false;
+    for (idx, message) in messages.iter().enumerate() {
+        if let AgentMessage::ToolResult(result) = message {
+            if !result.is_error {
+                if result.tool_name == "write" {
+                    missing_write = false;
+                }
+                continue;
+            }
+            if result.tool_name == "write"
+                && idx > 0
+                && matches!(&messages[idx-1],AgentMessage::Assistant(m) if m.stop_reason==StopReason::Length)
+            {
+                missing_write = true;
+                continue;
+            }
             let error = Content::text_only(&result.content, " ");
             return Err(format!("{}: {error}", result.tool_name));
         }
+    }
+    if missing_write {
+        return Err("truncated write was not completed".into());
     }
     let Some(AgentMessage::Assistant(last)) = messages.last() else {
         return Err("model request limit or unfinished tool turn".into());
@@ -411,6 +482,93 @@ mod tests {
             assert!(result.is_err(), "{reason:?}");
         }
         assert_eq!(log.lock().unwrap().len(), 3);
+    }
+
+    async fn attempt_write(
+        replies: Vec<(StopReason, Vec<Content>)>,
+        log: &Arc<Mutex<Vec<String>>>,
+    ) -> Result<Reply, String> {
+        let record = log.clone();
+        let writer = tool(
+            "write",
+            "local",
+            serde_json::json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}),
+            Arc::new(move |args| {
+                record
+                    .lock()
+                    .unwrap()
+                    .push(args["name"].as_str().unwrap().into());
+                Ok("written".to_owned())
+            }),
+        );
+        run(
+            local(),
+            stream(replies),
+            "local".into(),
+            "brief".to_string().into(),
+            vec![writer, take(log)],
+            CancellationToken::new(),
+            "work/document/1".into(),
+        )
+        .await
+    }
+
+    fn write_call(name: &str) -> Content {
+        Content::tool_call(name, "write", json!({"name":name}))
+    }
+
+    #[tokio::test]
+    async fn truncated_single_write_can_be_corrected_once_without_running_partial_arguments()
+     {
+        let log = Arc::default();
+        let result = attempt_write(
+            vec![
+                (StopReason::Length, vec![write_call("partial")]),
+                (StopReason::ToolUse, vec![write_call("corrected")]),
+                (StopReason::Stop, vec![Content::text("finished")]),
+            ],
+            &log,
+        )
+        .await;
+        assert_eq!(log.lock().unwrap().as_slice(), ["corrected"]);
+        assert_eq!(result.unwrap().text, "finished");
+    }
+
+    #[tokio::test]
+    async fn a_truncation_is_not_a_delivery_or_a_license_to_replay() {
+        for next in [
+            vec![write_call("partial")],
+            vec![write_call("partial"), call("surprise")],
+        ] {
+            let log = Arc::default();
+            assert!(
+                attempt_write(
+                    vec![
+                        (StopReason::Length, next),
+                        (StopReason::Length, vec![write_call("second")]),
+                        (StopReason::ToolUse, vec![write_call("third")]),
+                        (StopReason::Stop, vec![Content::text("finished")]),
+                    ],
+                    &log
+                )
+                .await
+                .is_err()
+            );
+            assert!(log.lock().unwrap().is_empty());
+        }
+        let log = Arc::default();
+        assert!(
+            attempt_write(
+                vec![
+                    (StopReason::Length, vec![write_call("partial")]),
+                    (StopReason::Stop, vec![Content::text("finished")])
+                ],
+                &log
+            )
+            .await
+            .is_err()
+        );
+        assert!(log.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

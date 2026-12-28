@@ -10,11 +10,21 @@ use flowy_ui::{
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() -> Result<(), String> {
-    if std::env::args().nth(1).as_deref() != Some("--synthetic-preview") {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--synthetic-preview") {
         return Err("explicit trial required".into());
     }
+    let limit = match (args.next(), args.next()) {
+        (None, None) => 21,
+        (Some(raw), None) if raw.bytes().all(|b| b.is_ascii_digit()) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=21).contains(n))
+            .ok_or("invalid request limit")?,
+        _ => return Err("expected one optional numeric request limit".into()),
+    };
     let data = desktop_root()?;
-    let gateway = Gateway::connect(&data, 21)?;
+    let gateway = Gateway::connect(&data, limit)?;
     let runtime =
         tokio::runtime::Runtime::new().map_err(|_| "runtime unavailable")?;
     let client = account_client(

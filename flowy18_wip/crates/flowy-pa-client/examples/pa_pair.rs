@@ -72,15 +72,24 @@ fn next_update(
 }
 
 fn main() -> Result<(), String> {
-    let mode = std::env::args()
-        .nth(1)
-        .ok_or("explicit synthetic journey required")?;
-    let (inputs, limit): (&[&str], usize) = match mode.as_str() {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().ok_or("explicit synthetic journey required")?;
+    let (inputs, ceiling): (&[&str], usize) = match mode.as_str() {
         "--one" => (&[A], 12),
         "--pair" => (&[A, B, Q, P], 27),
         "--reverse" => (&[B, A, Q], 24),
         "--amend" => (&[A, B, Q, EDIT], 30),
+        "--reverse-amend" => (&[B, A, Q, EDIT], 30),
         _ => return Err("unknown journey".into()),
+    };
+    let limit = match (args.next(), args.next()) {
+        (None, None) => ceiling,
+        (Some(raw), None) if raw.bytes().all(|b| b.is_ascii_digit()) => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=ceiling).contains(n))
+            .ok_or("invalid request limit")?,
+        _ => return Err("expected one optional numeric request limit".into()),
     };
     let root = tempfile::Builder::new()
         .prefix("synthetic-pa-")
@@ -121,8 +130,16 @@ fn main() -> Result<(), String> {
             Update::Submitted(Ok(id)) => {
                 println!("{}", json!({"ms":ms,"accepted":id}));
             }
-            Update::File { title, text } => {
-                println!("{}", json!({"ms":ms,"title":title,"preview":text}));
+            Update::File {
+                parent,
+                asset,
+                title,
+                text,
+            } => {
+                println!(
+                    "{}",
+                    json!({"ms":ms,"parent":parent,"asset":asset,"title":title,"preview":text})
+                );
                 pending -= 1;
                 opened += 1;
             }

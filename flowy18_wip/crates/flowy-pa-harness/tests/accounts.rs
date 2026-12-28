@@ -126,7 +126,7 @@ fn document(body: &'static str, report: Option<Arc<Gate>>) -> StreamFn {
                 None => Content::tool_call(
                     "report",
                     "say",
-                    json!({"text":"已完成"}),
+                    json!({"text":"已完成","complete":true}),
                 ),
                 Some("say") => Content::text("已回报"),
                 step => panic!("unexpected report step {step:?}"),
@@ -359,7 +359,11 @@ async fn pending_report_reopens_only_on_request_without_a_second_writer() {
         {
             return reply(
                 m,
-                Content::tool_call("old", "say", json!({"text":"迟到答复"})),
+                Content::tool_call(
+                    "old",
+                    "say",
+                    json!({"text":"迟到答复","complete":true}),
+                ),
                 Some(held.clone()),
             );
         }
@@ -401,9 +405,11 @@ async fn pending_report_reopens_only_on_request_without_a_second_writer() {
                 )
             }
             (true, Some("chat_resume")) => Content::text("已请求补报"),
-            (false, None) => {
-                Content::tool_call("new", "say", json!({"text":"原稿已补发"}))
-            }
+            (false, None) => Content::tool_call(
+                "new",
+                "say",
+                json!({"text":"原稿已补发","complete":true}),
+            ),
             (false, Some("say")) => Content::text("已答复"),
             _ => panic!("unplanned action"),
         };

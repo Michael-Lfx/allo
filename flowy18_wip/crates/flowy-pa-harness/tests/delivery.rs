@@ -275,9 +275,11 @@ fn report_response(
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["task"], event["task"]);
     match last {
-        None => {
-            Content::tool_call("report", "say", json!({"text":PUBLIC_REPLY}))
-        }
+        None => Content::tool_call(
+            "report",
+            "say",
+            json!({"text":PUBLIC_REPLY,"complete":true}),
+        ),
         Some("say") => Content::text("已报告。"),
         _ => panic!("unexpected report step {last:?}"),
     }
@@ -1624,7 +1626,18 @@ async fn same_title_ambiguous_change_only_clarifies_and_both_originals_arrive()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
 {
-    let (_dir, root, trace) = Trace::new("joint-");
+    joint_delivery(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unanswered_question_is_carried_into_the_review_without_stopping_either_document()
+ {
+    joint_delivery(false).await;
+}
+
+async fn joint_delivery(answered: bool) {
+    let (_dir, root, trace) =
+        Trace::new(if answered { "joint-" } else { "carried-" });
     let pair = Arc::new(Pair {
         intervention: Some(EDIT),
         ..Pair::default()
@@ -1634,7 +1647,17 @@ async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
     let stream = stream_fn(move |model, ctx, options| {
         let input = prompt(ctx);
         let last = last_tool(ctx);
-        let is_work = ctx.tools.iter().any(|t| t.name == "write");
+        let is_work = ctx.tools.iter().any(|t| t.name == "write")
+            || (ctx.tools.is_empty()
+                && last.is_some_and(|t| t.tool_name == "execute_action"));
+        if !answered
+            && input.starts_with("<task_events>")
+            && !input.contains(EDIT)
+        {
+            assert!(
+                input.contains("unresolved_inputs") && input.contains(QUESTION)
+            );
+        }
         let answer = if input.starts_with("<reminder>") {
             assert_eq!(ctx.tools.len(), 1);
             assert_eq!(ctx.tools[0].name, "say");
@@ -1646,6 +1669,8 @@ async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
             };
             if last.is_some() {
                 Content::text("done")
+            } else if origin == QUESTION && !answered {
+                Content::text("私下笔记")
             } else if origin == QUESTION {
                 Content::tool_call(
                     "public-answer",
@@ -1734,20 +1759,16 @@ async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
             has_reply(snapshot, &progress, UPDATE)
         })
         .await;
-    assert!(has_reply(&snapshot, &question, SHORT));
-    assert!(
-        snapshot
-            .messages
-            .iter()
-            .any(|m| m.id == question && m.status == "done")
-    );
+    assert_eq!(has_reply(&snapshot, &question, SHORT), answered);
+    assert!(snapshot.messages.iter().any(|m| m.id == question
+        && m.status == if answered { "done" } else { "interrupted" }));
     assert_eq!(
         snapshot
             .messages
             .iter()
             .filter(|m| m.reply_to.as_ref() == Some(&question))
             .count(),
-        1
+        usize::from(answered)
     );
     assert_eq!(
         pending_pair(&snapshot, &[research.clone(), guide.clone()]),

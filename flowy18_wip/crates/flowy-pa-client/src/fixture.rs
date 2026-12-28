@@ -42,7 +42,7 @@ pub fn sample() -> (Model, StreamFn) {
                 Content::tool_call(
                     "attach",
                     "say",
-                    json!({"text":"文件已交付"}),
+                    json!({"text":"文件已交付","complete":true}),
                 )
             } else {
                 Content::text("已报告")

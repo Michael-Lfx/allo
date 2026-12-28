@@ -17,6 +17,37 @@ use std::{collections::HashMap, time::Duration};
 
 const POLL: Duration = Duration::from_millis(100);
 
+// A shortcut points at an existing posted reply. It never promotes a staged
+// file, changes the parent of a delivery, or chooses between conflicting copies.
+fn latest_revision<'a>(
+    task: &Task,
+    replies: &HashMap<&str, Vec<&'a Message>>,
+) -> Option<(&'a str, &'a Asset)> {
+    let parent = &task.requests.last()?.parent;
+    if task.status != "done"
+        || task.revision <= 1
+        || task.received != task.revision
+        || task.requests.first()?.parent != task.source
+        || parent == &task.source
+    {
+        return None;
+    }
+    let mut matches = replies
+        .get(parent.as_str())?
+        .iter()
+        .copied()
+        .filter(|reply| reply.status == "sent")
+        .flat_map(|reply| reply.assets.iter().map(move |asset| (reply, asset)))
+        .filter(|(_, asset)| {
+            (&asset.task, asset.revision) == (&task.id, task.revision)
+        });
+    let (reply, asset) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some((reply.reply_to.as_deref()?, asset))
+}
+
 #[derive(Debug)]
 pub struct AccountClosed;
 impl gpui::EventEmitter<AccountClosed> for PaWindow {}
@@ -109,7 +140,7 @@ impl PaWindow {
                     }
                     self.snapshot = snapshot;
                 }
-                Update::File { title, text } => {
+                Update::File { title, text, .. } => {
                     if let Some(revision) = self.opening.take() {
                         self.reader = Some((
                             format!("{title} · v{revision}"),
@@ -162,49 +193,93 @@ impl PaWindow {
         } else {
             format!("v{} → v{}", task.received, task.revision)
         };
-        format!("{} · {version} · {}", task.title, self.status(&task.status))
+        let state = format!(
+            "{} · {version} · {}",
+            task.title,
+            self.status(&task.status)
+        );
+        if task.status == "running"
+            && task.received == task.revision
+            && let Some(note) = task.progress.as_deref()
+        {
+            let text = note
+                .strip_prefix("plan_set: ")
+                .or_else(|| note.strip_prefix("phase_done: "))
+                .unwrap_or(note);
+            let text: String = text.chars().take(300)
+                .map(|ch| if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { ch })
+                .collect();
+            if !text.trim().is_empty() {
+                return format!(
+                    "{state}\n{} · {}",
+                    self.strings.t("drawer.steps_summary_title"),
+                    text.trim()
+                );
+            }
+        }
+        state
     }
 
     fn attachment(
         &self,
         parent: &str,
         asset: &Asset,
+        shortcut: bool,
         cx: &Context<'_, Self>,
     ) -> Button {
         let parent = parent.to_owned();
         let key = asset.id.clone();
         let revision = asset.revision;
-        Button::new(
-            format!("pa-file-{key}"),
-            format!("{} · v{revision}", asset.name),
-        )
-        .disabled(self.opening.is_some())
-        .on_click(cx.listener(move |view, _, _, cx| {
-            if view.opening.is_none() {
-                view.reader = None;
-                view.error = None;
-                if view.client.open(parent.clone(), key.clone()) {
-                    view.opening = Some(revision);
-                } else {
-                    view.error = Some(view.strings.t("auto.failed"));
+        let name = format!("{} · v{revision}", asset.name);
+        let button = if shortcut {
+            let action = self.strings.t("memory.conflict_load_latest");
+            Button::new(
+                format!("pa-latest-{key}"),
+                format!("{action} · {name}"),
+            )
+            .ghost()
+        } else {
+            Button::new(format!("pa-file-{key}"), name)
+        };
+        button
+            .disabled(self.opening.is_some())
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.opening.is_none() {
+                    view.reader = None;
+                    view.error = None;
+                    if view.client.open(parent.clone(), key.clone()) {
+                        view.opening = Some(revision);
+                    } else {
+                        view.error = Some(view.strings.t("auto.failed"));
+                    }
+                    cx.notify();
                 }
-                cx.notify();
-            }
-        }))
+            }))
     }
 
     fn conversation(&self, cx: &Context<'_, Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let mut replies = HashMap::<&str, Vec<&Message>>::new();
         for message in &self.snapshot.messages {
-            if let Some(parent) = message.reply_to.as_deref() {
-                replies.entry(parent).or_default().push(message);
+            if message.reply_to.is_none() {
+                replies.entry(&message.id).or_default();
+            }
+        }
+        for message in &self.snapshot.messages {
+            if let Some(parent) = message.reply_to.as_deref()
+                && let Some(group) = replies.get_mut(parent)
+            {
+                group.push(message);
             }
         }
         let mut progress = HashMap::<&str, Vec<&Task>>::new();
+        let mut shortcuts = HashMap::<&str, Vec<(&str, &Asset)>>::new();
         for task in &self.snapshot.tasks {
             if let Some(request) = task.requests.last() {
                 progress.entry(&request.parent).or_default().push(task);
+            }
+            if let Some(link) = latest_revision(task, &replies) {
+                shortcuts.entry(&task.source).or_default().push(link);
             }
         }
         let mut feed = v_flex().w_full().gap_5().py_3().px_4();
@@ -239,20 +314,33 @@ impl PaWindow {
             }
             for task in progress.remove(parent.id.as_str()).unwrap_or_default()
             {
+                let label = self.progress(task);
                 turn = turn.child(
                     div()
+                        .id(format!("pa-status-{}", task.id))
+                        .role(Role::Paragraph)
+                        .aria_label(label.clone())
                         .text_size(theme.helper_size())
                         .text_color(theme.muted())
-                        .child(self.progress(task)),
+                        .child(label)
+                        .test_support(),
+                );
+            }
+            for (owner, asset) in
+                shortcuts.remove(parent.id.as_str()).unwrap_or_default()
+            {
+                turn = turn.child(
+                    h_flex().child(self.attachment(owner, asset, true, cx)),
                 );
             }
             for reply in replies.remove(parent.id.as_str()).unwrap_or_default()
             {
                 turn = turn.child(div().child(reply.text.clone()));
                 for asset in &reply.assets {
-                    turn = turn.child(
-                        h_flex().child(self.attachment(&parent.id, asset, cx)),
-                    );
+                    turn =
+                        turn.child(h_flex().child(
+                            self.attachment(&parent.id, asset, false, cx),
+                        ));
                 }
             }
             feed = feed.child(turn);
@@ -389,7 +477,15 @@ mod tests {
     use flowy_pa_harness::Harness;
     use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
     use gpui_kit::test::TestQueryExt;
-    use std::time::Instant;
+    use rpi_agent::{StreamFn, stream_fn};
+    use rpi_ai::{
+        AssistantMessage, AssistantMessageEvent, Content, DoneReason,
+        Message as PiMessage, Model, UserContent,
+        event_stream::create_assistant_message_event_stream,
+    };
+    use serde_json::{Value, json};
+    use std::{sync::Arc, time::Instant};
+    use tokio::sync::Notify;
 
     fn visible(cx: &mut VisualTestContext, label: &str) -> Bounds<Pixels> {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -412,17 +508,17 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn original_messages_open_their_own_markdown_and_html(
+    fn open_window(
         cx: &mut TestAppContext,
-    ) {
+        model: Model,
+        stream: StreamFn,
+    ) -> (Entity<PaWindow>, &mut VisualTestContext) {
         let dir = tempfile::tempdir().expect("isolated account");
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("runtime");
-        let (model, stream) = crate::fixture::sample();
         let harness = {
             let _guard = runtime.enter();
             Harness::open(dir.path(), "window-test", model, stream)
@@ -434,8 +530,15 @@ mod tests {
             drop(dir);
         });
         cx.update(gpui_kit::base::init);
-        let (view, cx) =
-            cx.add_window_view(|window, cx| PaWindow::new(client, window, cx));
+        cx.add_window_view(|window, cx| PaWindow::new(client, window, cx))
+    }
+
+    #[gpui::test]
+    fn original_messages_open_their_own_markdown_and_html(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, stream) = crate::fixture::sample();
+        let (view, cx) = open_window(cx, model, stream);
         let send = cx.read_entity(&view, |v, _| v.strings.t("studio.send"));
         let first = "帮我整理SQLite调研文档";
         let second = "再写一份深圳攻略";
@@ -455,6 +558,147 @@ mod tests {
         let a = visible(cx, "fts5.md · v1");
         cx.simulate_click(a.center(), Modifiers::none());
         visible(cx, "# SQLite 正文");
+        cx.update(|window, _| window.remove_window());
+        drop(view);
+        cx.run_until_parked();
+    }
+
+    const EDIT: &str = "只改深圳攻略第三天为潮汕砂锅粥";
+
+    // Supply only model events. Resolve the task through chat_list, then
+    // suspend the next tool call until the milestone is visible in GPUI.
+    fn with_revision(base: StreamFn, release: Arc<Notify>) -> StreamFn {
+        stream_fn(move |model, ctx, options| {
+            let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+            let (name, args) = match ctx.messages.last() {
+                Some(PiMessage::User(user)) if has("chat_start") => {
+                    let text = match &user.content {
+                        UserContent::Text(s) => s.clone(),
+                        UserContent::Blocks(b) => Content::text_only(b, ""),
+                    };
+                    if text != EDIT {
+                        return base(model, ctx, options);
+                    }
+                    ("chat_list", json!({}))
+                }
+                Some(PiMessage::ToolResult(t))
+                    if t.tool_name == "chat_list" =>
+                {
+                    let tasks: Vec<Value> = serde_json::from_str(
+                        &Content::text_only(&t.content, ""),
+                    )
+                    .expect("listed tasks");
+                    let target = tasks
+                        .iter()
+                        .find(|t| t["title"] == "深圳")
+                        .expect("existing Shenzhen task");
+                    ("chat_send", json!({"task":target["id"],"message":EDIT}))
+                }
+                Some(PiMessage::ToolResult(t))
+                    if t.tool_name == "chat_send" =>
+                {
+                    ("say", json!({"text":"改稿要求已转交。"}))
+                }
+                Some(PiMessage::User(_)) if has("read_previous") => (
+                    "progress_report",
+                    json!({"kind":"plan_set","text":"核对第三天行程"}),
+                ),
+                Some(PiMessage::ToolResult(t))
+                    if t.tool_name == "progress_report" =>
+                {
+                    ("read_previous", json!({}))
+                }
+                Some(PiMessage::ToolResult(t))
+                    if t.tool_name == "read_previous" =>
+                {
+                    let html = Content::text_only(&t.content, "")
+                        .replace("盐田海鲜粥", "潮汕砂锅粥");
+                    ("write", json!({"name":"shenzhen.html","content":html}))
+                }
+                _ => return base(model, ctx, options),
+            };
+            let mut message = AssistantMessage::empty(
+                model.api.clone(),
+                model.provider.clone(),
+                model.id.clone(),
+                0,
+            );
+            message.stop_reason = DoneReason::ToolUse.into();
+            message.content.push(Content::tool_call(name, name, args));
+            let (mut tx, stream) = create_assistant_message_event_stream();
+            let resume = release.clone();
+            tokio::spawn(async move {
+                if name == "read_previous" {
+                    resume.notified().await;
+                }
+                tx.push(AssistantMessageEvent::Start {
+                    partial: Arc::new(message.clone()),
+                })
+                .await;
+                tx.push(AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message,
+                })
+                .await;
+            });
+            stream
+        })
+    }
+
+    #[gpui::test]
+    fn original_request_can_open_a_delivered_revision_and_its_first_copy(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, base) = crate::fixture::sample();
+        let release = Arc::new(Notify::new());
+        let (view, cx) =
+            open_window(cx, model, with_revision(base, release.clone()));
+        let first = "帮我整理深圳攻略";
+        let latest = "载入最新内容 · shenzhen.html · v2";
+        for (input, expected) in [
+            (first, "shenzhen.html · v1"),
+            (EDIT, "深圳 · v2 · 进行中…\n执行进度摘要 · 核对第三天行程"),
+        ] {
+            let send = visible(cx, "发送");
+            cx.simulate_input(input);
+            cx.simulate_click(send.center(), Modifiers::none());
+            visible(cx, expected);
+        }
+        cx.update(|window, _| {
+            assert!(window.find_all_by_label(latest).is_empty());
+            assert!(window.find_all_by_label("shenzhen.html · v2").is_empty());
+        });
+        release.notify_one();
+        let shortcut = visible(cx, latest);
+        assert!(visible(cx, first).bottom() <= shortcut.top());
+        assert!(shortcut.bottom() <= visible(cx, EDIT).top());
+        assert!(
+            visible(cx, EDIT).bottom()
+                <= visible(cx, "shenzhen.html · v2").top()
+        );
+        visible(cx, "深圳 · v2 · 任务已完成");
+        cx.simulate_click(shortcut.center(), Modifiers::none());
+        visible(cx, "深圳正文\n第三天潮汕砂锅粥");
+        let old = visible(cx, "shenzhen.html · v1");
+        cx.simulate_click(old.center(), Modifiers::none());
+        visible(cx, "深圳正文\n第三天盐田海鲜粥");
+        let current = visible(cx, "shenzhen.html · v2");
+        cx.simulate_click(current.center(), Modifiers::none());
+        visible(cx, "深圳正文\n第三天潮汕砂锅粥");
+        cx.read_entity(&view, |window, _| {
+            let snapshot = &window.snapshot;
+            assert_eq!(snapshot.tasks.len(), 1);
+            assert_eq!(snapshot.tasks[0].requests.len(), 2);
+            assert_eq!(
+                snapshot
+                    .messages
+                    .iter()
+                    .map(|m| m.assets.len())
+                    .sum::<usize>(),
+                2,
+                "the shortcut must not generate another attachment"
+            );
+        });
         cx.update(|window, _| window.remove_window());
         drop(view);
         cx.run_until_parked();

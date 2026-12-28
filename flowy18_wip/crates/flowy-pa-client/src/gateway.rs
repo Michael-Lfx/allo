@@ -67,6 +67,7 @@ fn failure_class(detail: &str) -> &'static str {
 const SESSION_CHANGED: &str = "account unavailable or changed";
 const REQUEST_LIMIT: usize = 120;
 const OUTPUT_LIMIT: u64 = 8192;
+const DOCUMENT_LIMIT: u64 = 16384;
 
 #[derive(Clone)]
 pub struct Gateway(Arc<Binding>);
@@ -198,7 +199,7 @@ fn entitled_model(catalog: &AvailableModels) -> Result<Model, String> {
     model.context_window = entry.context_window;
     model.max_tokens = match entry.max_tokens {
         0 => OUTPUT_LIMIT,
-        limit => limit.min(OUTPUT_LIMIT),
+        limit => limit.min(DOCUMENT_LIMIT),
     };
     model.compat = Some(StreamingProtocolCompat::OpenaiCompletions(
         OpenaiCompletionsCompat {
@@ -348,7 +349,13 @@ impl Gateway {
             let gateway = gateway.clone();
             let matched = requested == &gateway.0.model;
             let context = context.clone();
-            let tokens = options.max_tokens.unwrap_or(OUTPUT_LIMIT);
+            let ceiling =
+                if context.tools.iter().any(|tool| tool.name == "write") {
+                    DOCUMENT_LIMIT
+                } else {
+                    OUTPUT_LIMIT
+                };
+            let tokens = options.max_tokens.unwrap_or(ceiling).min(ceiling);
             tokio::spawn(async move {
                 let _active = active;
                 let result = if matched {
@@ -424,6 +431,8 @@ impl Gateway {
                     "work"
                 } else if context.tools.iter().any(|t| t.name == "chat_start") {
                     "main"
+                } else if context.tools.is_empty() && context.messages.iter().any(|m|matches!(m,rpi_ai::Message::ToolResult(t) if t.tool_name=="execute_action")) {
+                    "work_summary"
                 } else if context.tools.is_empty() {
                     "probe"
                 } else {
@@ -443,8 +452,16 @@ impl Gateway {
                         _ => None,
                     })
                     .collect();
+                let send_shape = message.content.iter().find_map(|item| match item {
+                    rpi_ai::Content::ToolCall(c) if c.name=="chat_send" => Some(json!({
+                        "task_uuid":c.arguments["task"].as_str().is_some_and(|s|uuid::Uuid::parse_str(s).is_ok()),
+                        "message":c.arguments["message"].as_str().is_some_and(|m|!m.is_empty()),
+                        "keys":c.arguments.as_object().map(serde_json::Map::len)
+                    })),
+                    _ => None,
+                });
                 if let Ok(mut results) = binding.outcomes.lock() {
-                    results.insert(turn.clone(),json!({"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools}));
+                    results.insert(turn.clone(),json!({"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":tokens.min(binding.model.max_tokens)}));
                 }
             }
             let terminal = event.is_terminal();
@@ -612,6 +629,12 @@ mod tests {
         let model = entitled_model(&catalog).unwrap();
         assert_eq!(model.id, ROUTE);
         assert_eq!(model.max_tokens, 2048);
+        for (declared, expected) in
+            [(0, OUTPUT_LIMIT), (8192, 8192), (32768, DOCUMENT_LIMIT)]
+        {
+            catalog.cloud[0].max_tokens = declared;
+            assert_eq!(entitled_model(&catalog).unwrap().max_tokens, expected);
+        }
         assert!(model.headers.is_none());
         catalog.cloud[0].id = "auto".into();
         assert!(entitled_model(&catalog).is_err());

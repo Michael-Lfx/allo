@@ -47,6 +47,8 @@ pub struct Task {
     pub received: u64,
     #[serde(default)]
     pub pending_input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
     // Re-sending an existing result must not change its document revision.
     #[serde(default)]
     pub(super) review_attempt: u64,
@@ -71,6 +73,7 @@ impl Task {
             revision: 1,
             received: 0,
             pending_input: None,
+            progress: None,
             review_attempt: 0,
             feedback: Vec::new(),
             requests: vec![Request {
@@ -160,11 +163,14 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn defer_for_input(&self, id: &str) -> Outcome<()> {
-        // The failed input did not reach a visible answer or a task command.
-        // Keep computing, but never promote an unreviewed result on its behalf.
-        self.db.execute("UPDATE task_chat SET body=json_set(body,'$.pending_input',?1,'$.status',CASE json_extract(body,'$.status') WHEN 'pending_report' THEN 'interrupted' ELSE json_extract(body,'$.status') END) WHERE json_extract(body,'$.status') IN ('running','queued','pending_report')",[id]).map_err(err)?;
-        Ok(())
+    pub(super) fn conversation_since(
+        &self,
+        source: &str,
+    ) -> Outcome<Vec<Message>> {
+        rows(&self.db,
+            "SELECT body FROM chat_message WHERE rowid > (SELECT rowid FROM chat_message WHERE id=?)
+             AND json_extract(body,'$.status') NOT IN ('queued','running') ORDER BY rowid",
+            [source])
     }
     pub(super) fn queued_input(&self) -> Outcome<bool> {
         self.db.query_row("SELECT coalesce((SELECT json_extract(body,'$.status') FROM chat_message WHERE parent IS NULL ORDER BY rowid DESC LIMIT 1),'')='queued'",[],|r|r.get(0)).map_err(err)

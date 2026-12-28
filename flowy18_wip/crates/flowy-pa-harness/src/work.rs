@@ -1,5 +1,6 @@
 use super::{
     Inner, Outcome, Task, actions, assets,
+    chat::Store,
     concierge::{param, schema},
     live, pi,
 };
@@ -9,6 +10,8 @@ use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
 
 const WORK: &str = include_str!("prompts/work.md");
+const MILESTONES: [&str; 2] = ["plan_set", "phase_done"];
+const MILESTONE_MAX_CHARS: usize = 300;
 
 pub async fn drive(weak: Weak<Inner>, key: String, signal: CancellationToken) {
     let mut attempted = 0;
@@ -58,18 +61,30 @@ async fn run(
             drop(db);
             (t, host.model.clone(), host.stream.clone(), has_previous)
         };
-        let prompt = task
+        let mut prompt = task
             .requests
             .iter()
             .map(|r| r.brief.as_str())
-            .chain(task.feedback.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join("\n\nUpdated request:\n");
+        let mut instructions = WORK.to_owned();
+        if !task.feedback.is_empty() {
+            use std::fmt::Write;
+            let _ = write!(
+                instructions,
+                "\nThe last {} updates are result-review feedback, not new user requirements. Preserve all user requirements.",
+                task.feedback.len()
+            );
+            for correction in &task.feedback {
+                prompt.push_str("\n\nUpdated request:\n");
+                prompt.push_str(correction);
+            }
+        }
         let tools = tools(weak, &task, has_previous);
         let answer = pi::run(
             model,
             stream,
-            WORK.into(),
+            instructions,
             prompt.into(),
             tools,
             signal.clone(),
@@ -92,12 +107,6 @@ async fn run(
         match answer {
             Ok(reply) if !reply.text.trim().is_empty() => {
                 current.report = Some(reply.text);
-                if current.pending_input.is_some() {
-                    current.status = "interrupted".into();
-                    db.save(&current)?;
-                    db.active.remove(key);
-                    return Ok(());
-                }
                 current.status = "pending_report".into();
                 db.save(&current)?;
                 host.incoming
@@ -128,10 +137,20 @@ fn tools(
     task: &Task,
     has_previous: bool,
 ) -> Vec<Arc<dyn AgentTool>> {
+    let mut progress = schema(&["kind", "text"]);
+    progress["properties"]["kind"]["enum"] = json!(MILESTONES);
+    progress["properties"]["text"]["description"] = json!(format!(
+        "What happened, in at most {MILESTONE_MAX_CHARS} characters. Keep any numbers, identifiers and links exact."
+    ));
     let specs = [
         (
+            "progress_report",
+            "Report a milestone in long work to the Concierge. Use plan_set for a settled plan or phase_done for a substantial finished step. Never use this for a question, failure, periodic update or final result.",
+            progress,
+        ),
+        (
             "write",
-            "Create a local Markdown, HTML or text file. Use a plain filename ending in .md, .html or .txt without directories, and the entire document in content.",
+            "Create a local Markdown, HTML or text file. Use a plain filename ending in .md, .html or .txt without directories, and the entire document in content. Work within the output budget: prefer a compact page, no decorative CSS, embedded fonts or images. When the provider explicitly reports truncation before execution, retry once with a shorter complete file.",
             schema(&["name", "content"]),
         ),
         (
@@ -165,6 +184,45 @@ fn tools(
         .collect()
 }
 
+// The work chat supplies its own identity. Re-read the current revision under
+// the same store lock as the update so a late report cannot undo an edit.
+fn report_progress(
+    db: &Store,
+    key: &str,
+    rev: u64,
+    args: &Value,
+) -> Outcome<String> {
+    let kind = param(args, "kind")?;
+    let text = param(args, "text")?.trim();
+    if !MILESTONES.contains(&kind)
+        || args.as_object().is_none_or(|a| a.len() != 2)
+    {
+        return Err(
+            "expected only kind (plan_set or phase_done) and text".into()
+        );
+    }
+    if text.chars().count() > MILESTONE_MAX_CHARS {
+        return Err(format!(
+            "progress not sent, limit is {MILESTONE_MAX_CHARS} characters"
+        ));
+    }
+    let mut task = db.task(key)?;
+    if task.id != key
+        || task.revision != rev
+        || task.received != rev
+        || task.status != "running"
+        || db
+            .active
+            .get(key)
+            .is_none_or(CancellationToken::is_cancelled)
+    {
+        return Err("this task turn is no longer current".into());
+    }
+    task.progress = Some(format!("{kind}: {text}"));
+    db.save(&task)?;
+    Ok(json!({"reported":kind}).to_string())
+}
+
 fn execute(
     host: &Arc<Inner>,
     key: &str,
@@ -172,6 +230,10 @@ fn execute(
     tool: &str,
     args: &Value,
 ) -> Outcome<String> {
+    if tool == "progress_report" {
+        let db = host.store()?;
+        return report_progress(&db, key, rev, args);
+    }
     let t = host.store()?.task(key)?;
     if t.revision != rev || t.status != "running" {
         return Err("this task turn is no longer current".into());
@@ -223,5 +285,90 @@ fn execute(
             Ok(json!({"status":"ok","data":{"source":asset.name,"asset":asset.id}}).to_string())
         }
         _ => Err("unknown action".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn milestone_tool_takes_no_target_and_is_available_without_prior_files() {
+        let task = Task::first("first", "Draft", "Draft a note");
+        let specs = tools(&Weak::new(), &task, false);
+        assert!(
+            !specs
+                .iter()
+                .any(|tool| tool.schema().name == "read_previous")
+        );
+        let progress = specs
+            .iter()
+            .find(|tool| tool.schema().name == "progress_report")
+            .unwrap();
+        let schema =
+            serde_json::to_value(&progress.schema().parameters).unwrap();
+        assert_eq!(schema["required"], json!(["kind", "text"]));
+        assert_eq!(
+            schema["properties"]["kind"]["enum"],
+            json!(["plan_set", "phase_done"])
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(WORK.contains("progress_report"));
+    }
+
+    #[test]
+    fn progress_is_scoped_to_the_live_work_revision_and_never_delivers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Store::open(root.path()).unwrap();
+        let mut task = Task::first("first", "Draft", "Draft a note");
+        let other = Task::first("second", "Draft", "Draft a second note");
+        db.save(&other).unwrap();
+        task.status = "running".into();
+        task.received = task.revision;
+        let key = task.id.clone();
+        db.save(&task).unwrap();
+        let plan = json!({"kind":"plan_set","text":"  Outline ready  "});
+        assert!(report_progress(&db, &key, 1, &plan).is_err());
+        db.active.insert(key.clone(), CancellationToken::new());
+        task.status = "stopped".into();
+        db.save(&task).unwrap();
+        assert!(report_progress(&db, &key, 1, &plan).is_err());
+        task.status = "running".into();
+        db.save(&task).unwrap();
+        assert_eq!(
+            report_progress(&db, &key, 1, &plan).unwrap(),
+            r#"{"reported":"plan_set"}"#
+        );
+        let fresh = db.task(&key).unwrap();
+        assert_eq!(fresh.progress.as_deref(), Some("plan_set: Outline ready"));
+        assert_eq!(fresh.status, "running");
+        assert!(fresh.staged.is_empty() && fresh.report.is_none());
+        assert!(db.snapshot().unwrap().messages.is_empty());
+        assert!(db.task(&other.id).unwrap().progress.is_none());
+
+        task.revision = 2;
+        task.received = 2;
+        db.save(&task).unwrap();
+        let phase = json!({"kind":"phase_done","text":"📄".repeat(300)});
+        assert!(report_progress(&db, &key, 1, &phase).is_err());
+        for bad in [
+            json!({"kind":"failed","text":"blocked"}),
+            json!({"kind":"phase_done","text":" "}),
+            json!({"kind":"phase_done","text":"📄".repeat(301)}),
+            json!({"kind":"phase_done","text":"other","task":other.id}),
+        ] {
+            assert!(report_progress(&db, &key, 2, &bad).is_err());
+        }
+        assert!(db.task(&key).unwrap().progress.is_none());
+        assert_eq!(
+            report_progress(&db, &key, 2, &phase).unwrap(),
+            r#"{"reported":"phase_done"}"#
+        );
+        db.active[&key].cancel();
+        assert!(report_progress(&db, &key, 2, &plan).is_err());
+        assert_eq!(
+            db.task(&key).unwrap().progress,
+            Some(format!("phase_done: {}", "📄".repeat(300)))
+        );
     }
 }
