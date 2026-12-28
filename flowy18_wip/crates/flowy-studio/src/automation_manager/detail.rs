@@ -62,14 +62,23 @@ impl AutomationManagerView {
                     self.t(access_key(item.access))
                 )),
             ))
-            .when_some(item.next_run_at_ms, |body, time| {
-                body.child(
-                    self.i18n.tf(
+            .child(self.recovery_card(item, page, theme, cx))
+            .when_some(page.waiting_since, |body, time| {
+                body.child(format!(
+                    "{} · {}",
+                    self.t("auto.waiting"),
+                    automation_time(time)
+                ))
+            })
+            .when_some(
+                item.next_run_at_ms.filter(|_| page.waiting_since.is_none()),
+                |body, time| {
+                    body.child(self.i18n.tf(
                         "auto.next_run",
                         &[("time", &automation_time(time))],
-                    ),
-                )
-            })
+                    ))
+                },
+            )
             .when(scoped && pending, |body| {
                 let location = item
                     .context_scope_json
@@ -223,6 +232,70 @@ impl AutomationManagerView {
                         .child(crate::selectable::label(title)),
                 )
             })
+            .when_some(owner, |body, task| {
+                let stamp = |ms| {
+                    run.scheduled_trigger
+                        .unwrap_or(task.trigger)
+                        .local_time_label(ms)
+                        .unwrap_or_else(|| automation_time(ms))
+                };
+                body.when_some(run.scheduled_at_ms, |body, first| {
+                    let range = match run.last_scheduled_at_ms {
+                        Some(last) if last != first => format!(
+                            "{} – {} (×{})",
+                            stamp(first),
+                            stamp(last),
+                            run.occurrence_count
+                        ),
+                        _ => stamp(first),
+                    };
+                    body.child(format!(
+                        "{} · {range}",
+                        self.t("auto.scheduled")
+                    ))
+                    .when_some(
+                        run.started_at_ms,
+                        |body, started| {
+                            let delay = started.saturating_sub(first);
+                            body.child(format!(
+                                "{} · {}",
+                                self.t("auto.actual"),
+                                stamp(started)
+                            ))
+                            .when(
+                                delay > 60_000,
+                                |body| {
+                                    // No inference about sleep, login or executor state.
+                                    let secs = format!(
+                                        "{}.{:03}",
+                                        delay / 1_000,
+                                        delay % 1_000
+                                    );
+                                    body.child(format!(
+                                        "{} · {} · {}",
+                                        self.t("auto.delay"),
+                                        self.i18n.tf(
+                                            "auto.duration_secs",
+                                            &[("secs", &secs)]
+                                        ),
+                                        self.t("auto.not_on_time"),
+                                    ))
+                                },
+                            )
+                        },
+                    )
+                })
+            })
+            .when_some(page.previous_run, |body, previous| {
+                body.child(self.automation_button(
+                    "auto-previous-run",
+                    "auto.previous_run",
+                    AutomationUiAction::Navigate(AutomationView::Run(previous)),
+                    page.busy,
+                    ControlVariant::Secondary,
+                    cx,
+                ))
+            })
             .child(self.automation_runs(
                 std::slice::from_ref(run),
                 true,
@@ -233,7 +306,15 @@ impl AutomationManagerView {
             .when_some(conversation, |body, conversation| {
                 body.child(div().child(self.automation_button(
                     "auto-open-conversation",
-                    "auto.open_conversation",
+                    if matches!(
+                        run.status,
+                        flowy_automation::RunStatus::Missed
+                            | flowy_automation::RunStatus::Interrupted
+                    ) {
+                        "auto.review_in_chat"
+                    } else {
+                        "auto.open_conversation"
+                    },
                     AutomationUiAction::OpenConversation(conversation),
                     page.busy,
                     ControlVariant::Primary,
@@ -265,17 +346,50 @@ impl AutomationManagerView {
                     .flex_col()
                     .gap(px(8.))
                     .min_w_0()
-                    .child(automation_time(
-                        run.started_at_ms.unwrap_or(run.created_at_ms),
-                    ))
+                    .when(!detail || run.scheduled_at_ms.is_none(), |row| {
+                        row.child(automation_time(
+                            run.scheduled_at_ms
+                                .or(run.started_at_ms)
+                                .unwrap_or(run.created_at_ms),
+                        ))
+                    })
                     .child(div().text_color(theme.muted()).child(
-                        crate::selectable::label(self.t(status_key(run))),
+                        crate::selectable::label(self.t(
+                            if run.status
+                                == flowy_automation::RunStatus::Running
+                                && run.scheduled_at_ms.is_some()
+                                && run.started_at_ms.is_none()
+                            {
+                                "auto.waiting"
+                            } else {
+                                status_key(run)
+                            },
+                        )),
                     ));
                 let inner = if detail {
-                    row.when_some(
-                        run.error.clone().filter(|e| e != "partial"),
-                        |row, error| row.child(crate::selectable::label(error)),
-                    )
+                    let reason = match run.status {
+                        flowy_automation::RunStatus::Skipped => {
+                            Some(self.t("auto.overlap"))
+                        }
+                        flowy_automation::RunStatus::Missed => {
+                            Some(match run.error.as_deref() {
+                                Some("auto.missed_write") => {
+                                    self.t("auto.missed_write")
+                                }
+                                Some("auto.missed_legacy") => {
+                                    self.t("auto.missed_legacy")
+                                }
+                                Some("auto.missed_expired") => {
+                                    self.t("auto.missed_expired")
+                                }
+                                _ => self.t("auto.not_on_time"),
+                            })
+                        }
+                        _ => run.error.clone().filter(|e| e != "partial"),
+                    };
+                    row.when_some(reason, |row, error| {
+                        row.child(crate::selectable::label(error))
+                    })
                     .child(self.automation_run_actions(run, busy, cx))
                 } else {
                     row.child(div().child(self.automation_button(

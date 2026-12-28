@@ -274,7 +274,11 @@ impl RenderOnce for ConversationAutomationsPopover {
                         col.child(
                             div().text_size(theme.caption_size()).text_color(theme.ink()).child(
                                 crate::selectable::label(
-                                    self.i18n.t("auto.review_conditions"),
+                                    if automation.access == Access::Read {
+                                        format!("{}  {} → {}", self.i18n.t("auto.review_conditions"), self.i18n.t("auto.details"), self.i18n.t("auto.recovery_enable"))
+                                    } else {
+                                        self.i18n.t("auto.review_conditions")
+                                    },
                                 ),
                             ),
                         )

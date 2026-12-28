@@ -538,3 +538,83 @@ fn legacy_automation_previews_are_scrubbed_without_consuming_notifications() {
     }
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn review_r4_stale_writer_cannot_erase_acknowledged_occurrences() {
+    let root = temp_root("concurrent-inbox");
+    let store = NotificationStore::new(root.clone());
+    let mut first = store.load_or_init("a", 1);
+    first.ingest(update_item("2", 2), false);
+    store.save_if_dirty(&mut first).unwrap();
+    let mut second = store.load_or_init("a", 3);
+    for index in 1..=7 {
+        first.ingest_pending_occurrence(automation_item(
+            &index.to_string(),
+            Some("owner"),
+            "task",
+            index + 3,
+        ));
+    }
+    store.save_if_dirty(&mut first).unwrap();
+    assert!(second.mark_read(&NotificationItem::app_update_key("2")));
+    store.save_if_dirty(&mut second).unwrap();
+    let restored = store.load_or_init("a", 12);
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(restored.unread_count(), 7);
+}
+
+#[test]
+fn review_r4_merge_honors_concurrent_session_deletion() {
+    let root = temp_root("delete-merge");
+    let store = NotificationStore::new(root.clone());
+    let mut first = store.load_or_init("a", 1);
+    first.ingest(session_item("s", "old", "title", "preview", 2), false);
+    store.save_if_dirty(&mut first).unwrap();
+    let mut stale = store.load_or_init("a", 3);
+    first.ingest(session_item("s", "new", "title", "preview", 4), false);
+    store.save_if_dirty(&mut first).unwrap();
+    stale.prune_session("s", true);
+    store.save_if_dirty(&mut stale).unwrap();
+    first.ingest(automation_item("later", Some("s"), "task", 5), false);
+    store.save_if_dirty(&mut first).unwrap();
+    let restored = store.load_or_init("a", 6);
+    let _ = fs::remove_dir_all(root);
+    assert_eq!(restored.unread_count(), 0);
+}
+
+#[test]
+fn review_r4_busy_writer_defers_save_and_preserves_unsaved_reads() {
+    let root = temp_root("lock-retry");
+    let store = NotificationStore::new(root.clone());
+    let mut first = store.load_or_init("a", 1);
+    first.ingest(update_item("2", 2), false);
+    store.save_if_dirty(&mut first).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(store.path_for_account("a").with_added_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let mut second = store.load_or_init("a", 3);
+    assert!(second.mark_read(&NotificationItem::app_update_key("2")));
+    assert_eq!(
+        store.save_if_dirty(&mut second).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(second.is_dirty());
+    drop(lock);
+    for i in 1..=7 {
+        first.ingest_pending_occurrence(automation_item(
+            &i.to_string(),
+            Some("owner"),
+            "task",
+            i + 3,
+        ));
+    }
+    store.save_if_dirty(&mut first).unwrap();
+    assert!(second.refresh_from(store.load_or_init("a", 12)));
+    assert_eq!(second.unread_count(), 7);
+    store.save_if_dirty(&mut second).unwrap();
+    assert_eq!(store.load_or_init("a", 13).unread_count(), 7);
+    let _ = fs::remove_dir_all(root);
+}

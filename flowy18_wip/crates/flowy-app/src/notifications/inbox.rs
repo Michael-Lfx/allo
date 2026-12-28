@@ -189,6 +189,9 @@ pub(crate) struct SessionUnreadSummary {
 #[derive(Clone, Debug)]
 pub struct NotificationInbox {
     state: NotificationState,
+    // Keys in this writer's last snapshot distinguish local removals
+    // from new rows persisted by another instance.
+    persisted_keys: Vec<String>,
     account_key: Option<String>,
     dirty: bool,
     /// Set when the store could not be read safely (e.g. symlink/reparse point
@@ -215,6 +218,7 @@ impl NotificationInbox {
                 read_keys: Vec::new(),
                 dismissed_keys: Vec::new(),
             },
+            persisted_keys: Vec::new(),
             account_key: None,
             dirty: false,
             persist_blocked: false,
@@ -245,6 +249,11 @@ impl NotificationInbox {
         trim_key_fifo(&mut state.read_keys, &state.items);
         trim_key_fifo(&mut state.dismissed_keys, &state.items);
         Self {
+            persisted_keys: state
+                .items
+                .iter()
+                .map(|i| i.event_key.clone())
+                .collect(),
             state,
             account_key,
             dirty,
@@ -306,6 +315,84 @@ impl NotificationInbox {
         self.persist_blocked
     }
 
+    /// Reconcile a sibling writer without losing unsaved local changes.
+    /// The caller sanitizes all automation previews before displaying them.
+    pub(crate) fn refresh_from(&mut self, disk: Self) -> bool {
+        if self.account_key != disk.account_key
+            || disk.persist_blocked
+            || self.persist_blocked
+        {
+            return false;
+        }
+        let refreshed = if self.dirty {
+            let mut merged = self.merge_for_save(disk.state);
+            merged.persisted_keys = disk.persisted_keys;
+            merged.dirty = true;
+            merged
+        } else {
+            disk
+        };
+        let changed = self.state != refreshed.state;
+        *self = refreshed;
+        changed
+    }
+
+    pub(super) fn merge_for_save(&self, disk: NotificationState) -> Self {
+        let mut merged = self.state.clone();
+        if disk.baseline_ms != 0 {
+            merged.baseline_ms = disk.baseline_ms;
+        }
+        let known = |key: &str| contains_key(&self.persisted_keys, key);
+        merged.items.retain(|item| {
+            !known(&item.event_key)
+                || disk
+                    .items
+                    .iter()
+                    .any(|other| other.event_key == item.event_key)
+        });
+        for key in disk.read_keys {
+            push_unique_key(&mut merged.read_keys, &key);
+        }
+        for key in disk.dismissed_keys {
+            push_unique_key(&mut merged.dismissed_keys, &key);
+        }
+        for item in disk.items {
+            if item.read {
+                push_unique_key(&mut merged.read_keys, &item.event_key);
+            }
+            if !known(&item.event_key)
+                && !merged
+                    .items
+                    .iter()
+                    .any(|local| local.event_key == item.event_key)
+            {
+                merged.items.push(item);
+            }
+        }
+        merged
+            .items
+            .retain(|item| !dismissed(&merged.dismissed_keys, item));
+        Self::from_state(self.account_key.clone(), merged, false, false)
+    }
+
+    // Only expose rows this host has already validated/redacted. Keep
+    // remote-only rows durable until the next normal account load.
+    pub(super) fn accept_saved(&mut self, mut saved: Self) {
+        saved.state.items.retain(|item| {
+            self.state
+                .items
+                .iter()
+                .any(|local| local.event_key == item.event_key)
+        });
+        saved.persisted_keys = saved
+            .state
+            .items
+            .iter()
+            .map(|i| i.event_key.clone())
+            .collect();
+        *self = saved;
+    }
+
     pub(super) const fn clear_dirty(&mut self) {
         self.dirty = false;
     }
@@ -320,19 +407,39 @@ impl NotificationInbox {
     ///   Router summary for the same user prompt) merge in place.
     pub fn ingest(
         &mut self,
+        item: NotificationItem,
+        is_currently_viewing: bool,
+    ) -> bool {
+        self.ingest_inner(item, is_currently_viewing, false)
+    }
+
+    /// A newly persisted scheduling decision may precede first inbox creation
+    /// on cold start. The caller verifies its live account and pending status.
+    pub(crate) fn ingest_pending_occurrence(
+        &mut self,
+        item: NotificationItem,
+    ) -> bool {
+        item.kind == NotificationKind::AutomationFinished
+            && self.ingest_inner(item, false, true)
+    }
+
+    fn ingest_inner(
+        &mut self,
         mut item: NotificationItem,
         is_currently_viewing: bool,
+        pending_occurrence: bool,
     ) -> bool {
         if item.event_key.trim().is_empty() {
             return false;
         }
-        if item.kind != NotificationKind::AppUpdate
+        if !pending_occurrence
+            && item.kind != NotificationKind::AppUpdate
             && self.state.baseline_ms > 0
             && item.created_at_ms <= self.state.baseline_ms
         {
             return false;
         }
-        if contains_key(&self.state.dismissed_keys, &item.event_key) {
+        if dismissed(&self.state.dismissed_keys, &item) {
             return false;
         }
 
@@ -500,7 +607,12 @@ impl NotificationInbox {
                 true
             }
         });
-        let removed = self.state.items.len() != before;
+        let deleted = permanent
+            && push_unique_key(
+                &mut self.state.dismissed_keys,
+                &format!("deleted:{root_session_id}"),
+            );
+        let removed = deleted || self.state.items.len() != before;
         if removed {
             if permanent {
                 trim_key_fifo(
@@ -524,6 +636,7 @@ impl NotificationInbox {
             read_keys: Vec::new(),
             dismissed_keys: Vec::new(),
         };
+        self.persisted_keys.clear();
         self.account_key = None;
         self.dirty = false;
         self.persist_blocked = false;
@@ -571,6 +684,14 @@ impl NotificationInbox {
             .filter(|item| item.matches_tab(tab))
             .collect()
     }
+}
+
+fn dismissed(keys: &[String], item: &NotificationItem) -> bool {
+    contains_key(keys, &item.event_key)
+        || item
+            .root_session_id
+            .as_ref()
+            .is_some_and(|id| contains_key(keys, &format!("deleted:{id}")))
 }
 
 fn contains_key(keys: &[String], target: &str) -> bool {
