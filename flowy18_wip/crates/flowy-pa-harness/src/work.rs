@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
 
-const WORK: &str = "You are the Flowy task assistant. Work on this task only. Read the complete request and apply later changes in order. When revising a delivered document, use read_previous and keep unrelated content intact. Create requested documents as actual local files with write. Use execute_action with name core:show_file and path equal to each file name to share it. Only displayed copies reach the user. Do not claim a missing deliverable or invent facts. Give a short final report in the user's language.";
+const WORK: &str = include_str!("prompts/work.md");
 
 pub async fn drive(weak: Weak<Inner>, key: String, signal: CancellationToken) {
     let mut attempted = 0;
@@ -43,7 +43,7 @@ async fn run(
     attempted: &mut u64,
 ) -> Outcome<()> {
     loop {
-        let (task, model, stream) = {
+        let (task, model, stream, has_previous) = {
             let host = live(weak)?;
             let db = host.store()?;
             let mut t = db.task(key)?;
@@ -51,11 +51,12 @@ async fn run(
                 return Ok(());
             }
             *attempted = t.revision;
+            let has_previous = t.revision > 1 && db.delivered(&t)?.is_some();
             t.received = t.revision;
             t.status = "running".into();
             db.save(&t)?;
             drop(db);
-            (t, host.model.clone(), host.stream.clone())
+            (t, host.model.clone(), host.stream.clone(), has_previous)
         };
         let prompt = task
             .requests
@@ -64,7 +65,7 @@ async fn run(
             .chain(task.feedback.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join("\n\nUpdated request:\n");
-        let tools = tools(weak, &task);
+        let tools = tools(weak, &task, has_previous);
         let answer = pi::run(
             model,
             stream,
@@ -91,12 +92,19 @@ async fn run(
         match answer {
             Ok(text) if !text.trim().is_empty() => {
                 current.report = Some(text);
+                if current.pending_input.is_some() {
+                    current.status = "interrupted".into();
+                    db.save(&current)?;
+                    db.active.remove(key);
+                    return Ok(());
+                }
                 current.status = "pending_report".into();
                 db.save(&current)?;
                 host.incoming
                     .send(super::concierge::Turn::Report {
                         task: key.into(),
                         revision: current.revision,
+                        attempt: current.review_attempt,
                     })
                     .map_err(|_| "report queue closed".to_owned())?;
             }
@@ -115,35 +123,52 @@ async fn run(
     }
 }
 
-fn tools(weak: &Weak<Inner>, task: &Task) -> Vec<Arc<dyn AgentTool>> {
-    let specs: &[(&str, &str, &[&str])] = &[
+fn tools(
+    weak: &Weak<Inner>,
+    task: &Task,
+    has_previous: bool,
+) -> Vec<Arc<dyn AgentTool>> {
+    let specs = [
         (
             "write",
-            "Create a new local Markdown, HTML or text file. Use a leaf file name.",
-            &["name", "content"],
+            "Create a local Markdown, HTML or text file. Use a plain filename ending in .md, .html or .txt without directories, and the entire document in content.",
+            schema(&["name", "content"]),
         ),
-        ("read", "Read a file written in this revision", &["name"]),
+        (
+            "read",
+            "Read a file written in this revision",
+            schema(&["name"]),
+        ),
         (
             "read_previous",
-            "Read this task's last delivered document as text",
-            &[],
+            "On revision, read the previous delivery before editing. Keep all unrelated content intact.",
+            schema(&[]),
         ),
         (
             "execute_action",
-            "Use core:show_file to share an immutable copy of a file from this task",
-            &["name", "path"],
+            "Execute one available action with object arguments in json_args. Only core:show_file is available. Copy an existing local file into chat. Use the path returned by write. This cannot create or research a document.",
+            json!({
+                "type":"object",
+                "properties":{
+                    "action_name":{"type":"string","enum":["core:show_file"]},
+                    "json_args":schema(&["path"])
+                },
+                "required":["action_name","json_args"],
+                "additionalProperties":false
+            }),
         ),
     ];
     specs
-        .iter()
-        .map(|&(name, description, props)| {
+        .into_iter()
+        .filter(|(name, _, _)| *name != "read_previous" || has_previous)
+        .map(|(name, description, props)| {
             let inner = weak.clone();
             let key = task.id.clone();
             let rev = task.revision;
             pi::tool(
                 name,
                 description,
-                schema(props),
+                props,
                 Arc::new(move |args| {
                     execute(&live(&inner)?, &key, rev, name, &args)
                 }),
@@ -170,15 +195,15 @@ fn execute(
             .ok_or_else(|| "no prior delivery for this task".to_owned())?;
         return host.document(&asset);
     }
-    let name = param(args, "name")?;
     match tool {
         "write" => {
+            let name = param(args, "name")?;
             assets::write(&host.root, key, rev, name, param(args, "content")?)?;
-            Ok(json!({"path":name}).to_string())
+            Ok(json!({"path":name, "next":"The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."}).to_string())
         }
-        "read" => assets::read(&host.root, key, rev, name),
-        "execute_action" if name == "core:show_file" => {
-            let path = param(args, "path")?;
+        "read" => assets::read(&host.root, key, rev, param(args, "name")?),
+        "execute_action" if param(args, "action_name")? == "core:show_file" => {
+            let path = param(&args["json_args"], "path")?;
             let asset =
                 if let Some(a) = t.staged.iter().find(|a| a.name == path) {
                     assets::open(&host.root, a)?;
@@ -195,7 +220,7 @@ fn execute(
                     drop(db);
                     a
                 };
-            Ok(json!({"file":asset.name,"asset":asset.id}).to_string())
+            Ok(json!({"status":"ok","data":{"source":asset.name,"asset":asset.id}}).to_string())
         }
         _ => Err("unknown action".into()),
     }

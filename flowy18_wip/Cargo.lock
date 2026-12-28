@@ -3054,6 +3054,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-pa-client"
+version = "1.8.0"
+dependencies = [
+ "directories",
+ "flowy-auth",
+ "flowy-core",
+ "flowy-i18n",
+ "flowy-net",
+ "flowy-pa-harness",
+ "flowy-ui",
+ "gpui-kit",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "reqwest",
+ "rpi-agent",
+ "rpi-ai",
+ "scraper",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "flowy-pa-harness"
 version = "1.8.0"
 dependencies = [

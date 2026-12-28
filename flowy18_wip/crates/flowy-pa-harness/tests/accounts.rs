@@ -148,7 +148,7 @@ fn document(body: &'static str, report: Option<Arc<Gate>>) -> StreamFn {
             (false, Some("write")) => Content::tool_call(
                 "show",
                 "execute_action",
-                json!({"name":"core:show_file","path":"通知.md"}),
+                json!({"action_name":"core:show_file","json_args":{"path":"通知.md"}}),
             ),
             (false, Some("execute_action")) => {
                 return reply(model, Content::text("已完成"), report.clone());
@@ -191,7 +191,11 @@ async fn probe(h: &Harness, calls: &AtomicUsize) -> Snapshot {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let id = h.submit("新一轮普通问答").unwrap();
     let snapshot = observe(h, |s| {
-        s.messages.iter().any(|m| m.id == id && m.status == "done")
+        // count_requests emits only private text. This proves the inbox was
+        // polled without classifying that private text as a public reply.
+        s.messages
+            .iter()
+            .any(|m| m.id == id && m.status == "interrupted")
     })
     .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);

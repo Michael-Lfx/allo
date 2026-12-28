@@ -45,6 +45,11 @@ pub struct Task {
     pub status: String,
     /// Revision taken by the work chat, not an assertion of provider consumption.
     pub received: u64,
+    #[serde(default)]
+    pub pending_input: Option<String>,
+    // Re-sending an existing result must not change its document revision.
+    #[serde(default)]
+    pub(super) review_attempt: u64,
     pub feedback: Vec<String>,
     pub requests: Vec<Request>,
     pub report: Option<String>,
@@ -65,6 +70,8 @@ impl Task {
             title: title.to_owned(),
             revision: 1,
             received: 0,
+            pending_input: None,
+            review_attempt: 0,
             feedback: Vec::new(),
             requests: vec![Request {
                 parent: parent.to_owned(),
@@ -153,6 +160,16 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn defer_for_input(&self, id: &str) -> Outcome<()> {
+        // The failed input did not reach a visible answer or a task command.
+        // Keep computing, but never promote an unreviewed result on its behalf.
+        self.db.execute("UPDATE task_chat SET body=json_set(body,'$.pending_input',?1,'$.status',CASE json_extract(body,'$.status') WHEN 'pending_report' THEN 'interrupted' ELSE json_extract(body,'$.status') END) WHERE json_extract(body,'$.status') IN ('running','queued','pending_report')",[id]).map_err(err)?;
+        Ok(())
+    }
+    pub(super) fn queued_input(&self) -> Outcome<bool> {
+        self.db.query_row("SELECT coalesce((SELECT json_extract(body,'$.status') FROM chat_message WHERE parent IS NULL ORDER BY rowid DESC LIMIT 1),'')='queued'",[],|r|r.get(0)).map_err(err)
+    }
+
     pub(super) fn tasks(&self) -> Outcome<Vec<Task>> {
         rows(&self.db, "SELECT body FROM task_chat ORDER BY rowid", [])
     }
@@ -176,6 +193,10 @@ impl Store {
         insert(&tx, msg)?;
         tx.commit().map_err(err)
     }
+    pub(super) fn change_count(&self) -> u64 {
+        self.db.total_changes()
+    }
+
     pub(super) fn snapshot(&self) -> Outcome<Snapshot> {
         Ok(Snapshot {
             messages: rows(

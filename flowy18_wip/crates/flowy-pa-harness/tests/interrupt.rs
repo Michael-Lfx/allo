@@ -1,0 +1,530 @@
+#![cfg(test)]
+//! Hold only Pi responses. The real queue decides when a review may publish.
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use flowy_pa_harness::{Asset, Harness, Snapshot};
+use rpi_agent::stream_fn;
+use rpi_ai::{
+    Api, AssistantMessage, AssistantMessageEvent, Content, Context, DoneReason,
+    Message, Model, UserContent,
+    event_stream::create_assistant_message_event_stream,
+};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+const START: &str = "请写一份星岚读书会通知，2月16日在三楼西厅，给我文本文件。";
+const STOP: &str = "先停下星岚通知，别发给我。";
+const EDIT: &str = "星岚通知改到3月1日，别发原稿。";
+const RESEND: &str = "现在请把星岚通知原稿发给我，不要重写。";
+const REVISE: &str = "请把星岚通知改为3月1日再发，地点不变。";
+const PAUSE: &str = "再确认一次，暂停星岚通知，等我说继续。";
+const NOTE: &str = "星岚通知的日期改为3月1日，地点不变，仍然暂停。";
+const CONTINUE: &str = "现在恢复星岚通知，按刚才的新日期发给我。";
+const PROGRESS: &str = "读书会通知进度怎么样？";
+const ASK: &str = "借书证一般有什么用？";
+const ANSWER: &str = "可以用来借阅图书。";
+const PRIVATE: &str = "在哪里办借书证？";
+const ORIGINAL: &str = "星岚读书会，2月16日，三楼西厅。";
+const REVISED: &str = "星岚读书会，3月1日，三楼西厅。";
+const NAME: &str = "星岚.txt";
+const LIMIT: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+struct Script {
+    stale_feedback: bool,
+    first_answer_private: bool,
+    questions: AtomicUsize,
+    reviewing: Notify,
+    release_review: [Notify; 2],
+    queued: Notify,
+    responding: Notify,
+    eof: Notify,
+    reviews: AtomicUsize,
+    writes: AtomicUsize,
+}
+
+fn prompt(ctx: &Context) -> String {
+    ctx.messages
+        .iter()
+        .rev()
+        .find_map(|m| {
+            let Message::User(user) = m else { return None };
+            Some(match &user.content {
+                UserContent::Text(s) => s.clone(),
+                UserContent::Blocks(b) => Content::text_only(b, ""),
+            })
+        })
+        .unwrap()
+}
+
+fn open(root: &Path, script: &Arc<Script>) -> Harness {
+    let mut model = Model::new(
+        "controlled",
+        "Controlled",
+        Api::Other("local".into()),
+        "local",
+        "",
+    );
+    model.context_window = 64_000;
+    model.max_tokens = 4096;
+    let script = script.clone();
+    let stream = stream_fn(move |model, ctx, _| {
+        let input = prompt(ctx);
+        let (last, raw) = match ctx.messages.last().unwrap() {
+            Message::User(_) => ("", String::new()),
+            Message::ToolResult(t) => {
+                assert!(!t.is_error, "{t:?}");
+                (t.tool_name.as_str(), Content::text_only(&t.content, ""))
+            }
+            Message::Assistant(_) => panic!("unexpected assistant input"),
+        };
+        let (mut tx, rx) = create_assistant_message_event_stream();
+        let gate = Arc::clone(&script);
+        if matches!(input.as_str(), STOP | EDIT) {
+            assert_eq!(last, "");
+            tokio::spawn(async move {
+                gate.responding.notify_one();
+                gate.eof.notified().await;
+                drop(tx);
+            });
+            return rx;
+        }
+        let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+        let system = ctx.system_prompt.as_deref().unwrap();
+        assert!(system.contains("Flowy"));
+        if has("write") {
+            assert!(system.contains("core:show_file"));
+            assert!(!has("say"));
+            let action = ctx
+                .tools
+                .iter()
+                .find(|t| t.name == "execute_action")
+                .unwrap();
+            let schema = serde_json::to_value(&action.parameters).unwrap();
+            assert_eq!(schema["required"], json!(["action_name", "json_args"]));
+            assert_eq!(
+                schema["properties"]["json_args"]["required"],
+                json!(["path"])
+            );
+            assert_eq!(schema["additionalProperties"], false);
+        } else {
+            assert!(system.contains(
+                "Only what you send with `say` reaches the guardian"
+            ));
+            assert!(system.contains("only the word `done`"));
+            assert!(ctx.tools.iter().any(|t| t.name == "say"
+                && t.description.contains("only way the guardian hears you")));
+        }
+        let call = |name: &str, args| Content::tool_call(name, name, args);
+        let mut hold = None;
+        let reply = match last {
+            "" if has("write") => {
+                assert!(input.contains(START));
+                script.writes.fetch_add(1, Ordering::SeqCst);
+                let body = if input.contains(REVISE) || input.contains(NOTE) {
+                    REVISED
+                } else {
+                    ORIGINAL
+                };
+                call("write", json!({"name":NAME,"content":body}))
+            }
+            "write" => call(
+                "execute_action",
+                json!({"action_name":"core:show_file","json_args":{"path":NAME}}),
+            ),
+            "execute_action" => Content::text("已写好。"),
+            "" if input.starts_with("<task_events>") => {
+                let attempt = script.reviews.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 || (attempt == 1 && script.stale_feedback) {
+                    hold = Some(attempt);
+                }
+                if attempt == 0 && script.stale_feedback {
+                    let event: Value = serde_json::from_str(
+                        input
+                            .trim_start_matches("<task_events>")
+                            .trim_end_matches("</task_events>"),
+                    )
+                    .unwrap();
+                    call(
+                        "chat_send",
+                        json!({"task":event["task"],"message":"请补充地点。"}),
+                    )
+                } else {
+                    call("say", json!({"text":"请查看通知。"}))
+                }
+            }
+            "say" | "chat_send" if input.starts_with("<task_events>") => {
+                script.queued.notify_one();
+                Content::text("已提交。")
+            }
+            "" if input == START => {
+                call("chat_start", json!({"title":"星岚","brief":input}))
+            }
+            "" if input == ASK
+                && script.first_answer_private
+                && script.questions.fetch_add(1, Ordering::SeqCst) == 0 =>
+            {
+                Content::text("私有草稿，不应显示")
+            }
+            "" if input == ASK => call("say", json!({"text":ANSWER})),
+            "" if input == PRIVATE => Content::text("可以去图书馆服务台。"),
+            "" if matches!(
+                input.as_str(),
+                RESEND | REVISE | PAUSE | NOTE | CONTINUE | PROGRESS
+            ) =>
+            {
+                call("chat_list", json!({}))
+            }
+            "chat_list" => {
+                let tasks: Vec<Value> = serde_json::from_str(&raw).unwrap();
+                assert_eq!(tasks.len(), 1);
+                let id = &tasks[0]["id"];
+                match input.as_str() {
+                    PROGRESS => {
+                        call("say", json!({"text":"正在核对读书会通知。"}))
+                    }
+                    RESEND | CONTINUE => {
+                        call("chat_resume", json!({"task":id}))
+                    }
+                    PAUSE => call("chat_stop", json!({"task":id})),
+                    REVISE | NOTE => {
+                        call("chat_send", json!({"task":id,"message":input}))
+                    }
+                    _ => panic!("unexpected request in controlled exchange"),
+                }
+            }
+            "chat_start" | "chat_resume" | "chat_send" | "chat_stop"
+            | "say" => Content::text("已处理。"),
+            _ => panic!("unexpected {input} after {last}"),
+        };
+        let reason = if matches!(reply, Content::ToolCall(_)) {
+            DoneReason::ToolUse
+        } else {
+            DoneReason::Stop
+        };
+        let mut message = AssistantMessage::empty(
+            model.api.clone(),
+            model.provider.clone(),
+            model.id.clone(),
+            0,
+        );
+        message.stop_reason = reason.into();
+        message.content.push(reply);
+        tokio::spawn(async move {
+            if let Some(attempt) = hold {
+                gate.reviewing.notify_one();
+                gate.release_review[attempt].notified().await;
+            }
+            tx.push(AssistantMessageEvent::Done { reason, message })
+                .await;
+        });
+        rx
+    });
+    Harness::open(root, "interrupt", model, stream).unwrap()
+}
+
+async fn reached(gate: &Notify) {
+    tokio::time::timeout(LIMIT, gate.notified())
+        .await
+        .expect("missing Pi step");
+}
+
+async fn settled(h: &Harness, id: &str) -> Snapshot {
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            let s = h.snapshot().unwrap();
+            let input = s.messages.iter().find(|m| m.id == id).unwrap();
+            if !matches!(input.status.as_str(), "queued" | "running") {
+                eprintln!("settled: {}", json!(s));
+                return s;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn isolated() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("interrupt-");
+    let dir = if let Some(path) = std::env::var_os("FLOWY_PA_EVIDENCE") {
+        flowy_core::fs::create_dir_all(&path).unwrap();
+        builder.disable_cleanup(true).tempdir_in(path)
+    } else {
+        builder.tempdir()
+    }
+    .unwrap();
+    eprintln!("Interrupt evidence: {}", dir.path().display());
+    dir
+}
+
+async fn question(h: &Harness) -> Snapshot {
+    let id = h.submit(ASK).unwrap();
+    let s = settled(h, &id).await;
+    assert!(s.messages.iter().any(|m| m.id == id && m.status == "done"));
+    assert!(
+        s.messages
+            .iter()
+            .any(|m| m.reply_to.as_ref() == Some(&id) && m.text == ANSWER)
+    );
+    s
+}
+
+async fn review_race(request: &str) {
+    let dir = isolated();
+    let script = Arc::new(Script::default());
+    let h = open(dir.path(), &script);
+    let start = h.submit(START).unwrap();
+    reached(&script.reviewing).await;
+    let before = h.snapshot().unwrap();
+    assert_eq!(before.tasks[0].status, "pending_report");
+    let original = &before.tasks[0].staged[0];
+    assert!(h.open_asset(&start, &original.id).is_err());
+    let turn = h.submit(request).unwrap();
+    if request == STOP {
+        // The review's action reaches the FIFO while Main is still waiting.
+        reached(&script.responding).await;
+        script.release_review[0].notify_one();
+        reached(&script.queued).await;
+        script.eof.notify_one();
+    } else if request == EDIT {
+        reached(&script.responding).await;
+        script.eof.notify_one();
+    }
+    let first = settled(&h, &turn).await;
+    if request != STOP {
+        // The action reaches the FIFO after the newer input has settled.
+        script.release_review[0].notify_one();
+        reached(&script.queued).await;
+    }
+    let s = question(&h).await; // behind the review action in the same FIFO
+    if request == ASK {
+        assert!(first.messages.iter().any(|m| m.reply_to.as_ref() == Some(&turn) && m.text == ANSWER));
+    } else {
+        assert!(
+            first
+                .messages
+                .iter()
+                .any(|m| m.id == turn && m.status == "interrupted")
+        );
+        assert_eq!(s.tasks[0].status, "interrupted");
+        assert_eq!(s.tasks[0].staged, before.tasks[0].staged);
+        assert!(
+            s.messages
+                .iter()
+                .all(|m| m.assets.is_empty() && m.text != "请查看通知。")
+        );
+        assert!(h.open_asset(&start, &original.id).is_err());
+    }
+    drop(h);
+    let h = open(dir.path(), &script);
+    assert_eq!(json!(h.snapshot().unwrap()), json!(s));
+    let (parent, expected) = match request {
+        EDIT => (h.submit(REVISE).unwrap(), REVISED),
+        STOP => {
+            h.submit(RESEND).unwrap();
+            (start.clone(), ORIGINAL)
+        }
+        ASK => (start.clone(), ORIGINAL),
+        _ => panic!("unexpected request in controlled exchange"),
+    };
+    if request != ASK {
+        reached(&script.queued).await;
+    }
+    let final_state = question(&h).await;
+    let file = only_file(&h, &final_state, &parent, expected);
+    assert_eq!(file.task, original.task);
+    if request == EDIT {
+        assert_eq!(file.revision, 2);
+        assert!(h.open_asset(&start, &original.id).is_err());
+        assert_eq!(script.writes.load(Ordering::SeqCst), 2);
+    } else {
+        assert_eq!(file, original);
+        assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn stop_eof_with_queued_review_needs_explicit_resend_without_rewriting() {
+    review_race(STOP).await;
+}
+
+#[tokio::test]
+async fn edit_eof_before_review_blocks_old_copy_and_accepts_fresh_amendment() {
+    review_race(EDIT).await;
+}
+
+#[tokio::test]
+async fn public_chat_does_not_suppress_a_pending_delivery() {
+    review_race(ASK).await;
+}
+
+#[tokio::test]
+async fn private_answer_without_say_or_dispatch_cannot_complete_a_public_turn()
+{
+    let dir = isolated();
+    let h = open(dir.path(), &Arc::default());
+    let id = h.submit(PRIVATE).unwrap();
+    let s = settled(&h, &id).await;
+    assert_eq!(s.messages.len(), 1);
+    assert_ne!(s.messages[0].status, "done");
+    assert!(s.tasks.is_empty());
+    question(&h).await;
+}
+
+async fn interrupted_review(h: &Harness, script: &Script) -> Snapshot {
+    let origin = h.submit(START).unwrap();
+    reached(&script.reviewing).await;
+    let turn = h.submit(STOP).unwrap();
+    reached(&script.responding).await;
+    script.eof.notify_one();
+    let s = settled(h, &turn).await;
+    assert!(
+        s.messages
+            .iter()
+            .any(|m| m.id == turn && m.status == "interrupted")
+    );
+    assert_eq!(s.tasks.len(), 1);
+    assert_eq!(s.tasks[0].source, origin);
+    assert_eq!(s.tasks[0].status, "interrupted");
+    assert_eq!(s.tasks[0].staged.len(), 1);
+    assert!(s.messages.iter().all(|m| m.assets.is_empty()));
+    s
+}
+
+fn only_file<'a>(
+    h: &Harness,
+    s: &'a Snapshot,
+    parent: &str,
+    body: &str,
+) -> &'a Asset {
+    assert_eq!(s.tasks.len(), 1);
+    let t = &s.tasks[0];
+    assert_eq!(t.status, "done");
+    let mut files = s.messages.iter().filter(|m| !m.assets.is_empty());
+    let reply = files.next().unwrap();
+    assert!(files.next().is_none());
+    assert_eq!(reply.reply_to.as_deref(), Some(parent));
+    assert_eq!(reply.assets.len(), 1);
+    let file = &reply.assets[0];
+    assert_eq!(file.task, t.id);
+    assert_eq!(file.revision, t.received);
+    assert_eq!(file.revision, t.revision);
+    assert_eq!(h.open_asset(parent, &file.id).unwrap(), body.as_bytes());
+    file
+}
+
+#[tokio::test]
+async fn explicit_stop_after_eof_holds_amendment_across_reopen_until_resume() {
+    let dir = isolated();
+    let script = Arc::new(Script::default());
+    let h = open(dir.path(), &script);
+    let before = interrupted_review(&h, &script).await;
+    let old = &before.tasks[0];
+    script.release_review[0].notify_one();
+    reached(&script.queued).await;
+    let pause = h.submit(PAUSE).unwrap();
+    let stopped = settled(&h, &pause).await;
+    assert_eq!(stopped.tasks[0].status, "stopped");
+    let note = h.submit(NOTE).unwrap();
+    let held = settled(&h, &note).await;
+    let t = &held.tasks[0];
+    assert_eq!(t.id, old.id);
+    assert_eq!(t.status, "stopped");
+    assert_eq!((t.revision, t.received), (2, 1));
+    assert_eq!(t.requests.len(), 2);
+    assert_eq!(t.requests[1].parent, note);
+    assert_eq!(t.requests[1].brief, NOTE);
+    assert!(held.messages.iter().all(|m| m.assets.is_empty()));
+    assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+    drop(h);
+    let h = open(dir.path(), &script);
+    assert_eq!(json!(h.snapshot().unwrap()), json!(held));
+    assert_eq!(json!(question(&h).await.tasks), json!(held.tasks));
+    assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+    h.submit(CONTINUE).unwrap();
+    reached(&script.queued).await;
+    let done = question(&h).await;
+    only_file(&h, &done, &note, REVISED);
+    assert_eq!(done.tasks[0].id, old.id);
+    assert_eq!(done.tasks[0].revision, 2);
+    assert!(h.open_asset(&old.source, &old.staged[0].id).is_err());
+    assert_eq!(script.writes.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn late_correction_from_first_review_cannot_hijack_same_version_resend() {
+    let dir = isolated();
+    let script = Arc::new(Script {
+        stale_feedback: true,
+        ..Script::default()
+    });
+    let h = open(dir.path(), &script);
+    let before = interrupted_review(&h, &script).await;
+    let old = &before.tasks[0];
+    h.submit(RESEND).unwrap();
+    reached(&script.reviewing).await;
+    let again = h.snapshot().unwrap();
+    assert_eq!(again.tasks[0].status, "pending_report");
+    assert_eq!(again.tasks[0].staged, old.staged);
+    assert_eq!(again.tasks[0].revision, old.revision);
+    // Only the old reviewer can submit before the next ordinary question.
+    script.release_review[0].notify_one();
+    reached(&script.queued).await;
+    let waiting = question(&h).await;
+    assert_eq!(json!(waiting.tasks), json!(again.tasks));
+    assert!(waiting.messages.iter().all(|m| m.assets.is_empty()));
+    script.release_review[1].notify_one();
+    reached(&script.queued).await;
+    let done = question(&h).await;
+    assert_eq!(only_file(&h, &done, &old.source, ORIGINAL), &old.staged[0]);
+    assert_eq!(done.tasks[0].id, old.id);
+    assert_eq!(done.tasks[0].revision, old.revision);
+    assert_eq!(done.tasks[0].feedback, Vec::<String>::new());
+    assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+    assert_eq!(script.reviews.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn private_first_answer_while_working_needs_one_public_reply_without_losing_the_document()
+ {
+    let dir = isolated();
+    let script = Arc::new(Script {
+        first_answer_private: true,
+        ..Script::default()
+    });
+    let h = open(dir.path(), &script);
+    let origin = h.submit(START).unwrap();
+    reached(&script.reviewing).await;
+    let question_id = h.submit(ASK).unwrap();
+    let progress = h.submit(PROGRESS).unwrap();
+    let state = settled(&h, &progress).await;
+    assert!(
+        state
+            .messages
+            .iter()
+            .any(|m| m.reply_to.as_ref() == Some(&progress)
+                && m.text == "正在核对读书会通知。")
+    );
+    let replies: Vec<_> = state
+        .messages
+        .iter()
+        .filter(|m| m.reply_to.as_ref() == Some(&question_id))
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(replies, [ANSWER]);
+    assert_eq!(script.questions.load(Ordering::SeqCst), 2);
+    script.release_review[0].notify_one();
+    reached(&script.queued).await;
+    let result = question(&h).await;
+    only_file(&h, &result, &origin, ORIGINAL);
+    assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+}

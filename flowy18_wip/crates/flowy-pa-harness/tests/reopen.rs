@@ -84,13 +84,20 @@ fn next(ctx: &Context, results: &Results) -> Content {
             call("say", json!({"text":location}))
         }
         "" if has("write") && input.contains(EDIT) => {
+            assert!(has("read_previous"));
             call("read_previous", json!({}))
         }
-        "" if has("write") => write(BODY),
+        "" if has("write") => {
+            assert!(
+                !has("read_previous"),
+                "first draft has no earlier delivery"
+            );
+            write(BODY)
+        }
         "read_previous" => write(&raw.replacen("2月16日", "3月1日", 1)),
         "write" => call(
             "execute_action",
-            json!({"name":"core:show_file","path":NAME}),
+            json!({"action_name":"core:show_file","json_args":{"path":NAME}}),
         ),
         "execute_action" => Content::text("通知已整理。"),
         "" if has("say") => call("say", json!({"text":"请查看通知。"})),

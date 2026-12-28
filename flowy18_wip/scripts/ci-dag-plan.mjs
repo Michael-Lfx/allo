@@ -48,6 +48,7 @@ export const JOB_PARTITIONS = Object.freeze({
   linuxCoreLibClippy: ["flowy-agent", "flowy-studio-ports"],
   linuxUi: [
     "flowy-ui",
+    "flowy-pa-client",
     "flowy-i18n",
     "flowy-shell",
     "flowy-library",
@@ -106,6 +107,7 @@ export const JOB_PARTITIONS = Object.freeze({
   ],
   windowsUiFoundationNonAuto: [
     "flowy-ui",
+    "flowy-pa-client",
     "flowy-i18n",
     "flowy-shell",
     "flowy-library",
@@ -116,6 +118,7 @@ export const JOB_PARTITIONS = Object.freeze({
   ],
   windowsUiFoundation: [
     "flowy-ui",
+    "flowy-pa-client",
     "flowy-i18n",
     "flowy-automation",
     "flowy-shell",
@@ -499,7 +502,7 @@ export function selfTest(manifestPath) {
   };
 
   // 1. Live workspace sanity: exact crate count and aligned partitions
-  const workspaceSize = 33;
+  const workspaceSize = 34;
   check(() => assert.equal(dag.crates.length, workspaceSize, "unexpected workspace crate count"));
   check(() => assert.equal(dag.manifestPaths.size, workspaceSize, "unexpected member manifest count"));
   check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));
@@ -612,6 +615,15 @@ export function selfTest(manifestPath) {
     assert.ok(r.outputs.linux_core_non_auto_crates.split(" ").includes("flowy-pa-harness"));
     assert.ok(r.outputs.windows_core_non_agent_crates.split(" ").includes("flowy-pa-harness"));
     assert.ok(r.outputs.windows_core_clippy_crates.split(" ").includes("flowy-pa-harness"));
+  });
+
+  check(() => {
+    const r = planFromPaths(["flowy18_wip/crates/flowy-pa-client/src/window.rs"], dag);
+    assert.deepEqual(r.directSeeds, ["flowy-pa-client"]);
+    assert.equal(r.fullMatrix, false);
+    for (const group of ["linux_ui_crates", "windows_ui_foundation_non_auto_crates", "windows_ui_foundation_clippy_crates"]) {
+      assert.ok(r.outputs[group].split(" ").includes("flowy-pa-client"));
+    }
   });
 
   // 8. Sandbox gating (flowy-agent-core IN vs OUT of R*(S))

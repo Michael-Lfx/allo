@@ -117,6 +117,22 @@ impl Harness {
         self.inner.store()?.snapshot()
     }
 
+    /// A cursor is local to one open account. Avoid decoding its history on idle frames.
+    pub fn snapshot_since(
+        &self,
+        cursor: &mut Option<u64>,
+    ) -> Outcome<Option<Snapshot>> {
+        let db = self.inner.store()?;
+        let now = db.change_count();
+        if *cursor == Some(now) {
+            return Ok(None);
+        }
+        let view = db.snapshot()?;
+        drop(db);
+        *cursor = Some(now);
+        Ok(Some(view))
+    }
+
     /// Resolve the released version through its actual parent, never a path
     /// supplied by the caller or the latest file in a task directory.
     pub fn open_asset(
@@ -124,8 +140,19 @@ impl Harness {
         message_id: &str,
         asset_id: &str,
     ) -> Outcome<Vec<u8>> {
+        self.read_document(message_id, asset_id)
+            .map(|(_, bytes)| bytes)
+    }
+
+    /// Returns metadata and verified bytes of the same message attachment.
+    pub fn read_document(
+        &self,
+        message_id: &str,
+        asset_id: &str,
+    ) -> Outcome<(String, Vec<u8>)> {
         let asset = self.inner.store()?.asset(message_id, asset_id)?;
-        assets::open(&self.inner.root, &asset)
+        let bytes = assets::open(&self.inner.root, &asset)?;
+        Ok((asset.name, bytes))
     }
 }
 

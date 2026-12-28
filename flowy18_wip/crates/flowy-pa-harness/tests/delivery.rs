@@ -250,7 +250,7 @@ fn make_file(tool: Option<&str>, name: &str, content: &str) -> Content {
         Some("write") => Content::tool_call(
             "show",
             "execute_action",
-            json!({"name":"core:show_file","path":name}),
+            json!({"action_name":"core:show_file","json_args":{"path":name}}),
         ),
         Some("execute_action") => Content::text(WORK_REPLY),
         other => panic!("unexpected work step {other:?}"),
