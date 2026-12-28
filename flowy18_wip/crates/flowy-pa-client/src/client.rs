@@ -3,7 +3,11 @@ use flowy_core::fs;
 use flowy_pa_harness::{Harness, Snapshot};
 use sha2::{Digest, Sha256};
 use std::{
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    },
     time::Duration,
 };
 use tokio::runtime::Handle;
@@ -32,21 +36,43 @@ pub enum Update {
 pub struct Client {
     send: Sender<Input>,
     incoming: Receiver<Update>,
+    closed: Arc<AtomicBool>,
     pub(crate) read_only: bool,
 }
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Closing a sender alone would still let the worker drain queued input.
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
 impl Client {
     pub fn submit(&self, text: String) -> bool {
         self.submit_once(uuid::Uuid::now_v7(), text)
     }
     /// Reuse the original key on transport retry, never on a new commission.
     pub fn submit_once(&self, key: uuid::Uuid, text: String) -> bool {
-        !self.read_only && self.send.send(Input::Text(key, text)).is_ok()
+        !self.read_only
+            && !self.closed.load(Ordering::Acquire)
+            && self.send.send(Input::Text(key, text)).is_ok()
     }
     pub fn open(&self, parent: String, asset: String) -> bool {
-        self.send.send(Input::Open(parent, asset)).is_ok()
+        !self.closed.load(Ordering::Acquire)
+            && self.send.send(Input::Open(parent, asset)).is_ok()
     }
     pub fn poll(&self) -> Option<Update> {
-        self.incoming.try_recv().ok()
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        match self.incoming.try_recv() {
+            Ok(Update::Closed) | Err(TryRecvError::Disconnected) => {
+                self.closed.store(true, Ordering::Release);
+                Some(Update::Closed)
+            }
+            Ok(update) => Some(update),
+            Err(TryRecvError::Empty) => None,
+        }
     }
 }
 
@@ -115,7 +141,7 @@ fn bind(
     }))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn client(harness: Harness, handle: Handle) -> Client {
     attach(harness, handle, false, || true)
 }
@@ -128,10 +154,26 @@ fn attach(
 ) -> Client {
     let (send, rx) = mpsc::channel();
     let (tx, incoming) = mpsc::channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let detached = Arc::clone(&closed);
+    // A GPUI entity may outlive the shared runtime. Runtime shutdown drops
+    // the receiver and lets this blocking loop exit even with a live client.
+    let (lifetime, shutdown) = tokio::sync::oneshot::channel::<()>();
+    handle.spawn(async move {
+        let _ = shutdown.await;
+    });
     handle.spawn_blocking(move || {
+        let current = || {
+            !lifetime.is_closed()
+                && !detached.load(Ordering::Acquire)
+                && current()
+        };
         let mut cursor = None;
         let mut checked = std::time::Instant::now();
         loop {
+            if lifetime.is_closed() || detached.load(Ordering::Acquire) {
+                break;
+            }
             if checked.elapsed() >= Duration::from_secs(1) {
                 if !current() {
                     let _ = tx.send(Update::Closed);
@@ -185,6 +227,7 @@ fn attach(
     Client {
         send,
         incoming,
+        closed,
         read_only,
     }
 }
@@ -254,6 +297,36 @@ fn static_html(html: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn runtime_can_exit_before_the_last_view_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (model, stream) = crate::fixture::sample();
+        let client = {
+            let _guard = rt.enter();
+            let h = super::Harness::open(dir.path(), "shutdown", model, stream)
+                .unwrap();
+            super::client(h, rt.handle().clone())
+        };
+        client
+            .incoming
+            .recv_timeout(super::Duration::from_secs(3))
+            .unwrap();
+        let (done, wait) = super::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            drop(rt);
+            let _ = done.send(());
+        });
+        let stopped = wait.recv_timeout(super::Duration::from_secs(3));
+        drop(client);
+        thread.join().unwrap();
+        stopped.expect("runtime must not wait for a mounted view");
+    }
+
+    #[test]
     fn disconnected_submit_and_open_are_not_accepted() {
         let (send, receiver) = super::mpsc::channel();
         let (_, incoming) = super::mpsc::channel();
@@ -261,10 +334,13 @@ mod tests {
         let client = super::Client {
             send,
             incoming,
+            closed: std::sync::Arc::default(),
             read_only: false,
         };
         assert!(!client.submit("keep draft".into()));
         assert!(!client.open("parent".into(), "file".into()));
+        assert!(matches!(client.poll(), Some(super::Update::Closed)));
+        assert!(client.poll().is_none());
     }
 
     #[test]
@@ -285,6 +361,7 @@ mod tests {
         let client = super::Client {
             send,
             incoming,
+            closed: std::sync::Arc::default(),
             read_only: true,
         };
         assert!(!client.submit("new task".into()));

@@ -236,6 +236,9 @@ impl AgentRuntime {
         mut req: TargetedSubmitRequest<'_>,
     ) -> Result<String, &'static str> {
         self.state.work_pool.ensure_execution_authority()?;
+        if !self.can_execute_target(req.explicit_session_id) {
+            return Err("notice.history_outside_chat");
+        }
         let reserved_slot = req.reserved_slot.take();
         let AdmittedTurn {
             engine,

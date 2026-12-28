@@ -934,6 +934,7 @@ fn h06_outbound_request_identical_across_start_mid_tail_and_zero_paging_posts(
             "paging must not write memory.sqlite"
         );
         panel.update(&mut vcx, |p, cx| {
+            p.agent.bind_opus_for_test("s-eq").unwrap();
             p.fill_prompt("H06_EXACT_PROBE", cx);
         });
         vcx.update(|w, cx| w.draw(cx).clear(cx));
@@ -1305,10 +1306,10 @@ fn dm22_stale_page_reply_same_message_id_and_session_switch_never_leak(
     let mid_a = format!("submission-{sub_a:032x}");
     let s_a = panel.update(&mut vcx, |p, cx| {
         let sid = p.agent.create_router_session().expect("create s_a");
+        p.agent.bind_opus_for_test(&sid).unwrap();
         p.open_session(&sid, cx);
-        let gen0 = p.agent.context_generation();
         p.agent
-            .submit_router_direct_submission_if_active(
+            .submit_opus_submission(
                 sub_a,
                 flowy_agent::PromptSubmission {
                     text: raw_a.to_owned(),
@@ -1319,9 +1320,7 @@ fn dm22_stale_page_reply_same_message_id_and_session_switch_never_leak(
                     quote: None,
                 },
                 Some(flowy_agent::sha256_bytes(raw_a.as_bytes())),
-                Some(&sid),
-                gen0,
-                None,
+                &sid,
             )
             .expect("submit direct in s_a");
         sid
@@ -1700,6 +1699,7 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
         let other = p.agent.create_router_session().unwrap();
         let bg = p.agent.create_router_session().unwrap();
         for sid in [&h1, &other, &bg] {
+            p.agent.bind_opus_for_test(sid).unwrap();
             if let SessionRouteStatus::ConfirmationRequired {
                 confirmation,
                 ..
@@ -1719,9 +1719,8 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
                            text: &str| {
         let target_posts = server.body_count() + 1;
         panel.update(vcx, |p, _| {
-            let gen0 = p.agent.context_generation();
             p.agent
-                .submit_router_direct_submission_if_active(
+                .submit_opus_submission(
                     sub_id,
                     PromptSubmission {
                         text: text.to_owned(),
@@ -1732,9 +1731,7 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
                         quote: None,
                     },
                     Some(sha256_bytes(text.as_bytes())),
-                    Some(sid),
-                    gen0,
-                    None,
+                    sid,
                 )
                 .expect("submit direct");
         });
@@ -1895,9 +1892,8 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
 
     panel.update(&mut vcx, |p, cx| {
         p.open_session(&s_bg, cx);
-        let gen0 = p.agent.context_generation();
         p.agent
-            .submit_router_direct_submission_if_active(
+            .submit_opus_submission(
                 0x7490_0099,
                 PromptSubmission {
                     text: "BG_HOLD_TASK".into(),
@@ -1908,9 +1904,7 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
                     quote: None,
                 },
                 Some(sha256_bytes(b"BG_HOLD_TASK")),
-                Some(&s_bg),
-                gen0,
-                None,
+                &s_bg,
             )
             .expect("submit bg task");
     });
@@ -2129,6 +2123,8 @@ fn h1_pr8_old_page_save_return_attachment_bg_qa_forget_followup(
                 .is_none(),
             "in-memory provenance must not survive restart"
         );
+        assert!(p.agent.is_opus_session(&s_h1));
+        p.agent.set_creation_enabled(true);
         p.fill_prompt("H1_FOLLOWUP_ORDINARY", cx);
     });
     vcx2.update(|w, cx| w.draw(cx).clear(cx));

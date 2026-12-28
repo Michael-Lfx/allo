@@ -184,6 +184,9 @@ impl AgentHandle {
                         ..
                     } => Err("notice.retry_deterministic_blocked"),
                     flowy_agent_core::RetrySafetyDecision::SafeRetry => {
+                        if !self.inner.can_execute_target(target_sid.as_deref()) {
+                            return Err("notice.history_outside_chat");
+                        }
                         if let Some(sid) = target_sid.as_deref() {
                             self.inner.ensure_session_route_allowed(sid)?;
                         } else if !self.inner.can_send_new_session_route() {

@@ -2633,6 +2633,7 @@ dependencies = [
  "flowy-net",
  "flowy-obs",
  "flowy-ota",
+ "flowy-pa-client",
  "flowy-production",
  "flowy-runtime",
  "flowy-shell",

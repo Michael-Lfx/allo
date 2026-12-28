@@ -60,7 +60,7 @@ impl Fixture {
     fn open(root: &std::path::Path) -> Engine {
         Engine::open(
             root.to_owned(),
-            engine_config(&LlmConfig::default(), root, root),
+            engine_config(&LlmConfig::default(), root),
             Arc::new(Observer),
         )
         .unwrap()

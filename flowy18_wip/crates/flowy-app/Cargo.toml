@@ -29,6 +29,7 @@ flowy-production = { workspace = true }
 flowy-memory = { workspace = true }
 flowy-net = { workspace = true }
 flowy-obs = { workspace = true }
+flowy-pa-client.workspace = true
 flowy-ota = { workspace = true }
 flowy-shell = { workspace = true }
 flowy-skills = { workspace = true }
@@ -48,6 +49,7 @@ thiserror = { workspace = true }
 flowy-core = { workspace = true }
 
 [dev-dependencies]
+flowy-pa-client = { workspace = true, features = ["test-support"] }
 flowy-agent = { workspace = true, features = ["test-support"] }
 flowy-ota = { workspace = true, features = ["test-support"] }
 flowy-studio = { workspace = true, features = ["test-support"] }

@@ -461,13 +461,7 @@ impl ComposerView {
                 ))
             })
             .when(self.state.legacy_standard_session, |card| {
-                card.child(legacy_handoff_banner(
-                    self.theme,
-                    &self.i18n,
-                    cx.listener(|_, _, _, cx| {
-                        cx.emit(ComposerEvent::ContinueInNewChat);
-                    }),
-                ))
+                card.child(legacy_handoff_banner(self.theme, &self.i18n))
             })
             .when_some(self.state.revision_target.as_ref(), |card, rev| {
                 card.child(revision_banner(
@@ -744,7 +738,6 @@ impl ComposerView {
                         return;
                     }
                     if this.state.legacy_standard_session {
-                        cx.emit(ComposerEvent::Send);
                         return;
                     }
                     if !this.state.cloud_ready {

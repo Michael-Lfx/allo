@@ -306,6 +306,7 @@ fn ui0c_ab_integration_plain_send_retry_revision_isolation_and_zero_memory_leak(
 
     // Work revision draft on w-ui0c-1 and Router draft on r-ui0c must never cross-clear.
     panel.update(&mut vcx, |panel, cx| {
+        panel.agent.bind_opus_for_test("r-ui0c").unwrap();
         panel.fill_prompt("总管待发草稿", cx);
         assert!(panel.open_work_in_main_stage(
             "r-ui0c",
@@ -481,6 +482,13 @@ fn open_visual_panel(
     });
     let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
     let panel = slot.expect("panel");
+    panel.update(&mut vcx, |p, _| {
+        if p.agent.is_opus_session("r-1") {
+            p.agent.set_creation_enabled(true);
+        } else {
+            p.agent.bind_opus_for_test("r-1").unwrap();
+        }
+    });
     for _ in 0..3 {
         vcx.run_until_parked();
         vcx.update(|w, cx| w.draw(cx).clear(cx));

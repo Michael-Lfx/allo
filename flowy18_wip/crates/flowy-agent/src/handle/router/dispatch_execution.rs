@@ -157,6 +157,11 @@ impl AgentRuntime {
             let engine =
                 lock(&self.engine).clone().ok_or("HOST_UNAVAILABLE")?;
             let parent = engine.session(router_id).ok_or("ROUTER_NOT_FOUND")?;
+            if req.automation_turn_scope.is_none()
+                && !self.can_execute_router(router_id)
+            {
+                return Err("ROUTER_NOT_FOUND");
+            }
             #[cfg(test)]
             {
                 let hook =

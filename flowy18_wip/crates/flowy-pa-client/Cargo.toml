@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [features]
+test-support = []
 default = ["desktop"]
 desktop = ["dep:gpui", "dep:gpui_platform", "dep:gpui-kit", "dep:flowy-ui", "dep:scraper"]
 

@@ -390,6 +390,7 @@ fn accepted_send_blocks_late_pending_and_mid_flight_resolved_backfill(
     // 1. Real synchronous `Defer` accept via `send_prompt` clears pending queue.
     panel.update(&mut vcx, |p, cx| {
         p.catalog_loading = true;
+        p.agent.bind_opus_for_test(&sid).unwrap();
         p.fill_prompt("Send while pending", cx);
         p.dialogue_memory.update(cx, |dm, cx| {
             dm.test_select_candidate(&i1.id, i1.row_rev, false, false, 0, cx);

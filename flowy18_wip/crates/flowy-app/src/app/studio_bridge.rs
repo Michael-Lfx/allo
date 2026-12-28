@@ -2,7 +2,7 @@
 
 use flowy_library::LibraryEvent;
 use flowy_studio::{BillingMode, ConsumptionDim, StudioEvent, StudioSurface};
-use gpui::{Context, Entity, Focusable, SharedString, Window};
+use gpui::{AppContext as _, Context, Entity, Focusable, SharedString, Window};
 use gpui_kit::base::input::InputState;
 
 use super::runtime::cloud_sync::{
@@ -14,7 +14,125 @@ use super::runtime::cloud_sync::{
 use super::runtime::local_engine::{self, LocalEngineEvent};
 use super::{FlowyApp, Screen, Section};
 
+use super::{pa_surface::Connection, runtime::background_worker};
+use flowy_pa_client::{
+    account_client,
+    gateway::Gateway,
+    window::{AccountClosed, PaWindow},
+};
+
 impl FlowyApp {
+    fn pa_uid(&self, cx: &Context<'_, Self>) -> Option<i64> {
+        self.auth
+            .read(cx)
+            .session()
+            .and_then(|session| session.user_id)
+            .filter(|uid| *uid > 0)
+    }
+
+    fn pa_route(&self) -> Option<&'static str> {
+        flowy_agent::CLOUD_TIERS
+            .iter()
+            .find(|row| row.tier == self.prefs.model)
+            .and_then(|row| row.cloud_model_id)
+    }
+
+    pub(super) fn sync_pa_binding(&mut self, cx: &mut Context<'_, Self>) {
+        if self.pa.owner.is_some()
+            && (self.screen != Screen::Main || self.pa.owner != self.pa_uid(cx))
+        {
+            self.pa.disconnect(cx);
+            return;
+        }
+        let route = self.pa_route();
+        if let Some(view) = self.pa.window() {
+            let enabled = route.is_some() && self.pa.route == route;
+            if view.read(cx).route_current() != enabled {
+                view.update(cx, |v, cx| v.set_route_current(enabled, cx));
+            }
+        } else if self.pa.route != route && self.pa.owner.is_some() {
+            // Do not mount a late connection opened for an earlier selection.
+            self.pa.connection = Connection::Idle;
+        }
+    }
+
+    fn connect_pa(&mut self, uid: i64, cx: &mut Context<'_, Self>) {
+        let epoch = self.service_epoch;
+        let root = self.store.root().to_path_buf();
+        let handle = self.studio.read(cx).agent.runtime_handle();
+        self.pa.owner = Some(uid);
+        self.pa.route = self.pa_route();
+        let Some(route) = self.pa.route else {
+            self.pa.connection = Connection::Failed("notice.model_unavailable");
+            return;
+        };
+        // Gateway discovery uses blocking HTTP. Only the connected client
+        // shares the app runtime, never the legacy agent's dispatch path.
+        let job = background_worker::spawn_one_shot(
+            self,
+            cx,
+            "flowy-pa-bind",
+            move || {
+                let gateway =
+                    Gateway::connect_account(&root, uid, Some(route)).ok()?;
+                account_client(gateway, &root.join("pa"), handle).ok()
+            },
+            |_| None,
+            move |app, client, cx| {
+                if app.screen != Screen::Main
+                    || app.service_epoch != epoch
+                    || app.pa_uid(cx) != Some(uid)
+                    || app.pa_route() != Some(route)
+                {
+                    return;
+                }
+                app.pa.connection = client.map_or(
+                    Connection::Failed("notice.agent_failed"),
+                    Connection::Ready,
+                );
+                cx.notify();
+            },
+        );
+        if let Some(job) = job {
+            self.pa.connection = Connection::Connecting { _job: job };
+        }
+    }
+
+    pub(super) fn prepare_pa_surface(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let uid = self.pa_uid(cx);
+        let Some(uid) = uid else { return };
+        match std::mem::take(&mut self.pa.connection) {
+            Connection::Idle => self.connect_pa(uid, cx),
+            Connection::Ready(client) => {
+                let view =
+                    cx.new(|cx| PaWindow::new_embedded(client, window, cx));
+                let closed = cx.subscribe(
+                    &view,
+                    |app, source, _: &AccountClosed, cx| {
+                        if app.pa.window().as_ref() == Some(&source) {
+                            app.pa.connection = Connection::Failed(
+                                "notice.route_identity_unverified",
+                            );
+                            cx.notify();
+                        }
+                    },
+                );
+                if let Some(text) = self.pa.draft.take() {
+                    view.update(cx, |view, cx| view.fill_prompt(&text, cx));
+                }
+                self.pa.connection = Connection::Mounted {
+                    view,
+                    _closed: closed,
+                };
+            }
+            connection => self.pa.connection = connection,
+        }
+    }
+
     /// Queue programmatic text for an input field.
     ///
     /// The GPUI Kit editing engine installs text through `set_value`, which
@@ -45,19 +163,23 @@ impl FlowyApp {
     }
 
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
-        tracing::debug!(
-            target: "flowy.prompt",
-            stage = "FlowyApp::send_prompt",
-            "enter"
-        );
-        self.sync_studio_surface(cx);
-        self.studio
-            .update(cx, flowy_studio::StudioPanel::send_prompt);
+        if self.screen != Screen::Main
+            || self.section != Section::Studio
+            || self.inspecting_work
+            || self.pa.route.is_none()
+            || self.pa.route != self.pa_route()
+        {
+            return;
+        }
+        if let Some(view) = self.pa.window() {
+            view.update(cx, flowy_pa_client::window::PaWindow::send_prompt);
+        } else {
+            self.note("notice.agent_failed", cx);
+        }
     }
 
     pub fn fill_prompt(&mut self, text: &str, cx: &mut Context<'_, Self>) {
-        self.studio
-            .update(cx, |panel, cx| panel.fill_prompt(text, cx));
+        self.pa.queue_draft(self.screen, text, cx);
     }
 
     pub fn fill_prompt_key(
@@ -65,13 +187,8 @@ impl FlowyApp {
         key: &'static str,
         cx: &mut Context<'_, Self>,
     ) {
-        self.studio
-            .update(cx, |panel, cx| panel.fill_prompt_key(key, cx));
-    }
-
-    pub fn clear_thread(&mut self, cx: &mut Context<'_, Self>) {
-        self.studio
-            .update(cx, flowy_studio::StudioPanel::clear_thread);
+        self.inspecting_work = false;
+        self.pa.queue_draft(self.screen, &self.t(key), cx);
     }
 
     pub(super) fn sync_studio_surface(&mut self, cx: &mut Context<'_, Self>) {
@@ -88,7 +205,9 @@ impl FlowyApp {
                         .active_session_id()
                         .map(|id| panel.agent.root_session_id(&id))
                 });
-                if let Some(root_id) = active_chat_root {
+                if self.inspecting_work
+                    && let Some(root_id) = active_chat_root
+                {
                     self.mark_session_notifications_read(&root_id, cx);
                 }
             }
@@ -133,14 +252,15 @@ impl FlowyApp {
     ) -> bool {
         let surface = self.studio.read(cx).surface;
         if self.section == Section::Board && surface != StudioSurface::Board {
-            self.nav_back.push(Section::Board);
+            self.nav_back.push((Section::Board, false));
             self.nav_forward.clear();
+            self.inspecting_work = true;
             self.section = Section::Studio;
             self.sync_studio_shell_nav(cx);
             return true;
         }
         if self.section == Section::Studio && surface == StudioSurface::Board {
-            self.nav_back.push(Section::Studio);
+            self.nav_back.push((Section::Studio, self.inspecting_work));
             self.nav_forward.clear();
             self.section = Section::Board;
             self.dismiss_idle_chat_source_memory_dialog(cx);

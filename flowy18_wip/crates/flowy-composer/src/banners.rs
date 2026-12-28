@@ -48,7 +48,6 @@ pub struct DraftRecoveryBannerSpec {
 pub fn legacy_handoff_banner(
     theme: theme::ResolvedTheme,
     i18n: &I18n,
-    on_continue: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let hint = i18n.t("chat.legacy_session_handoff_hint");
     theme::Notice::new("composer-legacy-handoff-banner", hint.clone())
@@ -59,20 +58,6 @@ pub fn legacy_handoff_banner(
             theme::icons::circle_alert()
                 .size(px(14.))
                 .text_color(theme.muted()),
-        )
-        .trailing(
-            div()
-                .flex_none()
-                .debug_selector(|| "composer-continue-new-chat".to_owned())
-                .child(
-                    theme::Button::new(
-                        "composer-continue-new-chat",
-                        i18n.t("chat.continue_in_new_chat"),
-                    )
-                    .variant(theme::ControlVariant::Primary)
-                    .size(theme::ControlSize::Small)
-                    .on_click(on_continue),
-                ),
         )
         .theme(theme)
         .w_full()

@@ -1,6 +1,6 @@
-//! One logged-in account, one catalog route and one shared inference limit.
+//! One verified account and catalog route per binding. Probes have a hard budget.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
@@ -26,11 +26,11 @@ use rpi_ai::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-// Explicit test selection. This standalone client never falls back to another route.
+// Fixed probe route and desktop default. Never substitute a requested route.
 const ROUTE: &str = "AIPC-qwen3.8-flash";
-// The account catalog uses a product id; usageByTurn reports the provider id.
-fn matches_receipt(model: &str) -> bool {
-    matches!(model, ROUTE | "qwen3.8-flash")
+// Only Qwen has a verified provider-side spelling in usageByTurn.
+fn matches_receipt(route: &str, model: &str) -> bool {
+    model == route || (route == ROUTE && model == "qwen3.8-flash")
 }
 
 fn failure_class(detail: &str) -> &'static str {
@@ -75,7 +75,7 @@ pub struct Gateway(Arc<Binding>);
 impl std::fmt::Debug for Gateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Gateway")
-            .field("route", &ROUTE)
+            .field("route", &self.0.model.id)
             .field("requests", &self.requests())
             .finish_non_exhaustive()
     }
@@ -91,9 +91,8 @@ struct Binding {
     closed: AtomicBool,
     http: reqwest::Client,
     model: Model,
-    limit: usize,
-    turns: Mutex<Vec<String>>,
-    outcomes: Mutex<BTreeMap<String, Value>>,
+    probe_limit: Option<usize>,
+    turns: Mutex<Turns>,
     streams: Arc<ActiveStreams>,
 }
 
@@ -150,6 +149,7 @@ fn owner_key(id: i64) -> String {
 fn verified_owner(
     local: Option<i64>,
     profile_id: Result<i64, AuthError>,
+    expected: Option<i64>,
 ) -> Result<String, String> {
     let id = profile_id.map_err(|error| {
         let category = match error {
@@ -162,19 +162,31 @@ fn verified_owner(
     if id <= 0 {
         return Err("verified profile id unavailable".into());
     }
-    if local.is_some_and(|stored| stored != id) {
+    if local.is_some_and(|stored| stored != id)
+        || expected.is_some_and(|requested| requested != id)
+    {
         return Err("account profile mismatch".into());
     }
     Ok(owner_key(id))
 }
 
-fn entitled_model(catalog: &AvailableModels) -> Result<Model, String> {
+fn entitled_model(
+    catalog: &AvailableModels,
+    route: &str,
+) -> Result<Model, String> {
     // AuthClient::available_models also enforces same origin, no user info,
     // query or fragment. Do not accept a lookalike id, another tier or Auto.
+    if route.is_empty()
+        || route.trim() != route
+        || route.eq_ignore_ascii_case("auto")
+        || route.eq_ignore_ascii_case("AIPC-auto")
+    {
+        return Err("explicit catalog model required".into());
+    }
     let entry = catalog
         .cloud
         .iter()
-        .find(|entry| entry.id == ROUTE)
+        .find(|entry| entry.id == route)
         .ok_or("requested model absent from account catalog")?;
     if !(0..=catalog.effective_model_tier).contains(&entry.min_tier_level) {
         return Err("requested model not enabled for this account".into());
@@ -190,8 +202,8 @@ fn entitled_model(catalog: &AvailableModels) -> Result<Model, String> {
         return Err("unexpected model endpoint".into());
     }
     let mut model = Model::new(
-        ROUTE,
-        ROUTE,
+        route,
+        route,
         Api::OpenaiCompletions,
         "flowy",
         endpoint.as_str(),
@@ -210,26 +222,87 @@ fn entitled_model(catalog: &AvailableModels) -> Result<Model, String> {
     Ok(model)
 }
 
-// Reserve and identify the attempt in the same critical section. A transport
-// failure cannot prove that the server did not receive it. Never refund it.
+#[derive(Default)]
+struct Turns {
+    total: usize,
+    recent: VecDeque<Turn>,
+}
+
+struct Turn {
+    id: String,
+    outcome: Option<Value>,
+}
+
+// Never refund a transport failure. Keep all probe evidence; a long-running
+// desktop binding retains only the most recent attempts, not a lifetime quota.
 fn reserve(
-    turns: &Mutex<Vec<String>>,
-    limit: usize,
+    turns: &Mutex<Turns>,
+    probe_limit: Option<usize>,
 ) -> Result<String, &'static str> {
-    let mut ids = turns.lock().map_err(|_| "request count unavailable")?;
-    if ids.len() >= limit {
+    let mut turns = turns.lock().map_err(|_| "request count unavailable")?;
+    if probe_limit.is_some_and(|limit| turns.total >= limit) {
         return Err("inference request limit reached");
     }
     let id = uuid::Uuid::now_v7().to_string();
-    ids.push(id.clone());
-    drop(ids);
+    if turns.recent.len() == REQUEST_LIMIT {
+        turns.recent.pop_front();
+    }
+    turns.total = turns.total.saturating_add(1);
+    turns.recent.push_back(Turn {
+        id: id.clone(),
+        outcome: None,
+    });
+    drop(turns);
     Ok(id)
 }
 
+fn usage_snapshot(mut usage: Value, observed: usize, total: usize) -> Value {
+    if total != observed {
+        usage["requests"] = json!(total);
+        usage["observed_requests"] = json!(observed);
+        usage["history_complete"] = json!(false);
+        usage["reconciled"] = json!(false);
+        for field in ["credits", "prompt_tokens", "completion_tokens"] {
+            usage[field] = Value::Null;
+        }
+    }
+    usage
+}
+
 impl Gateway {
-    /// Blocking. Call on a worker thread or via Tokio's `spawn_blocking`.
+    /// Blocking probe with a shared, non-renewable request budget.
     pub fn connect(auth_root: &Path, limit: usize) -> Result<Self, String> {
-        if !auth_root.is_absolute() || !(1..=REQUEST_LIMIT).contains(&limit) {
+        if !(1..=REQUEST_LIMIT).contains(&limit) {
+            return Err("invalid account root or request limit".into());
+        }
+        Self::bind(auth_root, None, ROUTE, Some(limit))
+    }
+
+    /// Blocking desktop login. Pi limits each run and the account service
+    /// enforces its quota. Call off the UI thread and outside the async runtime.
+    pub fn connect_account(
+        auth_root: &Path,
+        expected_uid: i64,
+        model_id: Option<&str>,
+    ) -> Result<Self, String> {
+        if expected_uid <= 0 {
+            return Err(SESSION_CHANGED.into());
+        }
+        Self::bind(
+            auth_root,
+            Some(expected_uid),
+            model_id.unwrap_or(ROUTE),
+            None,
+        )
+    }
+
+    fn bind(
+        auth_root: &Path,
+        expected_uid: Option<i64>,
+        route: &str,
+        probe_limit: Option<usize>,
+    ) -> Result<Self, String> {
+        if !auth_root.is_absolute() {
             return Err("invalid account root or request limit".into());
         }
         let auth = AuthClient::from_env();
@@ -242,16 +315,22 @@ impl Gateway {
         }
         let store = SessionStore::new(auth_root.to_owned());
         let session = store.load().ok_or("signed-in session not loaded")?;
+        if let (Some(expected), Some(local)) = (expected_uid, session.user_id)
+            && expected != local
+        {
+            return Err(SESSION_CHANGED.into());
+        }
         // A successful desktop login can precede its asynchronous profile
         // update. Require /user/me for both cases and never edit the session.
         let owner = verified_owner(
             session.user_id,
             auth.fetch_me(&session.access_token).map(|me| me.id),
+            expected_uid,
         )?;
         let catalog = auth
             .available_models(&session.access_token)
             .map_err(|_| "account model catalog unavailable")?;
-        let model = entitled_model(&catalog)?;
+        let model = entitled_model(&catalog, route)?;
         let http = flowy_net::configure_async(reqwest::Client::builder())
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -269,9 +348,8 @@ impl Gateway {
             closed: AtomicBool::new(false),
             http,
             model,
-            limit,
-            turns: Mutex::new(Vec::new()),
-            outcomes: Mutex::new(BTreeMap::new()),
+            probe_limit,
+            turns: Mutex::default(),
             streams: Arc::default(),
         }));
         gateway.check_owner()?;
@@ -286,12 +364,16 @@ impl Gateway {
         self.0.model.clone()
     }
 
+    /// Complete for probes. The desktop retains only its most recent attempts.
     pub fn turn_ids(&self) -> Vec<String> {
         self.0
             .turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .recent
+            .iter()
+            .map(|turn| turn.id.clone())
+            .collect()
     }
 
     pub fn requests(&self) -> usize {
@@ -299,7 +381,7 @@ impl Gateway {
             .turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+            .total
     }
 
     /// Block off the runtime until all currently open local streams exit.
@@ -369,7 +451,7 @@ impl Gateway {
                         error: AssistantMessage::terminal(
                             Api::OpenaiCompletions,
                             "flowy",
-                            ROUTE,
+                            gateway.0.model.id.as_str(),
                             StopReason::Error,
                             message,
                             0,
@@ -394,7 +476,7 @@ impl Gateway {
         if signal.is_cancelled() || binding.closed.load(Ordering::Acquire) {
             return Err("request cancelled");
         }
-        let turn = reserve(&binding.turns, binding.limit)?;
+        let turn = reserve(&binding.turns, binding.probe_limit)?;
         let provider =
             OpenAiCompletionsProvider::with_models_without_env_api_key(
                 "flowy",
@@ -471,8 +553,13 @@ impl Gateway {
                             .then(|| unavailable_shape(call, &context.messages))
                     })
                     .collect();
-                if let Ok(mut results) = binding.outcomes.lock() {
-                    results.insert(turn.clone(),json!({"unavailable":misses,"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":tokens.min(binding.model.max_tokens)}));
+                if let Ok(mut turns) = binding.turns.lock()
+                    && let Some(record) =
+                        turns.recent.iter_mut().find(|row| row.id == turn)
+                {
+                    record.outcome = Some(
+                        json!({"unavailable":misses,"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":tokens.min(binding.model.max_tokens)}),
+                    );
                 }
             }
             let terminal = event.is_terminal();
@@ -490,11 +577,8 @@ impl Gateway {
     /// contradictory billing evidence is never treated as a zero-cost call.
     pub fn usage(&self) -> Result<Value, String> {
         let ids = self.turn_ids();
-        let mut usage = self.receipts(&ids)?;
-        if self.requests() != ids.len() {
-            usage["reconciled"] = json!(false);
-        }
-        Ok(usage)
+        let usage = self.receipts(&ids)?;
+        Ok(usage_snapshot(usage, ids.len(), self.requests()))
     }
 
     /// Query previously recorded model turn receipts only, without inference.
@@ -504,6 +588,7 @@ impl Gateway {
         {
             return Err("invalid receipt list".into());
         }
+        let route = self.0.model.id.as_str();
         let mut turns = Vec::with_capacity(ids.len());
         let mut total = [0_i128; 3];
         let mut complete = !ids.is_empty();
@@ -514,7 +599,7 @@ impl Gateway {
                 .auth
                 .credits_usage_by_turn(&session.access_token, id)
                 .map_err(|_| "account usage unavailable")?;
-            let amounts = reconcile(id, &usage);
+            let amounts = reconcile(id, &usage, route);
             if let Some(values) = amounts {
                 for (sum, value) in total.iter_mut().zip(values) {
                     *sum += i128::from(value);
@@ -522,12 +607,9 @@ impl Gateway {
             } else {
                 complete = false;
             }
-            let outcome = self
-                .0
-                .outcomes
-                .lock()
-                .ok()
-                .and_then(|all| all.get(id).cloned());
+            let outcome = self.0.turns.lock().ok().and_then(|all| {
+                all.recent.iter().find(|t| t.id == *id)?.outcome.clone()
+            });
             turns.push(json!({
                 "outcome":outcome,
                 "turn_id": id, "reconciled": amounts.is_some(),
@@ -535,14 +617,14 @@ impl Gateway {
                 "rows": usage.calls.len(),
                 "reported_total": usage.credits_consumed,
                 "details": usage.calls.iter().map(|c|json!({
-                    "model": if matches_receipt(&c.model_name)
+                    "model": if matches_receipt(route, &c.model_name)
                         { c.model_name.as_str() } else if c.model_name.is_empty() { "empty" } else { "other" },
                     "status": if c.call_status.len() < 20 && c.call_status.chars().all(|ch|ch.is_ascii_alphabetic() || ch=='_') {
                         c.call_status.as_str()
                     } else { "other" },
                     "credits": c.credit_consumed,"in":c.prompt_tokens,"out":c.completion_tokens,
                 })).collect::<Vec<_>>(),
-                "model_match": usage.calls.first().is_some_and(|call| matches_receipt(&call.model_name)),
+                "model_match": usage.calls.first().is_some_and(|call| matches_receipt(route, &call.model_name)),
                 "success": usage.calls.first().is_some_and(|call| call.call_status.eq_ignore_ascii_case("success")),
                 "credits": amounts.map(|v| v[0]), "prompt_tokens": amounts.map(|v| v[1]),
                 "completion_tokens": amounts.map(|v| v[2]),
@@ -554,7 +636,7 @@ impl Gateway {
         complete &=
             credits.is_some() && prompt.is_some() && completion.is_some();
         Ok(json!({
-            "model": ROUTE, "requests": ids.len(), "reconciled": complete,
+            "model": route, "requests": ids.len(), "reconciled": complete,
             "credits": complete.then_some(credits), "prompt_tokens": complete.then_some(prompt),
             "completion_tokens": complete.then_some(completion), "turns": turns,
         }))
@@ -613,13 +695,17 @@ fn unavailable_shape(
     json!({"class":class,"prior_write_results":writes,"prior_show_result":shown})
 }
 
-fn reconcile(id: &str, usage: &TurnCreditUsage) -> Option<[i64; 3]> {
+fn reconcile(
+    id: &str,
+    usage: &TurnCreditUsage,
+    route: &str,
+) -> Option<[i64; 3]> {
     let [call] = usage.calls.as_slice() else {
         return None;
     };
     (usage.turn_id == id
         && usage.call_count == 1
-        && matches_receipt(&call.model_name)
+        && matches_receipt(route, &call.model_name)
         && call.call_status.eq_ignore_ascii_case("success")
         && call.prompt_tokens > 0
         && call.completion_tokens > 0
@@ -692,18 +778,65 @@ mod tests {
     fn profile_pending_still_requires_a_verified_identity_and_redacts_failures()
     {
         assert_eq!(
-            verified_owner(None, Ok(41)),
-            verified_owner(Some(41), Ok(41))
+            verified_owner(None, Ok(41), None),
+            verified_owner(Some(41), Ok(41), None)
         );
-        assert!(verified_owner(None, Ok(41)).is_ok());
-        assert!(verified_owner(None, Ok(0)).is_err());
-        assert!(verified_owner(Some(42), Ok(41)).is_err());
+        assert!(verified_owner(None, Ok(41), None).is_ok());
+        assert!(verified_owner(None, Ok(0), None).is_err());
+        assert!(verified_owner(Some(42), Ok(41), None).is_err());
         assert!(
-            verified_owner(Some(41), Err(AuthError::AuthRequired)).is_err()
+            verified_owner(Some(41), Err(AuthError::AuthRequired), None)
+                .is_err()
         );
-        let result =
-            verified_owner(None, Err(AuthError::Server("private".into())));
+        let result = verified_owner(
+            None,
+            Err(AuthError::Server("private".into())),
+            None,
+        );
         assert_eq!(result, Err("fetch_me failed (server or profile decode, local profile id absent)".into()));
+    }
+
+    #[test]
+    fn desktop_requires_the_selected_account_even_during_profile_sync() {
+        assert_eq!(verified_owner(None, Ok(41), Some(41)), Ok(owner_key(41)));
+        assert!(verified_owner(None, Ok(41), Some(42)).is_err());
+        assert!(verified_owner(Some(41), Ok(41), Some(42)).is_err());
+        assert!(verified_owner(Some(42), Ok(41), Some(41)).is_err());
+        assert!(
+            verified_owner(Some(41), Err(AuthError::AuthRequired), Some(41))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn desktop_selects_only_the_exact_entitled_cloud_model() {
+        let alternate = "AIPC-example";
+        let catalog = AvailableModels {
+            cloud: [ROUTE, alternate, "auto", "AIPC-auto", "AIPC-locked"]
+                .map(|id| CloudModel {
+                    id: id.into(),
+                    min_tier_level: i32::from(id == "AIPC-locked"),
+                    endpoint: format!("{DEFAULT_BASE_URL}/v1"),
+                    ..CloudModel::default()
+                })
+                .into(),
+            effective_model_tier: 0,
+        };
+        assert_eq!(entitled_model(&catalog, alternate).unwrap().id, alternate);
+        for route in [
+            "",
+            "auto",
+            "AIPC-auto",
+            "AIPC-locked",
+            "AIPC-example ",
+            "example",
+            "AIPC-Example",
+        ] {
+            assert!(entitled_model(&catalog, route).is_err());
+        }
+        assert!(!matches_receipt(alternate, ROUTE));
+        assert!(!matches_receipt(alternate, "qwen3.8-flash"));
+        assert!(matches_receipt(alternate, alternate));
     }
 
     #[test]
@@ -718,20 +851,23 @@ mod tests {
             }],
             effective_model_tier: 0,
         };
-        assert!(entitled_model(&catalog).is_err());
+        assert!(entitled_model(&catalog, ROUTE).is_err());
         catalog.effective_model_tier = 1;
-        let model = entitled_model(&catalog).unwrap();
+        let model = entitled_model(&catalog, ROUTE).unwrap();
         assert_eq!(model.id, ROUTE);
         assert_eq!(model.max_tokens, 2048);
         for (declared, expected) in
             [(0, OUTPUT_LIMIT), (8192, 8192), (32768, DOCUMENT_LIMIT)]
         {
             catalog.cloud[0].max_tokens = declared;
-            assert_eq!(entitled_model(&catalog).unwrap().max_tokens, expected);
+            assert_eq!(
+                entitled_model(&catalog, ROUTE).unwrap().max_tokens,
+                expected
+            );
         }
         assert!(model.headers.is_none());
         catalog.cloud[0].id = "auto".into();
-        assert!(entitled_model(&catalog).is_err());
+        assert!(entitled_model(&catalog, ROUTE).is_err());
         catalog.cloud[0].id = ROUTE.into();
         for endpoint in [
             "http://server.flowyaipc.com/claw/v1",
@@ -742,27 +878,56 @@ mod tests {
             "https://server.flowyaipc.com/claw/v1#test",
         ] {
             catalog.cloud[0].endpoint = endpoint.into();
-            assert!(entitled_model(&catalog).is_err());
+            assert!(entitled_model(&catalog, ROUTE).is_err());
         }
     }
 
     #[test]
     fn concurrent_reservations_cannot_overspend_or_reuse_a_turn() {
-        let turns = Mutex::new(Vec::new());
+        let turns = Mutex::new(Turns::default());
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..12 {
-                        let _ = reserve(&turns, 24);
+                        let _ = reserve(&turns, Some(24));
                     }
                 });
             }
         });
-        assert!(reserve(&turns, 24).is_err());
-        let ids = turns.into_inner().unwrap();
+        assert!(reserve(&turns, Some(24)).is_err());
+        let ids: Vec<_> = turns
+            .into_inner()
+            .unwrap()
+            .recent
+            .into_iter()
+            .map(|turn| turn.id)
+            .collect();
         assert_eq!(ids.len(), 24);
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 24);
         assert!(ids.iter().all(|id| id.len() <= flowy_auth::MAX_TURN_ID_LEN));
+    }
+
+    #[test]
+    fn desktop_retains_recent_turns_without_a_probe_lifetime_limit() {
+        let turns = Mutex::new(Turns::default());
+        let first = reserve(&turns, None).unwrap();
+        for _ in 0..REQUEST_LIMIT {
+            reserve(&turns, None).unwrap();
+        }
+        let turns = turns.into_inner().unwrap();
+        assert_eq!(turns.total, REQUEST_LIMIT + 1);
+        assert_eq!(turns.recent.len(), REQUEST_LIMIT);
+        assert!(!turns.recent.iter().any(|turn| turn.id == first));
+        let report = json!({"reconciled":true,"credits":4,"prompt_tokens":20,"completion_tokens":10});
+        assert_eq!(usage_snapshot(report.clone(), 1, 1), report);
+        let partial = usage_snapshot(report, turns.recent.len(), turns.total);
+        assert_eq!(partial["reconciled"], false);
+        assert_eq!(partial["history_complete"], false);
+        assert_eq!(partial["requests"], REQUEST_LIMIT + 1);
+        assert_eq!(partial["observed_requests"], REQUEST_LIMIT);
+        for field in ["credits", "prompt_tokens", "completion_tokens"] {
+            assert!(partial[field].is_null());
+        }
     }
 
     #[test]
@@ -781,34 +946,34 @@ mod tests {
             }],
             ..TurnCreditUsage::default()
         };
-        assert_eq!(reconcile("a", &row), Some([4, 20, 10]));
+        assert_eq!(reconcile("a", &row, ROUTE), Some([4, 20, 10]));
         row.calls[0].model_name = "qwen3.8-flash".into();
-        assert_eq!(reconcile("a", &row), Some([4, 20, 10]));
+        assert_eq!(reconcile("a", &row, ROUTE), Some([4, 20, 10]));
         row.calls[0].call_status = "FAILED".into();
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls[0].call_status = "SUCCESS".into();
-        assert_eq!(reconcile("b", &row), None);
+        assert_eq!(reconcile("b", &row, ROUTE), None);
         row.call_count = 2;
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.call_count = 1;
         row.calls.push(row.calls[0].clone());
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls.pop();
         row.calls[0].call_status = "pending".into();
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls[0].call_status = "success".into();
         row.credits_consumed = 0;
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         // Both amounts default to zero when missing in the account DTO.
         row.calls[0].credit_consumed = 0;
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.credits_consumed = 4;
         row.calls[0].credit_consumed = 4;
         row.calls[0].model_name = "deepseek-v4.1-flash".into();
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls[0].model_name = "another model".into();
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls.clear();
-        assert_eq!(reconcile("a", &row), None);
+        assert_eq!(reconcile("a", &row, ROUTE), None);
     }
 }

@@ -68,21 +68,35 @@ pub enum ReopenEvent {
 }
 impl gpui::EventEmitter<ReopenEvent> for PaWindow {}
 
-pub struct PaWindow {
+struct AccountView {
     client: Client,
-    strings: I18n,
     prompt: Entity<InputState>,
+    _input_events: gpui::Subscription,
+}
+
+pub struct PaWindow {
+    account: Option<AccountView>,
+    focus: gpui::FocusHandle,
+    standalone: bool,
+    route_current: bool,
+    pending_prompt: Option<String>,
+    strings: I18n,
     submitted: Option<(uuid::Uuid, String)>,
     retry: Option<(uuid::Uuid, String)>,
-    acknowledged: bool,
+    acknowledged: Option<String>,
     snapshot: Snapshot,
     feed: ScrollHandle,
     opening: Option<(u64, bool)>,
     reader: Option<(String, SharedString)>,
     error: Option<String>,
     observe: Option<Box<dyn Fn(Value)>>,
-    _input_events: gpui::Subscription,
     _updates: gpui::Task<()>,
+}
+
+impl Focusable for PaWindow {
+    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl std::fmt::Debug for PaWindow {
@@ -97,15 +111,25 @@ impl PaWindow {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let mut view = Self::new_embedded(client, window, cx);
+        view.standalone = true;
+        view.focus_prompt(window, cx);
+        view
+    }
+
+    /// The host owns focus and keeps this entity alive across page switches.
+    pub fn new_embedded(
+        client: Client,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let prompt = cx.new(|cx| InputState::new(window, cx));
-        if !client.read_only {
-            window.focus(&prompt.read(cx).focus_handle(cx), cx);
-        }
+        let focus = prompt.focus_handle(cx);
         let events = cx.subscribe(
             &prompt,
             |view: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    view.send(cx);
+                    view.send_prompt(cx);
                 } else if matches!(event, InputEvent::Change) {
                     view.observe_input(cx);
                 }
@@ -114,18 +138,25 @@ impl PaWindow {
         let updates = cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(POLL).await;
-                if weak.update(cx, Self::poll).is_err() {
+                if !matches!(weak.update(cx, Self::poll), Ok(true)) {
                     break;
                 }
             }
         });
         Self {
-            client,
+            account: Some(AccountView {
+                client,
+                prompt,
+                _input_events: events,
+            }),
+            focus,
+            standalone: false,
+            route_current: true,
+            pending_prompt: None,
             strings: I18n::embedded("Flowy"),
-            prompt,
             submitted: None,
             retry: None,
-            acknowledged: false,
+            acknowledged: None,
             snapshot: Snapshot {
                 messages: vec![],
                 tasks: vec![],
@@ -135,9 +166,31 @@ impl PaWindow {
             reader: None,
             error: None,
             observe: None,
-            _input_events: events,
             _updates: updates,
         }
+    }
+
+    pub fn focus_prompt(&self, window: &mut Window, cx: &mut gpui::App) {
+        if self.account.as_ref().is_some_and(|a| !a.client.read_only) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Called on sign-out, never on ordinary navigation. Discard the editor
+    /// itself (including undo history) and stop accepting queued updates.
+    pub fn disconnect(&mut self, cx: &mut Context<'_, Self>) {
+        self.account = None;
+        self.pending_prompt = None;
+        self.acknowledged = None;
+        self.snapshot.messages.clear();
+        self.snapshot.tasks.clear();
+        self.opening = None;
+        self.reader = None;
+        self.submitted = None;
+        self.retry = None;
+        self.error = None;
+        self.observe = None;
+        cx.notify();
     }
 
     /// Opt-in evidence for the isolated synthetic example. Observations never
@@ -152,8 +205,8 @@ impl PaWindow {
     }
 
     fn observe_input(&self, cx: &Context<'_, Self>) {
-        if let Some(record) = &self.observe {
-            let value = self.prompt.read(cx).value();
+        if let (Some(record), Some(account)) = (&self.observe, &self.account) {
+            let value = account.prompt.read(cx).value();
             record(json!({
                 "event":"input","chars":value.chars().count(),
                 "sha256":format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -161,9 +214,55 @@ impl PaWindow {
         }
     }
 
-    fn send(&mut self, cx: &mut Context<'_, Self>) {
-        let text = self.prompt.read(cx).value().to_string();
-        if text.trim().is_empty() || self.submitted.is_some() {
+    pub fn prompt_is_empty(&self, cx: &gpui::App) -> bool {
+        self.pending_prompt.is_none()
+            && self
+                .account
+                .as_ref()
+                .is_some_and(|a| a.prompt.read(cx).value().trim().is_empty())
+    }
+
+    pub fn fill_prompt(&mut self, text: &str, cx: &mut Context<'_, Self>) {
+        if self.account.as_ref().is_some_and(|a| !a.client.read_only) {
+            self.pending_prompt = Some(text.to_owned());
+            cx.notify();
+        }
+    }
+
+    pub const fn route_current(&self) -> bool {
+        self.route_current
+    }
+
+    /// Already accepted tasks retain their binding. New messages must never
+    /// travel through a route the user no longer has selected.
+    pub fn set_route_current(
+        &mut self,
+        allowed: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.route_current = allowed;
+        cx.notify();
+    }
+
+    pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.route_current {
+            return;
+        }
+        let Some(account) =
+            self.account.as_ref().filter(|a| !a.client.read_only)
+        else {
+            return;
+        };
+        if self.submitted.is_some()
+            || (self.acknowledged.is_some() && self.pending_prompt.is_none())
+        {
+            return;
+        }
+        let text = self
+            .pending_prompt
+            .clone()
+            .unwrap_or_else(|| account.prompt.read(cx).value().to_string());
+        if text.trim().is_empty() {
             return;
         }
         self.error = None;
@@ -172,7 +271,7 @@ impl PaWindow {
             .take()
             .filter(|(_, prior)| *prior == text)
             .map_or_else(uuid::Uuid::now_v7, |(key, _)| key);
-        if self.client.submit_once(key, text.clone()) {
+        if account.client.submit_once(key, text.clone()) {
             self.submitted = Some((key, text));
         } else {
             self.error = Some(self.strings.t("auto.failed"));
@@ -180,8 +279,21 @@ impl PaWindow {
         cx.notify();
     }
 
-    fn poll(&mut self, cx: &mut Context<'_, Self>) {
-        while let Some(update) = self.client.poll() {
+    // Settle transport while off-page. Only the editor update needs a Window.
+    fn acknowledge(&mut self) {
+        if let Some((_, text)) = self.submitted.take() {
+            if self.pending_prompt.as_ref() == Some(&text) {
+                self.pending_prompt = Some(String::new());
+            }
+            self.acknowledged = Some(text);
+        }
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        while let Some(account) = &self.account {
+            let Some(update) = account.client.poll() else {
+                break;
+            };
             if let Some(record) = &self.observe {
                 match &update {
                     Update::Snapshot(view) => record(json!({"view": view})),
@@ -198,7 +310,7 @@ impl PaWindow {
             }
             match update {
                 Update::Snapshot(snapshot) => {
-                    if !self.client.read_only
+                    if !account.client.read_only
                         && self.feed.max_offset().y + self.feed.offset().y
                             <= px(1.)
                     {
@@ -212,7 +324,7 @@ impl PaWindow {
                                 && m.text == *text
                         })
                     }) {
-                        self.acknowledged = true;
+                        self.acknowledge();
                     }
                     self.snapshot = snapshot;
                 }
@@ -223,7 +335,7 @@ impl PaWindow {
                     asset,
                 } => {
                     if let Some((revision, shortcut)) = self.opening.take() {
-                        if self.client.read_only || self.observe.is_some() {
+                        if account.client.read_only || self.observe.is_some() {
                             let event = ReopenEvent::PreviewLoaded {
                                 parent,
                                 asset,
@@ -240,7 +352,7 @@ impl PaWindow {
                                 result["preview"] = json!(text);
                                 record(result);
                             }
-                            if self.client.read_only {
+                            if account.client.read_only {
                                 cx.emit(event);
                             }
                         }
@@ -251,14 +363,9 @@ impl PaWindow {
                     }
                 }
                 Update::Closed => {
-                    self.snapshot.messages.clear();
-                    self.snapshot.tasks.clear();
-                    self.opening = None;
-                    self.reader = None;
-                    self.submitted = None;
-                    self.retry = None;
-                    self.error = None;
+                    self.disconnect(cx);
                     cx.emit(AccountClosed);
+                    return false;
                 }
                 Update::Submitted(Ok(id)) => {
                     if self
@@ -266,7 +373,7 @@ impl PaWindow {
                         .as_ref()
                         .is_some_and(|(key, _)| key.to_string() == id)
                     {
-                        self.acknowledged = true;
+                        self.acknowledge();
                     }
                 }
                 Update::Submitted(Err(error)) => {
@@ -280,6 +387,7 @@ impl PaWindow {
             }
             cx.notify();
         }
+        self.account.is_some()
     }
 
     fn status(&self, status: &str) -> String {
@@ -358,7 +466,9 @@ impl PaWindow {
                 if view.opening.is_none() {
                     view.reader = None;
                     view.error = None;
-                    if view.client.open(parent.clone(), key.clone()) {
+                    if view.account.as_ref().is_some_and(|a| {
+                        a.client.open(parent.clone(), key.clone())
+                    }) {
                         view.opening = Some((revision, shortcut));
                     } else {
                         view.error = Some(view.strings.t("auto.failed"));
@@ -512,7 +622,11 @@ impl PaWindow {
                             .ghost()
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.reader = None;
-                                if view.client.read_only {
+                                if view
+                                    .account
+                                    .as_ref()
+                                    .is_some_and(|a| a.client.read_only)
+                                {
                                     cx.emit(ReopenEvent::PreviewClosed);
                                 }
                                 if let Some(record) = &view.observe {
@@ -546,16 +660,26 @@ impl Render for PaWindow {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        if std::mem::take(&mut self.acknowledged)
-            && let Some((_, sent)) = self.submitted.take()
-        {
-            self.prompt.update(cx, |field, cx| {
-                if field.value().as_str() == sent {
+        let Some(account) = &self.account else {
+            return div().size_full().into_any_element();
+        };
+        let receipt = self.acknowledged.take();
+        if let Some(text) = self.pending_prompt.take() {
+            account
+                .prompt
+                .update(cx, |field, cx| field.set_value(text, window, cx));
+        } else if let Some(sent) = &receipt {
+            account.prompt.update(cx, |field, cx| {
+                if field.value().as_str() == sent.as_str() {
                     field.set_value("", window, cx);
                 }
             });
+        }
+        if receipt.is_some() {
             self.observe_input(cx);
-            window.focus(&self.prompt.read(cx).focus_handle(cx), cx);
+            if self.standalone {
+                self.focus_prompt(window, cx);
+            }
         }
         let theme = cx.theme();
         let placeholder = self.strings.t("chat.do_anything");
@@ -567,7 +691,7 @@ impl Render for PaWindow {
                 TextField::new(
                     "pa-input",
                     placeholder.clone(),
-                    self.prompt.clone(),
+                    account.prompt.clone(),
                 )
                 .placeholder(placeholder)
                 .flex_1()
@@ -576,7 +700,9 @@ impl Render for PaWindow {
             .child(
                 Button::new("pa-send", self.strings.t("studio.send"))
                     .primary()
-                    .on_click(cx.listener(|view, _, _, cx| view.send(cx))),
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.send_prompt(cx)),
+                    ),
             );
         let chat = v_flex()
             .flex_1()
@@ -591,7 +717,12 @@ impl Render for PaWindow {
                         .child(error.clone()),
                 )
             })
-            .when(!self.client.read_only, |chat| chat.child(form));
+            .when(!account.client.read_only && self.route_current, |chat| {
+                chat.child(form)
+            })
+            .when(!self.route_current, |chat| {
+                chat.child(self.strings.t("notice.model_unavailable"))
+            });
         h_flex()
             .size_full()
             .font(ui_font_for_locale(self.strings.locale().code()))
@@ -603,6 +734,7 @@ impl Render for PaWindow {
             .when_some(self.reader.as_ref(), |row, (title, text)| {
                 row.child(self.preview(title, text, cx))
             })
+            .into_any_element()
     }
 }
 
@@ -643,11 +775,11 @@ mod tests {
         }
     }
 
-    fn open_window(
+    fn test_client(
         cx: &mut TestAppContext,
         model: Model,
         stream: StreamFn,
-    ) -> (Entity<PaWindow>, &mut VisualTestContext) {
+    ) -> Client {
         let dir = tempfile::tempdir().expect("isolated account");
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -665,7 +797,160 @@ mod tests {
             drop(dir);
         });
         cx.update(gpui_kit::base::init);
+        client
+    }
+
+    fn open_window(
+        cx: &mut TestAppContext,
+        model: Model,
+        stream: StreamFn,
+    ) -> (Entity<PaWindow>, &mut VisualTestContext) {
+        let client = test_client(cx, model, stream);
         cx.add_window_view(|window, cx| PaWindow::new(client, window, cx))
+    }
+
+    struct Pages {
+        pa: Entity<PaWindow>,
+        visible: bool,
+        nav: gpui::FocusHandle,
+    }
+
+    impl Render for Pages {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            div()
+                .id("test-pages")
+                .size_full()
+                .track_focus(&self.nav)
+                .when(self.visible, |page| page.child(self.pa.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn first_document_arrives_off_page_without_a_progress_prompt(
+        cx: &mut TestAppContext,
+    ) {
+        let (model, base) = crate::fixture::sample();
+        let release = Arc::new(Notify::new());
+        let gate = release.clone();
+        let stream = stream_fn(move |model, context, options| {
+            let after_write = matches!(context.messages.last(),
+                Some(PiMessage::ToolResult(t)) if t.tool_name == "write");
+            let mut source = base(model, context, options);
+            if !after_write {
+                return source;
+            }
+            let gate = gate.clone();
+            let (mut tx, stream) = create_assistant_message_event_stream();
+            tokio::spawn(async move {
+                gate.notified().await;
+                while let Some(event) = source.next().await {
+                    tx.push(event).await;
+                }
+            });
+            stream
+        });
+        let client = test_client(cx, model, stream);
+        let (pages, cx) = cx.add_window_view(|window, cx| {
+            let nav = cx.focus_handle();
+            window.focus(&nav, cx);
+            let pa = cx.new(|cx| PaWindow::new_embedded(client, window, cx));
+            assert!(nav.is_focused(window));
+            Pages {
+                pa,
+                visible: true,
+                nav,
+            }
+        });
+        let view = cx.read_entity(&pages, |p, _| p.pa.clone());
+        let prompt = "帮我整理SQLite调研文档";
+        let file = "fts5.md · v1";
+        visible(cx, "发送");
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.focus_prompt(window, cx);
+                assert!(v.focus.is_focused(window));
+                v.fill_prompt(prompt, cx);
+                v.send_prompt(cx);
+            });
+            pages.update(cx, |p, cx| {
+                p.visible = false;
+                window.focus(&p.nav, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.find_all_by_label("发送").is_empty());
+        });
+        release.notify_one();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cx.read_entity(&view, |v, _| {
+            v.snapshot.tasks.iter().any(|t| t.status == "done")
+                && v.snapshot.messages.iter().any(|m| !m.assets.is_empty())
+        }) {
+            assert!(Instant::now() < deadline, "background delivery missing");
+            cx.executor().advance_clock(POLL);
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|window, cx| {
+            assert!(window.find_all_by_label(file).is_empty());
+            assert!(view.read(cx).submitted.is_none());
+            pages.update(cx, |p, cx| {
+                assert!(p.nav.is_focused(window));
+                p.visible = true;
+                cx.notify();
+            });
+        });
+        let button = visible(cx, file);
+        assert!(visible(cx, prompt).bottom() <= button.top());
+        cx.update(|window, cx| assert!(pages.read(cx).nav.is_focused(window)));
+        cx.simulate_click(button.center(), Modifiers::none());
+        visible(cx, "# SQLite 正文");
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(
+                    v.snapshot
+                        .messages
+                        .iter()
+                        .filter(|m| m.reply_to.is_none())
+                        .count(),
+                    1
+                );
+                assert!(
+                    v.account
+                        .as_ref()
+                        .unwrap()
+                        .prompt
+                        .read(cx)
+                        .value()
+                        .is_empty()
+                );
+                v.fill_prompt("旧账号草稿", cx);
+                v.disconnect(cx);
+                v.fill_prompt("不能提交", cx);
+                v.send_prompt(cx);
+                assert!(v.account.is_none() && v.pending_prompt.is_none());
+                assert!(v.submitted.is_none() && v.reader.is_none());
+                assert!(
+                    v.snapshot.messages.is_empty()
+                        && v.snapshot.tasks.is_empty()
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            for label in [file, prompt, "# SQLite 正文", "发送"] {
+                assert!(window.find_all_by_label(label).is_empty());
+            }
+            window.remove_window();
+        });
     }
 
     #[gpui::test]

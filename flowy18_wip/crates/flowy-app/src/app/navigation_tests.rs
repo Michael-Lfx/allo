@@ -140,7 +140,7 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
             app.select_navigation("board", Section::Board, cx);
             assert_eq!(app.section, Section::Board);
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Board);
-            assert_eq!(app.nav_back, vec![Section::Studio]);
+            assert_eq!(app.nav_back, vec![(Section::Studio, false)]);
         });
     });
 
@@ -158,7 +158,10 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
     cx.read_entity(&app, |app, cx| {
         assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
         assert_eq!(app.section, Section::Studio);
-        assert_eq!(app.nav_back, vec![Section::Studio, Section::Board]);
+        assert_eq!(
+            app.nav_back,
+            vec![(Section::Studio, false), (Section::Board, false)]
+        );
     });
 
     // 3. Click sidebar Progress Board again -> returns to Board and
@@ -170,7 +173,11 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Board);
             assert_eq!(
                 app.nav_back,
-                vec![Section::Studio, Section::Board, Section::Studio]
+                vec![
+                    (Section::Studio, false),
+                    (Section::Board, false),
+                    (Section::Studio, true)
+                ]
             );
         });
     });
@@ -181,9 +188,18 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
             app.navigate_back(cx);
             assert_eq!(app.section, Section::Studio);
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
+            assert!(app.inspecting_work);
             app.navigate_back(cx);
             assert_eq!(app.section, Section::Board);
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Board);
+            app.navigate_back(cx);
+            assert_eq!(app.section, Section::Studio);
+            assert!(!app.inspecting_work);
+            app.navigate_forward(cx);
+            assert_eq!(app.section, Section::Board);
+            app.navigate_forward(cx);
+            assert_eq!(app.section, Section::Studio);
+            assert!(app.inspecting_work);
         });
     });
 
@@ -191,7 +207,7 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
     // `studio.surface` moved to `Chat` before observer/event sync ran.
     cx.update(|_window, cx| {
         app.update(cx, |app, cx| {
-            app.nav_back = vec![Section::Studio];
+            app.nav_back = vec![(Section::Studio, false)];
             app.nav_forward.clear();
             app.studio.update(cx, |panel, cx| {
                 panel.set_surface(StudioSurface::Chat, cx);
@@ -201,7 +217,10 @@ fn board_chat_navigation_syncs_section_and_allows_reentry_and_back(
             app.select_navigation("board", Section::Board, cx);
             assert_eq!(app.section, Section::Board);
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Board);
-            assert_eq!(app.nav_back, vec![Section::Studio, Section::Studio]);
+            assert_eq!(
+                app.nav_back,
+                vec![(Section::Studio, false), (Section::Studio, true)]
+            );
             app.navigate_back(cx);
             assert_eq!(app.section, Section::Studio);
             assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
@@ -387,6 +406,7 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.push_section(Section::More, cx);
         app.push_section(Section::Studio, cx);
@@ -400,7 +420,10 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
         assert!(!app.tasks_drawer_open);
         assert_eq!(app.section, Section::Studio);
         assert_eq!(app.studio.read(cx).surface, StudioSurface::Chat);
-        assert_eq!(app.nav_back, vec![Section::Studio, Section::More]);
+        assert_eq!(
+            app.nav_back,
+            vec![(Section::Studio, true), (Section::More, false)]
+        );
     });
     assert!(vcx.debug_bounds("dock-top-bar").is_none());
     assert!(vcx.debug_bounds("studio-top-bar").is_none());
@@ -488,7 +511,7 @@ fn p1_3_collapsed_dock_studio_controls_work_with_focus_cleared(
     settle_frames(&mut vcx);
     app.read_with(&vcx, |app, _| {
         assert_eq!(app.section, Section::More);
-        assert_eq!(app.nav_back, vec![Section::Studio]);
+        assert_eq!(app.nav_back, vec![(Section::Studio, true)]);
     });
     app.update(&mut vcx, super::super::FlowyApp::navigate_forward);
     settle_frames(&mut vcx);
@@ -1306,6 +1329,7 @@ fn narrow_shell_picks_a_page_without_a_second_row(cx: &TestAppContext) {
     let (app, mut vcx) = open_sized_app(cx, &root, 640., 720.);
     let (pages, library) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         cx.notify();
         (app.t("dock.pages"), app.t("dock.library"))

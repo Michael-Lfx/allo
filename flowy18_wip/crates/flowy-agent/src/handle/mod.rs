@@ -134,6 +134,7 @@ pub use self::direct_user_provenance::{
 };
 #[cfg(test)]
 pub use self::guards::read_only_tool_registry;
+#[cfg(test)]
 pub use self::guards::tool_registry;
 use self::guards::tool_target;
 pub use self::guards::{
@@ -235,6 +236,9 @@ impl Drop for RuntimeOwner {
 /// `providers` is strictly a leaf lock: callers must clone the `Vec` snapshot
 /// and release it immediately before invoking any provider callback.
 struct AgentRuntime {
+    /// The desktop Studio hosts only bound creations and scheduled workers.
+    /// Fixed before boot so recovery follows the same rule as foreground send.
+    studio_host: bool,
     runtime: tokio::runtime::Handle,
     state: Arc<HostState>,
     engine: Arc<Mutex<Option<Arc<Engine>>>>,
@@ -264,6 +268,7 @@ impl std::fmt::Debug for AgentHandle {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for AgentHandle {
     fn default() -> Self {
         Self::new(std::env::temp_dir().join("flowy-agent"))
@@ -271,11 +276,13 @@ impl Default for AgentHandle {
 }
 
 impl AgentHandle {
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn new(store_root: PathBuf) -> Self {
         Self::with_config(store_root, LlmConfig::from_env())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn with_config(store_root: PathBuf, config: LlmConfig) -> Self {
         let handle = Self::uninitialized(store_root, config);
@@ -286,11 +293,16 @@ impl AgentHandle {
     /// Load history, recover artifact groups and clean pending deletions off
     /// the caller's UI thread. Queries remain empty/loading until Initialized.
     #[must_use]
-    pub fn with_config_background(
+    pub fn for_studio(
         store_root: PathBuf,
         config: LlmConfig,
+        background: bool,
     ) -> Self {
-        let handle = Self::uninitialized(store_root, config);
+        let handle = Self::build_runtime(store_root, config, true);
+        if !background {
+            handle.initialize();
+            return handle;
+        }
         let worker = handle.clone();
         if std::thread::Builder::new()
             .name("flowy-store-ini".into())
@@ -317,7 +329,16 @@ impl AgentHandle {
         *lock(&self.inner.state.knowledge_bodies) = bodies;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn uninitialized(store_root: PathBuf, config: LlmConfig) -> Self {
+        Self::build_runtime(store_root, config, false)
+    }
+
+    fn build_runtime(
+        store_root: PathBuf,
+        config: LlmConfig,
+        studio_host: bool,
+    ) -> Self {
         tracing::debug!(
             target: "flowy.boot",
             stage = "AgentHandle::with_config",
@@ -365,6 +386,7 @@ impl AgentHandle {
         };
         let handle = Self {
             inner: Arc::new(AgentRuntime {
+                studio_host,
                 runtime: rt_handle,
                 state,
                 engine,
@@ -411,15 +433,26 @@ impl AgentHandle {
 
     /// Mount or remove the opus tools. The host turns this on from preferences.
     pub fn set_creation_enabled(&self, enabled: bool) {
-        self.inner
-            .creation_enabled
-            .store(enabled, Ordering::Release);
+        let was_enabled =
+            self.inner.creation_enabled.swap(enabled, Ordering::AcqRel);
         if enabled {
             let path =
                 flowy_creation_tools::catalog_path(&self.inner.state.root);
             self.register_tool_provider(Arc::new(
                 flowy_creation_tools::CreationToolProvider::new(path),
             ));
+            if self.inner.studio_host
+                && !was_enabled
+                && !self.is_initializing()
+                && !*lock(&self.inner.state.load_failed)
+            {
+                let runtime = self.inner.clone();
+                self.inner.runtime.spawn(async move {
+                    runtime.kick_autonomous_drain();
+                    runtime.schedule_pending_card_resolutions();
+                    runtime.schedule_pending_router_followups();
+                });
+            }
         } else {
             let _ = self.unregister_tool_provider("creation");
         }
@@ -528,16 +561,13 @@ impl AgentHandle {
 /// `queue.bind` and `dispatch` entry. Never surfaced to callers.
 const RECEIPT_SUPERSEDED_ERR: &str = "__flowy_receipt_superseded__";
 
-fn engine_config(
-    config: &LlmConfig,
-    cwd: &Path,
-    data_root: &Path,
-) -> EngineConfig {
+fn engine_config(config: &LlmConfig, cwd: &Path) -> EngineConfig {
     EngineConfig {
         route: model_route(config),
         api_key: config.api_key.clone(),
         system: String::new(),
-        registry: tool_registry(cwd, data_root, &[], Vec::new()),
+        // Only a concrete creation, automation or scoped Worker turn supplies tools.
+        registry: ToolRegistry::new(),
         cwd: Some(cwd.display().to_string()),
         todos: None,
         delivery_committer: None,

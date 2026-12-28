@@ -601,6 +601,9 @@ pub(super) fn schedule_goal_continuation(
     harness: &Arc<AgentRuntime>,
     router_id: &str,
 ) {
+    if !harness.can_execute_router(router_id) {
+        return;
+    }
     drive_goal(
         harness,
         router_id,

@@ -7,7 +7,9 @@ use flowy_agent_core::tools::{
     GuardedWriteHook, evaluate_shell_command,
     register_builtin_tools_with_guarded_write,
 };
-use flowy_skills::{InstalledSkill, SkillId};
+#[cfg(test)]
+use flowy_skills::InstalledSkill;
+use flowy_skills::SkillId;
 
 use super::{
     AgentWorkspace, Arc, Path, PathBuf, ToolCallArgs, ToolGuard, ToolRegistry,
@@ -120,6 +122,7 @@ pub(super) fn session_working_directory(
     workspace.map_or_else(|| ensure_tool_cwd(root), |item| item.root.clone())
 }
 
+#[cfg(test)]
 pub fn tool_registry(
     cwd: &Path,
     data_root: &Path,

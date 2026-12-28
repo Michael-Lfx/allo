@@ -66,6 +66,7 @@ fn dm06_sign_out_clears_preview_and_preserves_draft_and_memory_db(
 
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         cx.notify();
     });
@@ -101,7 +102,9 @@ fn dm06_sign_out_clears_preview_and_preserves_draft_and_memory_db(
 
     // Type a plain draft, then sign out.
     app.update(&mut vcx, |app, cx| {
-        app.fill_prompt("Draft kept across sign-out", cx);
+        app.studio.update(cx, |panel, cx| {
+            panel.fill_prompt("Draft kept across sign-out", cx);
+        });
     });
     settle_frames(&mut vcx);
 
@@ -112,6 +115,7 @@ fn dm06_sign_out_clears_preview_and_preserves_draft_and_memory_db(
     // while local memory.sqlite still holds the item.
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         cx.notify();
     });
@@ -172,6 +176,7 @@ fn manage_memory_entry_safe_return_and_never_guesses_deleted_session_by_title(
     // Create two sessions with the EXACT same title.
     let (sid_orig, sid_twin) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         let agent = app.studio.read(cx).agent.clone();
         while agent.is_initializing() {
@@ -466,6 +471,7 @@ fn nav03_nav04_navigate_back_delegates_memory_return_and_dedups_history(
 
     let (sid_orig, sid_twin, sid_other) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.section = Section::Library;
         app.nav_back.clear();
@@ -513,7 +519,7 @@ fn nav03_nav04_navigate_back_delegates_memory_return_and_dedups_history(
         settle_frames(&mut vcx);
         app.read_with(&vcx, |a, _| {
             assert_eq!(a.section, Section::Studio);
-            assert_eq!(a.nav_back, vec![Section::Library]);
+            assert_eq!(a.nav_back, vec![(Section::Library, false)]);
         });
     }
 
@@ -549,8 +555,8 @@ fn nav03_nav04_navigate_back_delegates_memory_return_and_dedups_history(
     app.read_with(&vcx, |a, cx| {
         assert_eq!(a.section, Section::Studio);
         assert!(a.memory_return_context.is_none());
-        assert_eq!(a.nav_back, vec![Section::Library]);
-        assert_eq!(a.nav_forward, vec![Section::More]);
+        assert_eq!(a.nav_back, vec![(Section::Library, false)]);
+        assert_eq!(a.nav_forward, vec![(Section::More, false)]);
         assert!(a.personalization.read(cx).is_memory_management_open());
     });
     settle_frames(&mut vcx);
@@ -574,7 +580,10 @@ fn nav03_nav04_navigate_back_delegates_memory_return_and_dedups_history(
     app.read_with(&vcx, |a, cx| {
         assert_eq!(a.section, Section::More);
         assert!(a.personalization.read(cx).is_memory_management_open());
-        assert_eq!(a.nav_back, vec![Section::Library, Section::Studio]);
+        assert_eq!(
+            a.nav_back,
+            vec![(Section::Library, false), (Section::Studio, true)]
+        );
         assert_eq!(a.nav_forward, []);
     });
 
@@ -585,7 +594,7 @@ fn nav03_nav04_navigate_back_delegates_memory_return_and_dedups_history(
     // 3. D1: navigate_back reopens drifted session and pops only one Studio.
     app.update(&mut vcx, |app, cx| {
         app.open_memory_management_from_studio(cx);
-        app.nav_back.insert(1, Section::Studio);
+        app.nav_back.insert(1, (Section::Studio, true));
         app.studio.update(cx, |panel, cx| {
             panel.open_session(&sid_other, cx);
         });
@@ -599,7 +608,10 @@ fn nav03_nav04_navigate_back_delegates_memory_return_and_dedups_history(
             Some(sid_orig.as_str()),
             "navigate_back must reopen original root session"
         );
-        assert_eq!(a.nav_back, vec![Section::Library, Section::Studio]);
+        assert_eq!(
+            a.nav_back,
+            vec![(Section::Library, false), (Section::Studio, true)]
+        );
     });
 
     // 4. D1: navigate_back surfaces updates.source_missing when archived,
@@ -655,6 +667,7 @@ fn nav04_memory_picker_initial_focus_on_search_and_manage_stays_tabbable(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         cx.notify();
@@ -783,6 +796,7 @@ fn nav02_roundtrip_preserves_attachments_drops_stale_preview_zero_submit(
 
     let (sid_1, sid_2) = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         let agent = app.studio.read(cx).agent.clone();
@@ -1051,6 +1065,7 @@ fn s6_memory_roundtrip_via_top_bar_closes_tasks_drawer_and_preserves_fold_scroll
 
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         let agent = app.studio.read(cx).agent.clone();
@@ -1261,6 +1276,7 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     let artifact_id = app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         let agent = app.studio.read(cx).agent.clone();

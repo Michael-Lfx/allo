@@ -132,6 +132,9 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                 "sealed document must switch to summary only"
             );
             assert!(system.contains("core:show_file"));
+            assert!(system.contains("No tools are available"));
+            assert!(!system.contains("progress_report"));
+            assert!(!system.contains("Use write"));
         } else if has("write") {
             assert!(system.contains("core:show_file"));
             for name in [

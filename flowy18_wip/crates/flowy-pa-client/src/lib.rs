@@ -6,8 +6,21 @@ pub mod gateway;
 use client::client;
 #[cfg(feature = "desktop")]
 pub use client::{Client, Update, account_client, reopen_client};
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "desktop"))]
 mod fixture;
+
+#[cfg(all(feature = "test-support", feature = "desktop"))]
+pub fn synthetic_client(
+    root: &std::path::Path,
+    handle: tokio::runtime::Handle,
+) -> Result<Client, String> {
+    let (model, stream) = fixture::sample();
+    let harness = {
+        let _context = handle.enter();
+        flowy_pa_harness::Harness::open(root, "window-test", model, stream)?
+    };
+    Ok(client::client(harness, handle))
+}
 #[cfg(feature = "desktop")]
 pub mod window;
 

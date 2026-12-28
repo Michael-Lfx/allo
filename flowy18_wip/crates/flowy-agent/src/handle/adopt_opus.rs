@@ -14,6 +14,32 @@ use crate::artifact_store::ArtifactRecord;
 use crate::office_read::MAX_OFFICE_READ_BYTES;
 
 impl AgentHandle {
+    /// A surviving Studio editor must have a real creation catalog binding.
+    pub fn is_opus_session(&self, id: &str) -> bool {
+        self.session_opus(id).is_some()
+    }
+
+    pub fn session_opus(&self, id: &str) -> Option<String> {
+        flowy_creation_tools::session_opus(&self.creation_catalog_path(), id)
+            .ok()
+            .flatten()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bind_opus_for_test(&self, id: &str) -> Result<(), String> {
+        self.set_creation_enabled(true);
+        let catalog = self.creation_catalog_path();
+        let parent = self.inner.state.root.join("opuses");
+        flowy_core::fs::create_dir_all(&parent)
+            .map_err(|e| format!("{e:?}"))?;
+        let opus =
+            index_imported_novel(&catalog, &parent, "雨夜", "第一章\n正文")
+                .map_err(|e| format!("{e:?}"))?;
+        flowy_creation_tools::bind_session(&catalog, &opus.opus_id, id)
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(())
+    }
+
     /// Copy a document artifact into `data_root/opuses` and index it.
     ///
     /// `.docx` is read as Markdown. `.md` and `.txt` are read as text.
@@ -67,6 +93,53 @@ impl AgentRuntime {
     /// Keeping general-Agent sessions (even when `creation_enabled` defaults to
     /// `true`) outside this gate preserves pre-existing deliverable contract and
     /// router-promise invariants without weakening `#744`'s opus pipeline.
+    fn has_bound_opus(&self, root: &str) -> bool {
+        let catalog = flowy_creation_tools::catalog_path(&self.state.root);
+        flowy_creation_tools::session_opus(&catalog, root)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    // During boot the Engine is not yet published and preferences may still
+    // be loading. Only repair durable bindings; execution is checked later.
+    pub(super) fn owns_correction(&self, rec: &SessionRecord) -> bool {
+        !self.studio_host
+            || rec.worker_provenance
+                == flowy_agent_core::WorkerProvenance::Automation
+            || self.has_bound_opus(rec.effective_root_session_id())
+    }
+
+    pub(super) fn can_execute_router(&self, root: &str) -> bool {
+        !self.studio_host
+            || (self.creation_enabled.load(Ordering::Acquire)
+                && self.has_bound_opus(root))
+    }
+
+    pub(super) fn can_execute_target(&self, target: Option<&str>) -> bool {
+        use flowy_agent_core::{SessionRole, WorkerProvenance};
+        if !self.studio_host {
+            return true;
+        }
+        let Some(id) = target else {
+            return false;
+        };
+        let engine = super::lock(&self.engine).clone();
+        let Some((role, scheduled, root)) = engine.and_then(|e| {
+            e.with_session(id, |r| {
+                (
+                    r.role,
+                    r.worker_provenance == WorkerProvenance::Automation,
+                    r.effective_root_session_id().to_owned(),
+                )
+            })
+        }) else {
+            return false;
+        };
+        (role == SessionRole::Worker && scheduled)
+            || (role != SessionRole::Standard && self.can_execute_router(&root))
+    }
+
     pub(in crate::handle) fn is_creation_desk_context(
         &self,
         session: &SessionRecord,
