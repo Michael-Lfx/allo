@@ -48,6 +48,30 @@ impl NotificationStore {
             .join(format!("inbox-{key}.json"))
     }
 
+    // Lock a stable sibling, never the JSON inode replaced by commit.
+    fn writer_lock(&self, path: &Path) -> io::Result<std::fs::File> {
+        let lock = path.with_added_extension("lock");
+        if self.path_chain_is_unsafe(path) || self.path_chain_is_unsafe(&lock) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        fs::create_dir_all(self.root.join(NOTIFICATIONS_DIR))?;
+        let file = fs::open_with(
+            &lock,
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true),
+        )?;
+        file.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => {
+                io::Error::from(io::ErrorKind::WouldBlock)
+            }
+            std::fs::TryLockError::Error(error) => error,
+        })?;
+        Ok(file)
+    }
+
     /// Loads the account's persisted inbox, initializing a fresh watermark on
     /// first run or quarantining corrupt JSON and rebuilding cleanly.
     ///
@@ -62,11 +86,15 @@ impl NotificationStore {
         now_ms: u64,
     ) -> NotificationInbox {
         let path = self.path_for_account(account_key);
-        if self.path_chain_is_unsafe(&path) {
+        let lock = self.writer_lock(&path);
+        if lock
+            .as_ref()
+            .is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock)
+        {
             tracing::warn!(
                 target: "flowy.notifications",
                 path = %path.display(),
-                "refusing symlink or reparse point for notification store"
+                "cannot lock notification store safely"
             );
             return NotificationInbox::from_state(
                 Some(account_key.to_owned()),
@@ -76,6 +104,29 @@ impl NotificationStore {
             );
         }
 
+        // A contending writer replaces the file atomically. A read of
+        // either complete snapshot is safe, but never repair without a lock.
+        if lock.is_err() {
+            if let Ok(bytes) = fs::read(&path)
+                && let Ok(state) =
+                    serde_json::from_slice::<NotificationState>(&bytes)
+                && state.version == SCHEMA_VERSION
+                && state.min_reader_version <= SCHEMA_VERSION
+            {
+                return NotificationInbox::from_state(
+                    Some(account_key.to_owned()),
+                    state,
+                    false,
+                    false,
+                );
+            }
+            return NotificationInbox::from_state(
+                Some(account_key.to_owned()),
+                fresh_state(now_ms),
+                true,
+                false,
+            );
+        }
         match fs::read(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<NotificationState>(&bytes) {
@@ -107,8 +158,12 @@ impl NotificationStore {
                             repaired_baseline,
                             forward_compat_readonly,
                         );
-                        if repaired_baseline {
-                            let _ = self.save_if_dirty(&mut inbox);
+                        if repaired_baseline
+                            && let Ok(bytes) =
+                                serde_json::to_vec_pretty(inbox.state())
+                            && crate::disk::commit(&path, &bytes).is_ok()
+                        {
+                            inbox.clear_dirty();
                         }
                         inbox
                     }
@@ -188,16 +243,32 @@ impl NotificationStore {
             return Ok(());
         };
         let path = self.path_for_account(&account_key);
-        if self.path_chain_is_unsafe(&path) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "refusing to write notification store through symlink/reparse point",
-            ));
-        }
-        let bytes = serde_json::to_vec_pretty(inbox.state())
+        let _lock = self.writer_lock(&path)?;
+        let saved = match fs::read(&path) {
+            Ok(bytes) => {
+                let disk: NotificationState =
+                    serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                if disk.version != SCHEMA_VERSION
+                    || disk.min_reader_version > SCHEMA_VERSION
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                inbox.merge_for_save(disk)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                NotificationInbox::from_state(
+                    Some(account_key),
+                    inbox.state().clone(),
+                    false,
+                    false,
+                )
+            }
+            Err(error) => return Err(error),
+        };
+        let bytes = serde_json::to_vec_pretty(saved.state())
             .map_err(io::Error::other)?;
         crate::disk::commit(&path, &bytes)?;
-        inbox.clear_dirty();
+        inbox.accept_saved(saved);
         Ok(())
     }
 

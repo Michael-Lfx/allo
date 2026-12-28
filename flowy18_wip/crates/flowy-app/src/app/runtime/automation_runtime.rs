@@ -452,10 +452,19 @@ impl AutomationRuntime {
                 })
             }
             AutomationView::Detail(id) => target(id).and_then(|task| {
+                page.waiting_since = service.waiting_since(id)?;
                 Ok((vec![task], service.history(id, KEEP_RUNS)?))
             }),
             AutomationView::Run(id) => service.run(id).and_then(|run| {
                 let run = run.ok_or(ServiceError::NotFound)?;
+                if let Some(previous) = run.previous_run_id
+                    && service.run(previous)?.is_some_and(|prior| {
+                        prior.automation_id == run.automation_id
+                            && prior.id != run.id
+                    })
+                {
+                    page.previous_run = Some(previous);
+                }
                 Ok((vec![target(run.automation_id)?], vec![run]))
             }),
         };
@@ -577,6 +586,9 @@ impl AutomationRuntime {
             A::Save(id, input) => {
                 service.update(*id, input.clone()).map(|_| "auto.saved")
             }
+            A::Recovery(item, enable) => service
+                .set_same_day_recovery(item, *enable)
+                .map(|_| "auto.saved"),
             A::Pause(id) => service.pause(*id).map(|_| "auto.saved"),
             A::Resume(id) => service.resume(*id).map(|_| "auto.saved"),
             A::Delete(id) => service.delete(*id).map(|()| {

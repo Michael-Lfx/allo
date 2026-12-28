@@ -859,3 +859,234 @@ fn t1_historical_process_restart(cx: &TestAppContext) {
     drop(app);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn check_p07_backlog(cx: &TestAppContext, skipped: bool) {
+    use flowy_automation::{AutomationStore, Run, RunStatus};
+    use flowy_studio::AutomationView;
+
+    let root = test_root("p07-backlog");
+    std::fs::create_dir_all(root.join("A")).unwrap();
+    let session = test_session(1);
+    crate::session::SessionStore::new(root.clone())
+        .save(&session)
+        .unwrap();
+    let key = crate::app::verified_account_key(&session).unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_notification_boot(&app, &mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        let seed = run_fixture::seed(app, cx, &root, RunTarget::Same);
+        app.stop_automation_runtime(cx);
+        let store = AutomationStore::open(
+            &crate::app::runtime::automation_runtime::automation_store_path(
+                &root,
+                Some(&key),
+            ),
+        )
+        .unwrap();
+        store
+            .bind_host(
+                &app.studio
+                    .read(cx)
+                    .agent
+                    .automation_executor()
+                    .account_key()
+                    .unwrap(),
+            )
+            .unwrap();
+        let first = store.run(seed.ids[0]).unwrap().unwrap();
+        let baseline =
+            i64::try_from(app.notifications.inbox_mut().baseline_ms()).unwrap();
+        let old =
+            Run::not_run(first.automation_id, RunStatus::Missed, baseline);
+        store.save_run(&old).unwrap();
+        let mut pending =
+            Run::not_run(first.automation_id, RunStatus::Missed, baseline);
+        pending.scheduled_at_ms = Some(baseline - 1);
+        store.save_run(&pending).unwrap();
+        let mut keys = Vec::new();
+        for i in 1..=7 {
+            let mut run = Run::started(
+                first.automation_id,
+                first.created_at_ms + i * 100,
+            );
+            run.status = if i == 7 {
+                RunStatus::Skipped
+            } else {
+                RunStatus::Missed
+            };
+            run.started_at_ms = None;
+            run.finished_at_ms = Some(run.created_at_ms);
+            run.scheduled_at_ms = Some(run.created_at_ms);
+            run.previous_run_id = (i == 7).then_some(first.id);
+            store.save_run(&run).unwrap();
+            keys.push((
+                NotificationItem::automation_run_key(&run.id.to_string()),
+                run.id,
+            ));
+        }
+        drop(store);
+        app.start_automation(cx);
+        app.load_account_notifications(cx);
+        app.load_account_notifications(cx);
+        let inbox = app.notifications.items(NotificationTab::TaskMessages);
+        for (id, expected) in [(old.id, false), (pending.id, true)] {
+            let key = NotificationItem::automation_run_key(&id.to_string());
+            assert_eq!(
+                inbox.iter().any(|item| item.event_key == key),
+                expected
+            );
+        }
+        for (key, id) in if skipped { &keys[6..] } else { &keys[..6] } {
+            let items = app.notifications.items(NotificationTab::TaskMessages);
+            let mut matches =
+                items.into_iter().filter(|item| item.event_key == *key);
+            let item =
+                matches.next().expect("offline occurrence must reach inbox");
+            assert!(!item.read);
+            assert!(matches.next().is_none());
+            app.activate_notification_by_key(key, cx);
+            assert_eq!(
+                app.automation_view.read(cx).test_page().unwrap().view,
+                AutomationView::Run(*id)
+            );
+            assert_eq!(
+                app.automation_view
+                    .read(cx)
+                    .test_page()
+                    .unwrap()
+                    .previous_run,
+                skipped.then_some(first.id),
+            );
+            assert!(
+                app.automations
+                    .read(cx)
+                    .service()
+                    .unwrap()
+                    .run(*id)
+                    .unwrap()
+                    .unwrap()
+                    .delivered_at_ms
+                    .is_some()
+            );
+        }
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn p07_t5b_skipped_reaches_inbox(cx: &TestAppContext) {
+    check_p07_backlog(cx, true);
+}
+
+#[gpui::test]
+fn p07_t5h_missed_beyond_five_reaches_inbox(cx: &TestAppContext) {
+    check_p07_backlog(cx, false);
+}
+
+#[gpui::test]
+fn p07_recovery_detail_rejects_stale_authorization(cx: &TestAppContext) {
+    use crate::app::Section;
+    use flowy_automation::{
+        Access, Action, AutomationInput, schedule::TriggerSpec,
+    };
+    use flowy_studio::{AutomationUiAction, AutomationView};
+    let root = test_root("p07-recovery");
+    std::fs::create_dir_all(root.join("A")).unwrap();
+    crate::session::SessionStore::new(root.clone())
+        .save(&test_session(1))
+        .unwrap();
+    let (app, mut vcx) = open_sized_app(cx, &root, 900., 640.);
+    settle_notification_boot(&app, &mut vcx);
+    app.update(&mut vcx, |app, cx| {
+        let seed = run_fixture::seed(app, cx, &root, RunTarget::Same);
+        let service = app.automations.read(cx).service().unwrap().clone();
+        let scope = flowy_agent::TurnScope::project(None, seed.workspace);
+        let mut input = AutomationInput {
+            title: "Reminder".to_owned(),
+            action: Action::Reminder {
+                text: "Check".to_owned(),
+            },
+            access: Access::Read,
+            trigger: TriggerSpec::Once {
+                scheduled_at_ms: 4_102_444_800_000,
+            },
+        };
+        let task = service
+            .create_in_scope(
+                &seed.current,
+                input.clone(),
+                &serde_json::to_string(&scope).unwrap(),
+            )
+            .unwrap();
+        assert!(task.recovery_timezone().is_none());
+        app.select_navigation("automation", Section::Automation, cx);
+        app.handle_automation_action(
+            &AutomationUiAction::Navigate(AutomationView::Detail(task.id)),
+            cx,
+        );
+        let card = app
+            .automation_view
+            .read(cx)
+            .test_page()
+            .unwrap()
+            .automations[0]
+            .clone();
+        assert_eq!(card, task);
+        let enable = AutomationUiAction::Recovery(Box::new(card), true);
+        app.handle_automation_action(&enable, cx);
+        let authorized = service.get(task.id).unwrap();
+        assert_eq!(authorized.recovery_timezone(), Some("UTC"));
+        app.handle_automation_action(
+            &AutomationUiAction::Recovery(Box::new(authorized), false),
+            cx,
+        );
+        assert!(service.get(task.id).unwrap().recovery_timezone().is_none());
+        input.trigger = TriggerSpec::Once {
+            scheduled_at_ms: 4_102_444_900_000,
+        };
+        let edited = service.update(task.id, input).unwrap();
+        app.handle_automation_action(&enable, cx);
+        assert_eq!(service.get(task.id).unwrap(), edited);
+        assert!(edited.recovery_timezone().is_none());
+    });
+    drop(app);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn review_r4_unchanged_refresh_retries_dirty_inbox() {
+    let root = test_root("retry-locked-inbox");
+    let store = crate::notifications::NotificationStore::new(root.clone());
+    let mut center = super::NotificationCenter::default();
+    *center.inbox_mut() = store.load_or_init("a", 1);
+    center.inbox_mut().ingest(
+        NotificationItem {
+            event_key: NotificationItem::session_result_key("s", "m"),
+            kind: NotificationKind::SessionCompleted,
+            title: "Task".into(),
+            summary: "Done".into(),
+            created_at_ms: 2,
+            read: false,
+            root_session_id: Some("s".into()),
+            action: NotificationAction::Session {
+                root_session_id: "s".into(),
+            },
+        },
+        false,
+    );
+    store.save_if_dirty(center.inbox_mut()).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(store.path_for_account("a").with_added_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    assert!(center.mark_all_read(&root));
+    assert!(center.inbox_mut().is_dirty());
+    drop(lock);
+    assert!(!center.mark_all_read(&root));
+    assert!(!center.inbox_mut().is_dirty());
+    assert_eq!(store.load_or_init("a", 3).unread_count(), 0);
+    let _ = std::fs::remove_dir_all(root);
+}

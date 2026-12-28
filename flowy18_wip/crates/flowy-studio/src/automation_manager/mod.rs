@@ -4,6 +4,7 @@
 mod detail;
 mod editor;
 mod list;
+mod recovery;
 
 use std::collections::HashMap;
 
@@ -32,6 +33,7 @@ pub enum AutomationUiAction {
     Navigate(AutomationView),
     /// Edits an automation. Only the agent creates them, in a conversation.
     Save(AutomationId, AutomationInput),
+    Recovery(Box<Automation>, bool),
     Pause(AutomationId),
     Resume(AutomationId),
     Delete(AutomationId),
@@ -66,6 +68,8 @@ pub struct AutomationPage {
     pub automations: Vec<Automation>,
     /// History of the automation in `Detail`, or the single run in `Run`.
     pub runs: Vec<Run>,
+    pub previous_run: Option<RunId>,
+    pub waiting_since: Option<i64>,
     pub busy: bool,
     pub loading: bool,
     pub error: Option<&'static str>,

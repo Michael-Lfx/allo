@@ -118,16 +118,7 @@ impl NotificationCenter {
         let store = NotificationStore::new(sync.store_root.to_path_buf());
         let now = now_epoch_ms();
         self.inbox = store.load_or_init(&key, now);
-        self.inbox.redact_automation_previews(
-            &sync.i18n.t("dock.automation"),
-            &sync.i18n.t("auto.unavailable"),
-            &[
-                sync.i18n.t("notifications.automation_succeeded"),
-                sync.i18n.t("notifications.automation_failed"),
-                sync.i18n.t("notifications.automation_interrupted"),
-                sync.i18n.t("notifications.automation_missed"),
-            ],
-        );
+        self.redact_previews(sync);
         self.run_tasks.clear();
         self.last_automation_runs_rev = 0;
         let _ = self.reconcile(sync);
@@ -318,6 +309,20 @@ impl NotificationCenter {
         self.inbox.clear_for_sign_out(now_epoch_ms());
     }
 
+    fn redact_previews(&mut self, sync: &NotificationSyncContext<'_>) {
+        self.inbox.redact_automation_previews(
+            &sync.i18n.t("dock.automation"),
+            &sync.i18n.t("auto.unavailable"),
+            &[
+                sync.i18n.t("notifications.automation_succeeded"),
+                sync.i18n.t("notifications.automation_failed"),
+                sync.i18n.t("notifications.automation_interrupted"),
+                sync.i18n.t("notifications.automation_missed"),
+                sync.i18n.t("auto.overlap"),
+            ],
+        );
+    }
+
     fn sync_automation_runs(
         &mut self,
         sync: &NotificationSyncContext<'_>,
@@ -335,20 +340,38 @@ impl NotificationCenter {
         let Ok(automations) = service.list() else {
             return false;
         };
-        self.last_automation_runs_rev = rev;
+        // Another process may have acknowledged more than history(5)
+        // since our last sync. Reload the durable inbox before reconciliation.
+        let mut changed = false;
+        if let Some(key) = self.inbox.account_key() {
+            let latest = NotificationStore::new(sync.store_root.to_path_buf())
+                .load_or_init(key, now_epoch_ms());
+            changed = self.inbox.refresh_from(latest);
+            self.redact_previews(sync);
+        }
+        let mut pending = HashMap::new();
+        let mut complete = true;
         let baseline_ms = self.inbox.baseline_ms();
         let title = sync.i18n.t("dock.automation");
         let mut run_tasks = HashMap::new();
-        let mut changed = false;
         for auto in automations.into_iter().filter(|task| service.owns(task)) {
-            let Ok(runs) = service.history(auto.id, 5) else {
+            let (Ok(runs), Ok(backlog)) = (
+                service.history(auto.id, 5),
+                service.pending_occurrences(auto.id),
+            ) else {
+                complete = false;
                 continue;
             };
             let conv_id = &auto.conversation_id;
-            for run in runs {
+            for run in backlog.into_iter().chain(runs) {
+                let outstanding = matches!(
+                    run.status,
+                    RunStatus::Skipped | RunStatus::Missed
+                ) && run.delivered_at_ms.is_none();
+                let explicit = outstanding && run.scheduled_at_ms.is_some();
                 let item = automation_run_item(
                     sync.i18n,
-                    baseline_ms,
+                    if explicit { 0 } else { baseline_ms },
                     &title,
                     conv_id,
                     &run,
@@ -356,13 +379,40 @@ impl NotificationCenter {
                 if let Some(item) = item {
                     // Neither an open conversation nor the automation list
                     // proves that this particular run has been viewed.
+                    if outstanding {
+                        pending.insert(item.event_key.clone(), run.id);
+                    }
                     run_tasks.insert(item.event_key.clone(), auto.id);
-                    changed |= self.inbox.ingest(item, false);
+                    changed |= if explicit {
+                        self.inbox.ingest_pending_occurrence(item)
+                    } else {
+                        self.inbox.ingest(item, false)
+                    };
                 }
             }
         }
-        // Revalidate only existing reminders beyond the five-run sync window.
-        // Never ingest older runs or trust a title from the inbox on disk.
+        // Acknowledge only durable entries that survived inbox trimming.
+        // A crash before acknowledgement replays the same stable event key.
+        if !pending.is_empty() {
+            self.persist(sync.store_root);
+            if self.inbox.is_dirty() {
+                complete = false;
+            } else {
+                let now = i64::try_from(now_epoch_ms()).unwrap_or(i64::MAX);
+                for item in self.inbox.items(NotificationTab::All) {
+                    if let Some(&id) = pending.get(&item.event_key)
+                        && service.mark_delivered(id, now).is_err()
+                    {
+                        complete = false;
+                    }
+                }
+            }
+        }
+        if complete {
+            self.last_automation_runs_rev = rev;
+        }
+        // Revalidate existing reminders outside the recent and pending sets.
+        // Never trust a title from the inbox on disk.
         for item in self.inbox.items(NotificationTab::All) {
             if item.kind == NotificationKind::AutomationFinished
                 && !run_tasks.contains_key(&item.event_key)
@@ -374,7 +424,16 @@ impl NotificationCenter {
                 && let Ok(Some(run)) = service.run(id)
                 && let Some(expected) = automation_run_item(
                     sync.i18n,
-                    baseline_ms,
+                    if run.scheduled_at_ms.is_some()
+                        && matches!(
+                            run.status,
+                            RunStatus::Missed | RunStatus::Skipped
+                        )
+                    {
+                        0
+                    } else {
+                        baseline_ms
+                    },
                     &title,
                     owner,
                     &run,
@@ -488,9 +547,9 @@ impl NotificationCenter {
     }
 
     fn persist_if(&mut self, root: &Path, changed: bool) -> bool {
-        if changed {
-            self.persist(root);
-        }
+        // A previous write may have lost the file lock. The next poll
+        // must retry even if the run revision has not changed.
+        self.persist(root);
         changed
     }
     fn persist(&mut self, root: &Path) {
@@ -523,6 +582,7 @@ fn automation_run_item(
         RunStatus::Failed => "notifications.automation_failed",
         RunStatus::Interrupted => "notifications.automation_interrupted",
         RunStatus::Missed => "notifications.automation_missed",
+        RunStatus::Skipped => "auto.overlap",
         _ => return None,
     };
     let ts = run.finished_at_ms.unwrap_or(run.created_at_ms);

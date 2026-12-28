@@ -694,6 +694,19 @@ impl FlowyApp {
         let active_session = agent.active_session_id();
         let active_scope = agent.active_context_scope_key();
         let on_automation = self.section == Section::Automation;
+        if let flowy_studio::AutomationUiAction::Recovery(item, _) = action {
+            let account =
+                self.auth.read(cx).session().and_then(verified_account_key);
+            let runtime = self.automations.read(cx);
+            if !on_automation
+                || self.screen != Screen::Main
+                || runtime.service_for_account(account.as_deref()).is_none()
+                || !agent.automation_target_is_available(item)
+            {
+                self.note("auto.unavailable", cx);
+                return;
+            }
+        }
         let events = self.automations.update(cx, |rt, _| {
             rt.handle_automation_action(
                 action,
