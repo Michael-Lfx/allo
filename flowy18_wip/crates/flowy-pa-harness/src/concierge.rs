@@ -419,8 +419,14 @@ fn main_action(
 }
 
 fn summary(task: &Task) -> Value {
-    json!({"id":task.id,"title":task.title,"source":task.source,"revision":task.revision,
-           "pending_input":task.pending_input, "progress":task.progress, "received":task.received,"status":task.status,"report":task.report})
+    let mut row = json!({"id":task.id,"title":task.title,"source":task.source,"revision":task.revision,
+           "pending_input":task.pending_input, "progress":task.progress, "received":task.received,"status":task.status,"report":task.report});
+    if task.status == "pending_report" {
+        row["next"] = json!(
+            "Internal review by the assistant. No user action required. No delivery yet."
+        );
+    }
+    row
 }
 
 fn dispatch(
@@ -492,11 +498,10 @@ fn dispatch(
                         parent: parent.into(),
                         brief: brief.into(),
                     });
-                    t.revision += 1;
+                    t.advance_revision();
                     t.feedback.clear();
                     t.progress = None;
                     t.pending_input = None;
-                    t.staged.clear();
                     t.report = None;
                     if t.status == "stopped" {
                         db.save(&t)?;
@@ -533,10 +538,7 @@ fn dispatch(
                     return Ok(summary(&t).to_string());
                 }
                 "chat_resume" if t.status == "stopped" => {
-                    if t.revision == t.received {
-                        t.revision += 1;
-                        t.staged.clear();
-                    }
+                    resume_stopped(&mut t);
                 }
                 _ => return Err("action unavailable for this task".into()),
             }
@@ -547,9 +549,23 @@ fn dispatch(
     task.progress = None;
     task.status = "queued".into();
     db.save(&task)?;
+    #[cfg(feature = "capture-acceptance")]
+    host.capture_dispatch(parent, &db);
     launch(host, &mut db, &task);
     drop(db);
-    Ok(summary(&task).to_string())
+    let mut receipt = summary(&task);
+    if matches!(name, "chat_start" | "chat_send") {
+        receipt["next"] = json!(
+            "Queued, not yet received. Use say now to acknowledge this task. Do not wait, poll, or claim delivery."
+        );
+    }
+    Ok(receipt.to_string())
+}
+
+fn resume_stopped(task: &mut Task) {
+    if task.revision == task.received {
+        task.advance_revision();
+    }
 }
 
 fn launch(host: &Arc<Inner>, db: &mut super::chat::Store, task: &Task) {
@@ -663,9 +679,8 @@ fn finish_report(
         }
         current.progress = None;
         current.feedback.push(param(args, "message")?.into());
-        current.revision += 1;
+        current.advance_revision();
         current.status = "queued".into();
-        current.staged.clear();
         current.report = None;
         let mut db = host.store()?;
         db.save(&current)?;
@@ -708,6 +723,7 @@ fn finish_report(
             .map_err(|_| "report queue closed".to_owned())?;
         return Ok(None);
     }
+    current.revision_base = None;
     current.status = "done".into();
     db.deliver(&current, &msg)?;
     drop(db);
@@ -716,7 +732,37 @@ fn finish_report(
 
 #[cfg(test)]
 mod tests {
-    use super::needs_reminder;
+    use super::{Task, needs_reminder, resume_stopped, summary};
+
+    #[test]
+    fn stopped_resume_keeps_the_last_verified_draft_not_its_predecessor() {
+        let mut task = Task::first("source", "report", "brief");
+        for revision in [1, 2] {
+            task.received = revision;
+            task.status = "stopped".into();
+            let draft = crate::Asset {
+                task: task.id.clone(),
+                revision,
+                name: "a.md".into(),
+                id: crate::id(),
+                sha256: revision.to_string(),
+            };
+            task.staged.push(draft.clone());
+            resume_stopped(&mut task);
+            assert_eq!(task.revision, revision + 1);
+            assert!(task.staged.is_empty());
+            assert_eq!(task.revision_base, Some(draft));
+        }
+        resume_stopped(&mut task);
+        assert_eq!(task.revision, 3);
+        task.status = "pending_report".into();
+        assert!(
+            summary(&task)["next"]
+                .as_str()
+                .unwrap()
+                .contains("No user action")
+        );
+    }
 
     #[test]
     fn a_private_note_gets_one_prompt_but_an_end_marker_stays_silent() {

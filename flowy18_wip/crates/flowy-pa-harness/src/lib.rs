@@ -26,6 +26,12 @@ pub struct Harness {
     inner: Arc<Inner>,
 }
 
+#[cfg(feature = "capture-acceptance")]
+pub type DispatchSample = (std::time::Instant, Outcome<Snapshot>);
+
+#[cfg(feature = "capture-acceptance")]
+type DispatchTap = (String, tokio::sync::oneshot::Sender<DispatchSample>);
+
 struct Inner {
     root: PathBuf,
     db: Mutex<chat::Store>,
@@ -33,6 +39,8 @@ struct Inner {
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
+    #[cfg(feature = "capture-acceptance")]
+    capture: Mutex<Option<DispatchTap>>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -53,6 +61,19 @@ fn live(inner: &Weak<Inner>) -> Outcome<Arc<Inner>> {
 }
 
 impl Inner {
+    #[cfg(feature = "capture-acceptance")]
+    fn capture_dispatch(&self, parent: &str, db: &chat::Store) {
+        // Already holding the store lock. Never call back into the harness,
+        // wait for an observer, or let an observation error affect dispatch.
+        if let Ok(mut slot) = self.capture.try_lock()
+            && slot.as_ref().is_some_and(|(id, _)| id == parent)
+            && let Some((_, tx)) = slot.take()
+        {
+            drop(slot);
+            let _ = tx.send((std::time::Instant::now(), db.snapshot()));
+        }
+    }
+
     fn document(&self, asset: &Asset) -> Outcome<String> {
         let bytes = assets::open(&self.root, asset)?;
         if bytes.len() > 64 * 1024 {
@@ -92,6 +113,8 @@ impl Harness {
             stream,
             incoming,
             cancel: CancellationToken::new(),
+            #[cfg(feature = "capture-acceptance")]
+            capture: Mutex::new(None),
         });
         tokio::spawn(concierge::listen(Arc::downgrade(&inner), rx));
         Ok(Self { inner })
@@ -116,6 +139,23 @@ impl Harness {
 
     pub fn snapshot(&self) -> Outcome<Snapshot> {
         self.inner.store()?.snapshot()
+    }
+
+    /// Capture one committed queue state before dispatch for this input.
+    #[cfg(feature = "capture-acceptance")]
+    pub fn capture_next_dispatch(
+        &self,
+        parent: &str,
+    ) -> Outcome<tokio::sync::oneshot::Receiver<DispatchSample>> {
+        let mut slot =
+            self.inner.capture.try_lock().map_err(|_| "capture busy")?;
+        if slot.is_some() {
+            return Err("capture already armed".into());
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *slot = Some((parent.to_owned(), tx));
+        drop(slot);
+        Ok(rx)
     }
 
     /// A cursor is local to one open account. Avoid decoding its history on idle frames.

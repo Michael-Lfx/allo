@@ -43,6 +43,14 @@ const HTML: &str = r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf
 struct Trace {
     start: Instant,
     log: Mutex<std::fs::File>,
+    #[cfg(feature = "capture-acceptance")]
+    dispatch: Mutex<
+        Option<
+            tokio::sync::oneshot::Receiver<flowy_pa_harness::DispatchSample>,
+        >,
+    >,
+    #[cfg(feature = "capture-acceptance")]
+    captured: std::sync::OnceLock<Snapshot>,
 }
 
 impl Trace {
@@ -64,6 +72,10 @@ impl Trace {
         let trace = Arc::new(Self {
             start: Instant::now(),
             log: Mutex::new(log),
+            #[cfg(feature = "capture-acceptance")]
+            dispatch: Mutex::new(None),
+            #[cfg(feature = "capture-acceptance")]
+            captured: std::sync::OnceLock::new(),
         });
         trace.record(json!({"root":root,"controlled_pi":true}));
         eprintln!("Evidence: {}", dir.path().display());
@@ -72,9 +84,36 @@ impl Trace {
 
     fn record(&self, event: Value) {
         let mut log = self.log.lock().expect("trace lock");
+        #[cfg(feature = "capture-acceptance")]
+        self.drain_dispatch(&mut log);
         let row = json!({"elapsed_us": self.start.elapsed().as_micros(), "event":event});
         writeln!(log, "{row}").expect("append trace");
         drop(log);
+    }
+
+    // Drain before the next event, including the worker's first model request.
+    // The commit sample has its own capture time, independent of log I/O.
+    #[cfg(feature = "capture-acceptance")]
+    fn drain_dispatch(&self, log: &mut std::fs::File) {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let mut slot = self.dispatch.lock().unwrap();
+        let Some(rx) = slot.as_mut() else { return };
+        let (at, result) = match rx.try_recv() {
+            Ok(sample) => sample,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Closed) => panic!("dispatch sample lost"),
+        };
+        *slot = None;
+        drop(slot);
+        let snapshot = result.expect("committed dispatch snapshot");
+        let row = json!({
+            "elapsed_us": self.start.elapsed().as_micros(),
+            "event": {"stage":"after_commit_before_launch",
+                "captured_us":at.duration_since(self.start).as_micros(),
+                "snapshot":snapshot}
+        });
+        writeln!(log, "{row}").expect("append dispatch sample");
+        self.captured.set(snapshot).expect("single dispatch sample");
     }
 
     fn submit(&self, h: &Harness, text: &str) -> String {
@@ -1091,10 +1130,16 @@ async fn request_in_main_before_old_work_finishes_owns_the_next_turn() {
     let cut = trace
         .wait(&h, "report behind edit", |s| {
             by_source(s, &b).status == "pending_report"
+                && pair.old_reply.accepted.lock().unwrap().is_some()
         })
         .await;
     assert_eq!(*pair.old_reply.accepted.lock().unwrap(), Some(true));
     assert!(cut.messages.iter().all(|m| m.assets.is_empty()));
+    #[cfg(feature = "capture-acceptance")]
+    {
+        let rx = h.capture_next_dispatch(&amendment).unwrap();
+        *trace.dispatch.lock().unwrap() = Some(rx);
+    }
     barrier.release.notify_one();
     trace
         .wait(&h, "new turn received", |s| {
@@ -1102,6 +1147,16 @@ async fn request_in_main_before_old_work_finishes_owns_the_next_turn() {
             pair.revised.entered() && has_reply(s, &amendment, EDIT_ACK)
         })
         .await;
+    #[cfg(feature = "capture-acceptance")]
+    {
+        let saved = trace.captured.get().expect("missing queue sample");
+        let guide = by_source(saved, &b);
+        assert_eq!(guide.id, by_source(&cut, &b).id);
+        assert_eq!(guide.status, "queued");
+        assert_eq!((guide.revision, guide.received), (2, 1));
+        assert_eq!(guide.requests.last().unwrap().parent, amendment);
+        assert!(saved.messages.iter().all(|m| m.assets.is_empty()));
+    }
     pair.work[0].release.notify_one();
     trace
         .wait(&h, "unrelated file", |s| by_source(s, &a).status == "done")
@@ -1291,6 +1346,8 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     let barrier = Arc::new(Pause::default());
     let held = barrier.clone();
     let log = trace.clone();
+    let receipt = Arc::new(std::sync::OnceLock::new());
+    let returned = Arc::clone(&receipt);
     let stream = stream_fn(move |model, ctx, opts| {
         let input = prompt(ctx);
         let last = last_tool(ctx);
@@ -1306,6 +1363,21 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
                 Some(held.enter()),
                 opts.signal.clone(),
             );
+        }
+        if input.starts_with("<task_events>")
+            && input.contains("shenzhen.html")
+            && let Some(tool) = last
+        {
+            assert_eq!(tool.tool_name, "say");
+            assert_eq!(
+                Content::text_only(&tool.content, ""),
+                "queued for revision check"
+            );
+            let event: Value =
+                serde_json::from_str(input.lines().nth(1).unwrap()).unwrap();
+            let stream = base(model, ctx, opts);
+            returned.set(event).expect("only one B review receipt");
+            return stream;
         }
         if input == STOP
             && let Some(tool) = last
@@ -1350,11 +1422,21 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     trace
         .wait(&h, "late report released", |_| {
             barrier.accepted.lock().unwrap().is_some()
+                && receipt.get().is_some()
         })
         .await;
+    assert_eq!(*barrier.accepted.lock().unwrap(), Some(true));
+    let returned = receipt.get().unwrap();
+    let snapshot = h.snapshot().unwrap();
+    let guide = by_source(&snapshot, &b);
+    assert_eq!(returned["task"], guide.id);
+    assert_eq!(returned["files"], json!(guide.staged));
     let q = trace.submit(&h, QUESTION);
     let end = trace
-        .wait(&h, "normal answer", |s| has_reply(s, &q, SHORT))
+        .wait(&h, "normal answer", |s| {
+            has_reply(s, &q, SHORT)
+                && s.messages.iter().any(|m| m.id == q && m.status == "done")
+        })
         .await;
     assert!(
         end.messages
@@ -1626,22 +1708,38 @@ async fn same_title_ambiguous_change_only_clarifies_and_both_originals_arrive()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
 {
-    joint_delivery(true, false).await;
+    joint_delivery(true, false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unanswered_question_is_carried_into_the_review_without_stopping_either_document()
  {
-    joint_delivery(false, false).await;
+    joint_delivery(false, false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn revision_reads_before_writing_its_own_document() {
-    joint_delivery(true, true).await;
+    joint_delivery(true, true, None).await;
 }
 
-async fn joint_delivery(answered: bool, read_first: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_edit_keeps_a_detail_only_present_in_the_actual_private_copy() {
+    let unique = uuid::Uuid::now_v7();
+    joint_delivery(
+        true,
+        false,
+        Some(HTML.replace("喝早茶", &format!("喝早茶，预约号 {unique}"))),
+    )
+    .await;
+}
+
+async fn joint_delivery(
+    answered: bool,
+    read_first: bool,
+    draft: Option<String>,
+) {
     let (_dir, root, trace) = Trace::new(match (answered, read_first) {
+        _ if draft.is_some() => "private-reference-",
         (_, true) => "missing-read-",
         (true, _) => "joint-",
         (false, _) => "carried-",
@@ -1650,6 +1748,8 @@ async fn joint_delivery(answered: bool, read_first: bool) {
         intervention: Some(EDIT),
         ..Pair::default()
     });
+    let original = draft.clone();
+    let draft_gate = pair.work[1].clone();
     let base = pair_stream(trace.clone(), pair.clone(), 0);
     let log = trace.clone();
     let stream = stream_fn(move |model, ctx, options| {
@@ -1664,6 +1764,20 @@ async fn joint_delivery(answered: bool, read_first: bool) {
         {
             assert!(
                 input.contains("unresolved_inputs") && input.contains(QUESTION)
+            );
+        }
+        if let Some(original) = original.as_deref()
+            && is_work
+            && input == TRAVEL
+            && last.is_none()
+        {
+            log.record(json!({"model_request":ctx}));
+            return respond(
+                model,
+                make_file(None, "shenzhen.html", original),
+                log.clone(),
+                Some(draft_gate.enter()),
+                options.signal.clone(),
             );
         }
         let answer = if input.starts_with("<reminder>") {
@@ -1696,6 +1810,22 @@ async fn joint_delivery(answered: bool, read_first: bool) {
         } else if input == QUESTION && last.is_none() {
             Content::text("私下笔记，不要展示")
         } else if is_work && input.contains(EDIT) {
+            let base_text = if original.is_some() {
+                let Message::User(data) = &ctx.messages[0] else {
+                    panic!("missing private reference")
+                };
+                let UserContent::Text(data) = &data.content else {
+                    panic!("missing draft text")
+                };
+                let reference: Value = serde_json::from_str(data).unwrap();
+                assert_eq!(reference["private_draft"]["name"], "shenzhen.html");
+                reference["private_draft"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                HTML.to_owned()
+            };
             let show = || {
                 Content::tool_call(
                     "show",
@@ -1727,7 +1857,7 @@ async fn joint_delivery(answered: bool, read_first: bool) {
                     make_file(
                         None,
                         "shenzhen.html",
-                        &HTML.replace("吃海鲜。", "吃海鲜粥。"),
+                        &base_text.replace("吃海鲜。", "吃海鲜粥。"),
                     )
                 }
                 Some("list_actions") => Content::tool_call(
@@ -1758,7 +1888,7 @@ async fn joint_delivery(answered: bool, read_first: bool) {
                         make_file(
                             None,
                             "shenzhen.html",
-                            &HTML.replace("吃海鲜。", "吃海鲜粥。"),
+                            &base_text.replace("吃海鲜。", "吃海鲜粥。"),
                         )
                     } else {
                         assert_eq!(result["status"], "ok");
@@ -1845,6 +1975,9 @@ async fn joint_delivery(answered: bool, read_first: bool) {
         &edit,
         EDIT,
         "shenzhen.html",
-        &HTML.replace("吃海鲜。", "吃海鲜粥。"),
+        &draft
+            .as_deref()
+            .unwrap_or(HTML)
+            .replace("吃海鲜。", "吃海鲜粥。"),
     );
 }

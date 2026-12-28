@@ -52,6 +52,20 @@ fn latest_revision<'a>(
 pub struct AccountClosed;
 impl gpui::EventEmitter<AccountClosed> for PaWindow {}
 
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ReopenEvent {
+    PreviewLoaded {
+        parent: String,
+        asset: String,
+        revision: u64,
+        shortcut: bool,
+        preview_sha256: String,
+    },
+    PreviewClosed,
+}
+impl gpui::EventEmitter<ReopenEvent> for PaWindow {}
+
 pub struct PaWindow {
     client: Client,
     strings: I18n,
@@ -60,7 +74,7 @@ pub struct PaWindow {
     acknowledged: bool,
     snapshot: Snapshot,
     feed: ScrollHandle,
-    opening: Option<u64>,
+    opening: Option<(u64, bool)>,
     reader: Option<(String, SharedString)>,
     error: Option<String>,
     _input_events: gpui::Subscription,
@@ -80,7 +94,9 @@ impl PaWindow {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let prompt = cx.new(|cx| InputState::new(window, cx));
-        window.focus(&prompt.read(cx).focus_handle(cx), cx);
+        if !client.read_only {
+            window.focus(&prompt.read(cx).focus_handle(cx), cx);
+        }
         let events = cx.subscribe(
             &prompt,
             |view: &mut Self, _, event: &InputEvent, cx| {
@@ -134,14 +150,34 @@ impl PaWindow {
         while let Some(update) = self.client.poll() {
             match update {
                 Update::Snapshot(snapshot) => {
-                    if self.feed.max_offset().y + self.feed.offset().y <= px(1.)
+                    if !self.client.read_only
+                        && self.feed.max_offset().y + self.feed.offset().y
+                            <= px(1.)
                     {
                         self.feed.scroll_to_bottom();
                     }
                     self.snapshot = snapshot;
                 }
-                Update::File { title, text, .. } => {
-                    if let Some(revision) = self.opening.take() {
+                Update::File {
+                    title,
+                    text,
+                    parent,
+                    asset,
+                } => {
+                    if let Some((revision, shortcut)) = self.opening.take() {
+                        if self.client.read_only {
+                            use sha2::{Digest, Sha256};
+                            cx.emit(ReopenEvent::PreviewLoaded {
+                                parent,
+                                asset,
+                                revision,
+                                shortcut,
+                                preview_sha256: format!(
+                                    "{:x}",
+                                    Sha256::digest(text.as_bytes())
+                                ),
+                            });
+                        }
                         self.reader = Some((
                             format!("{title} · v{revision}"),
                             text.into(),
@@ -248,7 +284,7 @@ impl PaWindow {
                     view.reader = None;
                     view.error = None;
                     if view.client.open(parent.clone(), key.clone()) {
-                        view.opening = Some(revision);
+                        view.opening = Some((revision, shortcut));
                     } else {
                         view.error = Some(view.strings.t("auto.failed"));
                     }
@@ -381,9 +417,16 @@ impl PaWindow {
                     .child(div().flex_1().min_w_0().child(title.to_owned()))
                     .child(
                         Button::new("pa-close", self.strings.t("ui.close"))
+                            .a11y_label(format!(
+                                "{} · {title}",
+                                self.strings.t("ui.close")
+                            ))
                             .ghost()
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.reader = None;
+                                if view.client.read_only {
+                                    cx.emit(ReopenEvent::PreviewClosed);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -456,7 +499,7 @@ impl Render for PaWindow {
                         .child(error.clone()),
                 )
             })
-            .child(form);
+            .when(!self.client.read_only, |chat| chat.child(form));
         h_flex()
             .size_full()
             .font(ui_font_for_locale(self.strings.locale().code()))

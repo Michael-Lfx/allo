@@ -208,6 +208,14 @@ impl From<String> for Input {
     }
 }
 
+impl Input {
+    pub(super) fn with_reference(mut self, data: String) -> Self {
+        self.history
+            .push(AgentMessage::User(UserMessage::new(data, 0)));
+        self
+    }
+}
+
 impl Reply {
     pub fn follow_up(self, text: &str) -> Input {
         Input {

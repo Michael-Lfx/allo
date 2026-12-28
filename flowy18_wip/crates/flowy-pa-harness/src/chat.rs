@@ -56,6 +56,9 @@ pub struct Task {
     pub requests: Vec<Request>,
     pub report: Option<String>,
     pub staged: Vec<Asset>,
+    // Private evidence for an in-flight edit, never a published attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) revision_base: Option<Asset>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,8 +86,23 @@ impl Task {
             status: "queued".into(),
             report: None,
             staged: vec![],
+            revision_base: None,
         }
     }
+    pub(super) fn advance_revision(&mut self) {
+        match self.staged.as_slice() {
+            [copy]
+                if copy.task == self.id && copy.revision == self.revision =>
+            {
+                self.revision_base = Some(copy.clone());
+            }
+            [] => {}
+            _ => self.revision_base = None,
+        }
+        self.staged.clear();
+        self.revision += 1;
+    }
+
     pub(super) fn target(&self) -> &str {
         self.requests.last().map_or(&self.source, |r| &r.parent)
     }

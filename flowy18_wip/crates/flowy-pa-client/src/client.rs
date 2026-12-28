@@ -1,5 +1,7 @@
 use crate::gateway::Gateway;
+use flowy_core::fs;
 use flowy_pa_harness::{Harness, Snapshot};
+use sha2::{Digest, Sha256};
 use std::{
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     time::Duration,
@@ -30,10 +32,11 @@ pub enum Update {
 pub struct Client {
     send: Sender<Input>,
     incoming: Receiver<Update>,
+    pub(crate) read_only: bool,
 }
 impl Client {
     pub fn submit(&self, text: String) -> bool {
-        self.send.send(Input::Text(text)).is_ok()
+        !self.read_only && self.send.send(Input::Text(text)).is_ok()
     }
     pub fn open(&self, parent: String, asset: String) -> bool {
         self.send.send(Input::Open(parent, asset)).is_ok()
@@ -49,24 +52,74 @@ pub fn account_client(
     root: &std::path::Path,
     handle: Handle,
 ) -> Result<Client, String> {
+    bind(account, root, handle, false)
+}
+
+fn synthetic_name(name: &str) -> bool {
+    name.strip_prefix("synthetic-pa-").is_some_and(|suffix| {
+        suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// Reopen only an existing account-bound synthetic journey. Normal startup
+/// recovery still runs; no user input can be dispatched from this client.
+pub fn reopen_client(
+    account: Gateway,
+    name: &str,
+    handle: Handle,
+) -> Result<Client, String> {
+    if !synthetic_name(name) {
+        return Err("invalid synthetic journey name".into());
+    }
+    let root = std::env::temp_dir().join(name);
+    let owner =
+        root.join(format!("{:x}", Sha256::digest(account.owner().as_bytes())));
+    if !root.is_absolute()
+        || owner.ancestors().any(|path| {
+            !fs::symlink_metadata(path).is_ok_and(|m| {
+                m.is_dir()
+                    && !m.is_symlink()
+                    && !fs::is_windows_reparse_point(&m)
+            })
+        })
+        || ["owner.lock", "chats.sqlite3"].iter().any(|file| {
+            !fs::symlink_metadata(owner.join(file)).is_ok_and(|m| {
+                m.is_file()
+                    && !m.is_symlink()
+                    && !fs::is_windows_reparse_point(&m)
+            })
+        })
+    {
+        return Err("existing synthetic journey unavailable".into());
+    }
+    bind(account, &root, handle, true)
+}
+
+fn bind(
+    account: Gateway,
+    root: &std::path::Path,
+    handle: Handle,
+    read_only: bool,
+) -> Result<Client, String> {
     account.check_owner()?;
     let harness = {
         let _scope = handle.enter();
         Harness::open(root, account.owner(), account.model(), account.stream())?
     };
-    Ok(attach(harness, handle, move || {
+    Ok(attach(harness, handle, read_only, move || {
         account.check_owner().is_ok()
     }))
 }
 
 #[cfg(test)]
 pub fn client(harness: Harness, handle: Handle) -> Client {
-    attach(harness, handle, || true)
+    attach(harness, handle, false, || true)
 }
 
 fn attach(
     harness: Harness,
     handle: Handle,
+    read_only: bool,
     current: impl Fn() -> bool + Send + 'static,
 ) -> Client {
     let (send, rx) = mpsc::channel();
@@ -103,6 +156,9 @@ fn attach(
                     let _ = tx.send(Update::Closed);
                     break;
                 }
+                Ok(Input::Text(_)) if read_only => {
+                    Update::Submitted(Err("read-only journey".into()))
+                }
                 Ok(Input::Text(input)) => {
                     Update::Submitted(harness.submit(&input))
                 }
@@ -122,7 +178,11 @@ fn attach(
             }
         }
     });
-    Client { send, incoming }
+    Client {
+        send,
+        incoming,
+        read_only,
+    }
 }
 
 fn read(h: &Harness, parent: &str, key: &str) -> Result<Update, String> {
@@ -194,9 +254,39 @@ mod tests {
         let (send, receiver) = super::mpsc::channel();
         let (_, incoming) = super::mpsc::channel();
         drop(receiver);
-        let client = super::Client { send, incoming };
+        let client = super::Client {
+            send,
+            incoming,
+            read_only: false,
+        };
         assert!(!client.submit("keep draft".into()));
         assert!(!client.open("parent".into(), "file".into()));
+    }
+
+    #[test]
+    fn reopen_accepts_only_journey_names_and_blocks_new_input() {
+        assert!(super::synthetic_name("synthetic-pa-aB019z"));
+        for name in [
+            "",
+            "synthetic-pa-aBCde",
+            "synthetic-pa-../abc",
+            "synthetic-pa-..\\abc",
+            "C:\\synthetic-pa-abc123",
+            "synthetic-pa-abc123.",
+        ] {
+            assert!(!super::synthetic_name(name));
+        }
+        let (send, receiver) = super::mpsc::channel();
+        let (_, incoming) = super::mpsc::channel();
+        let client = super::Client {
+            send,
+            incoming,
+            read_only: true,
+        };
+        assert!(!client.submit("new task".into()));
+        assert!(receiver.try_recv().is_err());
+        assert!(client.open("parent".into(), "file".into()));
+        assert!(matches!(receiver.try_recv(), Ok(super::Input::Open(_, _))));
     }
 
     #[test]

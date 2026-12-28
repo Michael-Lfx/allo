@@ -5,7 +5,7 @@ pub mod gateway;
 #[cfg(all(test, feature = "desktop"))]
 use client::client;
 #[cfg(feature = "desktop")]
-pub use client::{Client, Update, account_client};
+pub use client::{Client, Update, account_client, reopen_client};
 #[cfg(all(test, feature = "desktop"))]
 mod fixture;
 #[cfg(feature = "desktop")]
