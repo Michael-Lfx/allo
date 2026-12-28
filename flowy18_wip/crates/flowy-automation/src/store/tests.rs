@@ -26,6 +26,7 @@ fn automation(
         created_at_ms,
         updated_at_ms: created_at_ms,
         context_scope_json: None,
+        owner_key: None,
     }
 }
 
@@ -550,4 +551,391 @@ fn review_r25_rearchive_new_history_after_a_downgrade() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn p07_stale_title_edit_cannot_reopen_claimed_occurrence_after_restart() {
+    let db = temp_db();
+    let mut task = automation("original", "router", 1);
+    task.next_run_at_ms = Some(1_000);
+    {
+        let store = AutomationStore::open(&db).unwrap();
+        store.save(&task).unwrap();
+        let editor = AutomationStore::open(&db).unwrap();
+        let mut edit = editor.get(task.id).unwrap().unwrap();
+        assert!(store.claim(&task, None, &finished(&task, 1_001)).unwrap());
+        edit.title = "renamed".to_owned();
+        edit.updated_at_ms = 1_002;
+        editor.save(&edit).unwrap();
+    }
+    {
+        let reopened = AutomationStore::open(&db).unwrap();
+        assert_eq!(reopened.get(task.id).unwrap().unwrap().title, "renamed");
+        assert_eq!(reopened.due(1_003).unwrap().len(), 0);
+        assert_eq!(reopened.runs_for(task.id, 10).unwrap().len(), 1);
+    }
+    flowy_core::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn p07_pending_missed_and_skipped_survive_history_pruning() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let task = automation("daily", "router", 1);
+    store.save(&task).unwrap();
+    for index in 0..8 {
+        let status = if index % 2 == 0 {
+            RunStatus::Skipped
+        } else {
+            RunStatus::Missed
+        };
+        store
+            .save_run(&Run::not_run(task.id, status, index))
+            .unwrap();
+    }
+    assert_eq!(store.prune(5).unwrap(), 0);
+    let pending = store.runs_for(task.id, 10).unwrap();
+    assert_eq!(pending.len(), 8);
+    for run in pending {
+        assert!(store.mark_delivered(run.id, 100).unwrap());
+    }
+    // An acknowledged row can still be unread. Only prune it when
+    // it also falls outside the persisted notification window.
+    assert_eq!(store.prune(5).unwrap(), 0);
+    assert_eq!(store.prune_with_inbox(5, 5).unwrap(), 3);
+}
+
+#[test]
+fn p07_second_process_must_not_interrupt_live_run() {
+    const DB_ENV: &str = "FLOWY_AUTOMATION_P07_LEASE_TEST_DB";
+    if let Some(path) = std::env::var_os(DB_ENV) {
+        let store = AutomationStore::open(Path::new(&path)).unwrap();
+        assert_eq!(store.mark_running_interrupted(12).unwrap().len(), 0);
+        let task = store.list().unwrap().pop().unwrap();
+        assert!(store.try_lease(&Run::started(task.id, 13)).is_none());
+        return;
+    }
+    let db = temp_db();
+    let store = AutomationStore::open(&db).unwrap();
+    let task = automation("active", "router", 1);
+    store.save(&task).unwrap();
+    let run = Run::started(task.id, 10);
+    let lease = store.try_lease(&run).unwrap();
+    store.save_run(&run).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::p07_second_process_must_not_interrupt_live_run",
+        ])
+        .env(DB_ENV, &db)
+        .output()
+        .unwrap();
+    drop(lease);
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    assert_eq!(store.mark_running_interrupted(14).unwrap().len(), 1);
+    drop(store);
+    fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn p07_two_connections_claim_one_range_or_rollback_the_entire_batch() {
+    const DAY: i64 = 86_400_000;
+    let db = temp_db();
+    let store = AutomationStore::open(&db).unwrap();
+    let mut task = automation("daily", "router", 1);
+    task.trigger = TriggerSpec::Calendar(crate::schedule::CalendarRule {
+        time_zone: chrono_tz::UTC,
+        local_time: chrono::NaiveTime::from_hms_opt(0, 0, 1).unwrap(),
+        frequency: crate::schedule::CalendarFrequency::Daily,
+    });
+    task.next_run_at_ms = Some(1_000);
+    let today = 1_000 + 9 * DAY;
+    let next = Some(today + DAY);
+    store.save(&task).unwrap();
+    let mut range = Run::not_run(task.id, RunStatus::Missed, today);
+    range.scheduled_at_ms = Some(1_000);
+    range.last_scheduled_at_ms = Some(today - DAY);
+    range.occurrence_count = 9;
+    let mut active = Run::started(task.id, today + 1);
+    active.scheduled_at_ms = Some(today);
+    store.record_wait(&task, 1_010).unwrap();
+
+    // A constraint failure after inserting the first run must not commit
+    // that run, advance the schedule, or lose the existing waiting state.
+    let mut invalid = active.clone();
+    invalid.occurrence_count = 0;
+    assert!(
+        store
+            .claim_batch(&task, next, &[range.clone(), invalid])
+            .is_err()
+    );
+    assert_eq!(store.runs_for(task.id, 10).unwrap().len(), 0);
+    assert_eq!(store.waiting_since(task.id).unwrap(), Some(1_010));
+    assert_eq!(store.get(task.id).unwrap(), Some(task.clone()));
+
+    let other = AutomationStore::open(&db).unwrap();
+    let runs = [range.clone(), active];
+    let barrier = std::sync::Barrier::new(2);
+    let claim = |connection: &AutomationStore| {
+        barrier.wait();
+        connection.claim_batch(&task, next, &runs).unwrap()
+    };
+    std::thread::scope(|scope| {
+        let concurrent = scope.spawn(|| claim(&other));
+        assert_ne!(claim(&store), concurrent.join().unwrap());
+    });
+    assert_eq!(store.waiting_since(task.id).unwrap(), None);
+    assert_eq!(store.runs_for(task.id, 10).unwrap().len(), 2);
+    assert!(!store.replace_if_current(&task, &task).unwrap());
+    drop(other);
+    drop(store);
+    range.scheduled_trigger = Some(task.trigger);
+    let reopened = AutomationStore::open(&db).unwrap();
+    assert_eq!(reopened.pending_occurrences(task.id).unwrap(), vec![range]);
+    assert_eq!(reopened.get(task.id).unwrap().unwrap().next_run_at_ms, next);
+    drop(reopened);
+    fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn p07_v4_additive_upgrade_preserves_history_scope_and_grant_without_consent() {
+    let db = temp_db();
+    let mut task = automation("Legacy", "router", 1);
+    task.context_scope_json = Some("{}".to_owned());
+    task.next_run_at_ms = Some(1_000);
+    task.access = Access::Read;
+    task.grant = Some(Grant::confirm(&task.action, task.access, 1));
+    let history = finished(&task, 10);
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    {
+        let old = open_sqlite(&db).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute(
+            &format!("INSERT INTO automations ({AUTOMATION_COLUMNS}) VALUES (?1, 'router', 'Legacy', ?2, ?3, 'read', 1, NULL, ?4, 1000, 1, 1, '{{}}')"),
+            params![task.id.to_string(), serde_json::to_string(&task.action).unwrap(),
+                serde_json::to_string(&task.trigger).unwrap(), serde_json::to_string(&task.grant).unwrap()],
+        ).unwrap();
+        AutomationStore::write_run(&old, &history).unwrap();
+    }
+    for _ in 0..2 {
+        let store = AutomationStore::open(&db).unwrap();
+        legacy::validate_automation_database(&store.lock()).unwrap();
+        assert_eq!(user_version(&store.lock()).unwrap(), 4);
+        let loaded = store.get(task.id).unwrap().unwrap();
+        assert_eq!(loaded, task);
+        assert_eq!(loaded.recovery_timezone(), None);
+        assert_eq!(store.run(history.id).unwrap(), Some(history.clone()));
+        store.record_wait(&task, 1_010).unwrap();
+        store.record_wait(&task, 1_020).unwrap();
+        assert_eq!(store.waiting_since(task.id).unwrap(), Some(1_010));
+    }
+    let store = AutomationStore::open(&db).unwrap();
+    assert_eq!(store.waiting_since(task.id).unwrap(), Some(1_010));
+    let mut paused = task.clone();
+    paused.enabled = false;
+    paused.paused_reason = Some(PausedReason::User);
+    paused.next_run_at_ms = None;
+    assert!(store.replace_if_current(&task, &paused).unwrap());
+    store.record_wait(&task, 1_030).unwrap();
+    assert_eq!(store.waiting_since(task.id).unwrap(), None);
+    drop(store);
+    assert_eq!(fs::read_dir(db.parent().unwrap()).unwrap().count(), 1);
+    fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn p07_recovery_grant_does_not_cover_write_even_for_a_reminder() {
+    let mut task = automation("Reminder", "router", 1);
+    task.action = Action::Reminder {
+        text: "Review".to_owned(),
+    };
+    let mut grant = Grant::confirm(&task.action, Access::Write, 1);
+    grant.recovery = Some(crate::model::RecoveryGrant {
+        trigger: task.trigger,
+        timezone: "UTC".to_owned(),
+        context_scope_json: task.context_scope_json.clone(),
+        conversation_id: task.conversation_id.clone(),
+        action: task.action.clone(),
+        automation_id: task.id,
+    });
+    task.grant = Some(grant);
+    assert_eq!(task.recovery_timezone(), None);
+}
+
+#[test]
+fn p07_inaccessible_lease_is_not_proof_of_interruption() {
+    let db = temp_db();
+    let store = AutomationStore::open(&db).unwrap();
+    let task = automation("active", "router", 1);
+    store.save(&task).unwrap();
+    let run = Run::started(task.id, 10);
+    store.save_run(&run).unwrap();
+    let lock = db.with_added_extension(format!("{}.lock", task.id));
+    fs::create_dir_all(&lock).unwrap();
+    assert!(matches!(
+        store.mark_running_interrupted(12),
+        Err(StoreError::Io(_))
+    ));
+    assert_eq!(store.run(run.id).unwrap(), Some(run));
+    fs::remove_dir_all(lock).unwrap();
+    assert_eq!(store.mark_running_interrupted(13).unwrap().len(), 1);
+    drop(store);
+    fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn p07_surviving_host_recovers_an_abandoned_run_without_restarting() {
+    let db = temp_db();
+    let survivor = AutomationStore::open(&db).unwrap();
+    let task = automation("daily", "router", 1);
+    survivor.save(&task).unwrap();
+    let run = Run::started(task.id, 10);
+    {
+        let peer = AutomationStore::open(&db).unwrap();
+        let _lease = peer.try_lease(&run).unwrap();
+        peer.save_run(&run).unwrap();
+        assert_eq!(survivor.live_run(task.id).unwrap(), Some(run.id));
+        assert_eq!(survivor.run(run.id).unwrap(), Some(run.clone()));
+    }
+    assert_eq!(survivor.live_run(task.id).unwrap(), None);
+    let record = survivor.run(run.id).unwrap().unwrap();
+    assert_eq!(record.status, RunStatus::Interrupted);
+    assert!(record.finished_at_ms.is_some());
+    assert_eq!(survivor.live_run(task.id).unwrap(), None);
+    assert_eq!(
+        survivor.pending_interruptions("router").unwrap(),
+        vec![record]
+    );
+    drop(survivor);
+    fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn p07_private_recovery_scope_round_trips_only_in_the_store() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let mut task = automation("Private", "router", 1);
+    task.context_scope_json = Some("private-project-path".to_owned());
+    task.access = Access::Read;
+    let mut grant = Grant::confirm(&task.action, task.access, 1);
+    grant.recovery = Some(crate::model::RecoveryGrant {
+        trigger: task.trigger,
+        timezone: "UTC".to_owned(),
+        context_scope_json: task.context_scope_json.clone(),
+        conversation_id: task.conversation_id.clone(),
+        action: task.action.clone(),
+        automation_id: task.id,
+    });
+    task.grant = Some(grant);
+    store.save(&task).unwrap();
+    let loaded = store.get(task.id).unwrap().unwrap();
+    assert_eq!(loaded, task);
+    assert_eq!(loaded.recovery_timezone(), Some("UTC"));
+    let public = serde_json::to_string(&loaded).unwrap();
+    assert!(!public.contains("private-project-path"));
+    assert!(!public.contains("recovery"));
+    let exposed: Automation = serde_json::from_str(&public).unwrap();
+    assert_eq!(exposed.context_scope_json, None);
+    assert_eq!(exposed.recovery_timezone(), None);
+}
+
+#[test]
+fn p07_revision_observes_a_second_process_writing_a_missed_run() {
+    const DB_ENV: &str = "FLOWY_AUTOMATION_P07_REVISION_TEST_DB";
+    if let Some(path) = std::env::var_os(DB_ENV) {
+        let store = AutomationStore::open(Path::new(&path)).unwrap();
+        let task = store.list().unwrap().pop().unwrap();
+        let mut run = Run::not_run(task.id, RunStatus::Missed, 100_000);
+        run.scheduled_at_ms = Some(1_000);
+        assert!(store.claim_batch(&task, None, &[run]).unwrap());
+        return;
+    }
+    let db = temp_db();
+    let store = AutomationStore::open(&db).unwrap();
+    let mut task = automation("active", "router", 1);
+    task.next_run_at_ms = Some(1_000);
+    store.save(&task).unwrap();
+    let before = store.runs_revision();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::tests::p07_revision_observes_a_second_process_writing_a_missed_run"])
+        .env(DB_ENV, &db)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    assert_eq!(store.pending_occurrences(task.id).unwrap().len(), 1);
+    let after = store.runs_revision();
+    drop(store);
+    fs::remove_dir_all(db.parent().unwrap()).unwrap();
+    assert!(
+        after > before,
+        "remote commit must invalidate the inbox cache"
+    );
+}
+
+#[test]
+fn review_r6_inbox_occurrence_outlives_short_history() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let task = automation("daily", "router", 1);
+    store.save(&task).unwrap();
+    let mut first = Run::not_run(task.id, RunStatus::Missed, 1);
+    first.scheduled_at_ms = Some(1);
+    store.save_run(&first).unwrap();
+    store.mark_delivered(first.id, 2).unwrap();
+    for i in 2..=21 {
+        let mut next = Run::started(task.id, i);
+        next.status = RunStatus::Succeeded;
+        store.save_run(&next).unwrap();
+    }
+    store.prune(20).unwrap();
+    assert!(store.run(first.id).unwrap().is_some());
+}
+
+#[test]
+fn review_bound_host_grants_are_never_downgraded_or_scheduled_as_legacy() {
+    let store = AutomationStore::open_in_memory().unwrap();
+    let mut task = automation("owned", "router", 1);
+    task.next_run_at_ms = Some(1000);
+    store.save(&task).unwrap();
+    let private_run = finished(&task, 2);
+    store.save_run(&private_run).unwrap();
+    let mut other = task.clone();
+    other.id = AutomationId::generate();
+    store.save(&other).unwrap();
+    let mut grant =
+        serde_json::to_value(Grant::confirm(&task.action, task.access, 1))
+            .unwrap();
+    grant["trial_run_id"] = serde_json::json!(RunId::generate());
+    grant["retry_floor"] = serde_json::json!(12);
+    let auth =
+        serde_json::json!({"owner_key":"account-a","grant":grant}).to_string();
+    store
+        .lock()
+        .execute(
+            "UPDATE automations SET grant_json=?1 WHERE automation_id=?2",
+            params![auth, task.id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(store.due(1000).unwrap(), vec![other.clone()]);
+    assert_eq!(store.list().unwrap(), vec![other]);
+    assert!(store.get(task.id).unwrap().is_none());
+    assert!(store.run(private_run.id).unwrap().is_none());
+    assert!(store.save(&task).is_err());
+    assert_eq!(store.set_archived("router", true, 2).unwrap(), 1);
+    assert!(!store.delete(task.id).unwrap());
+    let stored: String = store
+        .lock()
+        .query_row(
+            "SELECT grant_json FROM automations WHERE automation_id=?1",
+            [task.id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(auth, stored);
 }

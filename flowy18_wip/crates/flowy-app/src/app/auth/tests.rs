@@ -196,6 +196,7 @@ fn sign_out_pauses_enabled_automations_so_relogin_does_not_auto_revive(
             )
             .expect("create automation");
         assert!(created.enabled, "new reminder automation starts enabled");
+        assert!(created.owner_key.is_some());
         app.sign_out(cx);
         created.id
     });
@@ -265,6 +266,23 @@ fn sign_out_pauses_enabled_automations_so_relogin_does_not_auto_revive(
 
     let epoch_b = app.read_with(&vcx, |app, _| app.service_epoch);
     assert!(epoch_b > epoch_before_b);
+    app.read_with(&vcx, |app, cx| {
+        let service = app.automations.read(cx).service().unwrap();
+        // Account B has its own store. It must not see even the revoked A task.
+        assert!(matches!(
+            service.get(auto_id),
+            Err(flowy_automation::ServiceError::NotFound)
+        ));
+        assert!(
+            service
+                .list()
+                .unwrap()
+                .iter()
+                .all(|task| task.id != auto_id)
+        );
+        assert!(service.resume(auto_id).is_err());
+        assert!(service.retry_run(auto_id).is_err());
+    });
 
     app.update(&mut vcx, |app, cx| {
         app.auth.update(cx, |auth, _| {
@@ -322,6 +340,9 @@ fn sign_out_pauses_enabled_automations_so_relogin_does_not_auto_revive(
             .into_iter()
             .find(|item| item.id == auto_id)
             .expect("automation still present");
+        assert!(persisted.grant.is_none());
+        assert!(service.resume(auto_id).is_err());
+        assert!(service.retry_run(auto_id).is_err());
         assert!(
             !persisted.enabled,
             "re-signing into Account A (A -> B -> A) must NOT auto-revive paused automations"
@@ -672,6 +693,7 @@ fn check_account_run_recovery(cx: &TestAppContext, login: RunLogin) {
             ),
         )
         .unwrap();
+        db.bind_host(task.owner_key.as_deref().unwrap()).unwrap();
         let mut run = Run::started(task.id, 10);
         run.status = RunStatus::Succeeded;
         run.finished_at_ms = Some(11);

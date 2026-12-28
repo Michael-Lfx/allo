@@ -14,7 +14,7 @@ pub use executor::{
 };
 pub use model::{
     Access, Action, Automation, AutomationId, AutomationInput, Grant,
-    PausedReason, Run, RunId, RunStatus, now_ms,
+    PausedReason, RecoveryGrant, Run, RunId, RunStatus, now_ms,
 };
 pub use service::{AutomationService, ServiceError};
 pub use store::{AutomationStore, StoreError};

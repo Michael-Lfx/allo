@@ -101,6 +101,8 @@ pub enum AutomationRunOutcome {
     Succeeded,
     Failed,
     Interrupted,
+    Partial,
+    ScheduleExpired,
 }
 
 /// Structured metadata persisted on scheduled automation result messages so

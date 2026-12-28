@@ -29,7 +29,12 @@ pub(super) fn resolve_card_body(
 ) -> String {
     let raw_body = text.trim();
     match meta.outcome {
-        AutomationRunOutcome::Succeeded => {
+        AutomationRunOutcome::Partial if raw_body.is_empty() => {
+            t("chat.status_partial")
+        }
+        AutomationRunOutcome::Succeeded
+        | AutomationRunOutcome::Partial
+        | AutomationRunOutcome::ScheduleExpired => {
             if raw_body.is_empty() {
                 String::new()
             } else {
@@ -75,6 +80,16 @@ impl ChatFeed {
             AutomationRunOutcome::Failed | AutomationRunOutcome::Interrupted
         );
         let (status_key, badge_fg, badge_bg) = match meta.outcome {
+            AutomationRunOutcome::Partial => (
+                "chat.status_partial",
+                self.theme.status_attention(),
+                self.theme.status_attention_bg(),
+            ),
+            AutomationRunOutcome::ScheduleExpired => (
+                "auto.state_paused",
+                self.theme.status_attention(),
+                self.theme.status_attention_bg(),
+            ),
             AutomationRunOutcome::Succeeded => (
                 "auto.succeeded",
                 self.theme.status_verified(),
@@ -123,6 +138,7 @@ impl ChatFeed {
         };
 
         let automation_id = meta.automation_id.clone();
+        let run_id = meta.run_id.clone();
         let retry_label = self.t("auto.result_retry");
 
         let toggle_trigger = theme::interactive(
@@ -223,9 +239,10 @@ impl ChatFeed {
                             .icon(theme::icons::refresh_cw().size(px(12.)))
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
-                                    cx.emit(RetryAutomation(
-                                        automation_id.clone(),
-                                    ));
+                                    cx.emit(RetryAutomation {
+                                        automation_id: automation_id.clone(),
+                                        run_id: run_id.clone(),
+                                    });
                                 },
                             )),
                         ),
@@ -252,7 +269,19 @@ impl ChatFeed {
             .flex()
             .flex_col()
             .gap(self.theme.space(6.))
-            .child(header_row);
+            .child(header_row)
+            .when(
+                meta.outcome == AutomationRunOutcome::ScheduleExpired,
+                |card| {
+                    card.child(
+                        div()
+                            .whitespace_normal()
+                            .text_sm()
+                            .text_color(self.theme.status_attention())
+                            .child(self.t("auto.schedule_expired")),
+                    )
+                },
+            );
 
         if expanded {
             let display_body = resolve_card_body(text, meta, &|k| self.t(k));

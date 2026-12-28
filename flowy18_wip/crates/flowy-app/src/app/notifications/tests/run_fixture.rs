@@ -16,6 +16,7 @@ fn persist_runs(
     target: RunTarget,
     scope: &flowy_agent::TurnScope,
     baseline: i64,
+    owner_key: &str,
     owner: &str,
     current: &str,
 ) -> ([RunId; 2], Option<RunId>) {
@@ -32,9 +33,11 @@ fn persist_runs(
         ),
     )
     .unwrap();
+    store.bind_host(owner_key).unwrap();
     let save_run = |i: i64, conversation_id: &str| {
         let task = Automation {
             id: AutomationId::generate(),
+            owner_key: Some(owner_key.into()),
             conversation_id: conversation_id.to_owned(),
             title: "Scheduled".into(),
             action: Action::Reminder {
@@ -95,8 +98,15 @@ pub(super) fn seed(
         panel.bind_draft_workspace(a, cx).unwrap()
     });
     let scope = flowy_agent::TurnScope::project(None, workspace.clone());
-    let (ids, control) =
-        persist_runs(root, target, &scope, baseline, &owner, &current);
+    let (ids, control) = persist_runs(
+        root,
+        target,
+        &scope,
+        baseline,
+        &agent.automation_executor().account_key().unwrap(),
+        &owner,
+        &current,
+    );
     app.start_automation(cx);
     let service = app.automations.read(cx).service().unwrap().clone();
     assert_ne!(ids[0], ids[1]);

@@ -5,6 +5,9 @@ use std::sync::Arc;
 struct NeverPolled;
 
 impl RunExecutor for NeverPolled {
+    fn account_key(&self) -> Option<String> {
+        Some("test-a".into())
+    }
     fn run<'a>(
         &'a self,
         _: &'a Automation,
@@ -19,7 +22,8 @@ impl RunExecutor for NeverPolled {
 async fn review_r11_relogin_does_not_interrupt_a_worker_still_writing_back() {
     let path = temp_db();
     let store = Arc::new(AutomationStore::open(&path).unwrap());
-    let owner = automation("task", "router", 1);
+    let mut owner = automation("task", "router", 1);
+    owner.owner_key = Some("test-a".into());
     store.save(&owner).unwrap();
     let worker = Worker::start(
         store,
@@ -33,6 +37,7 @@ async fn review_r11_relogin_does_not_interrupt_a_worker_still_writing_back() {
     worker.pause();
     drop(worker);
     let reopened = AutomationStore::open(&path).unwrap();
+    reopened.bind_host("test-a").unwrap();
     assert_eq!(reopened.mark_running_interrupted(now_ms()).unwrap(), vec![]);
     assert_eq!(reopened.run(run.id).unwrap(), Some(run.clone()));
     tokio::task::yield_now().await;
@@ -63,9 +68,11 @@ fn review_r12_recover_undelivered_interruption_without_rewriting_its_time() {
 #[tokio::test(flavor = "current_thread")]
 async fn review_r18_relogin_keeps_same_task_exclusive_until_cancelled() {
     let path = temp_db();
-    let owner = automation("task", "router", 1);
+    let mut owner = automation("task", "router", 1);
+    owner.owner_key = Some("test-a".into());
     let start = || {
         let store = Arc::new(AutomationStore::open(&path).unwrap());
+        store.bind_host("test-a").unwrap();
         store.save(&owner).unwrap();
         let worker = Worker::start(
             store,
@@ -165,6 +172,9 @@ fn review_r24_missing_unique_keys_cannot_be_migrated() {
 
 struct BlockDelivery;
 impl RunExecutor for BlockDelivery {
+    fn account_key(&self) -> Option<String> {
+        Some("test-a".into())
+    }
     fn run<'a>(
         &'a self,
         _: &'a Automation,
@@ -186,7 +196,8 @@ impl RunExecutor for BlockDelivery {
 #[tokio::test(flavor = "current_thread")]
 async fn review_r18_finished_run_releases_lease_before_delivery() {
     let store = Arc::new(AutomationStore::open_in_memory().unwrap());
-    let task = automation("task", "router", 1);
+    let mut task = automation("task", "router", 1);
+    task.owner_key = Some("test-a".into());
     store.save(&task).unwrap();
     let worker = Worker::start(
         Arc::clone(&store),
@@ -202,4 +213,85 @@ async fn review_r18_finished_run_releases_lease_before_delivery() {
         RunStatus::Succeeded
     );
     assert_ne!(worker.run_now(&task).unwrap().id, first.id);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn p07_archive_rolls_back_every_task_on_second_update_failure() {
+    let store = Arc::new(AutomationStore::open_in_memory().unwrap());
+    let worker = Worker::start(
+        Arc::clone(&store),
+        Arc::new(NeverPolled),
+        WorkerConfig::default(),
+        tokio::runtime::Handle::current(),
+    );
+    let service = crate::AutomationService::new(Arc::clone(&store), worker);
+    let tasks = [
+        automation("one", "router", 1),
+        automation("two", "router", 2),
+    ];
+    for task in &tasks {
+        store.save(task).unwrap();
+        store.record_wait(task, 1_001).unwrap();
+    }
+    store.lock().execute_batch(
+        "CREATE TEMP TRIGGER reject_second BEFORE UPDATE OF enabled ON automations
+         WHEN NEW.enabled = 0 AND EXISTS (SELECT 1 FROM automations WHERE enabled = 0)
+         BEGIN SELECT RAISE(ABORT, 'forced second update failure'); END;"
+    ).unwrap();
+    assert!(service.archive_conversation("router").is_err());
+    for task in &tasks {
+        assert_eq!(store.get(task.id).unwrap().as_ref(), Some(task));
+        assert_eq!(store.waiting_since(task.id).unwrap(), Some(1_001));
+    }
+    store
+        .lock()
+        .execute_batch("DROP TRIGGER reject_second")
+        .unwrap();
+    assert_eq!(service.archive_conversation("router").unwrap(), 2);
+    for task in &tasks {
+        assert_eq!(store.waiting_since(task.id).unwrap(), None);
+    }
+    assert_eq!(service.unarchive_conversation("router").unwrap(), 2);
+    for task in &tasks {
+        let restored = service.get(task.id).unwrap();
+        assert!(restored.enabled);
+        assert_eq!(restored.next_run_at_ms, None);
+    }
+}
+
+#[test]
+fn integration_retry_floor_covers_interleaved_run() {
+    let db = AutomationStore::open_in_memory().unwrap();
+    db.bind_host("A").unwrap();
+    let mut task = automation("task", "owner", 1);
+    task.owner_key = Some("A".into());
+    task.enabled = false;
+    task.paused_reason = Some(PausedReason::User);
+    task.grant = Some(Grant::confirm(&task.action, task.access, 1));
+    db.save(&task).unwrap();
+    let mut resumed = task.clone();
+    resumed.enabled = true;
+    resumed.paused_reason = None;
+    let mut run = finished(&task, 2);
+    run.status = RunStatus::Failed;
+    db.save_run(&run).unwrap();
+    assert!(db.replace_if_current(&task, &resumed).unwrap());
+    let floor = db.get(task.id).unwrap().unwrap().grant.unwrap().retry_floor;
+    assert!(!db.retryable(task.id, run.id, floor).unwrap());
+}
+#[test]
+fn integration_corrupt_row_must_not_block_account_revocation() {
+    let db = AutomationStore::open_in_memory().unwrap();
+    let bad = automation("bad", "router", 1);
+    let good = automation("good", "router", 2);
+    db.save(&bad).unwrap();
+    db.save(&good).unwrap();
+    db.lock()
+        .execute(
+            "UPDATE automations SET grant_json='{' WHERE automation_id=?1",
+            [bad.id.to_string()],
+        )
+        .unwrap();
+    db.revoke_account(5).unwrap();
+    assert!(!db.get(good.id).unwrap().unwrap().enabled);
 }

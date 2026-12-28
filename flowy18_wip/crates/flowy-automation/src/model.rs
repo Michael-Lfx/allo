@@ -126,6 +126,26 @@ pub struct Grant {
     pub prompt_digest: String,
     pub access: Access,
     pub confirmed_at_ms: i64,
+    /// Absent in legacy grants, which cannot prove full completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_run_id: Option<RunId>,
+    /// Result cards through this SQLite insertion sequence are obsolete.
+    #[serde(default)]
+    pub(crate) retry_floor: i64,
+    /// Missing for pre-recovery definitions, including migrated grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryGrant>,
+}
+
+/// The explicit same-day policy, scoped to the definition shown to the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryGrant {
+    pub trigger: TriggerSpec,
+    pub timezone: String,
+    pub context_scope_json: Option<String>,
+    pub conversation_id: String,
+    pub action: Action,
+    pub automation_id: AutomationId,
 }
 
 impl Grant {
@@ -135,6 +155,9 @@ impl Grant {
             prompt_digest: digest(action.text()),
             access,
             confirmed_at_ms: now_ms,
+            recovery: None,
+            trial_run_id: None,
+            retry_floor: 0,
         }
     }
 
@@ -191,7 +214,7 @@ pub struct Automation {
     #[serde(default)]
     pub paused_reason: Option<PausedReason>,
     /// The confirmed authorisation. `None` until the user confirms.
-    #[serde(default)]
+    #[serde(default, serialize_with = "public_grant")]
     pub grant: Option<Grant>,
     pub next_run_at_ms: Option<i64>,
     pub created_at_ms: i64,
@@ -200,9 +223,83 @@ pub struct Automation {
     /// library does not interpret it; the agent validates it before execution.
     #[serde(default, skip_serializing)]
     pub context_scope_json: Option<String>,
+    /// Host-only identity. Retained across revocation and definition edits.
+    #[serde(skip)]
+    pub owner_key: Option<String>,
+}
+
+// The host persists Grant independently. Public automation DTOs must
+// not re-expose opaque scope or recovery authority through that snapshot.
+#[expect(
+    clippy::ref_option,
+    reason = "serde serialize_with borrows the field as declared"
+)]
+fn public_grant<S: serde::Serializer>(
+    grant: &Option<Grant>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    grant
+        .as_ref()
+        .map(|grant| Grant {
+            prompt_digest: grant.prompt_digest.clone(),
+            access: grant.access,
+            confirmed_at_ms: grant.confirmed_at_ms,
+            trial_run_id: None,
+            retry_floor: 0,
+            recovery: None,
+        })
+        .serialize(serializer)
 }
 
 impl Automation {
+    /// Authorization changes advance the revision even within one clock tick.
+    pub(crate) fn same_review(&self, other: &Self) -> bool {
+        self.updated_at_ms == other.updated_at_ms && self.same_authority(other)
+    }
+    /// Display names and the advancing cursor do not confer authority.
+    /// Compare the entire grant, including any host trial binding.
+    pub(crate) fn same_authority(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.owner_key == other.owner_key
+            && self.enabled == other.enabled
+            && self.paused_reason == other.paused_reason
+            && self.grant == other.grant
+            && self.action == other.action
+            && self.trigger == other.trigger
+            && self.access == other.access
+            && self.context_scope_json == other.context_scope_json
+            && self.conversation_id == other.conversation_id
+    }
+
+    /// A digest alone must never turn a legacy grant into recovery consent.
+    pub fn recovery_timezone(&self) -> Option<&str> {
+        let grant = self.grant.as_ref()?;
+        let policy = grant.recovery.as_ref()?;
+        let zone = policy.timezone.parse::<chrono_tz::Tz>().ok()?;
+        if policy.automation_id != self.id {
+            return None;
+        }
+        (self.enabled
+            && self.paused_reason.is_none()
+            && self.access == Access::Read
+            && grant.covers(&self.action, self.access)
+            && policy.conversation_id == self.conversation_id
+            && policy.context_scope_json == self.context_scope_json
+            && policy.action == self.action
+            && policy.trigger == self.trigger
+            && !matches!(self.trigger, TriggerSpec::Calendar(rule) if rule.time_zone != zone))
+            .then_some(policy.timezone.as_str())
+    }
+
+    pub(crate) fn authorized(&self, key: Option<&str>) -> bool {
+        key.is_some()
+            && self.owner_key.as_deref() == key
+            && self
+                .grant
+                .as_ref()
+                .is_some_and(|g| g.covers(&self.action, self.access))
+    }
+
     pub fn input(&self) -> AutomationInput {
         AutomationInput {
             title: self.title.clone(),
@@ -279,6 +376,23 @@ pub struct Run {
     /// not yet.
     #[serde(default)]
     pub delivered_at_ms: Option<i64>,
+    /// Original scheduled instant, independent of claim or execution time.
+    #[serde(default)]
+    pub scheduled_at_ms: Option<i64>,
+    /// Original rule for reconstructing ranges even after an edit.
+    #[serde(default)]
+    pub scheduled_trigger: Option<TriggerSpec>,
+    /// Inclusive final instant for a compacted range of missed dates.
+    #[serde(default)]
+    pub last_scheduled_at_ms: Option<i64>,
+    #[serde(default = "single_occurrence")]
+    pub occurrence_count: u64,
+    #[serde(default)]
+    pub previous_run_id: Option<RunId>,
+}
+
+const fn single_occurrence() -> u64 {
+    1
 }
 
 impl Run {
@@ -295,6 +409,11 @@ impl Run {
             error: None,
             output: None,
             delivered_at_ms: None,
+            scheduled_at_ms: None,
+            scheduled_trigger: None,
+            last_scheduled_at_ms: None,
+            occurrence_count: 1,
+            previous_run_id: None,
         }
     }
 
@@ -316,6 +435,11 @@ impl Run {
             error: None,
             output: None,
             delivered_at_ms: None,
+            scheduled_at_ms: None,
+            scheduled_trigger: None,
+            last_scheduled_at_ms: None,
+            occurrence_count: 1,
+            previous_run_id: None,
         }
     }
 }
