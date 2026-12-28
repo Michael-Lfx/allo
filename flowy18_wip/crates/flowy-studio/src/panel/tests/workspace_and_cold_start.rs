@@ -1688,11 +1688,17 @@ fn bound_opus_cannot_be_redirected_by_an_unrelated_project_picker(
             draft.origin,
             flowy_agent::SessionOrigin::Project { .. }
         ));
-        assert_eq!(
-            draft.workspace.as_ref().map(|w| w.root.as_path()),
-            Some(project_a.as_path())
-        );
-        assert_ne!(draft.workspace.as_ref().unwrap().root, bound_b);
+        // Windows TEMP can use an 8.3 alias while workspace roots are
+        // resolved to long paths. Compare both actual directory identities.
+        let actual = draft
+            .workspace
+            .as_ref()
+            .unwrap()
+            .root
+            .canonicalize()
+            .unwrap();
+        assert_eq!(actual, project_a.canonicalize().unwrap());
+        assert_ne!(actual, bound_b.canonicalize().unwrap());
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

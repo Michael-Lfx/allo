@@ -17,7 +17,7 @@ use rpi_ai::{
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-const MAX_REQUESTS: usize = 12;
+pub const MAX_REQUESTS: usize = 12;
 const MAX_TOOLS: usize = 32;
 
 type Call = Arc<dyn Fn(Value) -> Result<String, String> + Send + Sync>;

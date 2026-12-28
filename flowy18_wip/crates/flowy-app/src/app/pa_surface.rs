@@ -8,7 +8,9 @@ use gpui::{Entity, Subscription, Task};
 #[derive(Default)]
 pub(super) struct PaSurface {
     pub(super) owner: Option<i64>,
-    pub(super) route: Option<&'static str>,
+    pub(super) route: Option<flowy_agent::TierSpec>,
+    pub(super) gateway: Option<flowy_pa_client::gateway::Gateway>,
+    pub(super) catalog_received: bool,
     pub(super) draft: Option<String>,
     pub(super) connection: Connection,
 }
@@ -130,6 +132,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cloud_switch_and_downgrade_recheck_the_selected_tier(
+        cx: &gpui::TestAppContext,
+    ) {
+        let root = test_root("pa-cloud-tiers");
+        let (app, mut win) = open_sized_app(cx, &root, 1024., 768.);
+        app.update(&mut win, |app, cx| {
+            app.prefs.model = flowy_agent::Model::Lite;
+            app.pa.route = flowy_agent::CLOUD_TIERS
+                .iter()
+                .find(|tier| tier.tier == app.prefs.model)
+                .copied();
+            app.pa.catalog_received = true;
+            assert!(app.pa_route_enabled(cx));
+            app.prefs.model = flowy_agent::Model::Max;
+            app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(1));
+            assert!(app.pa_route_enabled(cx));
+            app.pa.route = flowy_agent::CLOUD_TIERS
+                .iter()
+                .find(|tier| tier.tier == app.prefs.model)
+                .copied();
+            app.cloud_sync.update(cx, |rt, _| rt.set_effective_tier(0));
+            assert!(!app.pa_route_enabled(cx));
+            app.prefs.model = flowy_agent::Model::Lite;
+            assert!(app.pa_route_enabled(cx));
+        });
+    }
+
+    #[gpui::test]
     fn ordinary_chat_owns_both_documents_across_navigation(
         cx: &gpui::TestAppContext,
     ) {
@@ -174,8 +204,7 @@ mod tests {
             app.pa.route = flowy_agent::CLOUD_TIERS
                 .iter()
                 .find(|tier| tier.tier == app.prefs.model)
-                .unwrap()
-                .cloud_model_id;
+                .copied();
             let agent = &app.studio.read(cx).agent;
             app.pa.connection = Connection::Ready(
                 flowy_pa_client::synthetic_client(

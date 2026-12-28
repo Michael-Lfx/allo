@@ -18,15 +18,18 @@ pub struct TierSpec {
     /// Minimum account level (0 = free, 1 = pro, 2 = ultra) before the v3
     /// catalog supplies its own `minTierLevel`.
     pub required_level: u8,
-    /// Local mapping target. `None` means the tier is not backed by a cloud
-    /// model (Flex, which is deferred).
-    pub cloud_model_id: Option<&'static str>,
+    /// In priority order, independent of the catalog's display order.
+    pub cloud_model_ids: &'static [&'static str; 3],
     /// Local fallback vision capability when the cloud catalog omits
     /// `supports_vision`. An explicit catalog `Some(bool)` always takes priority.
     pub default_supports_vision: bool,
 }
 
-const CLOUD_BASELINE_MODEL_ID: &str = "AIPC-deepseek-v4.1-flash";
+const CLOUD_MODEL_IDS: [&str; 3] = [
+    "AIPC-deepseek-v4.1-flash",
+    "AIPC-qwen3.8-flash",
+    "AIPC-deepseek-v4-flash",
+];
 
 /// Cloud tiers in menu order (strongest first, matching the product menu).
 pub const CLOUD_TIERS: [TierSpec; 3] = [
@@ -34,21 +37,21 @@ pub const CLOUD_TIERS: [TierSpec; 3] = [
         tier: Model::Max,
         pro_badge: true,
         required_level: 1,
-        cloud_model_id: Some(CLOUD_BASELINE_MODEL_ID),
+        cloud_model_ids: &CLOUD_MODEL_IDS,
         default_supports_vision: true,
     },
     TierSpec {
         tier: Model::Standard,
         pro_badge: true,
         required_level: 1,
-        cloud_model_id: Some(CLOUD_BASELINE_MODEL_ID),
+        cloud_model_ids: &CLOUD_MODEL_IDS,
         default_supports_vision: true,
     },
     TierSpec {
         tier: Model::Lite,
         pro_badge: false,
         required_level: 0,
-        cloud_model_id: Some(CLOUD_BASELINE_MODEL_ID),
+        cloud_model_ids: &CLOUD_MODEL_IDS,
         default_supports_vision: true,
     },
 ];
@@ -65,24 +68,27 @@ pub fn spec(tier: Model) -> Option<&'static TierSpec> {
     CLOUD_TIERS.iter().find(|spec| spec.tier == tier)
 }
 
-/// Resolves the selected tier against the current catalog. The match is
-/// exact: a missing model must surface as unavailable instead of silently
-/// selecting another catalog entry.
+/// Choose the first available exact match. If every match is locked, keep
+/// the first match for the locked badge. Callers still check `is_locked`.
 #[must_use]
 pub fn resolve_tier(
     tier: Model,
     models: &[CatalogModel],
+    effective_tier: u8,
 ) -> TierResolution<'_> {
     let Some(spec) = spec(tier) else {
         return TierResolution::Unavailable;
     };
-    let Some(target) = spec.cloud_model_id else {
-        return TierResolution::Unavailable;
-    };
-    models
-        .iter()
-        .find(|model| model.id == target)
-        .map_or(TierResolution::Unavailable, TierResolution::Available)
+    let mut locked = None;
+    for &target in spec.cloud_model_ids {
+        if let Some(model) = models.iter().find(|model| model.id == target) {
+            if !is_locked(tier, effective_tier, Some(model)) {
+                return TierResolution::Available(model);
+            }
+            locked.get_or_insert(model);
+        }
+    }
+    locked.map_or(TierResolution::Unavailable, TierResolution::Available)
 }
 
 /// The stricter of the local tier requirement and the catalog-declared gate.
@@ -153,18 +159,55 @@ mod tests {
     fn resolve_is_exact_and_missing_models_are_unavailable() {
         let models = catalog();
         for tier in [Model::Lite, Model::Standard, Model::Max] {
-            let TierResolution::Available(found) = resolve_tier(tier, &models)
+            let TierResolution::Available(found) =
+                resolve_tier(tier, &models, 1)
             else {
                 panic!("{tier:?} should resolve");
             };
             assert_eq!(found.id, "AIPC-deepseek-v4.1-flash");
             assert!(matches!(
-                resolve_tier(tier, &[model("AIPC-qwen3.8-flash", 0)]),
+                resolve_tier(tier, &[model("AIPC-qwen3.8-flash-other", 0)], 1),
                 TierResolution::Unavailable
             ));
         }
         assert!(matches!(
-            resolve_tier(Model::Flex, &models),
+            resolve_tier(Model::Flex, &models, 1),
+            TierResolution::Unavailable
+        ));
+    }
+
+    #[test]
+    fn all_cloud_tiers_select_in_order_only_within_the_account_catalog() {
+        let ids = [
+            "AIPC-deepseek-v4.1-flash",
+            "AIPC-qwen3.8-flash",
+            "AIPC-deepseek-v4-flash",
+        ];
+        for tier in [Model::Max, Model::Standard, Model::Lite] {
+            for start in 0..3 {
+                let entries: Vec<_> =
+                    ids[start..].iter().rev().map(|id| model(id, 0)).collect();
+                let TierResolution::Available(m) =
+                    resolve_tier(tier, &entries, 1)
+                else {
+                    panic!("missing tier")
+                };
+                assert_eq!(m.id, ids[start]);
+            }
+            let entries = [model(ids[0], 2), model(ids[1], 1)];
+            let TierResolution::Available(m) = resolve_tier(tier, &entries, 1)
+            else {
+                panic!("missing alternative")
+            };
+            assert_eq!(m.id, ids[1]);
+            let TierResolution::Available(m) = resolve_tier(tier, &entries, 0)
+            else {
+                panic!("missing locked row")
+            };
+            assert!(is_locked(tier, 0, Some(m)));
+        }
+        assert!(matches!(
+            resolve_tier(Model::Local, &catalog(), 2),
             TierResolution::Unavailable
         ));
     }

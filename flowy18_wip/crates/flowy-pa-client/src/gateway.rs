@@ -1,4 +1,4 @@
-//! One verified account and catalog route per binding. Probes have a hard budget.
+//! One verified account and its permitted catalog routes per binding. Probes have a hard budget.
 use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
@@ -26,7 +26,7 @@ use rpi_ai::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-// Fixed probe route and desktop default. Never substitute a requested route.
+// Probes stay pinned, even if the desktop can use other models.
 const ROUTE: &str = "AIPC-qwen3.8-flash";
 // Only Qwen has a verified provider-side spelling in usageByTurn.
 fn matches_receipt(route: &str, model: &str) -> bool {
@@ -91,6 +91,8 @@ struct Binding {
     closed: AtomicBool,
     http: reqwest::Client,
     model: Model,
+    priority: &'static [&'static str],
+    routes: Mutex<Vec<Model>>,
     probe_limit: Option<usize>,
     turns: Mutex<Turns>,
     streams: Arc<ActiveStreams>,
@@ -222,14 +224,81 @@ fn entitled_model(
     Ok(model)
 }
 
+fn permitted_routes(
+    catalog: &AvailableModels,
+    routes: &[&str],
+    required_level: u8,
+) -> Result<Vec<Model>, String> {
+    if catalog.effective_model_tier < i32::from(required_level) {
+        return Err("cloud tier not enabled for this account".into());
+    }
+    let mut models = Vec::new();
+    for (pos, &id) in routes.iter().enumerate() {
+        if routes[..pos].contains(&id) {
+            return Err("duplicate cloud route".into());
+        }
+        let Some(entry) = catalog.cloud.iter().find(|entry| entry.id == id)
+        else {
+            continue;
+        };
+        if entry.min_tier_level > catalog.effective_model_tier {
+            continue;
+        }
+        models.push(entitled_model(catalog, id)?);
+    }
+    Ok(models)
+}
+
+// Pi emits Start as soon as it accepts a successful HTTP response. Only the
+// very first event can be a pre-stream rejection. An SSE error body can
+// imitate an HTTP error string, so never use this on a started stream.
+fn unavailable_before_start(detail: &str) -> bool {
+    let Some((status, body)) = detail
+        .strip_prefix("http error ")
+        .and_then(|s| s.split_once(": "))
+    else {
+        return false;
+    };
+    // Proxy errors, timeouts, unknown bodies, quota and auth errors do not
+    // establish that the upstream rejected this particular model.
+    if !matches!(
+        status,
+        "400" | "404" | "429" | "500" | "502" | "503" | "529"
+    ) {
+        return false;
+    }
+    serde_json::from_str::<Value>(body).is_ok_and(|error| {
+        matches!(
+            error["error"]["code"].as_str(),
+            Some(
+                "model_not_found"
+                    | "model_unavailable"
+                    | "model_overloaded"
+                    | "no_available_channel"
+            )
+        )
+    })
+}
+
+// Pi shares its run token across tool steps and cancels it on exit.
+// A rejected route consumes one request and stays skipped for this run.
+struct RunBudget {
+    signal: tokio_util::sync::CancellationToken,
+    requests: usize,
+    rejected: u8,
+}
+
 #[derive(Default)]
 struct Turns {
+    runs: BTreeMap<String, RunBudget>,
     total: usize,
     recent: VecDeque<Turn>,
 }
 
 struct Turn {
     id: String,
+    route: String,
+    inference: String,
     outcome: Option<Value>,
 }
 
@@ -238,10 +307,31 @@ struct Turn {
 fn reserve(
     turns: &Mutex<Turns>,
     probe_limit: Option<usize>,
+    route: &str,
+    run: Option<(&str, &tokio_util::sync::CancellationToken)>,
+    inference: &str,
 ) -> Result<String, &'static str> {
     let mut turns = turns.lock().map_err(|_| "request count unavailable")?;
     if probe_limit.is_some_and(|limit| turns.total >= limit) {
         return Err("inference request limit reached");
+    }
+    if let Some((name, signal)) = run {
+        turns.runs.retain(|_, budget| !budget.signal.is_cancelled());
+        let budget =
+            turns
+                .runs
+                .entry(name.to_owned())
+                .or_insert_with(|| RunBudget {
+                    signal: signal.clone(),
+                    requests: 0,
+                    rejected: 0,
+                });
+        if budget.requests >= flowy_pa_harness::MAX_REQUESTS
+            || signal.is_cancelled()
+        {
+            return Err("inference request limit reached or cancelled");
+        }
+        budget.requests += 1;
     }
     let id = uuid::Uuid::now_v7().to_string();
     if turns.recent.len() == REQUEST_LIMIT {
@@ -250,10 +340,20 @@ fn reserve(
     turns.total = turns.total.saturating_add(1);
     turns.recent.push_back(Turn {
         id: id.clone(),
+        route: route.to_owned(),
+        inference: inference.to_owned(),
         outcome: None,
     });
     drop(turns);
     Ok(id)
+}
+
+fn valid_receipt_list(ids: &[String]) -> bool {
+    let mut unique = std::collections::HashSet::new();
+    ids.len() <= REQUEST_LIMIT
+        && ids.iter().all(|id| {
+            uuid::Uuid::parse_str(id).is_ok_and(|uuid| unique.insert(uuid))
+        })
 }
 
 fn usage_snapshot(mut usage: Value, observed: usize, total: usize) -> Value {
@@ -275,7 +375,7 @@ impl Gateway {
         if !(1..=REQUEST_LIMIT).contains(&limit) {
             return Err("invalid account root or request limit".into());
         }
-        Self::bind(auth_root, None, ROUTE, Some(limit))
+        Self::bind(auth_root, None, &[ROUTE], 0, Some(limit))
     }
 
     /// Blocking desktop login. Pi limits each run and the account service
@@ -283,23 +383,20 @@ impl Gateway {
     pub fn connect_account(
         auth_root: &Path,
         expected_uid: i64,
-        model_id: Option<&str>,
+        routes: &'static [&'static str; 3],
+        required_level: u8,
     ) -> Result<Self, String> {
         if expected_uid <= 0 {
             return Err(SESSION_CHANGED.into());
         }
-        Self::bind(
-            auth_root,
-            Some(expected_uid),
-            model_id.unwrap_or(ROUTE),
-            None,
-        )
+        Self::bind(auth_root, Some(expected_uid), routes, required_level, None)
     }
 
     fn bind(
         auth_root: &Path,
         expected_uid: Option<i64>,
-        route: &str,
+        routes: &'static [&'static str],
+        required_level: u8,
         probe_limit: Option<usize>,
     ) -> Result<Self, String> {
         if !auth_root.is_absolute() {
@@ -330,7 +427,9 @@ impl Gateway {
         let catalog = auth
             .available_models(&session.access_token)
             .map_err(|_| "account model catalog unavailable")?;
-        let model = entitled_model(&catalog, route)?;
+        let eligible = permitted_routes(&catalog, routes, required_level)?;
+        let model =
+            eligible.first().cloned().ok_or("no enabled cloud route")?;
         let http = flowy_net::configure_async(reqwest::Client::builder())
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -348,12 +447,32 @@ impl Gateway {
             closed: AtomicBool::new(false),
             http,
             model,
+            priority: routes,
+            routes: Mutex::new(eligible),
             probe_limit,
             turns: Mutex::default(),
             streams: Arc::default(),
         }));
         gateway.check_owner()?;
         Ok(gateway)
+    }
+
+    /// The host fences catalog updates by account and generation. Keep
+    /// Pi's logical binding stable while the permitted physical models change.
+    pub fn refresh_catalog(&self, catalog: &AvailableModels) {
+        if self.0.probe_limit.is_none() {
+            let routes = permitted_routes(catalog, self.0.priority, 0)
+                .unwrap_or_default();
+            *self
+                .0
+                .routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = routes;
+        }
+    }
+
+    pub fn has_route(&self) -> bool {
+        self.0.routes.lock().is_ok_and(|routes| !routes.is_empty())
     }
 
     pub fn owner(&self) -> &str {
@@ -437,11 +556,18 @@ impl Gateway {
                 } else {
                     OUTPUT_LIMIT
                 };
+            let run = options
+                .session_id
+                .clone()
+                .map(|id| (id, options.signal.clone()));
             let tokens = options.max_tokens.unwrap_or(ceiling).min(ceiling);
             tokio::spawn(async move {
                 let _active = active;
+                let mut actual = gateway.0.model.id.clone();
                 let result = if matched {
-                    gateway.forward(&context, tokens, &mut tx).await
+                    gateway
+                        .forward(&context, tokens, &mut tx, &mut actual, run)
+                        .await
                 } else {
                     Err("model does not match account route")
                 };
@@ -451,7 +577,7 @@ impl Gateway {
                         error: AssistantMessage::terminal(
                             Api::OpenaiCompletions,
                             "flowy",
-                            gateway.0.model.id.as_str(),
+                            actual,
                             StopReason::Error,
                             message,
                             0,
@@ -469,108 +595,142 @@ impl Gateway {
         context: &Context,
         tokens: u64,
         tx: &mut AssistantMessageEventStreamProducer,
+        actual: &mut String,
+        run: Option<(String, tokio_util::sync::CancellationToken)>,
     ) -> Result<(), &'static str> {
-        let session = self.current_session().await?;
         let binding = &self.0;
-        let signal = tx.cancellation_token();
-        if signal.is_cancelled() || binding.closed.load(Ordering::Acquire) {
-            return Err("request cancelled");
+        let rejected = run
+            .as_ref()
+            .and_then(|(id, _)| {
+                let turns = binding.turns.lock().ok()?;
+                turns
+                    .runs
+                    .get(id)
+                    .filter(|r| !r.signal.is_cancelled())
+                    .map(|r| r.rejected)
+            })
+            .unwrap_or(0);
+        let inference = uuid::Uuid::now_v7().to_string();
+        'routes: for (index, &id) in binding.priority.iter().enumerate() {
+            if rejected & (1 << index) != 0 {
+                continue;
+            }
+            let session = self.current_session().await?;
+            let signal = tx.cancellation_token();
+            if signal.is_cancelled() || binding.closed.load(Ordering::Acquire) {
+                return Err("request cancelled");
+            }
+            let Some(model) = binding
+                .routes
+                .lock()
+                .map_err(|_| "routes unavailable")?
+                .iter()
+                .find(|m| m.id == id)
+                .cloned()
+            else {
+                continue;
+            };
+            let turn = reserve(
+                &binding.turns,
+                binding.probe_limit,
+                &model.id,
+                run.as_ref().map(|(name, token)| (name.as_str(), token)),
+                &inference,
+            )?;
+            actual.clone_from(&model.id);
+            let mut events = self
+                .start_request(context, tokens, &model, signal, session, &turn)
+                .await;
+            let mut started = false;
+            while let Some(event) = events.next().await {
+                if let Event::Error { error, reason } = &event {
+                    let detail =
+                        error.error_message.as_deref().unwrap_or_default();
+                    let retry = !started
+                        && index + 1 < binding.priority.len()
+                        && *reason == ErrorReason::Error
+                        && unavailable_before_start(detail);
+                    let class = failure_class(detail);
+                    self.record(
+                        &turn,
+                        json!({"error":class, "before_start":!started}),
+                    );
+                    if retry {
+                        // A model missing from the directory may reappear.
+                        // Skip only explicit service rejections in this run.
+                        if let Some((id, token)) = &run
+                            && !token.is_cancelled()
+                            && let Ok(mut turns) = binding.turns.lock()
+                            && let Some(budget) = turns.runs.get_mut(id)
+                        {
+                            budget.rejected |= 1 << index;
+                        }
+                        continue 'routes;
+                    }
+                    return Err(class);
+                }
+                started = true;
+                if let Event::Done { message, .. } = &event {
+                    let outcome = completed_outcome(
+                        context,
+                        message,
+                        tokens.min(model.max_tokens),
+                    );
+                    self.record(&turn, outcome);
+                }
+                let terminal = event.is_terminal();
+                if terminal {
+                    self.current_session().await?;
+                }
+                if !tx.push(event).await || terminal {
+                    return Ok(());
+                }
+            }
+            return Err("inference closed without a final response");
         }
-        let turn = reserve(&binding.turns, binding.probe_limit)?;
+        Err("model service unavailable")
+    }
+
+    fn record(&self, turn: &str, outcome: Value) {
+        if let Ok(mut turns) = self.0.turns.lock()
+            && let Some(record) =
+                turns.recent.iter_mut().find(|row| row.id == turn)
+        {
+            record.outcome = Some(outcome);
+        }
+    }
+
+    async fn start_request(
+        &self,
+        context: &Context,
+        tokens: u64,
+        model: &Model,
+        signal: tokio_util::sync::CancellationToken,
+        session: Session,
+        turn: &str,
+    ) -> rpi_ai::AssistantMessageEventStream {
+        let binding = &self.0;
         let provider =
             OpenAiCompletionsProvider::with_models_without_env_api_key(
                 "flowy",
                 Some(session.access_token),
                 binding.http.clone(),
-                vec![binding.model.clone()],
+                vec![model.clone()],
             );
         // Rebuild options instead of inheriting caller headers or credentials.
         let options = SimpleStreamOptions {
             signal,
             headers: Some(BTreeMap::from([
-                ("X-Flowy-Turn-Id".to_owned(), turn.clone()),
+                ("X-Flowy-Turn-Id".to_owned(), turn.to_owned()),
                 ("X-Flowy-Session-Id".to_owned(), binding.session_id.clone()),
             ])),
             max_retries: Some(0),
-            max_tokens: Some(tokens.clamp(1, binding.model.max_tokens)),
+            max_tokens: Some(tokens.clamp(1, model.max_tokens)),
             timeout: Some(Duration::from_secs(120)),
             stream_idle_timeout: Some(Duration::from_secs(45)),
             ..Default::default()
         };
-        let mut events = provider
-            .stream_simple(&binding.model, context, &options)
-            .await;
-        while let Some(event) = events.next().await {
-            if let Event::Error { error, .. } = &event {
-                // Provider errors can contain untrusted response bodies.
-                return Err(failure_class(
-                    error.error_message.as_deref().unwrap_or_default(),
-                ));
-            }
-            if let Event::Done { message, .. } = &event {
-                // No text, arguments, provider payload or account identifiers.
-                let lane = if context.tools.iter().any(|t| t.name == "write") {
-                    "work"
-                } else if context.tools.iter().any(|t| t.name == "chat_start") {
-                    "main"
-                } else if context.tools.is_empty() && context.messages.iter().any(|m|matches!(m,rpi_ai::Message::ToolResult(t) if t.tool_name=="execute_action")) {
-                    "work_summary"
-                } else if context.tools.is_empty() {
-                    "probe"
-                } else {
-                    "review"
-                };
-                let tools: Vec<_> = message
-                    .content
-                    .iter()
-                    .filter_map(|b| match b {
-                        rpi_ai::Content::ToolCall(call) => Some(
-                            context
-                                .tools
-                                .iter()
-                                .find(|t| t.name == call.name)
-                                .map_or("unknown", |t| t.name.as_str()),
-                        ),
-                        _ => None,
-                    })
-                    .collect();
-                let send_shape = message.content.iter().find_map(|item| match item {
-                    rpi_ai::Content::ToolCall(c) if c.name=="chat_send" => Some(json!({
-                        "task_uuid":c.arguments["task"].as_str().is_some_and(|s|uuid::Uuid::parse_str(s).is_ok()),
-                        "message":c.arguments["message"].as_str().is_some_and(|m|!m.is_empty()),
-                        "keys":c.arguments.as_object().map(serde_json::Map::len)
-                    })),
-                    _ => None,
-                });
-                let misses: Vec<_> = message
-                    .content
-                    .iter()
-                    .filter_map(|block| {
-                        let rpi_ai::Content::ToolCall(call) = block else {
-                            return None;
-                        };
-                        (!context.tools.iter().any(|t| t.name == call.name))
-                            .then(|| unavailable_shape(call, &context.messages))
-                    })
-                    .collect();
-                if let Ok(mut turns) = binding.turns.lock()
-                    && let Some(record) =
-                        turns.recent.iter_mut().find(|row| row.id == turn)
-                {
-                    record.outcome = Some(
-                        json!({"unavailable":misses,"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":tokens.min(binding.model.max_tokens)}),
-                    );
-                }
-            }
-            let terminal = event.is_terminal();
-            if terminal {
-                self.current_session().await?;
-            }
-            if !tx.push(event).await || terminal {
-                return Ok(());
-            }
-        }
-        Err("inference closed without a final response")
+        provider.stream_simple(model, context, &options).await
     }
 
     /// Blocking readback. No polling or model retries. Missing, delayed or
@@ -583,23 +743,57 @@ impl Gateway {
 
     /// Query previously recorded model turn receipts only, without inference.
     pub fn receipts(&self, ids: &[String]) -> Result<Value, String> {
-        if ids.len() > REQUEST_LIMIT
-            || ids.iter().any(|id| uuid::Uuid::parse_str(id).is_err())
-        {
+        if !valid_receipt_list(ids) {
             return Err("invalid receipt list".into());
         }
-        let route = self.0.model.id.as_str();
+        let pinned = self
+            .0
+            .probe_limit
+            .is_some()
+            .then_some(self.0.model.id.as_str());
+        let mut model = None::<String>;
         let mut turns = Vec::with_capacity(ids.len());
         let mut total = [0_i128; 3];
         let mut complete = !ids.is_empty();
         for id in ids {
             let session = self.session()?;
-            let usage = self
+            let record = self.0.turns.lock().ok().and_then(|all| {
+                let item = all.recent.iter().find(|t| t.id == *id)?;
+                Some((
+                    item.route.clone(),
+                    item.outcome.clone(),
+                    Some(item.inference.clone()),
+                ))
+            });
+            let (actual, outcome, inference) = record.unwrap_or_else(|| {
+                (pinned.unwrap_or("unknown").to_owned(), None, None)
+            });
+            let route = actual.as_str();
+            match &model {
+                Some(first) if first != route => {
+                    model = Some("mixed".to_owned());
+                }
+                None => model = Some(actual.clone()),
+                _ => {}
+            }
+            let usage = match self
                 .0
                 .auth
                 .credits_usage_by_turn(&session.access_token, id)
-                .map_err(|_| "account usage unavailable")?;
-            let amounts = reconcile(id, &usage, route);
+            {
+                Ok(usage) => usage,
+                Err(AuthError::SessionExpired | AuthError::AuthRequired) => {
+                    return Err(SESSION_CHANGED.into());
+                }
+                Err(_) => {
+                    complete = false;
+                    turns.push(json!({"turn_id":id,"route":route, "inference":inference,"outcome":outcome,"reconciled":false,"credits":null}));
+                    continue;
+                }
+            };
+            let amounts = (route != "unknown")
+                .then(|| reconcile(id, &usage, route))
+                .flatten();
             if let Some(values) = amounts {
                 for (sum, value) in total.iter_mut().zip(values) {
                     *sum += i128::from(value);
@@ -607,11 +801,9 @@ impl Gateway {
             } else {
                 complete = false;
             }
-            let outcome = self.0.turns.lock().ok().and_then(|all| {
-                all.recent.iter().find(|t| t.id == *id)?.outcome.clone()
-            });
+
             turns.push(json!({
-                "outcome":outcome,
+                "outcome":outcome, "route":route, "inference":inference,
                 "turn_id": id, "reconciled": amounts.is_some(),
                 "turn_match": usage.turn_id == *id, "call_count": usage.call_count,
                 "rows": usage.calls.len(),
@@ -636,11 +828,66 @@ impl Gateway {
         complete &=
             credits.is_some() && prompt.is_some() && completion.is_some();
         Ok(json!({
-            "model": route, "requests": ids.len(), "reconciled": complete,
+            "model": model.as_deref().or(pinned), "requests": ids.len(), "reconciled": complete,
             "credits": complete.then_some(credits), "prompt_tokens": complete.then_some(prompt),
             "completion_tokens": complete.then_some(completion), "turns": turns,
         }))
     }
+}
+
+// No text, arguments, provider payload or account identifiers.
+fn completed_outcome(
+    context: &Context,
+    message: &AssistantMessage,
+    limit: u64,
+) -> Value {
+    let lane = if context.tools.iter().any(|t| t.name == "write") {
+        "work"
+    } else if context.tools.iter().any(|t| t.name == "chat_start") {
+        "main"
+    } else if context.tools.is_empty() && context.messages.iter().any(|m| {
+        matches!(m, rpi_ai::Message::ToolResult(t) if t.tool_name == "execute_action")
+    }) {
+        "work_summary"
+    } else if context.tools.is_empty() {
+        "probe"
+    } else {
+        "review"
+    };
+    let tools: Vec<_> = message
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            rpi_ai::Content::ToolCall(call) => Some(
+                context
+                    .tools
+                    .iter()
+                    .find(|t| t.name == call.name)
+                    .map_or("unknown", |t| t.name.as_str()),
+            ),
+            _ => None,
+        })
+        .collect();
+    let send_shape = message.content.iter().find_map(|item| match item {
+    rpi_ai::Content::ToolCall(c) if c.name=="chat_send" => Some(json!({
+        "task_uuid":c.arguments["task"].as_str().is_some_and(|s|uuid::Uuid::parse_str(s).is_ok()),
+        "message":c.arguments["message"].as_str().is_some_and(|m|!m.is_empty()),
+        "keys":c.arguments.as_object().map(serde_json::Map::len)
+    })),
+    _ => None,
+});
+    let misses: Vec<_> = message
+        .content
+        .iter()
+        .filter_map(|block| {
+            let rpi_ai::Content::ToolCall(call) = block else {
+                return None;
+            };
+            (!context.tools.iter().any(|t| t.name == call.name))
+                .then(|| unavailable_shape(call, &context.messages))
+        })
+        .collect();
+    json!({"unavailable":misses,"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":limit})
 }
 
 // Only fixed labels and counts leave the adapter. A request shape is not
@@ -717,6 +964,9 @@ fn reconcile(
             call.completion_tokens,
         ])
 }
+
+#[cfg(test)]
+mod routing_tests;
 
 #[cfg(test)]
 mod tests {
@@ -889,12 +1139,13 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..12 {
-                        let _ = reserve(&turns, Some(24));
+                        let _ =
+                            reserve(&turns, Some(24), ROUTE, None, "fixture");
                     }
                 });
             }
         });
-        assert!(reserve(&turns, Some(24)).is_err());
+        assert!(reserve(&turns, Some(24), ROUTE, None, "fixture").is_err());
         let ids: Vec<_> = turns
             .into_inner()
             .unwrap()
@@ -910,9 +1161,9 @@ mod tests {
     #[test]
     fn desktop_retains_recent_turns_without_a_probe_lifetime_limit() {
         let turns = Mutex::new(Turns::default());
-        let first = reserve(&turns, None).unwrap();
+        let first = reserve(&turns, None, ROUTE, None, "fixture").unwrap();
         for _ in 0..REQUEST_LIMIT {
-            reserve(&turns, None).unwrap();
+            reserve(&turns, None, ROUTE, None, "fixture").unwrap();
         }
         let turns = turns.into_inner().unwrap();
         assert_eq!(turns.total, REQUEST_LIMIT + 1);

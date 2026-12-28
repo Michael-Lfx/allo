@@ -30,11 +30,63 @@ impl FlowyApp {
             .filter(|uid| *uid > 0)
     }
 
-    fn pa_route(&self) -> Option<&'static str> {
+    fn pa_route(&self) -> Option<flowy_agent::TierSpec> {
         flowy_agent::CLOUD_TIERS
             .iter()
             .find(|row| row.tier == self.prefs.model)
-            .and_then(|row| row.cloud_model_id)
+            .copied()
+    }
+
+    // All three tiers share a route list. Switching tiers should neither
+    // cancel work nor require rebuilding a mounted conversation.
+    pub(super) fn pa_route_enabled(&self, cx: &Context<'_, Self>) -> bool {
+        self.pa
+            .route
+            .zip(self.pa_route())
+            .is_some_and(|(bound, selected)| {
+                bound.cloud_model_ids == selected.cloud_model_ids
+                    && self.pa.gateway.as_ref().is_none_or(Gateway::has_route)
+                    && if self.pa.catalog_received {
+                        self.cloud_sync.read(cx).effective_tier()
+                            >= selected.required_level
+                    } else {
+                        bound.required_level >= selected.required_level
+                    }
+            })
+    }
+
+    // Called only after the session/generation check in panel_sync. Also
+    // apply a refresh that completed while the PA connection was opening.
+    fn refresh_pa_routes(&self, cx: &Context<'_, Self>) {
+        if self.pa.catalog_received
+            && let Some(gateway) = &self.pa.gateway
+        {
+            let tier = self.cloud_sync.read(cx).effective_tier();
+            let cloud = self
+                .studio
+                .read(cx)
+                .catalog
+                .models
+                .iter()
+                .filter(|model| {
+                    self.pa.route.is_some_and(|r| {
+                        r.cloud_model_ids.contains(&model.id.as_str())
+                    })
+                })
+                .map(|m| flowy_auth::CloudModel {
+                    id: m.id.clone(),
+                    endpoint: m.endpoint.clone(),
+                    min_tier_level: i32::from(m.min_tier_level),
+                    max_tokens: m.max_tokens,
+                    context_window: m.context_window,
+                    ..Default::default()
+                })
+                .collect();
+            gateway.refresh_catalog(&flowy_auth::AvailableModels {
+                cloud,
+                effective_model_tier: i32::from(tier),
+            });
+        }
     }
 
     pub(super) fn sync_pa_binding(&mut self, cx: &mut Context<'_, Self>) {
@@ -46,7 +98,7 @@ impl FlowyApp {
         }
         let route = self.pa_route();
         if let Some(view) = self.pa.window() {
-            let enabled = route.is_some() && self.pa.route == route;
+            let enabled = self.pa_route_enabled(cx);
             if view.read(cx).route_current() != enabled {
                 view.update(cx, |v, cx| v.set_route_current(enabled, cx));
             }
@@ -73,9 +125,17 @@ impl FlowyApp {
             cx,
             "flowy-pa-bind",
             move || {
-                let gateway =
-                    Gateway::connect_account(&root, uid, Some(route)).ok()?;
-                account_client(gateway, &root.join("pa"), handle).ok()
+                let gateway = Gateway::connect_account(
+                    &root,
+                    uid,
+                    route.cloud_model_ids,
+                    route.required_level,
+                )
+                .ok()?;
+                let client =
+                    account_client(gateway.clone(), &root.join("pa"), handle)
+                        .ok()?;
+                Some((gateway, client))
             },
             |_| None,
             move |app, client, cx| {
@@ -86,10 +146,13 @@ impl FlowyApp {
                 {
                     return;
                 }
-                app.pa.connection = client.map_or(
-                    Connection::Failed("notice.agent_failed"),
-                    Connection::Ready,
-                );
+                app.pa.connection = if let Some((gateway, client)) = client {
+                    app.pa.gateway = Some(gateway);
+                    app.refresh_pa_routes(cx);
+                    Connection::Ready(client)
+                } else {
+                    Connection::Failed("notice.agent_failed")
+                };
                 cx.notify();
             },
         );
@@ -110,6 +173,9 @@ impl FlowyApp {
             Connection::Ready(client) => {
                 let view =
                     cx.new(|cx| PaWindow::new_embedded(client, window, cx));
+                if !self.pa_route_enabled(cx) {
+                    view.update(cx, |v, cx| v.set_route_current(false, cx));
+                }
                 let closed = cx.subscribe(
                     &view,
                     |app, source, _: &AccountClosed, cx| {
@@ -166,8 +232,7 @@ impl FlowyApp {
         if self.screen != Screen::Main
             || self.section != Section::Studio
             || self.inspecting_work
-            || self.pa.route.is_none()
-            || self.pa.route != self.pa_route()
+            || !self.pa_route_enabled(cx)
         {
             return;
         }
@@ -1167,6 +1232,8 @@ impl FlowyApp {
             CloudSyncHostFollowUp::SignOut => self.sign_out(cx),
             CloudSyncHostFollowUp::Notice(key) => self.note(key, cx),
             CloudSyncHostFollowUp::AfterCatalogLoaded => {
+                self.pa.catalog_received = true;
+                self.refresh_pa_routes(cx);
                 self.publish_tier_state(cx);
                 self.apply_selected_tier(cx);
                 let _ = self.prefs.save_checked(self.store.root());

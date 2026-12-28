@@ -9,6 +9,7 @@ mod work;
 
 pub use assets::Asset;
 pub use chat::{Message, Request, Snapshot, Task};
+pub use pi::MAX_REQUESTS;
 
 use rpi_agent::StreamFn;
 use rpi_ai::Model;
