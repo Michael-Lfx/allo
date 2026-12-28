@@ -934,6 +934,8 @@ mod tests {
         // 1. Closed stays closed on work switch; read-only preview leaves composer target intact.
         let (gen_a, pgen_a) = panel.update(vcx, |panel, cx| {
             panel.workspace_width_px = 1280.0;
+            panel.agent.bind_opus_for_test("r-main").unwrap();
+            assert!(panel.agent.is_opus_session("r-main"));
             panel.open_session("r-main", cx);
             // Opening a session updates the live agent before the drawer's
             // read snapshot. Publish the matching root and its workers first.

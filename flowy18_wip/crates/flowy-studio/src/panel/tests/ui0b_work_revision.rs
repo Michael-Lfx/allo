@@ -167,6 +167,7 @@ fn ui0b_needs_verification_blocks_begin_revision_enter_and_stop(
         if !updates.is_empty() {
             panel.process_agent_updates(updates, cx);
         }
+        panel.agent.bind_opus_for_test("r-rev").unwrap();
         panel.open_session("r-rev", cx);
         panel.sync_receipts();
         panel.refresh_board_snapshot(cx);
@@ -226,6 +227,76 @@ fn ui0b_needs_verification_blocks_begin_revision_enter_and_stop(
 }
 
 #[gpui::test]
+fn history_and_stale_revision_targets_never_start_new_work(
+    cx: &mut TestAppContext,
+) {
+    let root = crate::test_support::temp_test_path("ordinary-revision-retired");
+    seed_nv_and_revisable_works(&root);
+    let (panel, vcx) = cx.add_window_view(|window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    let (calls, _) = install_revision_recorder(&panel, vcx);
+    panel.update(vcx, |p, cx| {
+        p.agent.set_creation_enabled(true);
+        p.open_session("r-rev", cx);
+        p.begin_work_revision("r-rev", "w-ok", "旧工单".into(), cx);
+        assert_eq!(p.notice, Some("chat.legacy_session_handoff_hint"));
+        assert!(p.revision_target.is_none());
+        assert!(p.open_work_in_main_stage(
+            "r-rev",
+            "w-ok",
+            "旧工单".into(),
+            cx
+        ));
+        assert!(!p.active_work_capabilities().can_revise);
+        assert!(p.revision_target.is_none());
+        let stale = crate::composer::ActiveRevisionTarget {
+            root_session_id: "r-rev".into(),
+            work_id: "w-ok".into(),
+            label: "旧工单".into(),
+        };
+        // A stale Enter and an explicit retry must both recheck ownership.
+        p.revision_target = Some(stale.clone());
+        p.fill_prompt("保留这份草稿", cx);
+        p.send_prompt(cx);
+        assert_eq!(p.notice, Some("chat.legacy_session_handoff_hint"));
+        assert_eq!(p.prompt_text(cx), "保留这份草稿");
+        assert!(!p.dispatch_work_revision(
+            stale.clone(),
+            "draft".into(),
+            "draft".into(),
+            cx
+        ));
+        p.agent.bind_opus_for_test("r-rev").unwrap();
+        p.agent.set_creation_enabled(false);
+        assert!(!p.dispatch_work_revision(
+            stale.clone(),
+            "draft".into(),
+            "draft".into(),
+            cx
+        ));
+        p.agent.set_creation_enabled(true);
+        p.open_session("r-other", cx);
+        assert!(!p.dispatch_work_revision(
+            stale,
+            "draft".into(),
+            "draft".into(),
+            cx
+        ));
+        assert!(p.work_stage.revisions.phase("r-rev", "w-ok").is_none());
+    });
+    assert!(calls.lock().unwrap().is_empty());
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
 fn ui0b_failed_revision_preserves_draft_until_settled(cx: &mut TestAppContext) {
     let root = crate::test_support::temp_test_path("ui0b-fail-preserve");
     seed_nv_and_revisable_works(&root);
@@ -245,6 +316,7 @@ fn ui0b_failed_revision_preserves_draft_until_settled(cx: &mut TestAppContext) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panel.open_session("r-rev", cx);
+        panel.agent.bind_opus_for_test("r-rev").unwrap();
         // Point revision target at a nonexistent worker so real revise_work returns Err.
         panel.revision_target = Some(crate::composer::ActiveRevisionTarget {
             root_session_id: "r-rev".into(),
@@ -531,6 +603,7 @@ fn ui0b_late_revision_callback_after_switch_edit_or_stop_never_clobbers_or_reviv
         }
         panel.open_session("r-rev", cx);
 
+        panel.agent.bind_opus_for_test("r-rev").unwrap();
         // Case A: Prepare revision on (r-rev, w-ok), then switch to r-other & type a new draft.
         let (req_a, gen_a) = match panel.work_stage.revisions.prepare_submit(
             "r-rev",
@@ -801,6 +874,7 @@ pub(super) fn wait_ready(
         if !updates.is_empty() {
             panel.process_agent_updates(updates, cx);
         }
+        panel.agent.bind_opus_for_test("r-rev").unwrap();
     });
     draw_settled(vcx);
 }

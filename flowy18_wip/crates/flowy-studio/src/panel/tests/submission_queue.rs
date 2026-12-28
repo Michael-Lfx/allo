@@ -1,43 +1,31 @@
 use super::super::*;
 use super::{open_panel, submission_panel};
-use flowy_agent::{AgentWorkspace, LlmConfig};
+use flowy_agent::LlmConfig;
 use gpui::{AppContext, TestAppContext};
 use std::sync::atomic::Ordering;
 
 #[gpui::test]
-fn exact_progress_command_stays_local(cx: &mut TestAppContext) {
+fn legacy_prompt_never_sends_or_wakes_a_router(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "progress-command");
     panel.update(cx, |panel, cx| {
         let sid = panel.agent.create_router_session().unwrap();
         panel.open_session(&sid, cx);
-        panel.catalog_loading = true;
-        panel.fill_prompt("/progress", cx);
-        panel.send_prompt(cx);
-        assert_eq!(panel.notice, None);
-        panel.emit_notice(Some("notice.prompt_empty"), cx);
-        panel.agent.clear_active().unwrap();
-    });
-    cx.run_until_parked();
-    panel.update(cx, |panel, cx| {
-        assert_eq!(panel.notice, Some("notice.prompt_empty"));
-        let sid = panel.agent.create_router_session().unwrap();
-        panel.open_session(&sid, cx);
-        panel.catalog_loading = true;
-        for _ in 0..2 {
-            panel.fill_prompt("/progress", cx);
-            panel.send_prompt(cx);
-            assert!(!panel.submission_pending);
-            assert_eq!(panel.prompt_text(cx), "");
-            assert_eq!(panel.agent.pending_acceptances().len(), 0);
+        panel.agent.set_creation_enabled(true);
+        for loading in [false, true] {
+            panel.catalog_loading = loading;
+            for draft in ["/progress", "/progress 先别发", "请写一份普通报告"]
+            {
+                panel.fill_prompt(draft, cx);
+                panel.send_prompt(cx);
+                assert_eq!(
+                    panel.notice,
+                    Some("chat.legacy_session_handoff_hint")
+                );
+                assert_eq!(panel.prompt_text(cx), draft);
+                assert!(!panel.submission_pending);
+                assert_eq!(panel.agent.pending_acceptances().len(), 0);
+            }
         }
-    });
-    cx.run_until_parked();
-    panel.update(cx, |panel, cx| {
-        assert_eq!(panel.notice, Some("notice.goal_none"));
-        panel.fill_prompt("/progress 先别发", cx);
-        panel.send_prompt(cx);
-        assert_eq!(panel.pending_receipts.len(), 1);
-        assert_eq!(panel.pending_receipts[0].text, "/progress 先别发");
         panel.set_active_quote(
             crate::quote::QuoteRole::User,
             "先暂停，等我确认",
@@ -45,7 +33,15 @@ fn exact_progress_command_stays_local(cx: &mut TestAppContext) {
         );
         panel.fill_prompt("/progress", cx);
         panel.send_prompt(cx);
-        assert_eq!(panel.pending_receipts.len(), 2);
+        assert!(panel.active_quote.is_some());
+        assert_eq!(panel.prompt_text(cx), "/progress");
+    });
+    cx.run_until_parked();
+    cx.read_entity(&panel, |panel, _| {
+        assert_eq!(panel.notice, Some("chat.legacy_session_handoff_hint"));
+        assert_eq!(panel.agent.pending_acceptances().len(), 0);
+        assert!(!panel.agent.has_messages());
+        assert_eq!(panel.agent.list_sessions().len(), 1);
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -57,6 +53,7 @@ fn repeated_send_while_submitting_persists_one_user_message(
 ) {
     let (panel, root) = submission_panel(cx, "duplicate");
     panel.update(cx, |panel, cx| {
+        super::open_opus(panel, cx);
         panel.fill_prompt("one request", cx);
         panel.send_prompt(cx);
         let id = panel.submission;
@@ -87,8 +84,7 @@ fn repeated_send_while_submitting_persists_one_user_message(
 fn a_busy_submission_shows_up_in_the_pending_strip(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "pending-strip");
     panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_router_session().unwrap();
-        panel.open_session(&id, cx);
+        super::open_opus(panel, cx);
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
         panel.refresh_working(cx);
@@ -120,8 +116,7 @@ fn a_restarted_panel_rebuilds_the_pending_strip_from_the_journal(
     // First run: accept while cold-start catalog loading.
     let (panel, root) = submission_panel(cx, "pending-restart");
     let first_id = panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_router_session().unwrap();
-        panel.open_session(&id, cx);
+        super::open_opus(panel, cx);
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
         panel.refresh_working(cx);
@@ -162,8 +157,7 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
     // First run: accept while deferred, then die with the receipt still queued.
     let (panel, root) = submission_panel(cx, "restart-drain");
     let receipt_id = panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_router_session().unwrap();
-        panel.open_session(&id, cx);
+        super::open_opus(panel, cx);
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
         panel.refresh_working(cx);
@@ -187,6 +181,7 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
     // Deliver the startup event the way the pump would after the agent
     // reports readiness; the panel must claim the waiting receipt itself.
     reopened.update(cx, |panel, cx| {
+        panel.agent.set_creation_enabled(true);
         panel.process_agent_updates(
             vec![flowy_agent::AgentUpdate::Initialized],
             cx,
@@ -212,8 +207,7 @@ fn a_restarted_panel_drains_the_queued_receipt_without_another_submit(
 fn a_manual_submit_keeps_the_queue_waiting(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "drain-guard");
     let receipt_id = panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_router_session().unwrap();
-        panel.open_session(&id, cx);
+        super::open_opus(panel, cx);
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
         panel.refresh_working(cx);
@@ -263,8 +257,7 @@ fn a_manual_submit_keeps_the_queue_waiting(cx: &mut TestAppContext) {
 fn a_queued_receipt_names_the_session_it_belongs_to(cx: &mut TestAppContext) {
     let (panel, root) = submission_panel(cx, "pending-owner");
     panel.update(cx, |panel, cx| {
-        let first = panel.agent.create_router_session().unwrap();
-        panel.open_session(&first, cx);
+        super::open_opus(panel, cx);
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
         panel.refresh_working(cx);
@@ -291,8 +284,7 @@ fn sending_while_running_is_accepted_into_the_durable_queue(
 ) {
     let (panel, root) = submission_panel(cx, "busy-accept");
     panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_router_session().unwrap();
-        panel.open_session(&id, cx);
+        super::open_opus(panel, cx);
         // Deferred cold-start acceptance: must be accepted durably, not dropped.
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
@@ -338,8 +330,7 @@ fn an_accepted_receipt_is_drained_when_the_turn_finishes(
 ) {
     let (panel, root) = submission_panel(cx, "accepted-drain");
     panel.update(cx, |panel, cx| {
-        let id = panel.agent.create_router_session().unwrap();
-        panel.open_session(&id, cx);
+        super::open_opus(panel, cx);
         panel.status = flowy_agent::TurnStatus::Running;
         panel.catalog_loading = true;
         panel.refresh_working(cx);
@@ -430,12 +421,17 @@ fn failed_background_submission_keeps_draft_and_retry_identity(
 ) {
     let (panel, root) = submission_panel(cx, "failure");
     let id = panel.update(cx, |panel, cx| {
-        panel
+        let workspace = root.join("missing-project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let sid = panel
             .agent
-            .set_workspace_for_new_sessions(Some(AgentWorkspace {
-                project_id: "unavailable".into(),
-                root: root.join("missing-project"),
-            }));
+            .create_router_project_session(
+                flowy_agent::AgentWorkspace::for_root(workspace.clone()),
+            )
+            .unwrap();
+        panel.agent.bind_opus_for_test(&sid).unwrap();
+        panel.open_session(&sid, cx);
+        std::fs::remove_dir(&workspace).unwrap();
         panel.fill_prompt("keep for retry", cx);
         panel.send_prompt(cx);
         panel.submission.unwrap()
@@ -467,6 +463,7 @@ fn late_submission_does_not_clear_new_draft_or_change_selected_session(
     let next = panel.update(cx, |panel, cx| {
         let first = panel.agent.create_router_session().unwrap();
         let next = panel.agent.create_router_session().unwrap();
+        panel.agent.bind_opus_for_test(&first).unwrap();
         panel.open_session(&first, cx);
         panel.fill_prompt("request for first", cx);
         panel.send_prompt(cx);
@@ -505,7 +502,7 @@ fn failed_turn_keeps_the_working_line_visible() {
 }
 
 #[gpui::test]
-fn catalog_loading_holds_queued_receipts_and_queues_new_prompts(
+fn catalog_loading_preserves_existing_receipts_without_queueing_ordinary_prompts(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("flowy-studio-catalog-gate");
@@ -544,12 +541,13 @@ fn catalog_loading_holds_queued_receipts_and_queues_new_prompts(
         );
         assert!(!panel.agent.has_active_claim());
 
-        // Typing and sending while catalog is loading accepts into the
-        // durable queue instead of failing with notice.agent_failed.
+        panel.agent.set_service_route(None);
         panel.fill_prompt("typed while catalog loads", cx);
         panel.send_prompt(cx);
-        assert_eq!(panel.notice, None);
-        assert_eq!(panel.pending_receipts.len(), 2);
+        assert_eq!(panel.notice, Some("notice.route_identity_unverified"));
+        assert_eq!(panel.prompt_text(cx), "typed while catalog loads");
+        assert_eq!(panel.pending_receipts.len(), 1);
+        assert_eq!(panel.pending_receipts[0].text, "persisted before restart");
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -1470,6 +1468,7 @@ fn stale_route_confirm_banner_clicks_reject_session_switch_b_to_c_and_b_c_b_and_
         panel.cloud_ready = true;
         panel.agent.set_service_route(Some(route_a));
         let sid_1 = panel.agent.create_router_session().expect("sid_1");
+        panel.agent.bind_opus_for_test(&sid_1).unwrap();
         let sid_2 = panel.agent.create_router_session().expect("sid_2");
         panel.open_session(&sid_1, cx);
         panel.set_surface(StudioSurface::Chat, cx);

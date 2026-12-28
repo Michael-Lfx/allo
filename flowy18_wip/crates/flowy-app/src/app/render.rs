@@ -13,9 +13,48 @@ use super::{
     notifications, personalization, runtime, settings, shell, skills, state,
 };
 
+use super::pa_surface::Connection;
 impl FlowyApp {
+    fn render_pa_surface(&self, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        if let Some(view) = self.pa.window() {
+            return view.into_any_element();
+        }
+        let status = div()
+            .id("pa-connection")
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_color(self.theme.muted());
+        match &self.pa.connection {
+            Connection::Failed(key) => status
+                .child(self.t(key))
+                .child(
+                    flowy_ui::Button::new("pa-retry", self.t("library.retry"))
+                        .secondary()
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if matches!(
+                                app.pa.connection,
+                                Connection::Failed(_)
+                            ) {
+                                app.pa.connection = Connection::Idle;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .into_any_element(),
+            Connection::Idle => status
+                .child(self.t("auto.identity_pending"))
+                .into_any_element(),
+            _ => status.child(self.t("ui.loading")).into_any_element(),
+        }
+    }
+
     fn main_canvas(
         &self,
+        studio_panel: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
@@ -214,12 +253,10 @@ impl FlowyApp {
                         ),
                 )
             }
-            Section::Studio | Section::Board => {
+            Section::Studio if studio_panel => {
                 let canvas = canvas.flex_col();
                 let studio = self.studio.clone();
-                if self.section == Section::Studio
-                    && self.active_dialog == state::ActiveDialog::QuickSearch
-                {
+                if self.active_dialog == state::ActiveDialog::QuickSearch {
                     // Typing and async results each paint the modal. GPUI
                     // invalidates the underlying view on notify or resize.
                     canvas.child(
@@ -234,6 +271,10 @@ impl FlowyApp {
                     canvas.child(studio)
                 }
             }
+            Section::Studio => {
+                canvas.flex_col().child(self.render_pa_surface(cx))
+            }
+            Section::Board => canvas.flex_col().child(self.studio.clone()),
         };
         div()
             .size_full()
@@ -305,12 +346,20 @@ impl Render for FlowyApp {
             self.custom_caption_bar = custom_caption_bar;
             self.sync_studio_shell_nav(cx);
         }
+        self.sync_pa_binding(cx);
         self.apply_pending_input_text(window, cx);
-        let board_modal_scope = (self.screen == Screen::Main
-            && matches!(self.section, Section::Board | Section::Studio))
-        .then(|| self.studio.read(cx).active_board_modal_scope(cx))
-        .flatten()
-        .map(gpui::SharedString::from);
+        let studio_panel = self.section == Section::Board
+            || (self.section == Section::Studio && self.inspecting_work);
+        if self.screen == Screen::Main
+            && self.section == Section::Studio
+            && !studio_panel
+        {
+            self.prepare_pa_surface(window, cx);
+        }
+        let board_modal_scope = (self.screen == Screen::Main && studio_panel)
+            .then(|| self.studio.read(cx).active_board_modal_scope(cx))
+            .flatten()
+            .map(gpui::SharedString::from);
         let dialog_modal = self
             .active_dialog
             .scope()
@@ -323,7 +372,7 @@ impl Render for FlowyApp {
             })
             .or_else(|| board_modal_scope.clone());
         let drawer_modal = (self.screen == Screen::Main
-            && matches!(self.section, Section::Studio | Section::Board)
+            && studio_panel
             && self.studio.read(cx).has_board_drawer())
         .then(|| gpui::SharedString::from("board-inspector-drawer"));
         let (modal, capture_backdrop) = if let Some(scope) = dialog_modal {
@@ -336,8 +385,7 @@ impl Render for FlowyApp {
         let modal_open = modal.is_some();
         let studio_popup_scope = self.studio.read(cx).active_popup_scope();
         let studio_surface_active =
-            matches!(self.section, Section::Studio | Section::Board)
-                && !self.studio.read(cx).has_board_drawer();
+            studio_panel && !self.studio.read(cx).has_board_drawer();
         let settings_picker = self.settings.read(cx).picker();
         let raw_memory_picker = self
             .personalization
@@ -571,7 +619,7 @@ impl Render for FlowyApp {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(self.main_canvas(window, cx));
+                .child(self.main_canvas(studio_panel, window, cx));
             div()
                 .id("main-background-wrap")
                 .flex_1()

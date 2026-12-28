@@ -634,6 +634,7 @@ fn fix05_deleted_or_missing_targets_show_notice_without_corrupting_draft_target_
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 720.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
@@ -934,6 +935,7 @@ fn fix06_router_idless_top_row_cross_page_return_clears_pill(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 5000.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
@@ -1018,6 +1020,7 @@ fn fix06_cross_view_router_jump_clears_stale_quote_return(cx: &TestAppContext) {
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 720.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
@@ -1120,6 +1123,7 @@ fn fix05_work_stage_bidirectional_jumps_and_router_work_draft_protection(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 720.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
@@ -1281,6 +1285,7 @@ fn fix05_library_deleted_session_and_artifact_targets_preserve_page_draft_and_dr
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 720.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);
@@ -1375,6 +1380,7 @@ fn fix05_router_folded_and_cross_page_jump_preserves_return_position(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 720.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
     });
     wait_for_agent_ready(cx, &mut vcx, &app);

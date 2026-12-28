@@ -1303,7 +1303,7 @@ fn l2_failed_start_preserves_last_route_key_and_bounded_queue_releases_without_b
         .start_with_config(
             sid.clone(),
             flowy_agent_core::PromptTurn::plain("hold busy"),
-            engine_config(&handle.current_config(), &root, &root),
+            engine_config(&handle.current_config(), &root),
             Some(flowy_agent_core::echo_stream_fn("hold".into())),
             None,
         )

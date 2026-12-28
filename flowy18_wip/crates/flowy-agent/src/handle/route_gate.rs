@@ -447,8 +447,7 @@ impl AgentHandle {
                     return Err("notice.agent_failed");
                 };
                 let cwd = ensure_tool_cwd(&self.inner.state.root);
-                let next_engine_cfg =
-                    engine_config(&config, &cwd, &self.inner.state.root);
+                let next_engine_cfg = engine_config(&config, &cwd);
                 let switched = self.commit_route_and_config_locked(
                     config,
                     Some((engine, next_engine_cfg)),
@@ -536,11 +535,7 @@ impl AgentHandle {
             let engine = lock(&self.inner.engine).clone();
             if let Some(engine) = engine {
                 let cwd = ensure_tool_cwd(&self.inner.state.root);
-                engine.set_config(engine_config(
-                    &disconnected,
-                    &cwd,
-                    &self.inner.state.root,
-                ));
+                engine.set_config(engine_config(&disconnected, &cwd));
             }
             self.inner.state.revoke_work_reads();
             *lock(&self.inner.config) = disconnected;

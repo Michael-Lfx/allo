@@ -55,7 +55,6 @@ pub enum ComposerSurfaceMode {
 pub enum ComposerEvent {
     Send,
     Stop,
-    ContinueInNewChat,
     ModelMenu,
     AddMenu,
     WorkspaceMenu,

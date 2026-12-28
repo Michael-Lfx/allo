@@ -99,6 +99,9 @@ impl AgentRuntime {
         let Some(root) = self.active_session_id() else {
             return Ok(());
         };
+        if !self.can_execute_router(&root) {
+            return Ok(());
+        }
         let mut cursor = None;
         loop {
             let batch =

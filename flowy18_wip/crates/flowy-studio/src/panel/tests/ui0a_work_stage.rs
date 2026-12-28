@@ -1455,6 +1455,7 @@ fn supp_round4_anchor_settled_across_view_decision_and_revision_paths(
             Path::DecisionCard => {
                 let draft_text = "第4轮未发原稿-拍板不得丢失";
                 panel.update(vcx, |panel, cx| {
+                    panel.agent.bind_opus_for_test("r-a").unwrap();
                     assert_eq!(
                         panel.agent.session_pending_cards("r-a").len(),
                         1,
@@ -1567,6 +1568,7 @@ fn supp_round4_anchor_settled_across_view_decision_and_revision_paths(
                     std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let rev_ref = rev_calls.clone();
                 panel.update(vcx, |panel, cx| {
+                    panel.agent.bind_opus_for_test("r-a").unwrap();
                     panel.revision_dispatch_observer =
                         Some(std::sync::Arc::new(move |_, wid, _, _| {
                             rev_ref.fetch_add(

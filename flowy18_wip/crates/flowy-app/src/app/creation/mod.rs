@@ -164,13 +164,14 @@ impl CreationDesk {
         let rows: Vec<TierRow> = flowy_agent::CLOUD_TIERS
             .iter()
             .map(|spec| {
-                let resolved =
-                    match flowy_agent::resolve_tier(spec.tier, models) {
-                        flowy_agent::TierResolution::Available(model) => {
-                            Some(model)
-                        }
-                        flowy_agent::TierResolution::Unavailable => None,
-                    };
+                let resolved = match flowy_agent::resolve_tier(
+                    spec.tier, models, effective,
+                ) {
+                    flowy_agent::TierResolution::Available(model) => {
+                        Some(model)
+                    }
+                    flowy_agent::TierResolution::Unavailable => None,
+                };
                 TierRow {
                     tier: spec.tier,
                     locked: flowy_agent::is_locked(
@@ -181,7 +182,8 @@ impl CreationDesk {
                 }
             })
             .collect();
-        let route = match flowy_agent::resolve_tier(selected, models) {
+        let route = match flowy_agent::resolve_tier(selected, models, effective)
+        {
             flowy_agent::TierResolution::Available(model)
                 if !flowy_agent::is_locked(
                     selected,

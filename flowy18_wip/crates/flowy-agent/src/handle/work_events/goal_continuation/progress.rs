@@ -1,13 +1,16 @@
 //! A local command never creates a user turn. The returned wake can run on
 //! a background executor after the host has displayed the snapshot.
-use crate::handle::{
-    AgentHandle, AgentUpdate, AgentWorkspace, ChatLine, HostState, lock,
-};
+#[cfg(test)]
+use crate::handle::{AgentHandle, AgentWorkspace};
+use crate::handle::{AgentUpdate, ChatLine, HostState, lock};
+#[cfg(test)]
 use flowy_agent_core::{GoalPhase, SessionOrigin, SessionRole, TurnScope};
 
+#[cfg(test)]
 use super::{drive_selected_goal, goal_scope, interrupted};
 
 const CHECK: &str = "notice.goal_check";
+#[cfg(test)]
 const NONE: &str = "notice.goal_none";
 
 pub(super) struct ProgressTarget {
@@ -17,6 +20,7 @@ pub(super) struct ProgressTarget {
     pub(super) permission_epoch: u64,
 }
 
+#[cfg(test)]
 impl AgentHandle {
     /// Read the latest goal for the same workspace as an ordinary submission.
     /// Run both the query and its optional wake on a background executor.

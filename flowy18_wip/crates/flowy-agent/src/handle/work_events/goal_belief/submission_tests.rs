@@ -388,7 +388,7 @@ fn reopen_engine(root: &std::path::Path) -> Engine {
     impl flowy_agent_core::TurnObserver for Observer {}
     Engine::open(
         root.to_owned(),
-        crate::handle::engine_config(&crate::LlmConfig::default(), root, root),
+        crate::handle::engine_config(&crate::LlmConfig::default(), root),
         Arc::new(Observer),
     )
     .unwrap()

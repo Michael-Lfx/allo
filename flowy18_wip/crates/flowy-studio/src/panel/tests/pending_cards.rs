@@ -350,6 +350,7 @@ fn round2_t01_f2_studio_send_unblocked_for_independent_b_while_card_waits(
             ..Default::default()
         }]);
         panel.cloud_ready = true;
+        panel.agent.bind_opus_for_test("r-f2").unwrap();
         panel.open_session("r-f2", cx);
         panel.fill_prompt("查今天成都天气", cx);
         panel.send_prompt(cx);
@@ -442,6 +443,7 @@ fn round2_t02_studio_task_row_revise_entry_arms_and_clears_target(
         while panel.agent.is_initializing() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        panel.agent.bind_opus_for_test("r-rev").unwrap();
         panel.open_session("r-rev", cx);
         panel.begin_work_revision(
             "r-rev",
@@ -976,6 +978,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
 
     // Resolve card #2 twice concurrently: at most 1 execution, card #1 remains intact.
     panel.update(vcx, |panel, cx| {
+        panel.agent.bind_opus_for_test("r-ux06").unwrap();
         panel.resolve_pending_card(
             "w-c2".into(),
             "r-ux06".into(),
@@ -1060,6 +1063,7 @@ fn ux06_four_entries_locate_second_overflowing_card_idempotent_resolve_stale_and
 
     // Independent request B submits cleanly while r-ux06/w-c1 still holds card-first.
     panel.update(vcx, |panel, cx| {
+        panel.agent.bind_opus_for_test("r-indep").unwrap();
         panel.open_session("r-indep", cx);
     });
     draw(vcx);

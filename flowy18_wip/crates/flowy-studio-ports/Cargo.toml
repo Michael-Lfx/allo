@@ -16,5 +16,8 @@ flowy-creation = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+flowy-agent = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

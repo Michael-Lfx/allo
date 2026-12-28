@@ -98,6 +98,15 @@ impl AgentHandle {
         card_id: &str,
         selection: CardSelection,
     ) -> Result<CardActionOutcome, &'static str> {
+        if matches!(
+            &selection,
+            CardSelection::ApproveTool { .. }
+                | CardSelection::ApproveScope { .. }
+                | CardSelection::Disambiguate { .. }
+        ) && !self.inner.can_execute_target(Some(session_id))
+        {
+            return Err("notice.history_outside_chat");
+        }
         let mut pre_staged = match &selection {
             CardSelection::ApproveTool { args_hash } => {
                 let skills = self

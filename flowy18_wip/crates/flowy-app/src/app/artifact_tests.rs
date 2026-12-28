@@ -542,6 +542,7 @@ fn library_send_to_composer_stages_vision_image_inserts_non_image_and_preserves_
             cx,
         );
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Library;
         app.active_dialog = ActiveDialog::None;
         app.ota.update(cx, |ota, _| ota.set_checked(true));

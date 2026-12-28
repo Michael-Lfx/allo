@@ -120,17 +120,14 @@ impl StudioPanel {
             "→ AgentHandle::with_config"
         );
         let disconnected_cloud = llm.requires_cloud_ready();
-        let agent = if background {
-            let handle =
-                AgentHandle::with_config_background(store_root.clone(), llm);
+        let agent =
+            AgentHandle::for_studio(store_root.clone(), llm, background);
+        if background {
             if disconnected_cloud {
-                let _ = handle.set_service_route(None);
+                let _ = agent.set_service_route(None);
             }
-            handle.set_autonomous_drain(true);
-            handle
-        } else {
-            AgentHandle::with_config(store_root.clone(), llm)
-        };
+            agent.set_autonomous_drain(true);
+        }
         if !agent.is_initializing() && agent.active_session_id().is_none() {
             agent.set_workspace_for_new_sessions(None);
             agent.set_origin_for_new_sessions(SessionOrigin::Home);
@@ -342,9 +339,6 @@ impl StudioPanel {
                         panel.send_prompt(cx);
                     }
                     ComposerEvent::Stop => panel.stop_turn(cx),
-                    ComposerEvent::ContinueInNewChat => {
-                        let _ = panel.continue_legacy_in_new_chat(cx);
-                    }
                     ComposerEvent::ModelMenu => {
                         panel.toggle_popover(ActivePopover::ModelMenu);
                         panel.sync_dialogue_memory_popovers(cx);
@@ -606,7 +600,6 @@ impl StudioPanel {
             submission: None,
             submission_pending: false,
             submission_generation: 0,
-            progress_sequence: 0,
             submission_stop: None,
             working,
             status,

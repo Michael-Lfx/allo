@@ -85,11 +85,7 @@ impl AgentHandle {
             let mut initializing = lock(&self.inner.state.initializing);
             let config = lock(&self.inner.config).clone();
             if let Some(engine) = engine {
-                engine.set_config(engine_config(
-                    &config,
-                    &cwd,
-                    &self.inner.state.root,
-                ));
+                engine.set_config(engine_config(&config, &cwd));
             }
             // Enqueue readiness updates before clearing `initializing` so no
             // observer polling `is_initializing() == false` can drain before
@@ -202,7 +198,7 @@ impl AgentHandle {
         let tool_cwd = ensure_tool_cwd(&state.root);
         let engine = match Engine::open(
             state.root.clone(),
-            engine_config(&config, &tool_cwd, &state.root),
+            engine_config(&config, &tool_cwd),
             Arc::clone(&observer),
         ) {
             Ok(engine) => Arc::new(engine),
@@ -224,7 +220,7 @@ impl AgentHandle {
                 state.report_storage_error();
                 match Engine::open(
                     state.root.clone(),
-                    engine_config(&config, &tool_cwd, &state.root),
+                    engine_config(&config, &tool_cwd),
                     observer,
                 ) {
                     Ok(engine) => Arc::new(engine),
@@ -724,6 +720,9 @@ impl AgentHandle {
                         })
                         .cloned()
                     {
+                        if !self.inner.owns_correction(&rec) {
+                            continue;
+                        }
                         if let Err(error) =
                             super::queue::ensure_work_effects_settled(
                                 &state.root,

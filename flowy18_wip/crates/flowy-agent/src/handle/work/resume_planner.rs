@@ -449,6 +449,9 @@ impl AgentRuntime {
     }
 
     fn resume_staged_card_resolution(self: &Arc<Self>, session_id: &str) {
+        if !self.can_execute_target(Some(session_id)) {
+            return;
+        }
         let _dispatch = lock(&self.state.dispatch);
         if self.state.shutdown_requested.load(Ordering::Acquire)
             || !self.can_run_turns()

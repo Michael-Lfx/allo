@@ -321,6 +321,7 @@ fn check_run_target(
     } = app.update(&mut vcx, |app, cx| {
         assert_eq!(app.screen, Screen::Main);
         assert_eq!(app.section, Section::Studio);
+        app.open_work_inspector(cx);
         run_fixture::seed(app, cx, &root, target)
     });
     settle_frames(&mut vcx);

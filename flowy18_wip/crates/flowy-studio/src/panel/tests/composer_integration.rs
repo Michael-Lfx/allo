@@ -515,6 +515,7 @@ fn submission_transaction_deferred_commit_invalidate_and_followup_draft_guard(
     // send_launch_epoch, and arms STOP_AFTER_SEND_GUARD.
     vcx.update(|_window, cx| {
         panel.update(cx, |p, cx| {
+            super::open_opus(p, cx);
             p.cloud_ready = false;
             p.catalog_loading = true;
             p.composer.update(cx, |composer, _| {

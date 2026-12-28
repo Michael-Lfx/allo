@@ -315,17 +315,18 @@ fn composer_textarea_line_height_banners_and_submit_work(
             vcx.debug_bounds("chat-send").is_none(),
             "live send button must be retired on legacy Standard session (dark={dark})"
         );
-        let cta = vcx
-            .debug_bounds("composer-continue-new-chat")
-            .expect("continue-in-new-chat CTA");
-        vcx.simulate_click(cta.center(), gpui::Modifiers::none());
+        assert!(vcx.debug_bounds("composer-continue-new-chat").is_none());
+        vcx.update(|window, cx| {
+            window.focus(&prompt.read(cx).focus_handle(cx), cx);
+            window.dispatch_action(Box::new(SubmitComposer), cx);
+        });
         vcx.run_until_parked();
         assert!(
-            events
+            !events
                 .borrow()
                 .iter()
-                .any(|e| matches!(e, ComposerEvent::ContinueInNewChat)),
-            "clicking Continue in new chat CTA must emit ContinueInNewChat (dark={dark})"
+                .any(|e| matches!(e, ComposerEvent::Send)),
+            "historical sessions may not send via the keyboard (dark={dark})"
         );
     }
 }

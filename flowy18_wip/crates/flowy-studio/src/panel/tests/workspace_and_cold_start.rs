@@ -247,6 +247,7 @@ fn background_session_updates_do_not_change_selected_surface(
                 ..Default::default()
             }]);
             panel.cloud_ready = true;
+            super::open_opus(panel, cx);
             panel.fill_prompt("hello", cx);
             panel.send_prompt(cx);
             assert!(panel.submission_pending);
@@ -280,12 +281,12 @@ fn switching_to_home_neither_settles_a_running_claim_nor_binds_home(
 ) {
     let (panel, root) = submission_panel(cx, "claim-isolation");
     panel.update(cx, |panel, cx| {
-        let hinted = panel.agent.create_home_session().unwrap();
-        panel.open_session(&hinted, cx);
-        let receipt = panel
-            .agent
-            .accept_deferred("finish in hinted session")
-            .unwrap();
+        panel.agent.set_creation_enabled(true);
+        let hinted = super::open_opus(panel, cx);
+        let receipt = panel.agent.accept_opus_submission(&hinted, flowy_agent::PromptSubmission {
+            text: "finish in hinted session".into(),
+            ..Default::default()
+        }).unwrap();
 
         // User goes back to a blank Home screen before the receipt drains.
         panel.new_task(cx);
@@ -322,6 +323,39 @@ fn switching_to_home_neither_settles_a_running_claim_nor_binds_home(
         panel.refresh_pending_receipts(cx);
         assert!(!panel.agent.has_active_claim());
         assert_eq!(panel.pending_receipts.len(), 0);
+        assert_eq!(panel.agent.receipt_state(&receipt.id), Some(flowy_agent::ReceiptState::Completed));
+        assert_eq!(panel.agent.active_session_id(), None);
+        assert_eq!(panel.agent.list_sessions().len(), 1);
+        assert_eq!(panel.agent.session_lines(&hinted).iter().filter(|line|
+            matches!(line, flowy_agent::ChatLine::User { text, .. } if text == "finish in hinted session")
+        ).count(), 1);
+    });
+    drop(panel);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn switching_to_home_keeps_a_legacy_hint_visible_without_starting_a_turn(
+    cx: &mut TestAppContext,
+) {
+    let (panel, root) = submission_panel(cx, "legacy-hint-isolation");
+    panel.update(cx, |panel, cx| {
+        let hinted = panel.agent.create_home_session().unwrap();
+        panel.open_session(&hinted, cx);
+        let before = panel.agent.session_lines(&hinted);
+        let receipt = panel
+            .agent
+            .accept_deferred("finish in hinted session")
+            .unwrap();
+        assert_eq!(receipt.session_hint.as_deref(), Some(hinted.as_str()));
+        panel.new_task(cx);
+        panel.initialized = true;
+        panel.refresh_pending_receipts(cx);
+        assert_eq!(panel.surface, StudioSurface::Home);
+        assert!(panel.agent.active_session_id().is_none());
+        assert_eq!(panel.agent.list_sessions().len(), 1);
+        assert_eq!(panel.agent.session_lines(&hinted), before);
+        assert_legacy_receipts(panel, &[receipt]);
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -405,7 +439,7 @@ fn pr2b_entry_paths_create_zero_empty_sessions_and_new_task_resets_workspace(
 }
 
 #[gpui::test]
-fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_routes_to_a(
+fn opus_submission_stays_with_a_when_switching_to_workspace_b(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = submission_panel(cx, "pr2b-switch-ab");
@@ -413,8 +447,14 @@ fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_
     let dir_b = root.join("proj-b");
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
-    let (_bound_a, bound_b) = panel.update(cx, |panel, cx| {
+    let (bound_a, bound_b) = panel.update(cx, |panel, cx| {
         let a = panel.bind_draft_workspace(&dir_a, cx).unwrap();
+        let sid = panel
+            .agent
+            .create_router_project_session(AgentWorkspace::for_root(a.clone()))
+            .unwrap();
+        panel.agent.bind_opus_for_test(&sid).unwrap();
+        panel.open_session(&sid, cx);
         panel.fill_prompt("message strictly for A", cx);
         panel.send_prompt(cx);
         assert!(panel.submission_pending);
@@ -438,17 +478,11 @@ fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_
             "mid-send switch to Workspace B must not be reverted to Workspace A"
         );
         assert_eq!(visible_prompt(panel, cx), "unsent draft for B");
-        // Under A2 (R01/R02), exactly 1 personal-space primary Router exists
-        // (never permanently locked to Workspace A, 0 parallel Router for B),
-        // and it accepted strictly the message submitted for A.
+        // An explicit creation session must never allocate or bind a Home Router.
         let sessions = panel.agent.list_sessions();
         assert_eq!(sessions.len(), 1);
-        assert_eq!(
-            panel.agent.primary_router_id().as_deref(),
-            Some(sessions[0].id.as_str())
-        );
-        assert_eq!(sessions[0].project_id, None);
-        assert_eq!(sessions[0].workspace_root, None);
+        assert!(panel.agent.primary_router_id().is_none());
+        assert_eq!(panel.agent.session_bound_workspace(&sessions[0].id), Some(bound_a));
         assert_eq!(
             panel.agent.session_role(&sessions[0].id),
             flowy_agent::SessionRole::Router
@@ -461,7 +495,7 @@ fn pr2b_first_send_workspace_a_then_switch_to_workspace_b_preserves_b_draft_and_
         let leaked_b = history.rows.iter().any(|line| {
             matches!(line, flowy_agent::ChatLine::User { text, .. } if text == "unsent draft for B")
         });
-        assert!(saw_a, "primary Router must contain the submitted turn for A");
+        assert!(saw_a, "bound opus must contain the submitted turn for A");
         assert!(
             !leaked_b,
             "unsent draft for B must not leak into the submitted turn"
@@ -503,14 +537,13 @@ fn pr2b_legacy_standard_session_and_router_stop_and_locate_source_coexist(
         );
         panel.stop_turn(cx);
 
-        // Explicit "Continue in new chat" hands off to a new Router preserving draft.
-        let handed_off = panel
-            .continue_legacy_in_new_chat(cx)
-            .expect("continue legacy in new router chat");
-        assert_ne!(handed_off, standard_id);
+        let before = panel.agent.list_sessions().len();
+        panel.show_legacy_notice(cx);
+        assert_eq!(panel.notice, Some("chat.legacy_session_handoff_hint"));
+        assert_eq!(panel.agent.list_sessions().len(), before);
         assert_eq!(
-            panel.agent.session_role(&handed_off),
-            flowy_agent::SessionRole::Router
+            panel.agent.active_session_id().as_ref(),
+            Some(&standard_id)
         );
         assert_eq!(visible_prompt(panel, cx), "legacy standard prompt");
 
@@ -546,8 +579,64 @@ fn pr2b_legacy_standard_session_and_router_stop_and_locate_source_coexist(
     let _ = std::fs::remove_dir_all(root);
 }
 
+// Compare the full journal (including terminal records) with the pre-drain
+// inputs. Only an explicit cancellation may remove a receipt from the UI.
+fn assert_legacy_receipts(
+    panel: &StudioPanel,
+    expected: &[flowy_agent::AcceptedMessage],
+) {
+    assert!(!panel.agent.has_active_claim());
+    let journal = flowy_agent::AcceptanceQueue::new(panel.store_root.clone())
+        .all()
+        .unwrap();
+    assert_eq!(journal.len(), expected.len());
+    let queued = expected.iter().filter(|r| !r.cancelled).count();
+    assert_eq!(panel.pending_receipts.len(), queued);
+    assert_eq!(panel.visible_receipts.len(), queued);
+    for receipt in expected {
+        assert_eq!(receipt.attempts, 0);
+        assert!(receipt.completed_at_ms.is_none());
+        assert!(journal.contains(receipt));
+        if receipt.cancelled {
+            assert_eq!(
+                panel.agent.receipt_state(&receipt.id),
+                Some(flowy_agent::ReceiptState::Cancelled)
+            );
+        } else {
+            assert!(panel.pending_receipts.contains(receipt));
+            assert!(panel.visible_receipts.contains(&(
+                receipt.clone(),
+                flowy_agent::ReceiptState::Queued
+            )));
+        }
+    }
+}
+
+// Recreate the journal left by a pre-R3 cold submit, without a new Studio send.
+fn seed_previous_cold_receipt(
+    panel: &mut StudioPanel,
+    text: &str,
+    cx: &mut gpui::Context<'_, StudioPanel>,
+) -> flowy_agent::AcceptedMessage {
+    let scope = panel.draft_workspace.clone().map(AgentWorkspace::for_root);
+    let receipt = panel
+        .agent
+        .accept_cold_start_draft_submission(
+            flowy_agent::PromptSubmission {
+                text: text.to_owned(),
+                ..Default::default()
+            },
+            flowy_agent::SessionOrigin::Project { project_id: None },
+            scope,
+            flowy_agent::SessionRole::Router,
+        )
+        .unwrap();
+    panel.refresh_pending_receipts(cx);
+    receipt
+}
+
 #[gpui::test]
-fn cold_start_workspace_a_draft_switch_to_b_creates_single_workspace_a_router_and_preserves_b_draft(
+fn cold_start_workspace_a_draft_switch_to_b_keeps_a_queued_and_preserves_b_draft(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = open_cold_panel(cx, "cold-proj");
@@ -557,15 +646,18 @@ fn cold_start_workspace_a_draft_switch_to_b_creates_single_workspace_a_router_an
     std::fs::create_dir_all(&proj_b_dir).unwrap();
     let bound_a = Rc::new(RefCell::new(std::path::PathBuf::new()));
     let bound_b = Rc::new(RefCell::new(std::path::PathBuf::new()));
-    panel.update(cx, |panel, cx| {
+    let receipt = panel.update(cx, |panel, cx| {
         *bound_a.borrow_mut() = panel
             .bind_draft_workspace(&proj_a_dir, cx)
             .expect("bind workspace A");
         panel.catalog_loading = true;
         panel.cloud_ready = false;
         panel.initialized = true;
-        panel.fill_prompt("first cold task for workspace A", cx);
-        panel.send_prompt(cx);
+        let receipt = seed_previous_cold_receipt(
+            panel,
+            "first cold task for workspace A",
+            cx,
+        );
         assert_eq!(panel.notice, None);
         assert_eq!(visible_prompt(panel, cx), "");
         assert_eq!(panel.pending_receipts.len(), 1);
@@ -595,48 +687,20 @@ fn cold_start_workspace_a_draft_switch_to_b_creates_single_workspace_a_router_an
             Some(bound_b.borrow().as_path())
         );
 
-        // Model catalog finishes loading with local echo runner enabled:
-        // drain the queued Workspace A receipt without hijacking Workspace B.
+        // Cloud readiness must not turn an old draft into a fresh assignment.
         panel.agent.apply_config(LlmConfig::default()).unwrap();
         panel.catalog_loading = false;
         panel.cloud_ready = true;
         panel.notify_cloud_ready(cx);
         panel.refresh_pending_receipts(cx);
+        receipt
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        let deadline = std::time::Instant::now()
-            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(3));
-        while panel.agent.has_active_claim()
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            panel.refresh_pending_receipts(cx);
-        }
-        let sessions = panel.agent.list_sessions();
-        assert_eq!(
-            sessions.len(),
-            1,
-            "cold-start Workspace A drain must create strictly one Router session"
-        );
-        assert_eq!(
-            panel.agent.session_role(&sessions[0].id),
-            flowy_agent::SessionRole::Router
-        );
-        assert_eq!(sessions[0].project_id, None);
-        // FIX-03 contract (replacing pre-A2 permanently project-bound Router):
-        // the newly created primary Router stays Home-scoped (`workspace_root
-        // == None`) and is bound in `router_space.json`, while Project A's
-        // scope was stamped onto the cold-start receipt & persisted per-turn.
-        assert_eq!(
-            panel.agent.primary_router_id().as_deref(),
-            Some(sessions[0].id.as_str()),
-            "cold-start drain must bind the newly created Router as primary"
-        );
-        assert_eq!(
-            sessions[0].workspace_root, None,
-            "primary Router must remain Home-scoped instead of permanently locking Workspace A"
-        );
+        panel.refresh_pending_receipts(cx);
+        assert_legacy_receipts(panel, &[receipt]);
+        assert!(panel.agent.list_sessions().is_empty());
+        assert!(panel.agent.primary_router_id().is_none());
         assert_eq!(
             panel.draft_workspace.as_deref(),
             Some(bound_b.borrow().as_path()),
@@ -669,6 +733,7 @@ fn cold_start_existing_router_queues_instead_of_rejecting_library_loading(
                 root: proj_a_dir.clone(),
             })
             .expect("create router");
+        panel.agent.bind_opus_for_test(&rid).unwrap();
         *router_id.borrow_mut() = rid.clone();
         panel.open_session(&rid, cx);
         panel.catalog_loading = true;
@@ -833,11 +898,7 @@ fn pr4_unavailable_workspace_blocks_continue_in_new_chat_without_losing_draft(
 
     panel.update(cx, |panel, cx| {
         let count_before = panel.agent.list_sessions().len();
-        assert_eq!(
-            panel.continue_legacy_in_new_chat(cx),
-            Err("project.folder_unavailable"),
-            "handoff with deleted bound directory must fail closed"
-        );
+        panel.show_legacy_notice(cx);
         assert_eq!(panel.notice, Some("project.folder_unavailable"));
         assert_eq!(
             panel.agent.active_session_id().as_deref(),
@@ -861,7 +922,7 @@ fn pr4_unavailable_workspace_blocks_continue_in_new_chat_without_losing_draft(
 }
 
 #[gpui::test]
-fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
+fn pr4_legacy_standard_keeps_history_cards_stop_and_drafts_without_handoff(
     cx: &mut TestAppContext,
 ) {
     let root =
@@ -934,7 +995,7 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
         )
     });
 
-    panel.update(cx, |panel, cx| {
+    let history = panel.update(cx, |panel, cx| {
         while panel.agent.is_initializing() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -959,10 +1020,11 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
             matches!(l, flowy_agent::ChatLine::Assistant { text, .. } if text == "旧版历史回复")
         }));
 
-        // (b) Pending confirmation card is visible and resolvable on legacy Standard.
+        // (b) A historical approval stays visible even if an obsolete UI callback arrives.
         let cards = panel.agent.root_pending_cards("legacy-std-1");
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].card.card_id(), "legacy-card-1");
+        let history = panel.agent.session_lines("legacy-std-1");
         panel.resolve_pending_card(
             "legacy-std-1".into(),
             "legacy-std-1".into(),
@@ -970,14 +1032,22 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
             flowy_agent::CardSelection::DenyTool { reason: None },
             cx,
         );
+        history
     });
     cx.run_until_parked();
 
+    let mut history = history;
+    history.push(flowy_agent::ChatLine::Status {
+        text: "chat.status_waiting_for_user".into(),
+    });
     let inflight_rcpt = panel.update(cx, |panel, cx| {
-        assert!(
-            panel.agent.root_pending_cards("legacy-std-1").is_empty(),
-            "legacy Standard pending confirmation card must still resolve cleanly"
-        );
+        assert_eq!(panel.agent.session_pending_cards("legacy-std-1").as_slice(), std::slice::from_ref(&approval_card));
+        let cards = panel.agent.root_pending_cards("legacy-std-1");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].card, approval_card);
+        assert_eq!(panel.agent.session_lines("legacy-std-1"), history);
+        assert_eq!(panel.agent.list_sessions().len(), 1);
+        assert_legacy_receipts(panel, &[]);
 
         // (c) Stopping in-flight legacy work (including queued legacy receipt) still works.
         let rcpt = queue
@@ -1000,12 +1070,17 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
     });
     cx.run_until_parked();
 
-    let new_router_id = panel.update(cx, |panel, cx| {
+    panel.update(cx, |panel, cx| {
         assert_eq!(
             panel.agent.receipt_state(&inflight_rcpt.id),
             Some(flowy_agent::ReceiptState::Cancelled),
             "stop on legacy Standard session must cancel in-flight legacy work"
         );
+
+        panel.sync_receipts();
+        let mut cancelled = inflight_rcpt;
+        cancelled.cancelled = true;
+        assert_legacy_receipts(panel, std::slice::from_ref(&cancelled));
 
         // (d) New prompt on legacy Standard MUST NOT execute on Standard; draft stays intact.
         let lines_before = panel.agent.session_lines("legacy-std-1").len();
@@ -1022,8 +1097,7 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
             "draft carried into new router chat"
         );
 
-        // (e) "Continue in new chat" creates/switches to a Router reusing bound dir + draft,
-        // clears stale legacy draft_quotes (O-11), and is idempotent on double-click (R-13).
+        // Repeated activations must not create a session or consume local data.
         panel.draft_quotes.insert(
             "legacy-std-1".to_owned(),
             crate::quote::ActiveQuote::plain(
@@ -1031,46 +1105,32 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
                 "stale quote",
             ),
         );
-        let rid = panel
-            .continue_legacy_in_new_chat(cx)
-            .expect("continue in new chat");
-        let session_count = panel.agent.list_sessions().len();
-        assert_eq!(panel.continue_legacy_in_new_chat(cx), Ok(rid.clone()));
-        assert_eq!(panel.agent.list_sessions().len(), session_count);
-        assert!(!panel.draft_quotes.contains_key("legacy-std-1"));
-        assert_ne!(rid, "legacy-std-1");
-        assert_eq!(panel.notice, None);
-        assert_eq!(panel.surface, StudioSurface::Chat);
-        assert_eq!(
-            panel.agent.active_session_id().as_deref(),
-            Some(rid.as_str())
-        );
-        assert_eq!(
-            panel.agent.session_role(&rid),
-            flowy_agent::SessionRole::Router
-        );
-        assert_eq!(
-            panel.agent.session_bound_workspace(&rid),
-            Some(clean_bound.clone())
-        );
-        assert_eq!(
-            visible_prompt(panel, cx),
-            "draft carried into new router chat"
-        );
-
-        // Sending in the handed-off Router session succeeds cleanly.
-        panel.send_prompt(cx);
-        rid
-    });
-    cx.run_until_parked();
-
-    panel.update(cx, |panel, _| {
-        assert!(
-            panel.agent.session_lines(&new_router_id).iter().any(|l| {
-                matches!(l, flowy_agent::ChatLine::User { text, .. } if text == "draft carried into new router chat")
-            }),
-            "handed-off Router session must accept and run the preserved draft"
-        );
+        let before = panel.agent.list_sessions().len();
+        for _ in 0..2 {
+            panel.show_legacy_notice(cx);
+            assert_eq!(panel.notice, Some("chat.legacy_session_handoff_hint"));
+            assert_eq!(panel.agent.list_sessions().len(), before);
+            assert_eq!(
+                panel.agent.active_session_id().as_deref(),
+                Some("legacy-std-1")
+            );
+            assert_eq!(
+                panel.agent.session_bound_workspace("legacy-std-1").as_ref(),
+                Some(&clean_bound)
+            );
+            assert_eq!(
+                visible_prompt(panel, cx),
+                "draft carried into new router chat"
+            );
+            assert!(panel.draft_quotes.contains_key("legacy-std-1"));
+            assert_eq!(
+                panel.agent.session_lines("legacy-std-1").len(),
+                lines_before
+            );
+        }
+        panel.sync_receipts();
+        assert_legacy_receipts(panel, &[cancelled]);
+        assert_eq!(panel.agent.session_lines("legacy-std-1"), history);
     });
 
     drop(panel);
@@ -1078,7 +1138,7 @@ fn pr4_legacy_standard_preserves_history_cards_and_stop_and_hands_off_to_router(
 }
 
 #[gpui::test]
-fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
+fn pr4_legacy_background_task_survives_restart_and_only_receipt_is_cancelled(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path(
@@ -1173,7 +1233,8 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
     // 1. Before restart: active legacy work folds cleanly into the unified
     //    `other_works` + `other_receipts` lists (no parallel legacy-only bucket).
     let panel1 = open_studio(cx);
-    cx.read_entity(&panel1, |panel, _| {
+    let history = cx.read_entity(&panel1, |panel, _| {
+        assert_legacy_receipts(panel, std::slice::from_ref(&legacy_rcpt));
         let snap = &panel.popover_works;
         assert!(
             snap.other_works.iter().any(|(_, w)| {
@@ -1194,6 +1255,7 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
             .expect("unified background pill must surface active legacy work");
         assert_eq!(pill.tone, crate::router_works::BgPillTone::Attention);
         assert_eq!(pill.count, 2);
+        panel.agent.session_lines("legacy-bg-1")
     });
 
     // 2. Simulate crash / cold restart over the same store root.
@@ -1215,7 +1277,9 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
             "unsettled legacy receipt must survive restart in unified task list: {snap:?}"
         );
 
-        // 3. Settle the last remaining legacy work (cancel card + cancel receipt).
+        assert_legacy_receipts(panel, std::slice::from_ref(&legacy_rcpt));
+        assert_eq!(panel.agent.session_lines("legacy-bg-1"), history);
+        // 3. A stale card action cannot resume the session. Receipt cancellation is independent.
         panel.resolve_pending_card(
             "legacy-bg-1".into(),
             "legacy-bg-1".into(),
@@ -1228,30 +1292,45 @@ fn pr4_legacy_background_task_unifies_survives_restart_and_exits_when_settled(
     cx.run_until_parked();
 
     panel2.update(cx, |panel, cx| {
-        for _ in 0..300 {
-            panel.sync_receipts();
-            panel.refresh_popover_works(cx);
-            if panel.popover_works.total_count() == 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        panel.sync_receipts();
+        panel.refresh_popover_works(cx);
+        let mut history = history;
+        history.push(flowy_agent::ChatLine::Status {
+            text: "chat.status_waiting_for_user".into(),
+        });
+        let mut cancelled = legacy_rcpt;
+        cancelled.cancelled = true;
+        assert_legacy_receipts(panel, &[cancelled]);
+        assert_eq!(
+            panel.agent.session_pending_cards("legacy-bg-1"),
+            vec![approval_card]
+        );
+        assert_eq!(panel.agent.session_lines("legacy-bg-1"), history);
+        assert_eq!(panel.agent.list_sessions().len(), 2);
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some("r-active-1")
+        );
         let snap = &panel.popover_works;
+        assert_eq!(
+            snap.total_count(),
+            1,
+            "only the unresolved card remains: {snap:?}"
+        );
+        assert_eq!(snap.other_receipts.len(), 0);
         assert!(
             snap.other_works
                 .iter()
-                .all(|(_, w)| w.work_id != "legacy-bg-1"),
-            "settled legacy task must exit unified task list: {snap:?}"
+                .any(|(_, w)| w.work_id == "legacy-bg-1"
+                    && w.root_session_id == "legacy-bg-1"
+                    && w.state
+                        == flowy_agent::ChildWorkState::AwaitingApproval)
         );
-        assert_eq!(
-            snap.total_count(),
-            0,
-            "once last legacy task settles, unified active view must be empty: {snap:?}"
-        );
-        assert!(
-            panel.router_bg_pill_summary().is_none(),
-            "background pill must disappear cleanly once last legacy task settles"
-        );
+        let pill = panel
+            .router_bg_pill_summary()
+            .expect("unresolved approval remains visible");
+        assert_eq!(pill.tone, crate::router_works::BgPillTone::Attention);
+        assert_eq!(pill.count, 1);
     });
 
     drop(panel2);
@@ -1335,10 +1414,7 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
         // never silently downgrade to a Home Router session.
         let count_before = panel.agent.list_sessions().len();
         panel.fill_prompt("preserve draft when project workspace missing", cx);
-        assert_eq!(
-            panel.continue_legacy_in_new_chat(cx),
-            Err("project.folder_unavailable")
-        );
+        panel.show_legacy_notice(cx);
         assert_eq!(panel.notice, Some("project.folder_unavailable"));
         assert_eq!(panel.agent.list_sessions().len(), count_before);
         assert_eq!(
@@ -1401,18 +1477,19 @@ fn pr4_r12_awaiting_approval_legacy_row_hides_stop_button_and_r13_project_withou
 }
 
 #[gpui::test]
-fn fix03_cold_start_with_existing_primary_router_and_no_active_session_reuses_single_primary_root(
+fn fix03_cold_start_leaves_existing_primary_and_unbound_draft_untouched(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = open_cold_panel(cx, "fix03-existing-primary-cold");
     let proj_b_dir = root.join("proj-b");
     std::fs::create_dir_all(&proj_b_dir).unwrap();
     let primary_id = Rc::new(RefCell::new(String::new()));
-    panel.update(cx, |panel, cx| {
+    let (receipt, before) = panel.update(cx, |panel, cx| {
         let rid = panel
             .agent
             .ensure_primary_router_session()
             .expect("bind primary router");
+        let before = panel.agent.session_lines(&rid);
         *primary_id.borrow_mut() = rid;
         panel.agent.clear_active().expect("clear active session");
         assert_eq!(panel.agent.active_session_id(), None);
@@ -1422,8 +1499,11 @@ fn fix03_cold_start_with_existing_primary_router_and_no_active_session_reuses_si
         panel.catalog_loading = true;
         panel.cloud_ready = false;
         panel.initialized = true;
-        panel.fill_prompt("cold start prompt with existing primary router", cx);
-        panel.send_prompt(cx);
+        let receipt = seed_previous_cold_receipt(
+            panel,
+            "cold start prompt with existing primary router",
+            cx,
+        );
         assert_eq!(panel.notice, None);
         assert_eq!(visible_prompt(panel, cx), "");
         assert_eq!(panel.agent.pending_acceptances().len(), 1);
@@ -1433,23 +1513,18 @@ fn fix03_cold_start_with_existing_primary_router_and_no_active_session_reuses_si
         panel.cloud_ready = true;
         panel.notify_cloud_ready(cx);
         panel.refresh_pending_receipts(cx);
+        (receipt, before)
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        let deadline = std::time::Instant::now()
-            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(5));
-        while (panel.agent.has_active_claim()
-            || !panel.agent.pending_acceptances().is_empty())
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            panel.refresh_pending_receipts(cx);
-        }
+        panel.refresh_pending_receipts(cx);
+        assert_legacy_receipts(panel, &[receipt]);
+        assert_eq!(panel.agent.active_session_id(), None);
         let sessions = panel.agent.list_sessions();
         assert_eq!(
             sessions.len(),
             1,
-            "cold-start drain with an existing primary Router must reuse it instead of spawning a second Router"
+            "an unbound cold receipt must not spawn another Router"
         );
         let expected_id = primary_id.borrow().clone();
         assert_eq!(sessions[0].id, expected_id);
@@ -1458,12 +1533,7 @@ fn fix03_cold_start_with_existing_primary_router_and_no_active_session_reuses_si
             sessions[0].workspace_root, None,
             "primary Router must remain Home-scoped rather than permanently binding the turn workspace"
         );
-        let lines = panel.agent.session_lines(&expected_id);
-        assert!(lines.iter().any(|l| matches!(
-            l,
-            flowy_agent::ChatLine::User { text, .. }
-                if text.contains("cold start prompt with existing primary router")
-        )));
+        assert_eq!(panel.agent.session_lines(&expected_id), before);
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
@@ -1495,7 +1565,7 @@ fn hosted_chat_recovers_bound_primary_without_allocating_another_root(
 }
 
 #[gpui::test]
-fn fix03_empty_db_two_consecutive_cold_start_sends_bind_single_home_primary_router(
+fn fix03_two_previously_accepted_cold_drafts_survive_restart_without_replay(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = open_cold_panel(cx, "fix03-empty-two-cold");
@@ -1503,7 +1573,7 @@ fn fix03_empty_db_two_consecutive_cold_start_sends_bind_single_home_primary_rout
     let proj_b_dir = root.join("proj-b");
     std::fs::create_dir_all(&proj_a_dir).unwrap();
     std::fs::create_dir_all(&proj_b_dir).unwrap();
-    panel.update(cx, |panel, cx| {
+    let mut receipts = panel.update(cx, |panel, cx| {
         panel.catalog_loading = true;
         panel.cloud_ready = false;
         panel.initialized = true;
@@ -1511,15 +1581,15 @@ fn fix03_empty_db_two_consecutive_cold_start_sends_bind_single_home_primary_rout
         panel
             .bind_draft_workspace(&proj_a_dir, cx)
             .expect("bind workspace A");
-        panel.fill_prompt("empty db first cold task", cx);
-        panel.send_prompt(cx);
+        let first =
+            seed_previous_cold_receipt(panel, "empty db first cold task", cx);
         assert_eq!(panel.notice, None);
 
         panel
             .bind_draft_workspace(&proj_b_dir, cx)
             .expect("bind workspace B");
-        panel.fill_prompt("empty db second cold task", cx);
-        panel.send_prompt(cx);
+        let second =
+            seed_previous_cold_receipt(panel, "empty db second cold task", cx);
         assert_eq!(panel.notice, None);
         assert_eq!(panel.agent.pending_acceptances().len(), 2);
 
@@ -1528,53 +1598,53 @@ fn fix03_empty_db_two_consecutive_cold_start_sends_bind_single_home_primary_rout
         panel.cloud_ready = true;
         panel.notify_cloud_ready(cx);
         panel.refresh_pending_receipts(cx);
+        [first, second]
     });
     cx.run_until_parked();
     panel.update(cx, |panel, cx| {
-        let deadline = std::time::Instant::now()
-            + flowy_core::test_wait_timeout(std::time::Duration::from_secs(5));
-        while (panel.agent.has_active_claim()
-            || !panel.agent.pending_acceptances().is_empty()
-            || panel.agent.has_busy_session())
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            panel.refresh_pending_receipts(cx);
+        panel.refresh_pending_receipts(cx);
+        assert!(panel.agent.list_sessions().is_empty());
+        assert!(panel.agent.primary_router_id().is_none());
+        assert_legacy_receipts(panel, &receipts);
+    });
+    drop(panel);
+    super::close_test_windows(cx);
+    let panel = open_panel(cx, |window, cx| {
+        let ui = UiContext::new(flowy_ui::ThemeOptions::default(), false, cx);
+        StudioPanel::new(
+            crate::test_support::test_studio_config(root.clone()),
+            ui,
+            window,
+            cx,
+        )
+    });
+    panel.update(cx, |panel, cx| {
+        while panel.agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        let sessions = panel.agent.list_sessions();
-        assert_eq!(
-            sessions.len(),
-            1,
-            "two consecutive cold-start sends on an empty DB must converge on strictly one primary Router"
-        );
-        let root_id = sessions[0].id.clone();
-        assert_eq!(
-            panel.agent.primary_router_id(),
-            Some(root_id.clone()),
-            "newly created cold-start primary Router must be persisted in router_space.json"
-        );
-        assert_eq!(
-            sessions[0].workspace_root, None,
-            "newly created primary Router must stay Home-scoped and not permanently bind Project A"
-        );
-        let lines = panel.agent.session_lines(&root_id);
-        assert!(lines.iter().any(|l| matches!(
-            l,
-            flowy_agent::ChatLine::User { text, .. }
-                if text.contains("empty db first cold task")
-        )));
-        assert!(lines.iter().any(|l| matches!(
-            l,
-            flowy_agent::ChatLine::User { text, .. }
-                if text.contains("empty db second cold task")
-        )));
+        panel.initialized = true;
+        panel.cloud_ready = true;
+        panel.catalog_loading = false;
+        panel.refresh_pending_receipts(cx);
+        assert_legacy_receipts(panel, &receipts);
+        assert!(panel.agent.list_sessions().is_empty());
+        assert!(panel.agent.primary_router_id().is_none());
+        panel.cancel_receipt(&receipts[0].id, cx);
+    });
+    cx.run_until_parked();
+    receipts[0].cancelled = true;
+    panel.update(cx, |panel, cx| {
+        panel.refresh_pending_receipts(cx);
+        assert_legacy_receipts(panel, &receipts);
+        assert!(panel.agent.list_sessions().is_empty());
+        assert!(panel.agent.primary_router_id().is_none());
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);
 }
 
 #[gpui::test]
-fn fix02_existing_router_catalog_loading_preserves_selected_project_b_scope(
+fn bound_opus_cannot_be_redirected_by_an_unrelated_project_picker(
     cx: &mut TestAppContext,
 ) {
     let (panel, root) = open_cold_panel(cx, "fix02-existing-router-proj-b");
@@ -1582,15 +1652,23 @@ fn fix02_existing_router_catalog_loading_preserves_selected_project_b_scope(
     std::fs::create_dir_all(&proj_b_dir).unwrap();
     panel.update(cx, |panel, cx| {
         panel.host_owns_shell_top_bar = true;
+        let project_a = root.join("proj-a");
+        std::fs::create_dir_all(&project_a).unwrap();
         let rid = panel
             .agent
-            .ensure_primary_router_session()
-            .expect("bind primary router");
+            .create_router_project_session(AgentWorkspace::for_root(
+                project_a.clone(),
+            ))
+            .unwrap();
+        panel.agent.bind_opus_for_test(&rid).unwrap();
         panel.open_session(&rid, cx);
         let bound_b = panel
             .bind_draft_workspace(&proj_b_dir, cx)
-            .expect("select Project B on existing Home primary Router");
-        assert_eq!(panel.agent.active_session_id().as_deref(), Some(rid.as_str()));
+            .expect("select Project B while viewing an opus in A");
+        assert_eq!(
+            panel.agent.active_session_id().as_deref(),
+            Some(rid.as_str())
+        );
         panel.catalog_loading = true;
         panel.cloud_ready = false;
         panel.initialized = true;
@@ -1604,16 +1682,20 @@ fn fix02_existing_router_catalog_loading_preserves_selected_project_b_scope(
         let draft = pending[0]
             .draft_target
             .as_deref()
-            .expect("deferred receipt on existing Router must preserve selected Project B draft_target");
+            .expect("deferred receipt must carry the bound opus project");
         assert_eq!(draft.role, flowy_agent::SessionRole::Router);
         assert!(matches!(
             draft.origin,
             flowy_agent::SessionOrigin::Project { .. }
         ));
-        assert_eq!(
-            draft.workspace.as_ref().map(|w| w.root.as_path()),
-            Some(bound_b.as_path())
-        );
+        // Windows TEMP can use an 8.3 alias while workspace roots are
+        // resolved to long paths. Compare both actual directory identities.
+        let actual = flowy_core::fs::canonicalize(
+            &draft.workspace.as_ref().unwrap().root,
+        )
+        .unwrap();
+        assert_eq!(actual, flowy_core::fs::canonicalize(&project_a).unwrap());
+        assert_ne!(actual, flowy_core::fs::canonicalize(&bound_b).unwrap());
     });
     drop(panel);
     let _ = std::fs::remove_dir_all(root);

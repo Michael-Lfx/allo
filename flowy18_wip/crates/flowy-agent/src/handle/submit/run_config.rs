@@ -458,7 +458,7 @@ impl AgentRuntime {
         } = input;
         let state = &self.state;
         let write_permit = Arc::clone(&authorized_attachments.write_permit);
-        let mut run_config = engine_config(config, &cwd, &state.root);
+        let mut run_config = engine_config(config, &cwd);
         let write_fence = flowy_agent_core::tools::WriteFence::default();
         if core_session.role != SessionRole::Worker {
             run_config.folded_through_user_message_id =

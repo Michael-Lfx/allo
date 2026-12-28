@@ -70,6 +70,18 @@ fn visible_prompt(panel: &StudioPanel, cx: &gpui::App) -> String {
     }
 }
 
+/// Positive composer cases use an actual creation catalog binding.
+/// Ordinary PA input must never drain the Studio queue.
+fn open_opus(
+    panel: &mut StudioPanel,
+    cx: &mut Context<'_, StudioPanel>,
+) -> String {
+    let sid = panel.agent.create_router_session().unwrap();
+    panel.agent.bind_opus_for_test(&sid).unwrap();
+    panel.open_session(&sid, cx);
+    sid
+}
+
 fn submission_panel(
     cx: &mut TestAppContext,
     tag: &str,

@@ -790,6 +790,7 @@ pub(in crate::handle) fn schedule_router_inbox_flush(
 ) {
     if harness.state.shutdown_requested.load(Ordering::Acquire)
         || harness.is_initializing()
+        || !harness.can_execute_router(router_id)
     {
         return;
     }

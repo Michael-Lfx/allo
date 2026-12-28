@@ -114,7 +114,6 @@ pub struct StudioPanel {
     submission: Option<u128>,
     pub(crate) submission_pending: bool,
     submission_generation: u64,
-    progress_sequence: u64,
     pub(crate) submission_stop: Option<Arc<AtomicBool>>,
     pub(crate) working: Entity<WorkingIndicator>,
     pub(crate) status: flowy_agent::TurnStatus,
@@ -511,30 +510,6 @@ impl StudioPanel {
     #[must_use]
     pub const fn cached_can_fold_current_section(&self) -> bool {
         !self.work_stage.is_active() && self.cached_can_fold
-    }
-
-    /// Leaves the current task so a new work can start from Home.
-    ///
-    /// An empty Home composer receives `starter`. A draft the user already
-    /// typed is left in place.
-    pub fn start_fresh_home_task(
-        &mut self,
-        starter: &str,
-        cx: &mut gpui::Context<'_, Self>,
-    ) {
-        if self.host_owns_shell_top_bar {
-            self.open_primary_router(cx);
-            if self.prompt_text(cx).trim().is_empty() && !starter.is_empty() {
-                self.fill_prompt(starter, cx);
-            }
-            return;
-        }
-        let idle_home = self.agent.active_session_id().is_none()
-            && self.surface != StudioSurface::Chat;
-        self.bind_default_workspace(cx);
-        if idle_home && self.prompt_text(cx).trim().is_empty() {
-            self.fill_prompt(starter, cx);
-        }
     }
 
     /// Rebinds new sessions to the default isolated workspace without

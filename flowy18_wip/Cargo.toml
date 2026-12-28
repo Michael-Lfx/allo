@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/flowy-core",
+    "crates/flowy-pa-harness",
+    "crates/flowy-pa-client",
     "crates/flowy-creation",
     "crates/flowy-creation-tools",
     "crates/flowy-media-gateway",
@@ -36,6 +38,8 @@ members = [
 ]
 default-members = [
     "crates/flowy-core",
+    "crates/flowy-pa-harness",
+    "crates/flowy-pa-client",
     "crates/flowy-creation",
     "crates/flowy-creation-tools",
     "crates/flowy-media-gateway",
@@ -118,6 +122,8 @@ flowy-manuscript = { path = "crates/flowy-manuscript" }
 flowy-agent-store = { path = "crates/flowy-agent-store" }
 flowy-memory = { path = "crates/flowy-memory" }
 flowy-app = { path = "crates/flowy-app" }
+flowy-pa-harness = { path = "crates/flowy-pa-harness" }
+flowy-pa-client = { path = "crates/flowy-pa-client" }
 flowy-auth = { path = "crates/flowy-auth" }
 # The desktop host selects optional agent features across the entire UI graph.
 flowy-agent = { path = "crates/flowy-agent", default-features = false }

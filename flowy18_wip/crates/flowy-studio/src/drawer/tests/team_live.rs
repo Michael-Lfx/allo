@@ -366,51 +366,136 @@ fn team_live_real_shell_folder_binding_survives_draft_clear(
 }
 
 #[gpui::test]
-fn team_live_new_primary_router_retains_explicit_folder_on_commit(
+fn team_live_retired_cold_submit_keeps_folder_and_draft(
     cx: &mut gpui::TestAppContext,
 ) {
     let (panel, dir, cx) = build_harness(cx, "team-first-folder", false);
-    cx.simulate_resize(gpui::size(gpui::px(1350.), gpui::px(860.)));
     let folder = dir.join("selected");
     std::fs::create_dir_all(&folder).unwrap();
     draw_settled(cx);
-    let (root, bound) = panel.update(cx, |p, cx| {
+    let (bound, before) = panel.update(cx, |p, cx| {
         p.set_host_owns_shell_top_bar(true, cx);
         assert!(p.agent.active_session_id().is_none());
         let bound = p.bind_draft_workspace(&folder, cx).expect("bind");
         let before = p.agent.context_generation();
-        // Simulate the first successful active receipt with the actual Router
-        // creation and UI commit handler, without contacting a model.
-        let root = p.agent.create_router_session().expect("first Home Router");
-        assert!(p.agent.context_generation() > before);
-        p.test_commit_active_submission(0, true, cx);
-        assert!(p.draft_workspace.is_none());
-        p.drawer.update(cx, |d, cx| {
-            d.drawer_open = true;
-            cx.notify();
-        });
-        cx.notify();
-        (root, bound)
+        p.catalog_loading = true;
+        p.cloud_ready = false;
+        p.fill_prompt("保留这份项目草稿", cx);
+        p.send_prompt(cx);
+        assert_eq!(p.notice, Some("chat.legacy_session_handoff_hint"));
+        assert!(!p.submission_pending);
+        (bound, before)
     });
     draw_settled(cx);
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.agent.context_generation(), before);
+        assert_eq!(p.draft_workspace.as_ref(), Some(&bound));
+        assert_eq!(p.agent.active_bound_workspace().as_ref(), Some(&bound));
+        assert_eq!(p.prompt_text(cx), "保留这份项目草稿");
+        assert!(p.agent.active_session_id().is_none());
+        assert!(p.agent.primary_router_id().is_none());
+        assert!(p.agent.list_sessions().is_empty());
+        assert_eq!(p.agent.pending_acceptances().len(), 0);
+    });
+}
+
+// The submitted turn can still publish a board refresh after its prompt
+// has been committed. Drain that real update before supplying test members.
+fn settle_opus_before_snapshot(
+    panel: &gpui::Entity<StudioPanel>,
+    cx: &mut VisualTestContext,
+) {
+    let deadline = std::time::Instant::now()
+        + flowy_core::test_wait_timeout(std::time::Duration::from_secs(10));
+    loop {
+        let idle = panel.update(cx, |p, cx| {
+            let idle = p.agent.running_session_count() == 0;
+            let updates = p.agent.drain_updates();
+            p.process_agent_updates(updates, cx);
+            idle
+        });
+        if idle {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "opus turn still active"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    draw_settled(cx);
+}
+
+#[gpui::test]
+fn team_live_opus_commit_preserves_folder_until_explicit_clear(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (panel, root, dir, cx) = open(cx, "team-opus-folder");
+    let folder = dir.join("selected");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (bound, before) = panel.update(cx, |p, cx| {
+        p.set_host_owns_shell_top_bar(true, cx);
+        p.agent.bind_opus_for_test(&root).unwrap();
+        assert!(p.agent.is_opus_session(&root));
+        let bound = p.bind_draft_workspace(&folder, cx).expect("bind");
+        let before = p.agent.context_generation();
+        p.catalog_loading = false;
+        p.cloud_ready = true;
+        p.catalog.replace(vec![flowy_agent::CatalogModel {
+            id: "test-model".into(),
+            name: "Test model".into(),
+            ..Default::default()
+        }]);
+        p.fill_prompt("修订作品首章", cx);
+        p.send_prompt(cx);
+        assert!(p.submission_pending);
+        (bound, before)
+    });
+    draw_settled(cx);
+    panel.update(cx, |p, cx| {
+        assert!(!p.submission_pending);
+        assert_eq!(p.notice, None);
+        assert_eq!(p.agent.context_generation(), before);
+        assert_eq!(p.agent.active_session_id().as_ref(), Some(&root));
+        assert_eq!(p.draft_workspace.as_ref(), Some(&bound));
+        assert_eq!(p.prompt_text(cx), "");
+        assert!(p.agent.session_lines(&root).iter().any(|row| matches!(
+            row, ChatLine::User {text, ..} if text == "修订作品首章"
+        )));
+    });
     let mut first = member("first", &root, ChildWorkState::Running);
     first.origin = SessionOrigin::Project { project_id: None };
     first.workspace_root = Some(bound);
     let home = member("home", &root, ChildWorkState::Running);
+    settle_opus_before_snapshot(&panel, cx);
     push_members(&panel, cx, vec![home.clone(), first.clone()]);
     click(cx, "drawer-team-open");
     assert!(cx.debug_bounds("team-node-member-first").is_some());
     assert!(cx.debug_bounds("team-node-member-home").is_none());
 
-    // A later active Home turn can have the same root and host generation.
-    // Its explicit absence of a folder must retire the preceding projection.
-    panel.update(cx, |p, cx| {
+    // Clearing the selection is explicit. A later commit must not bring
+    // the previous folder back or change the host generation.
+    let cleared = panel.update(cx, |p, cx| {
+        p.apply_draft_workspace(None);
+        assert!(p.draft_workspace.is_none());
         assert!(p.agent.active_workspace().is_none());
-        let before = p.agent.context_generation();
-        p.test_commit_active_submission(0, true, cx);
-        assert_eq!(p.agent.context_generation(), before);
+        let cleared = p.agent.context_generation();
+        p.fill_prompt("继续整理作品目录", cx);
+        p.send_prompt(cx);
+        assert!(p.submission_pending);
+        cleared
     });
     draw_settled(cx);
+    panel.update(cx, |p, cx| {
+        assert!(!p.submission_pending);
+        assert_eq!(p.notice, None);
+        assert_eq!(p.prompt_text(cx), "");
+        assert_eq!(p.agent.context_generation(), cleared);
+        assert_eq!(p.agent.active_session_id().as_ref(), Some(&root));
+        assert!(p.draft_workspace.is_none());
+    });
+    settle_opus_before_snapshot(&panel, cx);
     push_members(&panel, cx, vec![home, first]);
     assert!(cx.debug_bounds("team-node-member-home").is_some());
     assert!(cx.debug_bounds("team-node-member-first").is_none());

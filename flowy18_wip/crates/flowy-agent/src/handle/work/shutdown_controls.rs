@@ -55,6 +55,19 @@ impl AgentHandle {
         self.inner.cancel_work(root_session_id, worker_id)
     }
 
+    pub fn revise_opus_work(
+        &self,
+        root_session_id: &str,
+        worker_id: &str,
+        revision_brief: &str,
+        request_id: &str,
+    ) -> Result<DispatchWorkResult, &'static str> {
+        if !self.creation_enabled() || !self.is_opus_session(root_session_id) {
+            return Err("creation.opus_missing");
+        }
+        self.revise_work(root_session_id, worker_id, revision_brief, request_id)
+    }
+
     /// Idempotently revise an owned child Worker: cancels queued/running work,
     /// waits for old turn settlement, preserves immutable environment/access
     /// mode, and enqueues strictly one new strict receipt.

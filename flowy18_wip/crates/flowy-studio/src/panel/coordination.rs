@@ -971,12 +971,20 @@ impl StudioPanel {
                 root_session_id,
                 work_id,
                 ..
-            } => crate::work_stage::evaluate_work_capabilities(
-                &self.agent,
-                root_session_id,
-                work_id,
-                &self.visible_receipts,
-            ),
+            } => {
+                let mut caps = crate::work_stage::evaluate_work_capabilities(
+                    &self.agent,
+                    root_session_id,
+                    work_id,
+                    &self.visible_receipts,
+                );
+                caps.can_revise &=
+                    self.revision_target.as_ref().is_some_and(|target| {
+                        target.root_session_id == *root_session_id
+                            && target.work_id == *work_id
+                    });
+                caps
+            }
         }
     }
 

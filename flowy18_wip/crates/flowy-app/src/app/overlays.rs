@@ -383,7 +383,7 @@ impl FlowyApp {
                 self.note("notice.history_outside_chat", cx);
             }
             Some(notifications::NotificationNavEffect::Session) => {
-                self.push_section(Section::Studio, cx);
+                self.open_work_inspector(cx);
             }
             Some(notifications::NotificationNavEffect::AutomationRun(
                 run_id,
@@ -703,7 +703,7 @@ impl FlowyApp {
                     panel.refresh_board_now(cx);
                 });
                 if *should_reopen {
-                    self.push_section(Section::Studio, cx);
+                    self.open_work_inspector(cx);
                 }
                 self.refresh_automation(cx);
                 cx.notify();
@@ -852,9 +852,7 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.close_dock_popovers();
-        self.push_section(Section::Studio, cx);
-        self.studio
-            .update(cx, flowy_studio::StudioPanel::open_primary_router);
+        self.select_navigation("chat", Section::Studio, cx);
         cx.notify();
     }
 
@@ -902,7 +900,7 @@ impl FlowyApp {
                 }
                 ArtifactHostFollowUp::Notice(key) => self.note(key, cx),
                 ArtifactHostFollowUp::PushStudioSection => {
-                    self.push_section(Section::Studio, cx);
+                    self.open_work_inspector(cx);
                 }
                 ArtifactHostFollowUp::Notify => cx.notify(),
             }

@@ -288,10 +288,11 @@ impl CloudSyncRuntime {
         CLOUD_TIERS
             .iter()
             .map(|spec| {
-                let resolved = match resolve_tier(spec.tier, models) {
-                    TierResolution::Available(model) => Some(model),
-                    TierResolution::Unavailable => None,
-                };
+                let resolved =
+                    match resolve_tier(spec.tier, models, effective_tier) {
+                        TierResolution::Available(model) => Some(model),
+                        TierResolution::Unavailable => None,
+                    };
                 let unavailable = resolved.is_none();
                 let locked = is_locked(spec.tier, effective_tier, resolved);
                 TierView {
@@ -337,7 +338,7 @@ impl CloudSyncRuntime {
                 return;
             }
             let TierResolution::Available(model) =
-                resolve_tier(tier, input.models)
+                resolve_tier(tier, input.models, rt.effective_tier)
             else {
                 // Never move the selected tier onto a model that cannot be
                 // routed: the chip would claim a tier the agent is not using.
@@ -513,10 +514,9 @@ impl CloudSyncRuntime {
                                     max_tokens: m.max_tokens,
                                     credit_rate: m.credit_rate,
                                     min_tier_level: u8::try_from(
-                                        m.min_tier_level.max(0),
+                                        m.min_tier_level,
                                     )
-                                    .unwrap_or(0)
-                                    .min(2),
+                                    .unwrap_or(u8::MAX),
                                     supports_vision: m.supports_vision,
                                 })
                                 .collect::<Vec<_>>();

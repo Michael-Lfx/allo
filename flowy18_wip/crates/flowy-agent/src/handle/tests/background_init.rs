@@ -113,6 +113,29 @@ fn a_receipt_for_a_busy_session_waits_instead_of_forking() {
 }
 
 #[test]
+fn studio_restart_never_claims_ordinary_pending_input_or_creates_a_router() {
+    let root = std::env::temp_dir()
+        .join(format!("flowy-studio-restart-{}", next_stamp()));
+    let config = LlmConfig {
+        api_key: None,
+        ..LlmConfig::default()
+    };
+    let before = AgentHandle::with_config(root.clone(), config.clone());
+    let id = before.accept_deferred("ordinary old draft").unwrap().id;
+    drop(before);
+    let studio = AgentHandle::for_studio(root.clone(), config, false);
+    studio.set_creation_enabled(true);
+    assert!(studio.run_accepted_once().unwrap().is_none());
+    let pending = studio.receipt_by_id(&id).unwrap();
+    assert_eq!(pending.attempts, 0);
+    assert_eq!(pending.text, "ordinary old draft");
+    assert!(!pending.cancelled);
+    assert!(studio.list_sessions().is_empty());
+    drop(studio);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn run_accepted_once_submits_the_receipt_prompt() {
     let root = std::env::temp_dir()
         .join(format!("flowy-exec-prompt-{}", next_stamp()));
@@ -239,12 +262,8 @@ fn review_attention_retry_delivery_recovers_only_the_selected_submission() {
         state: Arc::clone(&state),
     });
     let engine = Arc::new(
-        Engine::open(
-            root.clone(),
-            engine_config(&config, &root, &root),
-            observer,
-        )
-        .unwrap(),
+        Engine::open(root.clone(), engine_config(&config, &root), observer)
+            .unwrap(),
     );
     engine
         .create_session_with_metadata(
@@ -399,12 +418,9 @@ fn startup_completes_a_prepared_session_deletion_after_crash() {
     let observer: Arc<dyn TurnObserver> = Arc::new(UiObserver {
         state: Arc::new(HostState::new(root.clone(), None)),
     });
-    let engine = Engine::open(
-        root.clone(),
-        engine_config(&config, &root, &root),
-        observer,
-    )
-    .unwrap();
+    let engine =
+        Engine::open(root.clone(), engine_config(&config, &root), observer)
+            .unwrap();
     engine
         .create_session_with_metadata(
             "home".into(),
@@ -521,12 +537,9 @@ fn legacy_source_deletion_marker_is_migrated_to_cascade_cleanup() {
     let observer: Arc<dyn TurnObserver> = Arc::new(UiObserver {
         state: Arc::clone(&state),
     });
-    let engine = Engine::open(
-        root.clone(),
-        engine_config(&config, &root, &root),
-        observer,
-    )
-    .unwrap();
+    let engine =
+        Engine::open(root.clone(), engine_config(&config, &root), observer)
+            .unwrap();
     let output = root.join("outputs").join("submission-legacy");
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(
@@ -595,7 +608,7 @@ fn background_initialization_restores_sessions_and_announces_readiness() {
     let seed = AgentHandle::with_config(root.clone(), config.clone());
     let id = seed.create_home_session().unwrap();
     drop(seed);
-    let handle = AgentHandle::with_config_background(root.clone(), config);
+    let handle = AgentHandle::for_studio(root.clone(), config, true);
     handle
         .apply_config(LlmConfig {
             api_key: None,

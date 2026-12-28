@@ -3025,11 +3025,28 @@ fn chat_agent_trace_modal_opens_switches_filters_with_zero_jitter_and_closes_cle
             i18n.set_locale(Locale::En);
             panel.sync_i18n(i18n, cx);
             let sid1 = panel.agent.create_session().expect("create sid1");
-            let sid2 = panel.agent.create_session().expect("create sid2");
+            let sid2 =
+                panel.agent.create_router_session().expect("create sid2");
+            panel.agent.bind_opus_for_test(&sid2).unwrap();
             // Seed sid2 synchronously with a user turn so `open_session(&sid2)`
             // stays on `StudioSurface::Chat` without sleeping for background IO.
             panel.agent.select_session(&sid2).expect("select sid2");
-            panel.agent.send("second session msg").expect("send sid2");
+            panel
+                .agent
+                .submit_opus_submission(
+                    1,
+                    flowy_agent::PromptSubmission {
+                        text: "second session msg".to_owned(),
+                        display_text: None,
+                        skills: Vec::new(),
+                        references: Vec::new(),
+                        attachments: Vec::new(),
+                        quote: None,
+                    },
+                    None,
+                    &sid2,
+                )
+                .expect("send sid2");
             let _ = panel
                 .agent
                 .cancel_task(flowy_agent::TaskTarget::Session(sid2.clone()));
@@ -3319,11 +3336,24 @@ fn chat_context_detail_modal_locks_560px_and_closes_across_all_seven_paths(
         i18n.set_locale(Locale::En);
         panel.sync_i18n(i18n, cx);
         let sid1 = panel.agent.create_session().expect("create sid1");
-        let sid2 = panel.agent.create_session().expect("create sid2");
+        let sid2 = panel.agent.create_router_session().expect("create sid2");
+        panel.agent.bind_opus_for_test(&sid2).unwrap();
         panel.agent.select_session(&sid2).expect("select sid2");
         panel
             .agent
-            .send("second session ctx msg")
+            .submit_opus_submission(
+                1,
+                flowy_agent::PromptSubmission {
+                    text: "second session ctx msg".to_owned(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                    quote: None,
+                },
+                None,
+                &sid2,
+            )
             .expect("send sid2");
         let _ = panel
             .agent
@@ -3915,11 +3945,27 @@ fn board_turn_usage_auto_syncs_on_settle_live_stay_and_caps_global_backfill_at_6
     //    refresh snapshot and emit ONLY target-session Foreground turns — zero
     //    stale Global Background turns stealing worker slots!
     let target_sid = panel.update(&mut vcx, |panel, cx| {
-        let sid = panel.agent.create_session().expect("create target session");
+        let sid = panel
+            .agent
+            .create_router_session()
+            .expect("create target session");
+        panel.agent.bind_opus_for_test(&sid).unwrap();
         panel.agent.select_session(&sid).expect("select target");
         panel
             .agent
-            .send("foreground target prompt")
+            .submit_opus_submission(
+                1,
+                flowy_agent::PromptSubmission {
+                    text: "foreground target prompt".to_owned(),
+                    display_text: None,
+                    skills: Vec::new(),
+                    references: Vec::new(),
+                    attachments: Vec::new(),
+                    quote: None,
+                },
+                None,
+                &sid,
+            )
             .expect("send target turn");
         panel.enter_board_session(sid.clone(), cx);
         sid

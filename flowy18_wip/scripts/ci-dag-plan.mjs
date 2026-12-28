@@ -6,7 +6,7 @@
  * `cargo metadata --no-deps` (normal + build + dev dependency edges) plus
  * verified non-Cargo cross-crate file couplings. Any unknown event, empty diff,
  * git failure, manifest/lockfile/workflow/config/self edit, or unmapped path
- * fails closed to `full_matrix=true` (all 32 workspace crates).
+ * fails closed to `full_matrix=true` (all workspace crates).
  *
  * Usage:
  *   bun flowy18_wip/scripts/ci-dag-plan.mjs              # plan & write $GITHUB_OUTPUT
@@ -24,6 +24,7 @@ const ZERO_SHA_RE = /^0+$/;
 export const JOB_PARTITIONS = Object.freeze({
   linuxCoreNonAuto: [
     "flowy-core",
+    "flowy-pa-harness",
     "flowy-agent-store",
     "flowy-memory",
     "flowy-net",
@@ -47,6 +48,7 @@ export const JOB_PARTITIONS = Object.freeze({
   linuxCoreLibClippy: ["flowy-agent", "flowy-studio-ports"],
   linuxUi: [
     "flowy-ui",
+    "flowy-pa-client",
     "flowy-i18n",
     "flowy-shell",
     "flowy-library",
@@ -60,6 +62,7 @@ export const JOB_PARTITIONS = Object.freeze({
   sandbox: ["flowy-agent-core"],
   windowsCoreNonAgent: [
     "flowy-core",
+    "flowy-pa-harness",
     "flowy-agent-store",
     "flowy-memory",
     "flowy-net",
@@ -81,6 +84,7 @@ export const JOB_PARTITIONS = Object.freeze({
   ],
   windowsCore: [
     "flowy-core",
+    "flowy-pa-harness",
     "flowy-agent-store",
     "flowy-memory",
     "flowy-net",
@@ -103,6 +107,7 @@ export const JOB_PARTITIONS = Object.freeze({
   ],
   windowsUiFoundationNonAuto: [
     "flowy-ui",
+    "flowy-pa-client",
     "flowy-i18n",
     "flowy-shell",
     "flowy-library",
@@ -113,6 +118,7 @@ export const JOB_PARTITIONS = Object.freeze({
   ],
   windowsUiFoundation: [
     "flowy-ui",
+    "flowy-pa-client",
     "flowy-i18n",
     "flowy-automation",
     "flowy-shell",
@@ -445,7 +451,7 @@ export function decide({ eventName, event, headSha, run, dag }) {
   if (eventName !== "pull_request") {
     return buildPlanOutputs(dag.crateSet, {
       fullMatrix: true,
-      reason: `event \`${eventName || "unknown"}\` always runs full 32-crate matrix`,
+      reason: `event \`${eventName || "unknown"}\` always runs full ${dag.crates.length}-crate matrix`,
     });
   }
   const paths = changedPathsForPullRequest({ event, headSha, run });
@@ -495,9 +501,10 @@ export function selfTest(manifestPath) {
     throw new Error("git failed");
   };
 
-  // 1. Live workspace sanity: 32 crates & partitions aligned
-  check(() => assert.equal(dag.crates.length, 32, "expected 32 workspace crates"));
-  check(() => assert.equal(dag.manifestPaths.size, 32, "expected 32 member manifest paths"));
+  // 1. Live workspace sanity: exact crate count and aligned partitions
+  const workspaceSize = 34;
+  check(() => assert.equal(dag.crates.length, workspaceSize, "unexpected workspace crate count"));
+  check(() => assert.equal(dag.manifestPaths.size, workspaceSize, "unexpected member manifest count"));
   check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));
   check(() => assert.equal(partitionsMatchWorkspace(dag.crateSet), true, "JOB_PARTITIONS must match workspace"));
 
@@ -506,7 +513,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = decide({ eventName, event: {}, headSha: HEAD, run: fakeGit(["flowy18_wip/DESIGN.md"]), dag });
       assert.equal(r.fullMatrix, true, `${eventName} must force full_matrix`);
-      assert.equal(r.affectedCrates.length, 32);
+      assert.equal(r.affectedCrates.length, workspaceSize);
       assert.equal(r.outputs.run_sandbox, "true");
     });
   }
@@ -537,7 +544,7 @@ export function selfTest(manifestPath) {
     check(() => {
       const r = planFromPaths([badPath], dag);
       assert.equal(r.fullMatrix, true, `${badPath} must fail closed`);
-      assert.equal(r.affectedCrates.length, 32);
+      assert.equal(r.affectedCrates.length, workspaceSize);
     });
   }
 
@@ -596,6 +603,27 @@ export function selfTest(manifestPath) {
     assert.equal(r.outputs.run_windows_ui_foundation, "false");
     assert.equal(r.outputs.run_windows_ui_app, "true");
     assert.equal(r.outputs.windows_ui_app_crates, "flowy-studio flowy-app flowy-desktop");
+  });
+
+  // A PA-only change must select tests and all-targets Clippy on both platforms.
+  check(() => {
+    const r = planFromPaths(["flowy18_wip/crates/flowy-pa-harness/src/lib.rs"], dag);
+    assert.equal(r.fullMatrix, false);
+    assert.deepEqual(r.directSeeds, ["flowy-pa-harness"]);
+    assert.equal(r.outputs.run_linux_core, "true");
+    assert.equal(r.outputs.run_windows_core, "true");
+    assert.ok(r.outputs.linux_core_non_auto_crates.split(" ").includes("flowy-pa-harness"));
+    assert.ok(r.outputs.windows_core_non_agent_crates.split(" ").includes("flowy-pa-harness"));
+    assert.ok(r.outputs.windows_core_clippy_crates.split(" ").includes("flowy-pa-harness"));
+  });
+
+  check(() => {
+    const r = planFromPaths(["flowy18_wip/crates/flowy-pa-client/src/window.rs"], dag);
+    assert.deepEqual(r.directSeeds, ["flowy-pa-client"]);
+    assert.equal(r.fullMatrix, false);
+    for (const group of ["linux_ui_crates", "windows_ui_foundation_non_auto_crates", "windows_ui_foundation_clippy_crates"]) {
+      assert.ok(r.outputs[group].split(" ").includes("flowy-pa-client"));
+    }
   });
 
   // 8. Sandbox gating (flowy-agent-core IN vs OUT of R*(S))

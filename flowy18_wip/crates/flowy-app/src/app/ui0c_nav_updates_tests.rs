@@ -190,6 +190,7 @@ fn ui0c_repeat_search_fold_preserves_unsent_draft(cx: &TestAppContext) {
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.activate_quick_search_target(
             shell::quick_search::SearchTarget::FoldSection,
@@ -199,7 +200,9 @@ fn ui0c_repeat_search_fold_preserves_unsent_draft(cx: &TestAppContext) {
     settle_frames(&mut vcx);
 
     app.update(&mut vcx, |app, cx| {
-        app.fill_prompt("跨新建按钮保留的未发草稿", cx);
+        app.studio.update(cx, |panel, cx| {
+            panel.fill_prompt("跨新建按钮保留的未发草稿", cx);
+        });
     });
     settle_frames(&mut vcx);
 
@@ -286,6 +289,7 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
     let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
     app.update(&mut vcx, |app, cx| {
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app.studio.update(cx, |panel, cx| {
             panel.open_session("r-esc", cx);
@@ -369,10 +373,8 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
         assert!(!s.is_work_stage_active());
     });
 
-    // R2: Under A2 single-router shell, CreationEvent::Start from an active
-    // WorkSession exits the work stage cleanly back to the persistent primary
-    // Router (stashing the Work draft rather than creating a parallel Home
-    // session) and pre-fills the creation starter when the Router prompt is empty.
+    // A creation starter leaves Work inspection. The PA owns the new draft;
+    // it must not overwrite either the Work draft or the old session composer.
     let expected_starter =
         app.read_with(&vcx, |app, _| app.t("creation.starter"));
     app.update(&mut vcx, |app, cx| {
@@ -397,10 +399,29 @@ fn ui0c_escape_key_dismisses_drawer_then_work_stage_in_studio(
         assert_eq!(s.surface, flowy_studio::StudioSurface::Chat);
         assert!(!s.is_work_stage_active());
         assert_eq!(s.agent.active_session_id().as_deref(), Some("r-esc"));
-        assert_eq!(
+        assert!(!app.inspecting_work);
+        assert_eq!(app.pa.pending_draft(), Some(expected_starter.as_str()));
+        assert_ne!(
             s.prompt.read(cx).value().as_str(),
-            expected_starter.as_str(),
-            "Work draft must stay stashed on w-esc-1 and Router prompt receives creation starter"
+            expected_starter.as_str()
+        );
+    });
+    app.update(&mut vcx, |app, cx| {
+        app.open_work_inspector(cx);
+        app.studio.update(cx, |panel, cx| {
+            assert!(panel.open_work_in_main_stage(
+                "r-esc",
+                "w-esc-1",
+                "Esc 工单".to_owned(),
+                cx
+            ));
+        });
+    });
+    settle_frames(&mut vcx);
+    app.read_with(&vcx, |app, cx| {
+        assert_eq!(
+            app.studio.read(cx).compiled_draft_submission(cx).text,
+            "Draft before creation start"
         );
     });
 

@@ -219,7 +219,9 @@ impl FlowyApp {
             })
         };
         let subscriptions = vec![
+            cx.on_release(|app,cx|app.pa.disconnect(cx)),
             cx.on_app_quit(|app, cx| {
+                app.pa.disconnect(cx);
                 app.local_engine.update(cx, |rt, _| rt.stop());
                 app.herdsman.update(cx, |rt, _| rt.stop());
                 app.stop_automation_runtime(cx);
@@ -509,7 +511,9 @@ impl FlowyApp {
             notice: None,
             storage_error: false,
             auth: auth_entity,
+            pa: super::pa_surface::PaSurface::default(),
             studio,
+            inspecting_work: false,
             automation_view,
             ai_hardware,
             library,

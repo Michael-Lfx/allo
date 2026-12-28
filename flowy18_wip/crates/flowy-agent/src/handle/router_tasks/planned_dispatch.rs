@@ -341,6 +341,14 @@ impl AgentRuntime {
         &self,
         receipt: &AcceptedMessage,
     ) -> bool {
+        if !self.can_execute_target(
+            receipt
+                .target_session_id
+                .as_deref()
+                .or(receipt.session_hint.as_deref()),
+        ) {
+            return false;
+        }
         if !receipt.is_assignment() {
             return true;
         }

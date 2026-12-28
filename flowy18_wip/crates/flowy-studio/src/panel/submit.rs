@@ -14,7 +14,7 @@ use gpui::{Context, Window};
 use super::{PendingComposerInput, StudioEvent, StudioPanel, StudioSurface};
 use composer_queue::{self as cq, PullBackAttempt};
 use submission_dispatch::{
-    self as sd, LegacyHandoffOutcome, PromptSubmissionPlan, RouterCommitEffects,
+    self as sd, OpusCommitEffects, PromptSubmissionPlan,
 };
 
 impl StudioPanel {
@@ -135,6 +135,12 @@ impl StudioPanel {
             );
             return;
         }
+        if !self.agent.creation_enabled()
+            || !self.agent.is_opus_session(root_session_id)
+        {
+            self.emit_notice(Some("chat.legacy_session_handoff_hint"), cx);
+            return;
+        }
         self.open_work_in_main_stage(root_session_id, work_id, title, cx);
     }
 
@@ -144,109 +150,43 @@ impl StudioPanel {
         work_id: &str,
         title: &str,
     ) {
-        self.revision_target = Some(cq::build_revision_target(
-            root_session_id,
-            work_id,
-            title,
-            self.t("chat.bg_task_fallback"),
-        ));
-    }
-
-    /// Hands off from a retired legacy `Standard` session into a fresh
-    /// `Router` conversation, reusing the legacy session's bound workspace
-    /// directory (failing closed without corrupting state when that directory
-    /// is missing/unavailable) and preserving the user's typed draft text.
-    pub fn continue_legacy_in_new_chat(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<String, &'static str> {
-        let draft_text = self.prompt_text(cx);
-        let outcome = sd::create_legacy_handoff_session(
-            &self.agent,
-            &mut self.workspace_availability,
-        )
-        .map_err(|err| {
-            if err.emit_notice {
-                self.emit_notice(Some(err.key), cx);
-            }
-            err.key
-        })?;
-        let (legacy_id, new_router_id) = match outcome {
-            LegacyHandoffOutcome::AlreadyRouter(id) => return Ok(id),
-            LegacyHandoffOutcome::Created {
-                legacy_id,
-                new_router_id,
-            } => (legacy_id, new_router_id),
-        };
-
-        self.drafts.remove(&legacy_id);
-        self.draft_quotes.remove(&legacy_id);
-        self.active_quote = None;
-        self.quote_session = Some(new_router_id.clone());
-        self.revision_target = None;
-        self.pending_card_focus = None;
-        self.pending_card_scroll_target = None;
-        self.pending_card_focus_target = None;
-        self.stale_attention_notice = None;
-        self.close_all_popovers();
-        self.close_board_drawer_state(cx);
-        self.reset_drawer(cx);
-        self.invalidate_submission(cx);
-        self.draft_workspace = None;
-        self.session_opened_by_user = true;
-        self.surface = StudioSurface::Chat;
-        sd::sync_composer_for_handoff(&self.composer, &new_router_id, cx);
-        self.sync_dialogue_memory_context(false, cx);
-        self.sync_dialogue_memory_popovers(cx);
-        self.set_prompt_text(draft_text, cx);
-        self.sync_receipts();
-        self.refresh_active_workspace_availability();
-        self.refresh_chat(cx);
-        self.refresh_board_snapshot(cx);
-        self.refresh_trace_cache(cx);
-        self.refresh_mention_threads();
-        self.emit_notice(None, cx);
-        cx.emit(StudioEvent::SessionsChanged);
-        cx.notify();
-        Ok(new_router_id)
-    }
-
-    fn query_goal_progress(&mut self, cx: &mut Context<'_, Self>) {
-        let agent = self.agent.clone();
-        let root = agent.active_session_id();
-        let generation = agent.context_generation();
-        let epoch = agent.service_epoch();
-        let sequence = self.progress_sequence;
-        let workspace = self.draft_workspace();
-        self.set_prompt_text("", cx);
-        let job = cx.background_executor().spawn(async move {
-            let result = agent.goal_progress(workspace.as_ref());
-            (workspace, result)
+        self.revision_target = (self.agent.creation_enabled()
+            && self.agent.is_opus_session(root_session_id))
+        .then(|| {
+            cq::build_revision_target(
+                root_session_id,
+                work_id,
+                title,
+                self.t("chat.bg_task_fallback"),
+            )
         });
-        cx.spawn(async move |weak, cx| {
-            let (workspace, (notice, wake)) = job.await;
-            let _ = weak.update(cx, |panel, cx| {
-                if panel.progress_sequence != sequence
-                    || panel.agent.service_epoch() != epoch
-                    || panel.agent.context_generation() != generation
-                    || panel.agent.active_session_id() != root
-                    || panel.draft_workspace() != workspace
-                {
-                    return;
-                }
-                panel.emit_notice(Some(notice), cx);
-                if let Some(wake) = wake {
-                    cx.background_executor()
-                        .spawn(async move { wake() })
-                        .detach();
-                }
-            });
-        })
-        .detach();
+    }
+
+    /// A retired editor cannot move drafts or create a replacement session.
+    pub(super) fn show_legacy_notice(&mut self, cx: &mut Context<'_, Self>) {
+        let missing = match self.agent.active_session_id() {
+            Some(sid) => match self.agent.session_bound_workspace(&sid) {
+                Some(root) => !crate::workspaces::root_available(&root),
+                None => matches!(
+                    self.agent.session_origin(&sid),
+                    Some(flowy_agent::SessionOrigin::Project { .. })
+                ),
+            },
+            None => self
+                .draft_workspace()
+                .is_some_and(|ws| !crate::workspaces::root_available(&ws.root)),
+        };
+        self.emit_notice(
+            Some(if missing {
+                "project.folder_unavailable"
+            } else {
+                "chat.legacy_session_handoff_hint"
+            }),
+            cx,
+        );
     }
 
     pub fn send_prompt(&mut self, cx: &mut Context<'_, Self>) {
-        self.progress_sequence = self.progress_sequence.wrapping_add(1);
         if self.submission_pending {
             return;
         }
@@ -278,7 +218,7 @@ impl StudioPanel {
             cx,
         );
         match plan {
-            PromptSubmissionPlan::GoalProgress => self.query_goal_progress(cx),
+            PromptSubmissionPlan::ReadOnly => self.show_legacy_notice(cx),
             PromptSubmissionPlan::Reject(notice) => {
                 let effective = if is_work_revision
                     && notice == "notice.prompt_empty"
@@ -294,21 +234,14 @@ impl StudioPanel {
             PromptSubmissionPlan::ReviseWork { target, rev_brief } => {
                 self.dispatch_work_revision(target, raw_draft, rev_brief, cx);
             }
-            PromptSubmissionPlan::Defer {
-                active_session,
+            PromptSubmissionPlan::DeferOpus {
+                session_id,
                 submission,
-                allow_cold_start_draft,
             } => {
-                let draft_ws = self.draft_workspace();
-                match sd::commit_deferred_prompt(
+                match sd::defer_opus(
                     &self.agent,
                     &self.composer,
-                    (
-                        active_session.as_deref(),
-                        draft_ws,
-                        submission,
-                        allow_cold_start_draft,
-                    ),
+                    (&session_id, submission),
                     (pending_override.as_ref(), submitted_quote),
                     &mut self.draft_quotes,
                     cx,
@@ -331,16 +264,15 @@ impl StudioPanel {
                     Err(error) => self.emit_notice(Some(error), cx),
                 }
             }
-            PromptSubmissionPlan::DispatchRouter {
-                active_session,
+            PromptSubmissionPlan::SubmitOpus {
+                session_id,
                 submission,
                 direct_user_raw_digest,
             } => {
-                let draft_ws = self.draft_workspace();
                 let submitted_selection_seq =
                     self.dialogue_memory.read(cx).selection_seq();
                 let executor = cx.background_executor().clone();
-                let launched = sd::launch_router_dispatch(
+                let launched = sd::submit_opus(
                     (
                         &mut self.submission,
                         &mut self.submission_generation,
@@ -352,8 +284,7 @@ impl StudioPanel {
                     (
                         submission,
                         direct_user_raw_digest,
-                        active_session.clone(),
-                        draft_ws,
+                        session_id.clone(),
                         pending_override.as_ref(),
                         submitted_quote.clone(),
                     ),
@@ -390,14 +321,10 @@ impl StudioPanel {
                         {
                             panel.drafts.remove(committed_id);
                         }
-                        let effects = sd::settle_router_submission_outcome(
+                        let effects = sd::settle_opus_submission(
                             &panel.composer,
                             result,
-                            (
-                                active.as_deref(),
-                                active_session.as_deref(),
-                                draft_matches,
-                            ),
+                            (active.as_deref(), &session_id, draft_matches),
                             (
                                 submitted_quote.as_ref(),
                                 &mut panel.active_quote,
@@ -405,7 +332,7 @@ impl StudioPanel {
                             ),
                             cx,
                         );
-                        panel.apply_router_commit_effects(
+                        panel.apply_opus_commit_effects(
                             effects,
                             submitted_selection_seq,
                             cx,
@@ -473,6 +400,14 @@ impl StudioPanel {
                 ),
                 cx,
             );
+            return false;
+        }
+        if self.agent.active_session_id().as_deref()
+            != Some(target.root_session_id.as_str())
+            || !self.agent.creation_enabled()
+            || !self.agent.is_opus_session(&target.root_session_id)
+        {
+            self.emit_notice(Some("notice.work_action_blocked"), cx);
             return false;
         }
         if let Some(notice) = self.revision_attachment_block_notice(cx) {
@@ -708,30 +643,19 @@ impl StudioPanel {
         cx.notify();
     }
 
-    fn apply_router_commit_effects(
+    fn apply_opus_commit_effects(
         &mut self,
-        effects: RouterCommitEffects,
+        effects: OpusCommitEffects,
         submitted_selection_seq: u64,
         cx: &mut Context<'_, Self>,
     ) {
         match effects {
-            RouterCommitEffects::ActiveSessionCommitted {
-                clear_prompt_text,
-            } => {
+            OpusCommitEffects::ActiveSessionCommitted { clear_prompt_text } => {
                 self.submission = None;
                 if clear_prompt_text {
                     self.set_prompt_text("", cx);
                 }
                 self.session_opened_by_user = true;
-                // First activation of a shared Home Router advances the host
-                // selection. Carry only the folder still selected in the UI
-                // across this active commit, never a background return.
-                let folder = self.draft_workspace.take();
-                if self.host_owns_shell_top_bar {
-                    self.drawer.update(cx, |drawer, cx| {
-                        drawer.bind_team_folder(folder, cx);
-                    });
-                }
                 self.surface = StudioSurface::Chat;
                 let stale_tokens = self.dialogue_memory.update(cx, |dm, cx| {
                     dm.discard_pending_selections_up_to(
@@ -752,13 +676,13 @@ impl StudioPanel {
                 self.emit_notice(None, cx);
                 cx.emit(StudioEvent::SessionsChanged);
             }
-            RouterCommitEffects::BackgroundSessionCommitted => {
+            OpusCommitEffects::BackgroundSessionCommitted => {
                 self.submission = None;
                 self.refresh_board_snapshot(cx);
                 self.refresh_mention_threads();
                 cx.emit(StudioEvent::SessionsChanged);
             }
-            RouterCommitEffects::FailedInActiveSession {
+            OpusCommitEffects::FailedInActiveSession {
                 notice_key,
                 clear_submission,
             } => {
@@ -767,7 +691,7 @@ impl StudioPanel {
                 }
                 self.emit_notice(Some(notice_key), cx);
             }
-            RouterCommitEffects::Discarded => self.submission = None,
+            OpusCommitEffects::Discarded => self.submission = None,
         }
         self.refresh_working(cx);
         cx.notify();
@@ -780,8 +704,8 @@ impl StudioPanel {
         clear_prompt_text: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        self.apply_router_commit_effects(
-            RouterCommitEffects::ActiveSessionCommitted { clear_prompt_text },
+        self.apply_opus_commit_effects(
+            OpusCommitEffects::ActiveSessionCommitted { clear_prompt_text },
             submitted_selection_seq,
             cx,
         );

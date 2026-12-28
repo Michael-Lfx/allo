@@ -597,7 +597,7 @@ mod tests {
     use super::*;
     use crate::client::FlowyEnvelope;
     use crate::config::Config;
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     fn envelope(data: serde_json::Value) -> FlowyEnvelope {
@@ -949,8 +949,8 @@ mod tests {
                 ),
             ] {
                 let (mut stream, _) = listener.accept().expect("accept");
-                let mut buf = [0_u8; 4096];
-                let _ = stream.read(&mut buf);
+                flowy_net::test_support::drain_request(&stream)
+                    .expect("read complete test request");
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()

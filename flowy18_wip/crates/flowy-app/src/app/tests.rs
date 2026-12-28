@@ -156,7 +156,7 @@ fn skills_and_personalization_are_direct_navigation_items(
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::MySkills);
         assert_eq!(app.active_dialog, state::ActiveDialog::None);
-        assert_eq!(app.nav_back.last(), Some(&Section::Skills));
+        assert_eq!(app.nav_back.last(), Some(&(Section::Skills, false)));
     });
     open_personalization_via_settings(cx, &app, &personalization);
     cx.update_entity(&app, super::FlowyApp::navigate_back);
@@ -175,7 +175,7 @@ fn skills_and_personalization_are_direct_navigation_items(
     open_personalization_via_settings(cx, &app, &personalization);
     cx.read_entity(&app, |app, _| {
         assert_eq!(app.section, Section::More);
-        assert_eq!(app.nav_back.last(), Some(&Section::Skills));
+        assert_eq!(app.nav_back.last(), Some(&(Section::Skills, false)));
     });
     let _ = std::fs::remove_dir_all(root);
 }
@@ -405,6 +405,7 @@ fn home_workspace_picker_and_chat_header_path_follow_session_first_contract(
                 cx,
             );
             app.screen = Screen::Main;
+            app.inspecting_work = true;
             app.ota.update(cx, |ota, _| ota.set_checked(true));
             app
         });
@@ -544,6 +545,7 @@ fn startup_chat_picker_long_folder_chip_and_mru_pin_contract(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
     });
@@ -1296,6 +1298,7 @@ fn ux06_ux07_dock_sidebar_attention_subrows_click_locates_card_two_and_dismiss_u
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app
@@ -1584,6 +1587,7 @@ fn s2_t3_four_entries_same_screen_with_open_sidebar_and_colliding_card_titles(
         let mut app =
             FlowyApp::new(SessionStore::new(root.clone()), false, window, cx);
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.dock_visible = true;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
@@ -2011,6 +2015,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             crate::app::runtime::cloud_sync::CloudSyncRuntime::reset,
         );
         app.screen = Screen::Main;
+        app.inspecting_work = true;
         app.section = Section::Studio;
         app.ota.update(cx, |ota, _| ota.set_checked(true));
         app

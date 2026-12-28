@@ -77,6 +77,7 @@ fn chat_surface_enter_submits_through_the_chat_composer(
                 ..Default::default()
             }]);
             panel.cloud_ready = true;
+            super::open_opus(panel, cx);
             panel.set_surface(StudioSurface::Chat, cx);
             panel.fill_prompt("hello", cx);
         });
@@ -96,7 +97,7 @@ fn chat_surface_enter_submits_through_the_chat_composer(
 }
 
 #[gpui::test]
-fn enter_submits_the_draft_and_shift_enter_inserts_a_newline(
+fn legacy_home_keeps_shift_enter_newline_and_cannot_submit_on_enter(
     cx: &mut TestAppContext,
 ) {
     let root = crate::test_support::temp_test_path("flowy-studio-enter");
@@ -140,7 +141,7 @@ fn enter_submits_the_draft_and_shift_enter_inserts_a_newline(
         let handle = panel.read(cx).prompt.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     });
-    // Home surface: Shift+Enter inserts a newline, Enter submits.
+    // The old Home surface preserves text without dispatching a PA turn.
     cx.simulate_keystrokes("shift-enter");
     cx.read_entity(&panel, |panel, cx| {
         assert_eq!(visible_prompt(panel, cx), "hello\n");
@@ -148,9 +149,10 @@ fn enter_submits_the_draft_and_shift_enter_inserts_a_newline(
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     cx.read_entity(&panel, |panel, cx| {
-        // Submitting queues the cleared draft for the next render.
-        assert_eq!(visible_prompt(panel, cx), "");
-        assert!(panel.agent.has_messages());
+        assert_eq!(visible_prompt(panel, cx), "hello\n");
+        assert_eq!(panel.notice, Some("chat.legacy_session_handoff_hint"));
+        assert!(panel.agent.list_sessions().is_empty());
+        assert_eq!(panel.agent.pending_acceptances().len(), 0);
     });
 
     drop(panel);
@@ -409,6 +411,7 @@ fn quote_banner_overwrites_clears_isolates_sessions_and_roundtrips_skill_prompt(
         assert_eq!(compiled.skills[0].skill_id, "flowy/xlsx-summary");
         panel.catalog_loading = true;
         panel.cloud_ready = false;
+        panel.agent.bind_opus_for_test(&sid_a.borrow()).unwrap();
         panel.send_prompt(cx);
         assert!(
             panel.active_quote.is_none(),
@@ -586,6 +589,7 @@ fn unfocused_prompt_accepts_replace_all_and_submits_via_send_button(
     // chat-send and submits the text cleanly without OS focus on the textarea.
     let prompt_entity = cx.read_entity(&panel, |panel, _| panel.prompt.clone());
     panel.update(cx, |panel, cx| {
+        super::open_opus(panel, cx);
         let mut en = I18n::embedded("Flowy");
         en.set_locale(flowy_i18n::Locale::En);
         panel.sync_i18n(en, cx);
@@ -669,6 +673,7 @@ fn composer_context_ring_hidden_on_home_and_opens_diagnostics_context_in_chat(
             .agent
             .create_router_session()
             .expect("create router session");
+        panel.agent.bind_opus_for_test(&empty_sid).unwrap();
         panel.open_session(&empty_sid, cx);
         panel.set_surface(StudioSurface::Chat, cx);
         panel.refresh_board_snapshot(cx);

@@ -5,6 +5,7 @@ mod init;
 mod navigation;
 mod notifications;
 mod overlays;
+mod pa_surface;
 mod personalization;
 mod render;
 mod runtime;
@@ -78,12 +79,15 @@ pub struct FlowyApp {
     pub screen: Screen,
     pub section: Section,
     pub dock_visible: bool,
-    pub nav_back: Vec<Section>,
-    pub nav_forward: Vec<Section>,
+    nav_back: Vec<(Section, bool)>,
+    nav_forward: Vec<(Section, bool)>,
     pub notice: Option<&'static str>,
     storage_error: bool,
     auth: Entity<auth::AuthController>,
+    pa: pa_surface::PaSurface,
     pub studio: Entity<StudioPanel>,
+    /// Explicit Work/creation inspection, never the default assistant.
+    inspecting_work: bool,
     automation_view: Entity<flowy_studio::AutomationManagerView>,
     ai_hardware: Entity<flowy_studio::AiHardwareView>,
     library: Entity<LibraryPanel>,
@@ -186,6 +190,8 @@ impl FlowyApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.service_epoch = self.service_epoch.wrapping_add(1);
+        self.inspecting_work = false;
+        self.pa.disconnect(cx);
         self.workspace_picker_generation =
             self.workspace_picker_generation.wrapping_add(1);
         self.cloud_sync
@@ -768,6 +774,9 @@ impl FlowyApp {
             E::OpenAutomationsPopover { session_id, target } => {
                 let active = self.studio.read(cx).agent.active_session_id();
                 if active.as_deref() == Some(session_id.as_str()) {
+                    if self.section == Section::Studio {
+                        self.open_work_inspector(cx);
+                    }
                     let target = *target;
                     self.studio.update(cx, |panel, cx| {
                         if panel.surface != flowy_studio::StudioSurface::Chat {
@@ -846,7 +855,7 @@ impl FlowyApp {
                 self.studio.update(cx, |panel, cx| {
                     panel.new_task_with_installed_skill(id, cx);
                 });
-                self.push_section(Section::Studio, cx);
+                self.open_work_inspector(cx);
             }
             E::FillPromptKey(prompt) => {
                 if self.screen != Screen::Main {
@@ -968,7 +977,7 @@ impl FlowyApp {
         if self.screen != Screen::Main {
             return;
         }
-        if self.nav_back.last() == Some(&Section::Studio) {
+        if matches!(self.nav_back.last(), Some((Section::Studio, _))) {
             self.nav_back.pop();
         }
         self.section = Section::Studio;

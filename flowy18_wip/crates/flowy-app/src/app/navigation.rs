@@ -199,7 +199,7 @@ impl FlowyApp {
                 let _ = weak_close.update(cx, |app, cx| {
                     app.close_tasks_drawer(cx);
                     if focus_studio {
-                        app.push_section(Section::Studio, cx);
+                        app.open_work_inspector(cx);
                     }
                 });
             });
@@ -226,6 +226,7 @@ impl FlowyApp {
         let studio = self.studio.read(cx);
         let (_, waiting_count, _) = studio.task_drawer_badge_counts();
         let in_studio_chat = self.section == Section::Studio
+            && self.inspecting_work
             && studio.surface != StudioSurface::Board;
         let deliverables_open = studio.is_drawer_open(cx);
         let env_needs_attention = studio.host_env_needs_attention();
@@ -346,22 +347,34 @@ impl FlowyApp {
         self.open_quick_search(cx);
     }
 
+    // The PA and the work inspector share a sidebar section, not a destination.
+    fn history_entry(&self, section: Section) -> (Section, bool) {
+        (
+            section,
+            section == Section::Studio
+                && (self.inspecting_work || self.section == Section::Board),
+        )
+    }
+
     pub(in crate::app) fn navigate_back(&mut self, cx: &mut Context<'_, Self>) {
         self.sync_section_from_studio(cx);
         if self.screen == Screen::Main
             && self.section == Section::More
             && self.memory_return_context.is_some()
-            && self.nav_back.last() == Some(&Section::Studio)
+            && matches!(self.nav_back.last(), Some((Section::Studio, _)))
         {
-            self.nav_forward.push(self.section);
+            self.nav_forward.push(self.history_entry(self.section));
             self.return_from_memory_management(cx);
             return;
         }
         let Some(previous) = self.nav_back.pop() else {
             return;
         };
-        self.nav_forward.push(self.section);
-        self.apply_section(previous, cx);
+        self.nav_forward.push(self.history_entry(self.section));
+        if previous.0 == Section::Studio {
+            self.inspecting_work = previous.1;
+        }
+        self.apply_section(previous.0, cx);
     }
 
     pub(in crate::app) fn navigate_forward(
@@ -378,8 +391,11 @@ impl FlowyApp {
         } else {
             self.section
         };
-        self.nav_back.push(back_entry);
-        self.apply_section(next, cx);
+        self.nav_back.push(self.history_entry(back_entry));
+        if next.0 == Section::Studio {
+            self.inspecting_work = next.1;
+        }
+        self.apply_section(next.0, cx);
     }
 
     pub(in crate::app) fn push_section(
@@ -403,7 +419,7 @@ impl FlowyApp {
         else {
             return false;
         };
-        self.nav_back.push(back_entry);
+        self.nav_back.push(self.history_entry(back_entry));
         self.nav_forward.clear();
         true
     }
@@ -449,10 +465,9 @@ impl FlowyApp {
             }
             super::creation::CreationEvent::Start => {
                 let starter = self.t("creation.starter");
-                self.push_section(Section::Studio, cx);
-                self.studio.update(cx, |panel, cx| {
-                    panel.start_fresh_home_task(&starter, cx);
-                });
+                self.studio.update(cx, StudioPanel::return_to_router_stage);
+                self.select_navigation("chat", Section::Studio, cx);
+                self.pa.offer_starter(self.screen, &starter, cx);
             }
         }
     }
@@ -562,8 +577,9 @@ impl FlowyApp {
     ) {
         self.close_dock_popovers();
         if id == "chat" {
+            self.inspecting_work = false;
             self.push_section(Section::Studio, cx);
-            self.studio.update(cx, StudioPanel::resume_primary_chat);
+            cx.notify();
             return;
         }
         if id == "memory" {
@@ -822,6 +838,14 @@ impl FlowyApp {
         })
     }
 
+    // Work history, Board details and bound creations have their own viewer.
+    // Only explicit inspection opens it. The Chat tab always selects PA.
+    pub(super) fn open_work_inspector(&mut self, cx: &mut Context<'_, Self>) {
+        self.inspecting_work = true;
+        self.push_section(Section::Studio, cx);
+        cx.notify();
+    }
+
     pub(super) fn focus_current_conversation(
         &mut self,
         id: &str,
@@ -832,7 +856,7 @@ impl FlowyApp {
             self.note("notice.history_outside_chat", cx);
             return;
         }
-        self.push_section(Section::Studio, cx);
+        self.open_work_inspector(cx);
     }
 
     pub(in crate::app) fn activate_quick_search_target(
@@ -889,7 +913,7 @@ impl FlowyApp {
                     )
                 });
                 if opened {
-                    self.push_section(Section::Studio, cx);
+                    self.open_work_inspector(cx);
                 } else if self.notice.is_none() && !self.storage_error {
                     self.note("library.source.unavailable", cx);
                 }
@@ -913,16 +937,14 @@ impl FlowyApp {
                     )
                 });
                 match res {
-                    Ok(()) => self.push_section(Section::Studio, cx),
+                    Ok(()) => self.open_work_inspector(cx),
                     Err(err) => self.note(err, cx),
                 }
             }
             T::FoldSection => {
-                self.push_section(Section::Studio, cx);
-                let res = self.studio.update(cx, |panel, cx| {
-                    panel.open_primary_router(cx);
-                    panel.fold_current_section(cx)
-                });
+                self.open_work_inspector(cx);
+                let res =
+                    self.studio.update(cx, StudioPanel::fold_current_section);
                 if let Err(err) = res {
                     self.note(err, cx);
                 } else {
