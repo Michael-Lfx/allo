@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -93,6 +93,50 @@ struct Binding {
     limit: usize,
     turns: Mutex<Vec<String>>,
     outcomes: Mutex<BTreeMap<String, Value>>,
+    streams: Arc<ActiveStreams>,
+}
+
+#[derive(Default)]
+struct ActiveStreams {
+    count: Mutex<usize>,
+    idle: Condvar,
+}
+
+struct StreamGuard(Arc<ActiveStreams>);
+
+impl ActiveStreams {
+    fn enter(self: &Arc<Self>) -> StreamGuard {
+        *self
+            .count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        StreamGuard(Arc::clone(self))
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let Ok(count) = self.count.lock() else {
+            return false;
+        };
+        self.idle
+            .wait_timeout_while(count, timeout, |n| *n != 0)
+            .is_ok_and(|(n, _)| *n == 0)
+    }
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let mut count = self
+            .0
+            .count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count -= 1;
+        let idle = *count == 0;
+        drop(count);
+        if idle {
+            self.0.idle.notify_all();
+        }
+    }
 }
 
 fn owner_key(id: i64) -> String {
@@ -227,6 +271,7 @@ impl Gateway {
             limit,
             turns: Mutex::new(Vec::new()),
             outcomes: Mutex::new(BTreeMap::new()),
+            streams: Arc::default(),
         }));
         gateway.check_owner()?;
         Ok(gateway)
@@ -254,6 +299,12 @@ impl Gateway {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
+    }
+
+    /// Block off the runtime until all currently open local streams exit.
+    /// This neither prevents new streams nor proves remote settlement.
+    pub fn wait_for_idle(&self, timeout: Duration) -> bool {
+        self.0.streams.wait(timeout)
     }
 
     fn session(&self) -> Result<Session, &'static str> {
@@ -288,6 +339,8 @@ impl Gateway {
     pub fn stream(&self) -> StreamFn {
         let gateway = self.clone();
         Arc::new(move |requested, context, options| {
+            // Register before spawn so even an unpolled task counts.
+            let active = gateway.0.streams.enter();
             let (mut tx, rx) =
                 create_assistant_message_event_stream_with_cancellation(
                     &options.signal,
@@ -297,6 +350,7 @@ impl Gateway {
             let context = context.clone();
             let tokens = options.max_tokens.unwrap_or(OUTPUT_LIMIT);
             tokio::spawn(async move {
+                let _active = active;
                 let result = if matched {
                     gateway.forward(&context, tokens, &mut tx).await
                 } else {
@@ -503,6 +557,25 @@ mod tests {
     use super::*;
     use flowy_auth::{CloudModel, TurnCreditUsageCall};
     use std::collections::HashSet;
+
+    #[test]
+    fn idle_wait_counts_unpolled_and_cancelled_streams_until_the_last_exit() {
+        let streams = Arc::<ActiveStreams>::default();
+        assert!(streams.wait(Duration::ZERO));
+        let first = streams.enter();
+        let second = streams.enter();
+        let unpolled = async move { drop(first) };
+        assert!(!streams.wait(Duration::ZERO));
+        drop(unpolled);
+        assert!(!streams.wait(Duration::ZERO));
+        let worker = std::thread::spawn(move || drop(second));
+        assert!(streams.wait(Duration::from_secs(2)));
+        worker.join().unwrap();
+        let later = streams.enter();
+        assert!(!streams.wait(Duration::ZERO));
+        drop(later);
+        assert!(streams.wait(Duration::ZERO));
+    }
 
     #[test]
     fn profile_pending_still_requires_a_verified_identity_and_redacts_failures()

@@ -135,15 +135,43 @@ fn config(
     }
 }
 
+pub struct Reply {
+    pub text: String,
+    messages: Vec<AgentMessage>,
+}
+
+pub struct Input {
+    text: String,
+    history: Vec<AgentMessage>,
+}
+
+impl From<String> for Input {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            history: vec![],
+        }
+    }
+}
+
+impl Reply {
+    pub fn follow_up(self, text: &str) -> Input {
+        Input {
+            text: text.to_owned(),
+            history: self.messages,
+        }
+    }
+}
+
 pub async fn run(
     model: Model,
     stream: StreamFn,
     system: String,
-    prompt: String,
+    prompt: Input,
     tools: Vec<Arc<dyn AgentTool>>,
     cancel: CancellationToken,
     session: String,
-) -> Result<String, String> {
+) -> Result<Reply, String> {
     let signal = cancel.child_token();
     let _guard = signal.clone().drop_guard();
     let events = Arc::new(Turn {
@@ -152,7 +180,7 @@ pub async fn run(
     });
     let context = AgentContext {
         system_prompt: system,
-        messages: Vec::new(),
+        messages: prompt.history,
         tools,
     };
     let now = std::time::SystemTime::now()
@@ -161,7 +189,7 @@ pub async fn run(
         .as_millis();
     let timestamp = i64::try_from(now).map_err(|error| error.to_string())?;
     let turn = run_agent_loop(
-        vec![AgentMessage::User(UserMessage::new(prompt, timestamp))],
+        vec![AgentMessage::User(UserMessage::new(prompt.text, timestamp))],
         context,
         config(model, signal, session),
         events.clone(),
@@ -194,7 +222,10 @@ pub async fn run(
             format!("unfinished assistant turn ({})", last.stop_reason.as_str())
         }));
     }
-    Ok(Content::text_only(&last.content, ""))
+    Ok(Reply {
+        text: Content::text_only(&last.content, ""),
+        messages,
+    })
 }
 
 #[cfg(test)]
@@ -296,12 +327,13 @@ mod tests {
             local(),
             stream,
             "local".into(),
-            "hello".into(),
+            "hello".to_owned().into(),
             vec![take(log)],
             CancellationToken::new(),
             "test".into(),
         )
         .await
+        .map(|reply| reply.text)
     }
 
     #[tokio::test]
@@ -412,7 +444,7 @@ mod tests {
             local(),
             never,
             "local".into(),
-            "input".into(),
+            "input".to_owned().into(),
             vec![],
             cancel.clone(),
             "test".into(),
@@ -430,7 +462,7 @@ mod tests {
             local(),
             stream(vec![]),
             "local".into(),
-            "input".into(),
+            "input".to_owned().into(),
             vec![],
             cancel,
             "test".into(),

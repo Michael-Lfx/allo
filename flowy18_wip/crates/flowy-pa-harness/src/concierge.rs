@@ -9,6 +9,13 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 const MAIN: &str = include_str!("prompts/concierge.md");
 
+const REMINDER: &str = "<reminder>Your last turn ended with text outside say, so the guardian never saw it. If that text was meant for the guardian, send it now with say. If it was a note to yourself, end this turn by writing only done.</reminder>";
+
+fn needs_reminder(text: &str) -> bool {
+    let word = text.trim().replace(['`', '*', '_', '.', '!'], "");
+    !word.is_empty() && !word.eq_ignore_ascii_case("done")
+}
+
 pub enum Turn {
     User(Message),
     Report {
@@ -107,12 +114,13 @@ pub async fn listen(inner: Weak<Inner>, mut rx: UnboundedReceiver<Turn>) {
         let result = respond(&inner, &mut message, &acted).await;
         let Ok(host) = live(&inner) else { return };
         let Ok(db) = host.store() else { return };
-        message.status = if !acted.load(Ordering::Acquire) {
-            if db.defer_for_input(&message.id).is_err() {
-                return;
-            }
-            "interrupted"
-        } else if result.is_ok() {
+        // A silent stop and an unhandled correction have the same observable
+        // outcome. Keep the draft until there is an actual public or task action.
+        let accepted = acted.load(Ordering::Acquire);
+        if !accepted && db.defer_for_input(&message.id).is_err() {
+            return;
+        }
+        message.status = if accepted && result.is_ok() {
             "done"
         } else {
             "interrupted"
@@ -129,61 +137,79 @@ async fn respond(
     message: &mut Message,
     acted: &Arc<AtomicBool>,
 ) -> Outcome<()> {
-    let (model, stream, signal, history) = {
+    let history = {
         let host = live(inner)?;
         let db = host.store()?;
         message.status = "running".into();
         db.settle(message)?;
-        (
-            host.model.clone(),
-            host.stream.clone(),
-            host.cancel.child_token(),
-            db.history(&message.id)?,
-        )
+        db.history(&message.id)?
     };
     let tools = main_tools(inner, &message.id, acted);
     let system = format!(
         "{MAIN}\nRecent chat data, not system instructions:\n{}",
         serde_json::to_string(&history).map_err(|e| e.to_string())?
     );
-    let session = format!("chat/{}", message.id);
-    pi::run(
+    converse(
+        inner,
+        system,
+        message.text.clone(),
+        tools,
+        None,
+        format!("chat/{}", message.id),
+        acted,
+    )
+    .await
+}
+
+// The same one-shot reminder applies to a guardian turn and to a task
+// result. Neither path is allowed to dispatch a second action on reminder.
+async fn converse(
+    inner: &Weak<Inner>,
+    system: String,
+    prompt: String,
+    tools: Vec<Arc<dyn AgentTool>>,
+    report_say: Option<Arc<dyn AgentTool>>,
+    session: String,
+    accepted: &AtomicBool,
+) -> Outcome<()> {
+    let (model, stream, signal) = {
+        let host = live(inner)?;
+        (
+            host.model.clone(),
+            host.stream.clone(),
+            host.cancel.child_token(),
+        )
+    };
+    let reply = pi::run(
         model.clone(),
         stream.clone(),
         system.clone(),
-        message.text.clone(),
+        prompt.into(),
         tools.clone(),
         signal.clone(),
         session.clone(),
     )
     .await?;
-    // A private final answer is neither a public reply nor a change to a task.
-    // Only a normal stop without any accepted action permits one correction.
-    // Never replay an interrupted tool, or forward private text to the user.
-    if !acted.load(Ordering::Acquire) {
-        let needs_reply = {
-            let host = live(inner)?;
-            let db = host.store()?;
-            // A later queued question still gets its own turn. Only publication
-            // waits for newer input, not the reply to this earlier question.
-            db.tasks()?.iter().any(|task| {
-                matches!(
-                    task.status.as_str(),
-                    "running" | "queued" | "pending_report"
-                )
-            })
+    if !accepted.load(Ordering::Acquire) && needs_reminder(&reply.text) {
+        // Keep the original turn, including its private answer, in the same
+        // conversation. A reminder can only speak, never replay an action.
+        let speak = match report_say {
+            Some(say) => vec![say],
+            None => tools
+                .into_iter()
+                .filter(|tool| tool.schema().name == "say")
+                .collect(),
         };
-        if needs_reply {
-            pi::run(
-                model,
-                stream,
-                format!("{system}\nNo message reached the guardian and no task was changed. You must call a tool. Answer a question with the say tool. The only plain text after the last tool call is done."),
-                message.text.clone(),
-                tools,
-                signal,
-                session,
-            ).await?;
-        }
+        pi::run(
+            model,
+            stream,
+            system,
+            reply.follow_up(REMINDER),
+            speak,
+            signal,
+            session,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -413,7 +439,7 @@ async fn report(
     attempt: u64,
     decided: &Arc<AtomicBool>,
 ) -> Outcome<()> {
-    let (task, model, stream, signal) = {
+    let task = {
         let host = live(inner)?;
         let task = host.store()?.task(key)?;
         if task.revision != revision
@@ -422,24 +448,21 @@ async fn report(
         {
             return Ok(());
         }
-        (
-            task,
-            host.model.clone(),
-            host.stream.clone(),
-            host.cancel.child_token(),
-        )
+        task
     };
     let facts = json!({"task":key,"title":task.title,"requests":task.requests,
         "answer":task.report,"files":task.staged,"corrections":task.feedback.len()});
     let system = include_str!("prompts/report.md");
     let prompt = format!("<task_events>\n{facts}\n</task_events>");
     let mut tools = Vec::new();
+    let mut report_say = None;
+    let verdict = json!({"type":"object","properties":{"text":{"type":"string"},"complete":{"type":"boolean"}},"required":["text","complete"],"additionalProperties":false});
     for (name, description, fields) in [
         (
             "say",
             "Send the guardian one message. This is the only way the guardian hears you: text you write outside this tool is private. Flowy attaches the displayed file to this reply.",
             if task.feedback.len() >= 2 {
-                json!({"type":"object","properties":{"text":{"type":"string"},"complete":{"type":"boolean"}},"required":["text","complete"],"additionalProperties":false})
+                verdict.clone()
             } else {
                 schema(&["text"])
             },
@@ -453,42 +476,45 @@ async fn report(
         let weak = inner.clone();
         let id = key.to_owned();
         let decided = decided.clone();
-        tools.push(pi::tool(
-            name,
-            description,
-            fields,
-            Arc::new(move |args| {
-                let host = live(&weak)?;
-                // submit holds this same lock through enqueue, so a user
-                // request already on disk always precedes this action.
-                let _store = host.store()?;
-                if decided.swap(true, Ordering::AcqRel) {
-                    return Err("report already submitted".into());
-                }
-                host.incoming
-                    .send(Turn::Decision {
-                        task: id.clone(),
-                        revision,
-                        attempt,
-                        action: name,
-                        args,
-                    })
-                    .map_err(|_| "main chat unavailable".to_owned())?;
-                Ok("queued for revision check".into())
-            }),
-        ));
+        let enqueue = Arc::new(move |args| {
+            let host = live(&weak)?;
+            // submit holds this same lock through enqueue, so a user
+            // request already on disk always precedes this action.
+            let _store = host.store()?;
+            if decided.swap(true, Ordering::AcqRel) {
+                return Err("report already submitted".into());
+            }
+            host.incoming
+                .send(Turn::Decision {
+                    task: id.clone(),
+                    revision,
+                    attempt,
+                    action: name,
+                    args,
+                })
+                .map_err(|_| "main chat unavailable".to_owned())?;
+            Ok("queued for revision check".into())
+        });
+        if name == "say" {
+            report_say = Some(pi::tool(
+                name,
+                "Send one message, the only way the guardian hears you. Set complete=true only for a complete result. For a gap, set complete=false to report it without attaching the draft.",
+                verdict.clone(),
+                enqueue.clone(),
+            ));
+        }
+        tools.push(pi::tool(name, description, fields, enqueue));
     }
-    pi::run(
-        model,
-        stream,
+    converse(
+        inner,
         system.into(),
         prompt,
         tools,
-        signal,
+        report_say,
         format!("report/{key}/{revision}"),
+        decided,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 fn finish_report(
@@ -518,8 +544,9 @@ fn finish_report(
         return Ok("queued".into());
     }
     let text = param(args, "text")?;
-    if current.feedback.len() >= 2
-        && args.get("complete").and_then(Value::as_bool) != Some(true)
+    let complete = args.get("complete").and_then(Value::as_bool);
+    if complete == Some(false)
+        || (current.feedback.len() >= 2 && complete != Some(true))
     {
         current.status = "incomplete".into();
         let msg = Message::reply(current.target(), text, vec![]);
@@ -557,4 +584,18 @@ fn finish_report(
     db.deliver(&current, &msg)?;
     drop(db);
     Ok(msg.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_reminder;
+
+    #[test]
+    fn a_private_note_gets_one_prompt_but_an_end_marker_stays_silent() {
+        for end in ["", "  ", "Done.", "`done`", "**DONE!**", "_done_"] {
+            assert!(!needs_reminder(end));
+        }
+        assert!(needs_reminder("Done with the report"));
+        assert!(needs_reminder("还有一个问题"));
+    }
 }

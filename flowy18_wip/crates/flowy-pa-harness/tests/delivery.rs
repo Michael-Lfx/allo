@@ -1618,3 +1618,179 @@ async fn same_title_ambiguous_change_only_clarifies_and_both_originals_arrive()
         1
     );
 }
+
+// Replays the unanswered-question and premature-show failures together.
+// Only the model stream is scripted. No extra input releases the final files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
+{
+    let (_dir, root, trace) = Trace::new("joint-");
+    let pair = Arc::new(Pair {
+        intervention: Some(EDIT),
+        ..Pair::default()
+    });
+    let base = pair_stream(trace.clone(), pair.clone(), 0);
+    let log = trace.clone();
+    let stream = stream_fn(move |model, ctx, options| {
+        let input = prompt(ctx);
+        let last = last_tool(ctx);
+        let is_work = ctx.tools.iter().any(|t| t.name == "write");
+        let answer = if input.starts_with("<reminder>") {
+            assert_eq!(ctx.tools.len(), 1);
+            assert_eq!(ctx.tools[0].name, "say");
+            let Message::User(user) = &ctx.messages[0] else {
+                panic!("missing origin")
+            };
+            let UserContent::Text(origin) = &user.content else {
+                panic!("not a text request")
+            };
+            if last.is_some() {
+                Content::text("done")
+            } else if origin == QUESTION {
+                Content::tool_call(
+                    "public-answer",
+                    "say",
+                    json!({"text":SHORT}),
+                )
+            } else {
+                assert!(origin.starts_with("<task_events>"));
+                Content::tool_call(
+                    "public",
+                    "say",
+                    json!({"text":PUBLIC_REPLY,"complete":true}),
+                )
+            }
+        } else if input == QUESTION && last.is_none() {
+            Content::text("私下笔记，不要展示")
+        } else if is_work && input.contains(EDIT) {
+            let show = || {
+                Content::tool_call(
+                    "show",
+                    "execute_action",
+                    json!({"action_name":"core:show_file","json_args":{"path":"shenzhen.html"}}),
+                )
+            };
+            match last.map(|r| r.tool_name.as_str()) {
+                None => Content::tool_call("list", "list_actions", json!({})),
+                Some("list_actions") => Content::tool_call(
+                    "search",
+                    "search_actions",
+                    json!({"query":"show_file"}),
+                ),
+                Some("search_actions") => Content::tool_call(
+                    "schema",
+                    "read_action",
+                    json!({"action_name":"core:show_file"}),
+                ),
+                Some("read_action") => show(),
+                Some("execute_action") => {
+                    let r = last.unwrap();
+                    assert!(!r.is_error);
+                    let result: Value = serde_json::from_str(
+                        &Content::text_only(&r.content, ""),
+                    )
+                    .unwrap();
+                    if result["status"] == "error" {
+                        assert!(
+                            result["error"]
+                                .as_str()
+                                .unwrap()
+                                .contains("does not exist")
+                        );
+                        make_file(
+                            None,
+                            "shenzhen.html",
+                            &HTML.replace("吃海鲜。", "吃海鲜粥。"),
+                        )
+                    } else {
+                        assert_eq!(result["status"], "ok");
+                        Content::text(WORK_REPLY)
+                    }
+                }
+                Some("write") => Content::tool_call(
+                    "show-again",
+                    "execute_action",
+                    json!({"action_name":"core:show_file","json_args":{"path":"shenzhen.html"}}),
+                ),
+                _ => panic!("unexpected worker call"),
+            }
+        } else if input.starts_with("<task_events>")
+            && input.contains(EDIT)
+            && last.is_none()
+        {
+            Content::text("准备回报新版")
+        } else {
+            return base(model, ctx, options);
+        };
+        log.record(json!({"model_request":ctx}));
+        respond(model, answer, log.clone(), None, options.signal.clone())
+    });
+    let harness = open(&root, stream);
+    let ([research, guide], ids) = start_pair(&trace, &harness, &pair, 0).await;
+    let question = trace.submit(&harness, QUESTION);
+    let progress = trace.submit(&harness, PROGRESS);
+    let snapshot = trace
+        .wait(&harness, "progress during both tasks", |snapshot| {
+            has_reply(snapshot, &progress, UPDATE)
+        })
+        .await;
+    assert!(has_reply(&snapshot, &question, SHORT));
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .any(|m| m.id == question && m.status == "done")
+    );
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .filter(|m| m.reply_to.as_ref() == Some(&question))
+            .count(),
+        1
+    );
+    assert_eq!(
+        pending_pair(&snapshot, &[research.clone(), guide.clone()]),
+        ids
+    );
+    pair.work[1].release.notify_one();
+    trace
+        .wait(&harness, "old result is late", |_| pair.old_reply.entered())
+        .await;
+    let edit = trace.submit(&harness, EDIT);
+    trace
+        .wait(&harness, "edit accepted", |snapshot| {
+            has_reply(snapshot, &edit, EDIT_ACK)
+        })
+        .await;
+    pair.work[0].release.notify_one();
+    trace
+        .wait(&harness, "first file delivered independently", |snapshot| {
+            by_source(snapshot, &research).status == "done"
+        })
+        .await;
+    trace.open(&harness, &research, RESEARCH, "fts5.md", MD);
+    pair.old_reply.release.notify_one();
+    let end = trace
+        .wait(&harness, "both files delivered", |snapshot| {
+            by_source(snapshot, &guide).status == "done"
+        })
+        .await;
+    no_old_guide(&end, &guide);
+    assert_eq!(by_source(&end, &guide).revision, 2);
+    assert_eq!(by_source(&end, &guide).id, ids[1].0);
+    assert_eq!(
+        end.messages.iter().map(|m| m.assets.len()).sum::<usize>(),
+        2
+    );
+    assert!(!end.messages.iter().any(
+        |m| m.text.contains("私下笔记") || m.text.contains("准备回报新版")
+    ));
+    trace.open(
+        &harness,
+        &edit,
+        EDIT,
+        "shenzhen.html",
+        &HTML.replace("吃海鲜。", "吃海鲜粥。"),
+    );
+}

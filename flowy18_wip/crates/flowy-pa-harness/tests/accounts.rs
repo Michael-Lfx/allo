@@ -179,8 +179,24 @@ async fn observe(
 
 fn count_requests(calls: &Arc<AtomicUsize>) -> StreamFn {
     let calls = Arc::clone(calls);
-    stream_fn(move |model, _, _| {
-        calls.fetch_add(1, Ordering::SeqCst);
+    stream_fn(move |model, context, _| {
+        let call = calls.fetch_add(1, Ordering::SeqCst);
+        let Message::User(user) = &context.messages[0] else {
+            panic!("missing fresh input")
+        };
+        assert!(
+            matches!(&user.content, rpi_ai::UserContent::Text(s) if s=="新一轮普通问答")
+        );
+        if call == 0 {
+            assert_eq!(context.messages.len(), 1);
+        } else {
+            assert_eq!(call, 1);
+            assert_eq!(context.tools.len(), 1);
+            assert_eq!(context.tools[0].name, "say");
+            assert!(
+                matches!(context.messages.as_slice(), [_, Message::Assistant(_), Message::User(u)] if matches!(&u.content, rpi_ai::UserContent::Text(s) if s.starts_with("<reminder>")))
+            );
+        }
         reply(model, Content::text("新轮次"), None)
     })
 }
@@ -198,7 +214,8 @@ async fn probe(h: &Harness, calls: &AtomicUsize) -> Snapshot {
             .any(|m| m.id == id && m.status == "interrupted")
     })
     .await;
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // One fresh input plus its single speak-only reminder. No old turn may replay.
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     snapshot
 }
 

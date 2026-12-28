@@ -3086,6 +3086,7 @@ dependencies = [
  "async-trait",
  "flowy-core",
  "futures-util",
+ "regex",
  "rpi-agent",
  "rpi-ai",
  "rusqlite",

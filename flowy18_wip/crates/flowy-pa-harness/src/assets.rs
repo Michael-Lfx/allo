@@ -175,6 +175,16 @@ fn load(path: &Path, snapshot: bool) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub fn exists(
+    root: &Path,
+    task: &str,
+    rev: u64,
+    name: &str,
+) -> Result<bool, String> {
+    fs::exists(document_path(root, task, rev, name, None)?)
+        .map_err(|_| "cannot inspect working file".into())
+}
+
 pub fn read(
     root: &Path,
     task: &str,

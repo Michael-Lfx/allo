@@ -1,5 +1,5 @@
 use super::{
-    Inner, Outcome, Task, assets,
+    Inner, Outcome, Task, actions, assets,
     concierge::{param, schema},
     live, pi,
 };
@@ -70,7 +70,7 @@ async fn run(
             model,
             stream,
             WORK.into(),
-            prompt,
+            prompt.into(),
             tools,
             signal.clone(),
             format!("work/{key}/{}", task.revision),
@@ -90,8 +90,8 @@ async fn run(
             return Ok(());
         }
         match answer {
-            Ok(text) if !text.trim().is_empty() => {
-                current.report = Some(text);
+            Ok(reply) if !reply.text.trim().is_empty() => {
+                current.report = Some(reply.text);
                 if current.pending_input.is_some() {
                     current.status = "interrupted".into();
                     db.save(&current)?;
@@ -144,22 +144,10 @@ fn tools(
             "On revision, read the previous delivery before editing. Keep all unrelated content intact.",
             schema(&[]),
         ),
-        (
-            "execute_action",
-            "Execute one available action with object arguments in json_args. Only core:show_file is available. Copy an existing local file into chat. Use the path returned by write. This cannot create or research a document.",
-            json!({
-                "type":"object",
-                "properties":{
-                    "action_name":{"type":"string","enum":["core:show_file"]},
-                    "json_args":schema(&["path"])
-                },
-                "required":["action_name","json_args"],
-                "additionalProperties":false
-            }),
-        ),
     ];
     specs
         .into_iter()
+        .chain(actions::tools())
         .filter(|(name, _, _)| *name != "read_previous" || has_previous)
         .map(|(name, description, props)| {
             let inner = weak.clone();
@@ -202,24 +190,36 @@ fn execute(
             Ok(json!({"path":name, "next":"The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."}).to_string())
         }
         "read" => assets::read(&host.root, key, rev, param(args, "name")?),
-        "execute_action" if param(args, "action_name")? == "core:show_file" => {
+        "list_actions" | "search_actions" | "read_action" => {
+            // A rejected lookup has made no change. Let Pi correct the query.
+            Ok(actions::discover(tool, args)
+                .unwrap_or_else(|error| json!({"status":"error","error":error}))
+                .to_string())
+        }
+        "execute_action" if param(args, "action_name")? == actions::SHOW => {
             let path = param(&args["json_args"], "path")?;
-            let asset =
-                if let Some(a) = t.staged.iter().find(|a| a.name == path) {
-                    assets::open(&host.root, a)?;
-                    a.clone()
-                } else {
-                    let a = assets::show(&host.root, key, rev, path)?;
-                    let db = host.store()?;
-                    let mut fresh = db.task(key)?;
-                    if fresh.revision != rev || fresh.status != "running" {
-                        return Err("superseded snapshot".into());
-                    }
-                    fresh.staged.push(a.clone());
-                    db.save(&fresh)?;
-                    drop(db);
-                    a
-                };
+            let asset = if let Some(a) =
+                t.staged.iter().find(|a| a.name == path)
+            {
+                assets::open(&host.root, a)?;
+                a.clone()
+            } else {
+                // Only the known pre-write failure is recoverable. Never
+                // retry an uncertain copy, failed seal or lost receipt.
+                if !assets::exists(&host.root, key, rev, path)? {
+                    return Ok(json!({"status":"error","error":"File does not exist in this revision. Use write first, then show its returned path."}).to_string());
+                }
+                let a = assets::show(&host.root, key, rev, path)?;
+                let db = host.store()?;
+                let mut fresh = db.task(key)?;
+                if fresh.revision != rev || fresh.status != "running" {
+                    return Err("superseded snapshot".into());
+                }
+                fresh.staged.push(a.clone());
+                db.save(&fresh)?;
+                drop(db);
+                a
+            };
             Ok(json!({"status":"ok","data":{"source":asset.name,"asset":asset.id}}).to_string())
         }
         _ => Err("unknown action".into()),

@@ -12,6 +12,7 @@ publish = false
 async-trait = "0.1"
 flowy-core.workspace = true
 futures-util.workspace = true
+regex = "1"
 rpi-agent.workspace = true
 rpi-ai.workspace = true
 rusqlite.workspace = true

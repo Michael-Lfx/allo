@@ -1,6 +1,8 @@
 //! Explicit synthetic journey through the same account client as the GPUI view.
 //! No user files or conversation history. Outputs observations, never a pass flag.
-use flowy_pa_client::{Update, account_client, desktop_root, gateway::Gateway};
+use flowy_pa_client::{
+    Client, Update, account_client, desktop_root, gateway::Gateway,
+};
 use serde_json::json;
 use std::{
     collections::HashSet,
@@ -13,6 +15,61 @@ const B: &str = "另外，帮我整理一份深圳三日游的 HTML 攻略，包
 const Q: &str = "SQLite 是什么？简单用两句话回答我。";
 const P: &str = "刚才两个任务分别进展如何？";
 const EDIT: &str = "只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。";
+const DEADLINE: Duration = Duration::from_secs(300);
+const QUIET: Duration = Duration::from_millis(300);
+
+// A posted reply can precede the review stream's final turn. Each returned
+// event resets the quiet window, including a snapshot with no new file.
+fn next_update(
+    client: &Client,
+    gateway: &Gateway,
+    start: Instant,
+    terminal: bool,
+    pending: usize,
+) -> Result<Update, &'static str> {
+    let mut quiet: Option<(Instant, usize)> = None;
+    while start.elapsed() < DEADLINE {
+        if let Some(event) = client.poll() {
+            return Ok(event);
+        }
+        if terminal && pending == 0 {
+            if !gateway.wait_for_idle(Duration::ZERO) {
+                quiet = None;
+            }
+            let wait = Duration::from_millis(100)
+                .min(DEADLINE.saturating_sub(start.elapsed()));
+            if gateway.wait_for_idle(wait) {
+                let count = gateway.requests();
+                if quiet.is_none_or(|(_, previous)| previous != count) {
+                    quiet = Some((Instant::now(), count));
+                }
+            } else {
+                quiet = None;
+            }
+            if let Some((since, count)) = quiet
+                && since.elapsed() >= QUIET
+                && gateway.wait_for_idle(Duration::ZERO)
+                && gateway.requests() == count
+                && start.elapsed() < DEADLINE
+            {
+                return client.poll().ok_or("quiet");
+            }
+        }
+        thread::sleep(
+            Duration::from_millis(30)
+                .min(DEADLINE.saturating_sub(start.elapsed())),
+        );
+    }
+    Err(if !terminal {
+        "no_terminal"
+    } else if pending != 0 {
+        "pending_files"
+    } else if !gateway.wait_for_idle(Duration::ZERO) {
+        "stream_timeout"
+    } else {
+        "quiet_timeout"
+    })
+}
 
 fn main() -> Result<(), String> {
     let mode = std::env::args()
@@ -36,7 +93,8 @@ fn main() -> Result<(), String> {
     let client = account_client(gateway.clone(), &root, rt.handle().clone())?;
     let start = Instant::now();
     let mut sent = 0;
-    let mut opened = HashSet::new();
+    let mut requested = HashSet::new();
+    let mut opened = 0;
     let mut pending = 0;
     let mut terminal = false;
     println!("{}", json!({"root":root,"limit":limit}));
@@ -46,18 +104,19 @@ fn main() -> Result<(), String> {
         }
         sent += 1;
     }
-    while start.elapsed() < Duration::from_secs(300) {
-        let Some(event) = client.poll() else {
-            thread::sleep(Duration::from_millis(30));
-            continue;
-        };
+    let exit = loop {
+        let event =
+            match next_update(&client, &gateway, start, terminal, pending) {
+                Ok(event) => event,
+                Err(reason) => break reason,
+            };
         let ms = start.elapsed().as_millis();
         match event {
             Update::Closed
             | Update::FileError(_)
             | Update::Submitted(Err(_)) => {
                 println!("{}", json!({"ms":ms,"client_error":true}));
-                break;
+                break "client_error";
             }
             Update::Submitted(Ok(id)) => {
                 println!("{}", json!({"ms":ms,"accepted":id}));
@@ -65,6 +124,7 @@ fn main() -> Result<(), String> {
             Update::File { title, text } => {
                 println!("{}", json!({"ms":ms,"title":title,"preview":text}));
                 pending -= 1;
+                opened += 1;
             }
             Update::Snapshot(s) => {
                 println!(
@@ -74,10 +134,16 @@ fn main() -> Result<(), String> {
                 for msg in &s.messages {
                     if let Some(parent) = &msg.reply_to {
                         for file in &msg.assets {
-                            if opened.insert(file.id.clone())
-                                && client.open(parent.clone(), file.id.clone())
-                            {
-                                pending += 1;
+                            if requested.insert(file.id.clone()) {
+                                if client.open(parent.clone(), file.id.clone())
+                                {
+                                    pending += 1;
+                                } else {
+                                    println!(
+                                        "{}",
+                                        json!({"ms":ms,"open_rejected":file.id})
+                                    );
+                                }
                             }
                         }
                     }
@@ -97,6 +163,7 @@ fn main() -> Result<(), String> {
                 let both = s.tasks.len() == 2
                     && s.tasks.iter().all(|t| t.status == "running");
                 if sent == 2 && both {
+                    terminal = false;
                     for prompt in &inputs[2..] {
                         if client.submit((*prompt).into()) {
                             sent += 1;
@@ -113,17 +180,39 @@ fn main() -> Result<(), String> {
                     });
             }
         }
-        if terminal && pending == 0 {
-            break;
-        }
-    }
-    println!(
-        "{}",
-        json!({"terminal":terminal,"sent":sent,"opened":opened.len(),"pending":pending,"turns":gateway.turn_ids()})
-    );
+    };
+    let streams_idle = gateway.wait_for_idle(Duration::ZERO);
+    let observed_ms = start.elapsed().as_millis();
     drop(client);
     rt.shutdown_timeout(Duration::from_secs(3));
+    let turns = gateway.turn_ids();
+    println!(
+        "{}",
+        json!({"terminal":terminal,"sent":sent,"opened":opened,"requested":requested.len(),
+            "pending":pending,"turns":turns,"exit":exit,
+            "streams_idle":streams_idle,"observed_ms":observed_ms})
+    );
     thread::sleep(Duration::from_secs(3));
-    println!("{}", gateway.usage()?);
+    let usage = gateway.usage()?;
+    println!("{usage}");
+    if usage["requests"] != turns.len()
+        || !usage["turns"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .map(|row| row["turn_id"].as_str())
+                .eq(turns.iter().map(|id| Some(id.as_str())))
+        })
+        || gateway.turn_ids() != turns
+    {
+        return Err("observed turn IDs differ from usage".into());
+    }
+    if usage["reconciled"] != true {
+        return Err(
+            "missing or inconsistent usage receipt; stop before the next run"
+                .into(),
+        );
+    }
+    if exit != "quiet" || !streams_idle || opened != requested.len() {
+        return Err("incomplete observation or file preview".into());
+    }
     Ok(())
 }

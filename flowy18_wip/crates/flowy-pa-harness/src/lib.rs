@@ -1,5 +1,6 @@
 //! Independent, account-scoped assistant conversations.
 
+mod actions;
 mod assets;
 mod chat;
 mod concierge;
