@@ -1,0 +1,136 @@
+//! Independent, account-scoped assistant conversations.
+
+mod assets;
+mod chat;
+mod concierge;
+mod pi;
+mod work;
+
+pub use assets::Asset;
+pub use chat::{Message, Request, Snapshot, Task};
+
+use rpi_agent::StreamFn;
+use rpi_ai::Model;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+type Outcome<T> = Result<T, String>;
+
+#[derive(Debug)]
+pub struct Harness {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    root: PathBuf,
+    db: Mutex<chat::Store>,
+    incoming: mpsc::UnboundedSender<concierge::Turn>,
+    model: Model,
+    stream: StreamFn,
+    cancel: CancellationToken,
+}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Assistant").finish_non_exhaustive()
+    }
+}
+
+fn id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+fn live(inner: &Weak<Inner>) -> Outcome<Arc<Inner>> {
+    inner
+        .upgrade()
+        .filter(|h| !h.cancel.is_cancelled())
+        .ok_or_else(|| "conversation closed".to_owned())
+}
+
+impl Inner {
+    fn document(&self, asset: &Asset) -> Outcome<String> {
+        let bytes = assets::open(&self.root, asset)?;
+        if bytes.len() > 64 * 1024 {
+            return Err("document exceeds this turn's read limit".into());
+        }
+        String::from_utf8(bytes).map_err(|_| "not a text document".to_owned())
+    }
+
+    fn store(&self) -> Outcome<std::sync::MutexGuard<'_, chat::Store>> {
+        self.db
+            .lock()
+            .map_err(|_| "conversation unavailable".to_owned())
+    }
+}
+
+impl Harness {
+    /// Open one account's local history on an active Tokio runtime. The host
+    /// drops this handle when the account or its grant is no longer valid.
+    pub fn open(
+        root: &Path,
+        owner: &str,
+        model: Model,
+        stream: StreamFn,
+    ) -> Outcome<Self> {
+        use sha2::{Digest, Sha256};
+        tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
+        if owner.trim().is_empty() || !root.is_absolute() {
+            return Err("an account and absolute data root are required".into());
+        }
+        let root = root.join(format!("{:x}", Sha256::digest(owner.as_bytes())));
+        let db = Mutex::new(chat::Store::open(&root)?);
+        let (incoming, rx) = mpsc::unbounded_channel();
+        let inner = Arc::new(Inner {
+            root,
+            db,
+            model,
+            stream,
+            incoming,
+            cancel: CancellationToken::new(),
+        });
+        tokio::spawn(concierge::listen(Arc::downgrade(&inner), rx));
+        Ok(Self { inner })
+    }
+
+    /// Persist before accepting. Work chats do not use the main input queue.
+    pub fn submit(&self, text: &str) -> Outcome<String> {
+        if text.trim().is_empty() {
+            return Err("empty message".into());
+        }
+        let msg = Message::input(text);
+        let key = msg.id.clone();
+        let store = self.inner.store()?;
+        store.add(&msg)?;
+        self.inner
+            .incoming
+            .send(concierge::Turn::User(msg))
+            .map_err(|_| "main chat unavailable".to_owned())?;
+        drop(store);
+        Ok(key)
+    }
+
+    pub fn snapshot(&self) -> Outcome<Snapshot> {
+        self.inner.store()?.snapshot()
+    }
+
+    /// Resolve the released version through its actual parent, never a path
+    /// supplied by the caller or the latest file in a task directory.
+    pub fn open_asset(
+        &self,
+        message_id: &str,
+        asset_id: &str,
+    ) -> Outcome<Vec<u8>> {
+        let asset = self.inner.store()?.asset(message_id, asset_id)?;
+        assets::open(&self.inner.root, &asset)
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.inner.cancel.cancel();
+    }
+}

@@ -3054,6 +3054,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowy-pa-harness"
+version = "1.8.0"
+dependencies = [
+ "async-trait",
+ "flowy-core",
+ "futures-util",
+ "rpi-agent",
+ "rpi-ai",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "winapi-util",
+]
+
+[[package]]
 name = "flowy-production"
 version = "1.8.0"
 dependencies = [
