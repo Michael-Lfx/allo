@@ -393,6 +393,14 @@ fn main_action(
             return Ok(json!({"error":"unknown_task","applied":false,"tasks":tasks.iter().map(summary).collect::<Vec<_>>()}).to_string());
         }
     }
+    // A published answer ends new commissions for this user turn. A late
+    // start has no effects. Do not interrupt unrelated pending reports.
+    if name == "chat_start" && effects.spoken.load(Ordering::Acquire) {
+        return Ok(json!({
+            "applied":false, "error":"already_answered",
+            "next":"No task was created. End this turn. Never claim this action succeeded."
+        }).to_string());
+    }
     let receipt = dispatch(&host, parent, name, &args)?;
     match name {
         "say" => {
@@ -556,7 +564,7 @@ fn dispatch(
     let mut receipt = summary(&task);
     if matches!(name, "chat_start" | "chat_send") {
         receipt["next"] = json!(
-            "Call say now. Confirm the recorded request and name this task. For an edit name the change. This receipt is internal. Avoid present-tense claims about progress or worker receipt. Do not poll."
+            "Finish any other explicitly requested actions from this same input before say. Otherwise call say now. Confirm the recorded request and name this task. For an edit name the change. This receipt is internal. Avoid present-tense claims about progress or worker receipt. Do not poll."
         );
     }
     Ok(receipt.to_string())
@@ -733,6 +741,57 @@ fn finish_report(
 #[cfg(test)]
 mod tests {
     use super::{Task, needs_reminder, resume_stopped, summary};
+
+    #[tokio::test]
+    async fn only_a_published_reply_closes_new_commissions_for_that_input() {
+        // No await between calls: use the real sequential dispatch and
+        // persisted replies, without giving a provider a turn.
+        let root = tempfile::tempdir().unwrap();
+        let h = crate::Harness::open(
+            root.path(),
+            "local",
+            rpi_ai::Model::new(
+                "local",
+                "local",
+                rpi_ai::Api::Other("local".into()),
+                "local",
+                "",
+            ),
+            std::sync::Arc::new(|_, _, _| panic!("no model call expected")),
+        )
+        .unwrap();
+        let weak = std::sync::Arc::downgrade(&h.inner);
+        let id = h.submit("两份独立的文档").unwrap();
+        let turn = super::Effects::default();
+        let run =
+            |name, args| super::main_action(&weak, &id, name, args, &turn);
+        assert!(run("say", serde_json::json!({"text":""})).is_err());
+        let start = |title| serde_json::json!({"title":title,"brief":title});
+        let a = run("chat_start", start("研究")).unwrap();
+        run("chat_start", start("攻略")).unwrap();
+        run("say", serde_json::json!({"text":"都已记录。"})).unwrap();
+        let denied = run("chat_start", start("另一份攻略")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&denied).unwrap()["applied"],
+            false
+        );
+        assert_eq!(turn.changed.lock().unwrap().len(), 2);
+        let row: serde_json::Value = serde_json::from_str(&a).unwrap();
+        run("chat_stop", serde_json::json!({"task":row["id"]})).unwrap();
+        let next = h.submit("再来一份攻略").unwrap();
+        super::main_action(
+            &weak,
+            &next,
+            "chat_start",
+            start("另一份攻略"),
+            &super::Effects::default(),
+        )
+        .unwrap();
+        let s = h.snapshot().unwrap();
+        assert_eq!(s.tasks.iter().filter(|t| t.source == id).count(), 2);
+        assert_eq!(s.tasks.iter().filter(|t| t.source == next).count(), 1);
+        assert_eq!(s.tasks.iter().filter(|t| t.status == "stopped").count(), 1);
+    }
 
     #[test]
     fn stopped_resume_keeps_the_last_verified_draft_not_its_predecessor() {

@@ -460,8 +460,19 @@ impl Gateway {
                     })),
                     _ => None,
                 });
+                let misses: Vec<_> = message
+                    .content
+                    .iter()
+                    .filter_map(|block| {
+                        let rpi_ai::Content::ToolCall(call) = block else {
+                            return None;
+                        };
+                        (!context.tools.iter().any(|t| t.name == call.name))
+                            .then(|| unavailable_shape(call, &context.messages))
+                    })
+                    .collect();
                 if let Ok(mut results) = binding.outcomes.lock() {
-                    results.insert(turn.clone(),json!({"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":tokens.min(binding.model.max_tokens)}));
+                    results.insert(turn.clone(),json!({"unavailable":misses,"send_shape":send_shape,"lane":lane,"stop":message.stop_reason.as_str(),"tools":tools,"limit":tokens.min(binding.model.max_tokens)}));
                 }
             }
             let terminal = event.is_terminal();
@@ -550,6 +561,58 @@ impl Gateway {
     }
 }
 
+// Only fixed labels and counts leave the adapter. A request shape is not
+// an execution receipt. Never log supplied tool names, paths or arguments.
+fn unavailable_shape(
+    call: &rpi_ai::types::ToolCall,
+    messages: &[rpi_ai::Message],
+) -> Value {
+    use rpi_ai::{Content, Message};
+    let mut writes = 0;
+    let mut same_path = false;
+    let mut shown = false;
+    for msg in messages {
+        let Message::ToolResult(result) = msg else {
+            continue;
+        };
+        if result.is_error
+            || !matches!(
+                result.tool_name.as_str(),
+                "write" | "edit" | "execute_action"
+            )
+        {
+            continue;
+        }
+        let Ok(body) = serde_json::from_str::<Value>(&Content::text_only(
+            &result.content,
+            "",
+        )) else {
+            continue;
+        };
+        if result.tool_name == "execute_action" {
+            shown |=
+                body["status"] == "ok" && body["data"]["asset"].is_string();
+        } else if let Some(path) = body["path"].as_str() {
+            writes += 1;
+            same_path |= call.arguments == json!({"path":path});
+        }
+    }
+    let class = if call.recorded.is_some() {
+        "recorded"
+    } else if call.id.trim().is_empty() || call.name.trim().is_empty() {
+        "invalid"
+    } else if call.name == "core:show_file" && same_path && writes == 1 {
+        "direct_show_same_path"
+    } else if call.name == "core:show_file" {
+        "direct_show_other"
+    } else if call.name == "edit" {
+        "edit_unavailable"
+    } else {
+        "other"
+    };
+    json!({"class":class,"prior_write_results":writes,"prior_show_result":shown})
+}
+
 fn reconcile(id: &str, usage: &TurnCreditUsage) -> Option<[i64; 3]> {
     let [call] = usage.calls.as_slice() else {
         return None;
@@ -574,6 +637,37 @@ mod tests {
     use super::*;
     use flowy_auth::{CloudModel, TurnCreditUsageCall};
     use std::collections::HashSet;
+
+    #[test]
+    fn unavailable_calls_never_log_model_strings_or_assume_a_delivery() {
+        use rpi_ai::Content;
+        let messages:Vec<rpi_ai::Message>=serde_json::from_value(json!([{
+           "role":"toolResult","toolCallId":"w","toolName":"write","timestamp":1,"isError":false,
+           "content":[{"type":"text","text":json!({"path":"PRIVATE.md"}).to_string()}]
+        }])).unwrap();
+        for (name, path, class) in [
+            ("core:show_file", "PRIVATE.md", "direct_show_same_path"),
+            ("core:show_file", "PRIVATE2.md", "direct_show_other"),
+            ("edit", "PRIVATE.md", "edit_unavailable"),
+            ("PRIVATE", "PRIVATE.md", "other"),
+            ("", "PRIVATE.md", "invalid"),
+        ] {
+            let Content::ToolCall(mut call) =
+                Content::tool_call("PRIVATE", name, json!({"path":path}))
+            else {
+                panic!("expected a test tool call")
+            };
+            assert_eq!(
+                unavailable_shape(&call, &messages),
+                json!({"class":class,"prior_write_results":1,"prior_show_result":false})
+            );
+            call.recorded = Some(json!({"private":"PRIVATE"}));
+            assert_eq!(
+                unavailable_shape(&call, &messages)["class"],
+                "recorded"
+            );
+        }
+    }
 
     #[test]
     fn idle_wait_counts_unpolled_and_cancelled_streams_until_the_last_exit() {

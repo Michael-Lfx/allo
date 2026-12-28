@@ -447,6 +447,7 @@ struct Pair {
     old_reply: Arc<Pause>,
     revised: Arc<Pause>,
     cut: AtomicUsize,
+    start_after_ack: bool,
 }
 
 fn prompt(context: &Context) -> String {
@@ -473,6 +474,22 @@ fn main_response(
 ) -> Content {
     if let Some(tool) = last {
         match tool.tool_name.as_str() {
+            "say" if pair.start_after_ack && input == RESEARCH => {
+                return Content::tool_call(
+                    "extra",
+                    "chat_start",
+                    json!({"title":"深圳三日游 HTML 攻略","brief":TRAVEL}),
+                );
+            }
+            "chat_start" if tool.tool_call_id == "extra" => {
+                let receipt: Value = serde_json::from_str(&Content::text_only(
+                    &tool.content,
+                    "",
+                ))
+                .unwrap();
+                assert_eq!(receipt["applied"], false);
+                return Content::text("done");
+            }
             "say" => return Content::text("已答复。"),
             "chat_list" => {
                 let raw = Content::text_only(&tool.content, "");
@@ -724,9 +741,30 @@ async fn start_pair(
     (sources, identities)
 }
 
+#[tokio::test]
+async fn acknowledgement_cannot_recommission_the_other_document() {
+    exercise_pair(1, 1, false, true).await;
+}
+
 async fn two_documents(first: usize, early: usize, ask_progress: bool) {
-    let (_dir, root, trace) = Trace::new("pair-");
-    let pair = Arc::new(Pair::default());
+    exercise_pair(first, early, ask_progress, false).await;
+}
+
+async fn exercise_pair(
+    first: usize,
+    early: usize,
+    ask_progress: bool,
+    start_after_ack: bool,
+) {
+    let (_dir, root, trace) = Trace::new(if start_after_ack {
+        "late-start-"
+    } else {
+        "pair-"
+    });
+    let pair = Arc::new(Pair {
+        start_after_ack,
+        ..Default::default()
+    });
     let h = open(
         &root,
         pair_stream(Arc::clone(&trace), Arc::clone(&pair), first),
