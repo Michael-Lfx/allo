@@ -1,19 +1,21 @@
-//! Two-table SQLite store.
+//! SQLite automation and occurrence store.
 //!
-//! Each table has a technical `id` key and a public UUID column. A database
+//! Each primary table has a technical `id` key and a public UUID column. A database
 //! at the previous version is migrated in place; one this version does not
 //! recognise is moved aside and replaced with an empty one.
 
+mod occurrences;
 use flowy_core::fs;
 use std::collections::HashMap;
 use std::error::Error;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Params, Row, params};
+use rusqlite::{Connection, Params, Row, params};
 
 use crate::model::{
     Access, Action, Automation, AutomationId, Grant, PausedReason, Run, RunId,
@@ -90,20 +92,30 @@ const RUN_COLUMNS: &str = "run_id, automation_id, status, work_id, \
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("automation requires host-bound authorization")]
+    HostBound,
     #[error("automation database: {0}")]
     Sql(#[from] rusqlite::Error),
     #[error("automation record: {0}")]
     Json(#[from] serde_json::Error),
     #[error("automation database file: {0}")]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Schedule(#[from] crate::schedule::ScheduleError),
 }
 
 // During rapid re-login both workers can own a connection to one file.
 // Share revision notifications and task leases through the last write-back.
 // Never reuse an activity registry across different databases.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Lease {
+    Execution(AutomationId),
+    Trial(AutomationId),
+}
 #[derive(Default)]
 struct Activity {
-    live: Mutex<HashMap<AutomationId, RunId>>,
+    database: Option<PathBuf>,
+    live: Mutex<std::collections::HashSet<Lease>>,
     revision: AtomicU64,
 }
 
@@ -117,27 +129,47 @@ impl Activity {
         if let Some(activity) = files.get(&key).and_then(Weak::upgrade) {
             return Ok(activity);
         }
-        let activity = Arc::new(Self::default());
+        let activity = Arc::new(Self {
+            database: Some(key.clone()),
+            ..Self::default()
+        });
         files.insert(key, Arc::downgrade(&activity));
         drop(files);
         Ok(activity)
     }
 
-    fn live(&self) -> MutexGuard<'_, HashMap<AutomationId, RunId>> {
+    fn live(&self) -> MutexGuard<'_, std::collections::HashSet<Lease>> {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-pub(crate) struct LiveRun(Arc<Activity>, AutomationId);
+pub(crate) struct LiveRun {
+    activity: Arc<Activity>,
+    task: Lease,
+    _lock: Option<File>,
+}
 
 impl Drop for LiveRun {
     fn drop(&mut self) {
-        self.0.live().remove(&self.1);
+        self.activity.live().remove(&self.task);
     }
+}
+
+/// Keep the owner even when the grant is revoked. Existing v4 rows
+/// contain either a bare grant or NULL, neither of which proves ownership.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Authorization {
+    Bound {
+        owner_key: String,
+        grant: Option<Grant>,
+    },
+    Legacy(Grant),
 }
 
 pub struct AutomationStore {
     conn: Mutex<Connection>,
+    data_version: AtomicU64,
     activity: Arc<Activity>,
 }
 
@@ -150,7 +182,7 @@ impl std::fmt::Debug for AutomationStore {
     }
 }
 
-fn open_sqlite(path: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn open_sqlite(path: &Path) -> rusqlite::Result<Connection> {
     let open_path = flowy_core::persistence::windows_extended_path(path);
     #[expect(
         clippy::disallowed_methods,
@@ -209,17 +241,45 @@ impl AutomationStore {
                 run_id TEXT PRIMARY KEY NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE
              );",
         )?;
+        conn.execute_batch(occurrences::SCHEMA)?;
+        // A host-bound grant is an envelope, not a legacy Grant. Until
+        // this host can validate its owner and exact trial, leave both
+        // the definition and its history exclusively to the owning host.
+        conn.execute_batch(
+            "CREATE TEMP TABLE host_owner(key TEXT PRIMARY KEY); CREATE TEMP VIEW local_automations AS SELECT * FROM automations
+             WHERE CASE WHEN json_valid(grant_json)
+                 THEN json_type(grant_json, '$.owner_key') IS NULL OR json_extract(grant_json, '$.owner_key') IN (SELECT key FROM host_owner) ELSE 1 END;
+             CREATE TEMP VIEW local_runs AS SELECT * FROM runs
+             WHERE automation_id NOT IN (
+                SELECT automation_id FROM automations
+                EXCEPT SELECT automation_id FROM local_automations
+             );",
+        )?;
         activity.revision.fetch_add(1, Ordering::Release);
         Ok(Self {
+            data_version: AtomicU64::new(conn.pragma_query_value(
+                None,
+                "data_version",
+                |row| row.get(0),
+            )?),
             conn: Mutex::new(conn),
             activity,
         })
     }
 
     /// Monotonic counter bumped whenever any run record changes state on disk.
-    /// Allows UI pollers to skip idle SQLite reads in O(1).
+    /// SQLite `data_version` is connection-local. A change catches commits
+    /// from another process without scanning every automation on idle polls.
     #[must_use]
     pub fn runs_revision(&self) -> u64 {
+        if self.activity.database.is_some()
+            && let Ok(conn) = self.conn.try_lock()
+            && let Ok(version) =
+                conn.pragma_query_value(None, "data_version", |row| row.get(0))
+            && self.data_version.swap(version, Ordering::Relaxed) != version
+        {
+            self.bump_runs_revision();
+        }
         self.activity.revision.load(Ordering::Acquire)
     }
 
@@ -228,15 +288,61 @@ impl AutomationStore {
     }
 
     pub(crate) fn try_lease(&self, run: &Run) -> Option<LiveRun> {
-        let mut live = self.activity.live();
-        let std::collections::hash_map::Entry::Vacant(slot) =
-            live.entry(run.automation_id)
-        else {
-            return None;
+        self.try_lock_task(run.automation_id).unwrap_or_else(|error| {
+            tracing::warn!(kind = ?error.kind(), "automation lease unavailable");
+            None
+        })
+    }
+
+    fn try_lock_task(
+        &self,
+        task: AutomationId,
+    ) -> std::io::Result<Option<LiveRun>> {
+        self.try_lock(Lease::Execution(task))
+    }
+    /// Held past execution until the exact callback commits or is revoked.
+    pub(crate) fn reserve_trial(
+        &self,
+        task: AutomationId,
+    ) -> Result<Option<LiveRun>, StoreError> {
+        Ok(self.try_lock(Lease::Trial(task))?)
+    }
+    fn try_lock(&self, task: Lease) -> std::io::Result<Option<LiveRun>> {
+        // Never unlink the lock file: another process could still own its
+        // original inode. The OS releases the lease on crash or close.
+        let lock = if let Some(database) = &self.activity.database {
+            let path = database.with_added_extension(match task {
+                Lease::Execution(id) => format!("{id}.lock"),
+                Lease::Trial(id) => format!("{id}.trial.lock"),
+            });
+            let file = fs::open_with(
+                path,
+                OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true),
+            )?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+            Some(file)
+        } else {
+            None
         };
-        slot.insert(run.id);
+        let mut live = self.activity.live();
+        if !live.insert(task) {
+            return Ok(None);
+        }
+
         drop(live);
-        Some(LiveRun(Arc::clone(&self.activity), run.automation_id))
+        Ok(Some(LiveRun {
+            activity: Arc::clone(&self.activity),
+            task,
+            _lock: lock,
+        }))
     }
 
     pub(crate) fn pending_interruptions(
@@ -255,7 +361,7 @@ impl AutomationStore {
 
     pub(crate) fn is_interruption_pending(&self, id: RunId) -> bool {
         self.lock().query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM runs WHERE {PENDING} AND run_id = ?1)"),
+            &format!("SELECT EXISTS(SELECT 1 FROM local_runs WHERE {PENDING} AND run_id = ?1)"),
             [id.to_string()], |row| row.get(0),
         ).unwrap_or(false)
     }
@@ -267,17 +373,68 @@ impl AutomationStore {
     /// Inserts or replaces the automation. The owning conversation never
     /// changes after creation.
     pub fn save(&self, automation: &Automation) -> Result<(), StoreError> {
+        self.save_if_current(None, &mut automation.clone())
+            .map(|_| ())
+    }
+
+    /// A delayed edit or authorization callback cannot overwrite a newer
+    /// definition, pause, deletion or advancement of the schedule.
+    pub fn replace_if_current(
+        &self,
+        expected: &Automation,
+        replacement: &Automation,
+    ) -> Result<bool, StoreError> {
+        self.save_if_current(Some(expected), &mut replacement.clone())
+    }
+
+    pub fn bind_host(&self, key: &str) -> Result<(), StoreError> {
+        self.lock()
+            .execute("INSERT OR IGNORE INTO host_owner VALUES (?1)", [key])?;
+        Ok(())
+    }
+    pub(crate) fn save_if_current(
+        &self,
+        expected: Option<&Automation>,
+        automation: &mut Automation,
+    ) -> Result<bool, StoreError> {
         let action = serde_json::to_string(&automation.action)?;
         let trigger = serde_json::to_string(&automation.trigger)?;
-        let grant = automation
-            .grant
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(
             rusqlite::TransactionBehavior::Immediate,
         )?;
+        let prior = occurrences::current(&tx, automation.id)?;
+        if prior.is_none() && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automations WHERE automation_id=?1)",
+            [automation.id.to_string()], |row| row.get::<_,bool>(0),
+        )? {
+            return Err(StoreError::HostBound);
+        }
+        if expected.is_some() && expected != prior.as_ref() {
+            return Ok(false);
+        }
+        // Serialize the cutoff with claims, even if a peer advanced run
+        // history without changing the task snapshot.
+        if let Some(old) = expected
+            && automation.enabled
+            && !old.same_authority(automation)
+            && let Some(current) = automation.grant.as_mut()
+        {
+            current.retry_floor = tx.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM runs",
+                [],
+                |row| row.get(0),
+            )?;
+        }
+        let auth = match &automation.owner_key {
+            Some(key) => Some(Authorization::Bound {
+                owner_key: key.clone(),
+                grant: automation.grant.clone(),
+            }),
+            None => automation.grant.clone().map(Authorization::Legacy),
+        };
+        let grant = auth.as_ref().map(serde_json::to_string).transpose()?;
+        let next = occurrences::prepare_edit(&tx, prior.as_ref(), automation)?;
         tx.execute(
             "INSERT OR IGNORE INTO invalidated_interruptions(run_id)
              SELECT r.run_id FROM runs r JOIN automations a USING(automation_id)
@@ -313,7 +470,7 @@ impl AutomationStore {
                 automation.enabled,
                 automation.paused_reason.map(PausedReason::as_str),
                 grant,
-                automation.next_run_at_ms,
+                next,
                 automation.created_at_ms,
                 automation.updated_at_ms,
                 automation.context_scope_json,
@@ -321,13 +478,17 @@ impl AutomationStore {
         )?;
         tx.commit()?;
         drop(conn);
-        Ok(())
+        self.bump_runs_revision();
+        Ok(true)
     }
 
     /// Deletes the automation and its runs. Returns whether it existed.
     pub fn delete(&self, id: AutomationId) -> Result<bool, StoreError> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
+        if occurrences::current(&tx, id)?.is_none() {
+            return Ok(false);
+        }
         let deleted_runs = tx.execute(
             "DELETE FROM runs WHERE automation_id = ?1",
             [id.to_string()],
@@ -382,7 +543,7 @@ impl AutomationStore {
     ) -> Result<Vec<Automation>, StoreError> {
         let conn = self.lock();
         let mut statement = conn.prepare(&format!(
-            "SELECT {AUTOMATION_COLUMNS} FROM automations {filter}"
+            "SELECT {AUTOMATION_COLUMNS} FROM local_automations {filter}"
         ))?;
         let rows = statement
             .query_map(params, automation_from_row)?
@@ -392,52 +553,42 @@ impl AutomationStore {
         Ok(rows)
     }
 
-    /// Claims a still-current occurrence and records its run in one
-    /// transaction. The run may be a `Running` one or a `Skipped` / `Missed`
-    /// record; either way the next occurrence is moved to `next`.
-    pub(crate) fn claim(
+    pub(crate) fn claim_manual(
         &self,
         expected: &Automation,
-        next: Option<i64>,
         run: &Run,
     ) -> Result<bool, StoreError> {
-        let claimed = Self::claim_in(&mut self.lock(), expected, next, run)?;
-        if claimed {
-            self.bump_runs_revision();
-        }
-        Ok(claimed)
-    }
-
-    fn claim_in(
-        conn: &mut Connection,
-        expected: &Automation,
-        next: Option<i64>,
-        run: &Run,
-    ) -> Result<bool, StoreError> {
+        let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let current = tx.query_row(
-            &format!("SELECT {AUTOMATION_COLUMNS} FROM automations WHERE automation_id = ?1"),
-            [expected.id.to_string()],
-            automation_from_row,
-        ).optional()?;
-        if current.as_ref() != Some(expected) {
+        if !occurrences::current(&tx, expected.id)?.is_some_and(|current| {
+            current.same_authority(expected)
+                && current.updated_at_ms == expected.updated_at_ms
+        }) {
             return Ok(false);
         }
-        tx.execute(
-            "UPDATE automations SET next_run_at_ms = ?1 WHERE automation_id = ?2",
-            params![next, expected.id.to_string()],
-        )?;
         Self::write_run(&tx, run)?;
         tx.commit()?;
+        drop(conn);
+        self.bump_runs_revision();
         Ok(true)
     }
 
     /// Inserts or replaces the run. A run whose automation was deleted is
     /// not written back. A delivery time already stored is never cleared.
     pub fn save_run(&self, run: &Run) -> Result<(), StoreError> {
-        Self::write_run(&self.lock(), run)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if occurrences::current(&tx, run.automation_id)?.is_none() {
+            return Ok(());
+        }
+        Self::write_run(&tx, run)?;
+        occurrences::write_snapshot(&tx, run, run.scheduled_trigger)?;
+        tx.commit()?;
+        drop(conn);
         self.bump_runs_revision();
         Ok(())
     }
@@ -472,6 +623,17 @@ impl AutomationStore {
         Ok(())
     }
 
+    pub(crate) fn retryable(
+        &self,
+        task: AutomationId,
+        run: RunId,
+        floor: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE automation_id = ?1 AND run_id = ?2 AND id > ?3 AND status IN (?4, ?5))",
+            params![task.to_string(), run.to_string(), floor, RunStatus::Failed.as_str(), RunStatus::Interrupted.as_str()], |row| row.get(0))?)
+    }
+
     /// Records that the run's result was written back to the conversation.
     /// Returns false if it was already delivered or no longer exists.
     pub fn mark_delivered(
@@ -481,7 +643,7 @@ impl AutomationStore {
     ) -> Result<bool, StoreError> {
         let updated = self.lock().execute(
             "UPDATE runs SET delivered_at_ms = ?1 \
-             WHERE run_id = ?2 AND delivered_at_ms IS NULL",
+             WHERE run_id = ?2 AND delivered_at_ms IS NULL AND automation_id IN (SELECT automation_id FROM local_automations)",
             params![now_ms, id.to_string()],
         )? == 1;
         if updated {
@@ -516,7 +678,7 @@ impl AutomationStore {
     ) -> Result<Vec<Run>, StoreError> {
         let conn = self.lock();
         let mut statement =
-            conn.prepare(&format!("SELECT {RUN_COLUMNS} FROM runs {filter}"))?;
+            conn.prepare(&format!("SELECT {RUN_COLUMNS}, {extras} FROM local_runs LEFT JOIN run_occurrences USING(run_id) {filter}", extras = occurrences::EXTRAS))?;
         let rows = statement
             .query_map(params, run_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -538,21 +700,27 @@ impl AutomationStore {
         let tx = conn.transaction_with_behavior(
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let mut pending = tx
+        let pending = tx
             .prepare(&format!(
-                "SELECT {RUN_COLUMNS}, run_id NOT IN (SELECT run_id FROM invalidated_interruptions)
-                 FROM runs WHERE status = 'running' OR ({PENDING})"
+                "SELECT {RUN_COLUMNS}, {extras}, run_id NOT IN (SELECT run_id FROM invalidated_interruptions)
+                 FROM local_runs LEFT JOIN run_occurrences USING(run_id)
+                 WHERE automation_id IN (SELECT automation_id FROM local_automations)
+                 AND (status = 'running' OR ({PENDING}))", extras = occurrences::EXTRAS
             ))?
-            .query_map([], |row| Ok((run_from_row(row)?,row.get::<_,bool>(10)?)))?
+            .query_map([], |row| Ok((run_from_row(row)?,row.get::<_,bool>(15)?)))?
             .collect::<Result<Vec<_>, _>>()?;
-        pending.retain(|(run, _)| {
-            self.activity.live().get(&run.automation_id) != Some(&run.id)
-        });
+        let mut interrupted = Vec::new();
         let mut changed = false;
-        for (run, _) in &mut pending {
+        for (mut run, valid) in pending {
             // A previous account switch may have rejected the delivery.
             // Retry only the message, preserving the first interruption.
             if run.status == RunStatus::Running {
+                // An I/O error cannot establish that the process has gone
+                // away. Roll back and surface it, unlike actual lock contention.
+                let Some(_lease) = self.try_lock_task(run.automation_id)?
+                else {
+                    continue;
+                };
                 tx.execute(
                     "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1 \
                      WHERE run_id = ?2 AND status = 'running'",
@@ -562,27 +730,46 @@ impl AutomationStore {
                 run.finished_at_ms = Some(now_ms);
                 changed = true;
             }
+            if valid {
+                interrupted.push(run);
+            }
         }
         tx.commit()?;
         drop(conn);
         if changed {
             self.bump_runs_revision();
         }
-        Ok(pending
-            .into_iter()
-            .filter_map(|(run, valid)| valid.then_some(run))
-            .collect())
+        Ok(interrupted)
     }
 
     /// Keeps the newest `keep` runs of each automation; running runs are
-    /// never removed.
+    /// never removed. Also retain the most recent inbox-sized window
+    /// of acknowledged occurrences in notification order. A delivery
+    /// acknowledgement confirms persistence, not a read by the user.
     pub fn prune(&self, keep: usize) -> Result<usize, StoreError> {
+        self.prune_with_inbox(keep, 100)
+    }
+
+    /// Include legacy missed/skipped events without occurrence metadata.
+    pub fn prune_with_inbox(
+        &self,
+        keep: usize,
+        capacity: usize,
+    ) -> Result<usize, StoreError> {
         let pruned = self.lock().execute(
-            &format!("DELETE FROM runs WHERE status != 'running' AND NOT ({PENDING}) \
+            &format!("DELETE FROM runs WHERE automation_id IN (SELECT automation_id FROM local_automations)
+             AND status != 'running' AND NOT ({PENDING}) \
+             AND NOT (status IN ('missed', 'skipped') AND delivered_at_ms IS NULL) \
+             AND run_id NOT IN (
+                SELECT run_id FROM local_runs
+                WHERE status IN ('missed', 'skipped') AND delivered_at_ms IS NOT NULL
+                ORDER BY COALESCE(finished_at_ms,created_at_ms) DESC, run_id ASC LIMIT ?2
+             )
+             AND run_id NOT IN (SELECT previous_run_id FROM run_occurrences WHERE previous_run_id IS NOT NULL) \
              AND id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER ( \
              PARTITION BY automation_id ORDER BY created_at_ms DESC, id DESC \
              ) AS position FROM runs) WHERE position <= ?1)"),
-            [i64::try_from(keep).unwrap_or(i64::MAX)],
+            [i64::try_from(keep).unwrap_or(i64::MAX),i64::try_from(capacity).unwrap_or(i64::MAX)],
         )?;
         if pruned > 0 {
             self.bump_runs_revision();
@@ -693,6 +880,15 @@ fn known<T>(value: Option<T>, text: &str) -> ParseResult<T> {
 }
 
 fn automation_from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
+    let (owner_key, grant) = match decode_optional(row, 8, |text| {
+        Ok(serde_json::from_str(text)?)
+    })? {
+        Some(Authorization::Bound { owner_key, grant }) => {
+            (Some(owner_key), grant)
+        }
+        Some(Authorization::Legacy(grant)) => (None, Some(grant)),
+        None => (None, None),
+    };
     Ok(Automation {
         id: decode(row, 0, |text| Ok(AutomationId::parse(text)?))?,
         conversation_id: row.get(1)?,
@@ -704,7 +900,8 @@ fn automation_from_row(row: &Row<'_>) -> rusqlite::Result<Automation> {
         paused_reason: decode_optional(row, 7, |text| {
             known(PausedReason::parse(text), text)
         })?,
-        grant: decode_optional(row, 8, |text| Ok(serde_json::from_str(text)?))?,
+        grant,
+        owner_key,
         next_run_at_ms: row.get(9)?,
         created_at_ms: row.get(10)?,
         updated_at_ms: row.get(11)?,
@@ -724,6 +921,15 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
         error: row.get(7)?,
         output: row.get(8)?,
         delivered_at_ms: row.get(9)?,
+        scheduled_at_ms: row.get(10)?,
+        last_scheduled_at_ms: row.get(11)?,
+        occurrence_count: row.get(12)?,
+        scheduled_trigger: decode_optional(row, 14, |text| {
+            Ok(serde_json::from_str(text)?)
+        })?,
+        previous_run_id: decode_optional(row, 13, |text| {
+            Ok(RunId::parse(text)?)
+        })?,
     })
 }
 

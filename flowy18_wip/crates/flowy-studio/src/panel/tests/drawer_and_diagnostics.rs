@@ -626,6 +626,7 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
     let make_auto = |title: &str, paused_reason: Option<PausedReason>| {
         let enabled = paused_reason.is_none();
         Automation {
+            owner_key: None,
             id: AutomationId::generate(),
             conversation_id: "conv-1".to_owned(),
             title: title.to_owned(),
@@ -658,6 +659,11 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
         error: None,
         output: None,
         delivered_at_ms: None,
+        scheduled_trigger: None,
+        scheduled_at_ms: None,
+        last_scheduled_at_ms: None,
+        occurrence_count: 1,
+        previous_run_id: None,
     };
 
     // Mount Chat surface with a healthy automation -> trigger shown, NO status dot.
@@ -669,6 +675,7 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
         panel.set_surface(StudioSurface::Chat, cx);
         panel.set_conversation_automations(
             vec![crate::ConversationAutomation {
+                review: None,
                 automation: healthy.clone(),
                 last_run: Some(healthy_run),
             }],
@@ -698,14 +705,17 @@ fn conversation_automations_trigger_dot_priority_popover_cancel_and_open_helper(
         panel.set_conversation_automations(
             vec![
                 crate::ConversationAutomation {
+                    review: None,
                     automation: failed.clone(),
                     last_run: Some(make_run(failed.id, RunStatus::Failed)),
                 },
                 crate::ConversationAutomation {
+                    review: None,
                     automation: unconfirmed,
                     last_run: None,
                 },
                 crate::ConversationAutomation {
+                    review: None,
                     automation: running_auto,
                     last_run: Some(running_run),
                 },

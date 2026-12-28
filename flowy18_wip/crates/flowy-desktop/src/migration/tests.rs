@@ -156,6 +156,7 @@ fn preserves_the_complete_store_and_rebases_owned_paths_once() {
     )
     .unwrap();
     let task = flowy_automation::Automation {
+        owner_key: None,
         id: flowy_automation::AutomationId::generate(),
         conversation_id: "migration-router".into(),
         title: "History".into(),

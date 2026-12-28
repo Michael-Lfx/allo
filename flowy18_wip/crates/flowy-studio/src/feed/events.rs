@@ -87,7 +87,10 @@ impl gpui::EventEmitter<FeedNotice> for ChatFeed {}
 
 /// Ask the panel to retry a failed or interrupted scheduled automation run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RetryAutomation(pub String);
+pub struct RetryAutomation {
+    pub automation_id: String,
+    pub run_id: String,
+}
 
 impl gpui::EventEmitter<RetryAutomation> for ChatFeed {}
 impl gpui::EventEmitter<super::window_controller::HistoryPageRequest>

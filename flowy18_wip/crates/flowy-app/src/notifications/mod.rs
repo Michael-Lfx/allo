@@ -21,7 +21,6 @@ pub use inbox::{
     NotificationAction, NotificationInbox, NotificationItem, NotificationKind,
     NotificationTab,
 };
-#[cfg(test)]
 pub use store::MAX_NOTIFICATION_ITEMS;
 pub use store::NotificationStore;
 

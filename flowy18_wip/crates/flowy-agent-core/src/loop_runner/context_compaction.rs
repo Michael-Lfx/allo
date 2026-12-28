@@ -193,6 +193,8 @@ fn compact_automation_result_text(message: &Message) -> String {
     {
         let outcome = match meta.outcome {
             AutomationRunOutcome::Succeeded => "succeeded",
+            AutomationRunOutcome::Partial => "partial",
+            AutomationRunOutcome::ScheduleExpired => "schedule_expired",
             AutomationRunOutcome::Failed => "failed",
             AutomationRunOutcome::Interrupted => "interrupted",
         };

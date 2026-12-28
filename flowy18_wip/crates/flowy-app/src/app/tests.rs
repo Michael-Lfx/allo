@@ -2019,6 +2019,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
 
     let (conv_a, conv_b) = app.update(cx, |app, cx| {
         let agent = app.studio.read(cx).agent.clone();
+        agent.set_automation_account(Some("test-account-auto".into()));
         let a = agent.create_router_session().unwrap();
         let b = agent.create_router_session().unwrap();
         // Open conv_b first so conv_a sits unselected in the sidebar.
@@ -2115,6 +2116,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
     draw(cx);
 
     // 4. Retry error mapping & Chat notice forwarding + NotVerified opens ⏰ N popover.
+    let stale_run = flowy_automation::RunId::generate();
     let task_input = |title: &str| AutomationInput {
         title: title.to_owned(),
         action: Action::AgentTask {
@@ -2205,7 +2207,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         // Unconfirmed task belonging to another conversation (conv_b) must NOT
         // open conv_a's ⏰ N popover.
         app.handle_automation_action(
-            &AutomationUiAction::Retry(pending_other.id),
+            &AutomationUiAction::Retry(pending_other.id, stale_run),
             cx,
         );
         assert_eq!(app.studio.read(cx).notice, Some("auto.needs_confirm"));
@@ -2226,7 +2228,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
 
     app.update(cx, |app, cx| {
         app.handle_automation_action(
-            &AutomationUiAction::Retry(pending_id),
+            &AutomationUiAction::Retry(pending_id, stale_run),
             cx,
         );
         assert_eq!(app.studio.read(cx).notice, Some("auto.needs_confirm"));
@@ -2250,6 +2252,13 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         // whereas RunNow from Section::Automation keeps "auto.saved".
         service.set_signed_in(true);
         app.section = Section::Studio;
+        // A stale card must never fall back to running the task by ID.
+        app.handle_automation_action(
+            &AutomationUiAction::Retry(reminder_chat_id, stale_run),
+            cx,
+        );
+        assert_ne!(app.studio.read(cx).notice, Some("auto.retry_started"));
+        assert_eq!(service.history(reminder_chat_id, 1).unwrap().len(), 0);
         app.handle_automation_action(
             &AutomationUiAction::RunNow(reminder_chat_id),
             cx,
@@ -2267,6 +2276,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         app.handle_automation_action(
             &AutomationUiAction::Retry(
                 flowy_automation::AutomationId::generate(),
+                stale_run,
             ),
             cx,
         );
@@ -2275,7 +2285,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
         // Signed-out retry on confirmed -> "auto.unavailable".
         service.set_signed_in(false);
         app.handle_automation_action(
-            &AutomationUiAction::Retry(confirmed_id),
+            &AutomationUiAction::Retry(confirmed_id, stale_run),
             cx,
         );
         assert_eq!(app.studio.read(cx).notice, Some("auto.unavailable"));
@@ -2290,7 +2300,7 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             Some(1)
         );
         app.handle_automation_action(
-            &AutomationUiAction::Retry(archived_task_id),
+            &AutomationUiAction::Retry(archived_task_id, stale_run),
             cx,
         );
         assert_eq!(
@@ -2310,6 +2320,16 @@ fn scheduled_automation_unread_badge_direct_open_retry_feedback_and_archive_undo
             );
         let store =
             flowy_automation::AutomationStore::open(&store_path).unwrap();
+        store
+            .bind_host(
+                service
+                    .get(archived_task_id)
+                    .unwrap()
+                    .owner_key
+                    .as_deref()
+                    .unwrap(),
+            )
+            .unwrap();
         let mut interrupted =
             flowy_automation::Run::started(archived_task_id, 4_000);
         interrupted.status = RunStatus::Interrupted;

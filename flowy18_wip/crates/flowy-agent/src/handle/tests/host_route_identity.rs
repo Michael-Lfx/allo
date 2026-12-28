@@ -516,6 +516,7 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
 
     // Automation AgentTask targeting `sid` must report not ready AND block run().
     let automation = Automation {
+        owner_key: Some("test-a".into()),
         id: AutomationId::generate(),
         conversation_id: sid.clone(),
         title: "Blocked Auto".into(),
@@ -534,6 +535,7 @@ fn dm08_route_mismatch_and_unverified_subject_block_all_outbound_requests_until_
         updated_at_ms: 1_000,
         context_scope_json: Some("{\"origin\":{\"kind\":\"home\"}}".to_owned()),
     };
+    handle.set_automation_account(Some("test-a".into()));
     let executor = handle.automation_executor();
     assert!(
         !executor.is_ready(&automation),
@@ -1349,8 +1351,10 @@ fn l2_automation_deliver_drops_confirm_and_delivery_after_epoch_switch() {
         .apply_config_with_route(live_config(endpoint, "jwt-a"), Some(route_a))
         .expect("apply A");
     let sid = handle.create_router_session().expect("create router");
+    handle.set_automation_account(Some("test-a".into()));
     let executor = handle.automation_executor();
     let auto = Automation {
+        owner_key: Some("test-a".into()),
         id: AutomationId::generate(),
         conversation_id: sid.clone(),
         title: "Epoch fenced task".into(),

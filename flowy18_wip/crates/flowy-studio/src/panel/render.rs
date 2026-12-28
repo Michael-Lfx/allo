@@ -1054,7 +1054,15 @@ impl StudioPanel {
         ConversationAutomationsPopover::new(
             self.conversation_automations.clone(),
             self.i18n.clone(),
-            Self::panel_arg_cb(cx, |_panel, action, cx| {
+            Self::panel_arg_cb(cx, |panel, action, cx| {
+                if matches!(
+                    action,
+                    crate::AutomationUiAction::DismissReview(_)
+                        | crate::AutomationUiAction::StartupSettings
+                ) {
+                    panel.popover = ActivePopover::None;
+                    cx.notify();
+                }
                 cx.emit(StudioEvent::Automation(Box::new(action)));
             }),
         )
