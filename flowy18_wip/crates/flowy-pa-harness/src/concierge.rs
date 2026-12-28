@@ -750,7 +750,7 @@ mod tests {
             task.staged.push(draft.clone());
             resume_stopped(&mut task);
             assert_eq!(task.revision, revision + 1);
-            assert!(task.staged.is_empty());
+            assert_eq!(task.staged.len(), 0);
             assert_eq!(task.revision_base, Some(draft));
         }
         resume_stopped(&mut task);

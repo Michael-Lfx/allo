@@ -92,7 +92,8 @@ impl Task {
     pub(super) fn advance_revision(&mut self) {
         match self.staged.as_slice() {
             [copy]
-                if copy.task == self.id && copy.revision == self.revision =>
+                if (copy.task.as_str(), copy.revision)
+                    == (self.id.as_str(), self.revision) =>
             {
                 self.revision_base = Some(copy.clone());
             }

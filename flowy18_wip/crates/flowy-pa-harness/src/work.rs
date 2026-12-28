@@ -374,7 +374,7 @@ mod tests {
         };
         task.staged.push(draft.clone());
         task.advance_revision();
-        assert!(task.staged.is_empty());
+        assert_eq!(task.staged.len(), 0);
         assert_eq!(draft_for_edit(&task, None).unwrap(), Some(&draft));
         assert_eq!(
             draft_for_edit(&task, Some(&delivered)).unwrap(),

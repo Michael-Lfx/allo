@@ -79,7 +79,7 @@ fn main() -> Result<(), String> {
         "--pair" => (&[A, B, Q, P], 27),
         "--reverse" => (&[B, A, Q], 24),
         "--amend" => (&[A, B, Q, EDIT], 30),
-        "--reverse-amend" => (&[B, A, Q, EDIT], 30),
+        "--staged-amend" | "--reverse-amend" => (&[B, A, Q, EDIT], 30),
         _ => return Err("unknown journey".into()),
     };
     let limit = match (args.next(), args.next()) {
@@ -179,9 +179,35 @@ fn main() -> Result<(), String> {
                     == sent;
                 let both = s.tasks.len() == 2
                     && s.tasks.iter().all(|t| t.status == "running");
+                if mode == "--staged-amend"
+                    && sent == 3
+                    && s.tasks.iter().any(|t| {
+                        t.revision == 1
+                            && t.staged.len() == 1
+                            && matches!(
+                                t.status.as_str(),
+                                "running" | "pending_report"
+                            )
+                            && s.messages
+                                .iter()
+                                .any(|m| m.id == t.source && m.text == B)
+                    })
+                {
+                    if !client.submit(EDIT.into()) {
+                        return Err("offline".into());
+                    }
+                    sent += 1;
+                    terminal = false;
+                    continue;
+                }
                 if sent == 2 && both {
                     terminal = false;
-                    for prompt in &inputs[2..] {
+                    let end = if mode == "--staged-amend" {
+                        3
+                    } else {
+                        inputs.len()
+                    };
+                    for prompt in &inputs[2..end] {
                         if client.submit((*prompt).into()) {
                             sent += 1;
                         }
