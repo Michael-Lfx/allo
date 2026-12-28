@@ -1477,5 +1477,484 @@ fn s6_work_switch_and_memory_roundtrip_preserve_cross_work_artifact_isolation_an
     });
 
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = flowy_core::fs::remove_dir_all(&root);
+}
+
+struct AppHttpSpyServer {
+    addr: std::net::SocketAddr,
+    base_url: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AppHttpSpyServer {
+    fn start(reply_text: &'static str) -> Self {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let listener =
+            TcpListener::bind("127.0.0.1:0").expect("bind app spy server");
+        let addr = listener.local_addr().expect("local addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let stop_t = Arc::clone(&stop);
+        let bodies_t = Arc::clone(&bodies);
+        let thread = std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                if stop_t.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0_usize;
+                while let Ok(n) = stream.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) =
+                            buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&buf[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                && let Ok(parsed) = v.trim().parse::<usize>()
+                            {
+                                content_len = parsed;
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end.saturating_add(content_len)
+                    {
+                        break;
+                    }
+                }
+                let body = header_end.map_or_else(
+                    || String::from_utf8_lossy(&buf).into_owned(),
+                    |end| {
+                        let tail =
+                            buf.len().min(end.saturating_add(content_len));
+                        String::from_utf8_lossy(&buf[end..tail]).into_owned()
+                    },
+                );
+                let is_oneshot_json = !body.contains("\"stream\":true");
+                bodies_t.lock().unwrap().push(body);
+                let (ctype, payload) = if is_oneshot_json {
+                    (
+                        "application/json",
+                        serde_json::json!({
+                            "choices": [{
+                                "message": {
+                                    "role": "assistant",
+                                    "content": reply_text
+                                }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    let evt = serde_json::json!({
+                        "id": "app-spy-1",
+                        "object": "chat.completion.chunk",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "role": "assistant",
+                                "content": reply_text
+                            },
+                            "finish_reason": "stop"
+                        }]
+                    });
+                    (
+                        "text/event-stream",
+                        format!("data: {evt}\n\ndata: [DONE]\n\n"),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        Self {
+            addr,
+            base_url: format!("http://{addr}/v1"),
+            stop,
+            bodies,
+            thread: Some(thread),
+        }
+    }
+
+    fn llm(&self) -> flowy_agent::LlmConfig {
+        flowy_agent::LlmConfig {
+            api_key: Some("app-spy-key".into()),
+            base_url: self.base_url.clone(),
+            model: "app-spy-model".into(),
+            provider: "openai".into(),
+            context_window: 32_768,
+            max_tokens: 256,
+            supports_vision: Some(false),
+        }
+    }
+
+    fn route(&self, subject: &str) -> flowy_agent::ServiceRouteDescriptor {
+        flowy_agent::ServiceRouteDescriptor {
+            channel: "flowy_cloud".into(),
+            issuer: "https://issuer.example.com".into(),
+            service: "openai".into(),
+            endpoint: self.base_url.clone(),
+            verified_subject: Some(subject.into()),
+            billing_identity: "jwt".into(),
+            credential_ref_version: None,
+        }
+    }
+
+    fn request_count(&self) -> usize {
+        self.bodies.lock().unwrap().len()
+    }
+
+    fn captured_bodies(&self) -> Vec<String> {
+        self.bodies.lock().unwrap().clone()
+    }
+}
+
+impl Drop for AppHttpSpyServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.addr);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[gpui::test]
+fn t6a_01_provenance_direct_user_excerpt_and_reject_contaminated_sources(
+    cx: &TestAppContext,
+) {
+    let root = test_root("t6a-01-provenance");
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let spy = AppHttpSpyServer::start("PROVENANCE_QA_ACK");
+
+    let memory = app
+        .read_with(&vcx, |a, cx| {
+            a.personalization.read(cx).memory_service(cx).0
+        })
+        .expect("MemoryService");
+    let matter_a = block_on_memory(memory.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "T6A01 来源事项".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+
+    let raw_direct = "T6A01_EXCERPT_CANARY_8301  仅内部试算，切勿对外报价";
+    let sub_direct: u128 = 0x6a01_0001;
+    let sub_internal: u128 = 0x6a01_0002;
+    let (sid, sid_other) = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.inspecting_work = true;
+        app.section = Section::Studio;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        let agent = app.studio.read(cx).agent.clone();
+        while agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        agent
+            .apply_config_with_route(spy.llm(), Some(spy.route("uid:t6a01")))
+            .expect("apply spy route");
+        let s1 = agent.create_router_session().unwrap();
+        let s2 = agent.create_router_session().unwrap();
+        agent.bind_opus_for_test(&s1).expect("bind opus");
+        agent.rename_session(&s1, "T6A01 Router").unwrap();
+        block_on_memory(agent.bind_session_matter(
+            &memory,
+            &s1,
+            Some(matter_a.id.clone()),
+        ))
+        .unwrap();
+        app.studio.update(cx, |panel, cx| {
+            panel.cloud_ready = true;
+            panel.catalog.replace(vec![flowy_agent::CatalogModel {
+                id: "app-spy-model".into(),
+                name: "App Spy".into(),
+                ..Default::default()
+            }]);
+            panel.open_session(&s1, cx);
+        });
+        let gen0 = agent.context_generation();
+        agent
+            .submit_router_direct_submission_if_active(
+                sub_direct,
+                flowy_agent::PromptSubmission {
+                    text: raw_direct.to_owned(),
+                    ..Default::default()
+                },
+                Some(sha256_bytes(raw_direct.as_bytes())),
+                Some(&s1),
+                gen0,
+                None,
+            )
+            .expect("submit direct user message");
+        (s1, s2)
+    });
+    wait_until(&mut vcx, "direct user turn settled", |v| {
+        app.read_with(v, |a, cx| {
+            !a.studio.read(cx).agent.session_status(&sid).is_busy()
+        }) && spy.request_count() >= 1
+    });
+
+    app.update(&mut vcx, |app, cx| {
+        let agent = app.studio.read(cx).agent.clone();
+        agent
+            .submit_router_message(&sid, sub_internal, raw_direct)
+            .expect("submit internal message");
+    });
+    wait_until(&mut vcx, "internal turn settled", |v| {
+        app.read_with(v, |a, cx| {
+            !a.studio.read(cx).agent.session_status(&sid).is_busy()
+        }) && spy.request_count() >= 2
+    });
+
+    let direct_mid = format!("submission-{sub_direct:032x}");
+    let internal_mid = format!("submission-{sub_internal:032x}");
+    let verified = app.read_with(&vcx, |a, cx| {
+        let agent = &a.studio.read(cx).agent;
+        assert_eq!(
+            agent.verify_direct_user_message(&sid, &internal_mid),
+            None,
+            "unattested internal message must be rejected"
+        );
+        assert_eq!(
+            agent.verify_direct_user_message(&sid_other, &direct_mid),
+            None,
+            "cross-session message id must be rejected"
+        );
+        agent
+            .verify_direct_user_message(&sid, &direct_mid)
+            .expect("direct user message must verify")
+    });
+    assert_eq!(verified.raw_text, raw_direct);
+    assert_eq!(
+        verified.bound_matter_id.as_deref(),
+        Some(matter_a.id.as_str())
+    );
+
+    let saved = block_on_memory(memory.create_item_with_excerpt(
+        CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Redline,
+            title: "试算红线".into(),
+            body: "T6A01_SAFE_SUMMARY_BODY".into(),
+        },
+        Some(verified.raw_text),
+    ))
+    .unwrap();
+    let detail = block_on_memory(memory.get_manage_item_detail(
+        ManageScope::Matter {
+            matter_id: matter_a.id.clone(),
+        },
+        saved.id.clone(),
+        false,
+        memory.current_query_generation(),
+    ))
+    .unwrap();
+    match detail {
+        flowy_memory::ScopedReadOutcome::Fresh { value: Some(d), .. } => {
+            assert_eq!(d.source_excerpt.as_deref(), Some(raw_direct));
+        }
+        other => panic!("expected saved detail with excerpt, got {other:?}"),
+    }
+
+    let posts_before_qa = spy.request_count();
+    let qa_outcome = app.read_with(&vcx, |a, cx| {
+        let agent = a.studio.read(cx).agent.clone();
+        let req = flowy_agent::IsolatedMemoryQaRequest {
+            operation_id: "t6a01-isoqa".into(),
+            session_id: sid.clone(),
+            expected_matter_id: Some(matter_a.id.clone()),
+            scope: flowy_memory::DialogueScope::MatterAndGlobal {
+                matter_id: matter_a.id.clone(),
+            },
+            expected_service_epoch: agent.service_epoch(),
+            expected_route_revision: agent.route_revision(),
+            expected_destination: agent.isolated_qa_destination(),
+            question: "确认试算红线".into(),
+            items: vec![flowy_memory::ConfirmedMemoryRef {
+                item_id: saved.id.clone(),
+                expected_rev: saved.row_rev,
+                expected_title: saved.title.clone(),
+                expected_body: saved.body.clone(),
+            }],
+            timeout: Duration::from_secs(5),
+        };
+        agent
+            .runtime_handle()
+            .block_on(agent.run_isolated_memory_qa(&memory, req))
+            .expect("isolated Q&A succeeds")
+    });
+    assert_eq!(qa_outcome.answer, "PROVENANCE_QA_ACK");
+    assert_eq!(spy.request_count(), posts_before_qa + 1);
+    let qa_body = spy.captured_bodies().pop().expect("qa body");
+    assert!(qa_body.contains("T6A01_SAFE_SUMMARY_BODY"));
+    assert!(
+        !qa_body.contains("T6A01_EXCERPT_CANARY_8301"),
+        "source_excerpt must NEVER leave local device in outbound HTTP"
+    );
+
+    drop(spy);
+    drop(app);
+    let _ = flowy_core::fs::remove_dir_all(&root);
+}
+
+#[gpui::test]
+fn t6b_12_app_profile_frozen_not_injected_and_preview_zero_http_requests(
+    cx: &TestAppContext,
+) {
+    let root = test_root("t6b-12-profile-frozen-and-preview");
+    let profile = crate::persona::Profile {
+        nickname: "PROFILE_NICKNAME_CANARY_4401".into(),
+        occupation: "PROFILE_OCCUPATION_CANARY_4402".into(),
+        about: "PROFILE_ABOUT_CANARY_4403".into(),
+        instructions: "PROFILE_INSTRUCTIONS_CANARY_4404".into(),
+        knowledge: Vec::new(),
+    };
+    crate::persona::save_checked(&root, &profile).expect("save profile");
+
+    let (app, mut vcx) = open_sized_app(cx, &root, 1280., 820.);
+    let spy = AppHttpSpyServer::start("APP_ORDINARY_REPLY");
+    let memory = app
+        .read_with(&vcx, |a, cx| {
+            a.personalization.read(cx).memory_service(cx).0
+        })
+        .expect("MemoryService");
+
+    let matter_a = block_on_memory(memory.create_subject(CreateSubjectInput {
+        kind: SubjectKind::Matter,
+        name: "T6B12 事项".into(),
+        contact_org: None,
+    }))
+    .unwrap();
+    let mem_global = block_on_memory(memory.create_item(CreateItemInput {
+        subject_id: SELF_SUBJECT_ID.into(),
+        matter_id: None,
+        category: MemoryCategory::Redline,
+        title: "T6B12_MEM_GLOBAL_TITLE".into(),
+        body: "T6B12_MEM_GLOBAL_SECRET_4405".into(),
+    }))
+    .unwrap();
+    let mem_matter = block_on_memory(memory.create_item_with_excerpt(
+        CreateItemInput {
+            subject_id: matter_a.id.clone(),
+            matter_id: Some(matter_a.id.clone()),
+            category: MemoryCategory::Fact,
+            title: "T6B12_MEM_MATTER_TITLE".into(),
+            body: "T6B12_MEM_MATTER_SECRET_4406".into(),
+        },
+        Some("T6B12_MEM_EXCERPT_4407".into()),
+    ))
+    .unwrap();
+
+    let sid = app.update(&mut vcx, |app, cx| {
+        app.screen = Screen::Main;
+        app.inspecting_work = true;
+        app.section = Section::Studio;
+        app.ota.update(cx, |ota, _| ota.set_checked(true));
+        let agent = app.studio.read(cx).agent.clone();
+        while agent.is_initializing() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        agent
+            .apply_config_with_route(spy.llm(), Some(spy.route("uid:t6b12")))
+            .expect("apply spy route");
+        let sid = agent.create_router_session().unwrap();
+        agent.bind_opus_for_test(&sid).expect("bind opus");
+        agent.rename_session(&sid, "T6B12 Thread").unwrap();
+        block_on_memory(agent.bind_session_matter(
+            &memory,
+            &sid,
+            Some(matter_a.id.clone()),
+        ))
+        .unwrap();
+        app.studio.update(cx, |panel, cx| {
+            panel.cloud_ready = true;
+            panel.catalog.replace(vec![flowy_agent::CatalogModel {
+                id: "app-spy-model".into(),
+                name: "App Spy".into(),
+                ..Default::default()
+            }]);
+            panel.open_session(&sid, cx);
+        });
+        cx.notify();
+        sid
+    });
+    settle_frames(&mut vcx);
+
+    select_picker_item(&mut vcx, &mem_global.id);
+    app.update(
+        &mut vcx,
+        super::FlowyApp::open_memory_management_from_studio,
+    );
+    settle_frames(&mut vcx);
+    app.update(&mut vcx, super::FlowyApp::return_from_memory_management);
+    settle_frames(&mut vcx);
+    assert_eq!(
+        spy.request_count(),
+        0,
+        "App-level memory picker, preview, and management roundtrip must emit 0 model requests"
+    );
+
+    app.update(&mut vcx, |app, cx| {
+        app.studio.update(cx, |panel, cx| {
+            panel.fill_prompt("普通消息：请列出本周三项重点", cx);
+            panel.send_prompt(cx);
+        });
+    });
+    wait_until(&mut vcx, "ordinary submit reached app spy", |v| {
+        spy.request_count() >= 1
+            && !app.read_with(v, |a, cx| {
+                a.studio.read(cx).agent.session_status(&sid).is_busy()
+            })
+    });
+
+    let bodies = spy.captured_bodies();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains("普通消息：请列出本周三项重点"));
+    for canary in [
+        "PROFILE_NICKNAME_CANARY_4401",
+        "PROFILE_OCCUPATION_CANARY_4402",
+        "PROFILE_ABOUT_CANARY_4403",
+        "PROFILE_INSTRUCTIONS_CANARY_4404",
+        mem_global.id.as_str(),
+        "T6B12_MEM_GLOBAL_TITLE",
+        "T6B12_MEM_GLOBAL_SECRET_4405",
+        mem_matter.id.as_str(),
+        "T6B12_MEM_MATTER_TITLE",
+        "T6B12_MEM_MATTER_SECRET_4406",
+        "T6B12_MEM_EXCERPT_4407",
+    ] {
+        assert!(
+            !bodies[0].contains(canary),
+            "BLOCKED.md §4 / T6b violation: canary `{canary}` leaked into outbound HTTP POST"
+        );
+    }
+
+    drop(spy);
+    drop(app);
+    let _ = flowy_core::fs::remove_dir_all(&root);
 }
