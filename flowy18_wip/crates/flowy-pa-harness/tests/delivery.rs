@@ -1626,18 +1626,26 @@ async fn same_title_ambiguous_change_only_clarifies_and_both_originals_arrive()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_live_documents_recover_missing_file_and_report_only_the_revision()
 {
-    joint_delivery(true).await;
+    joint_delivery(true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unanswered_question_is_carried_into_the_review_without_stopping_either_document()
  {
-    joint_delivery(false).await;
+    joint_delivery(false, false).await;
 }
 
-async fn joint_delivery(answered: bool) {
-    let (_dir, root, trace) =
-        Trace::new(if answered { "joint-" } else { "carried-" });
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revision_reads_before_writing_its_own_document() {
+    joint_delivery(true, true).await;
+}
+
+async fn joint_delivery(answered: bool, read_first: bool) {
+    let (_dir, root, trace) = Trace::new(match (answered, read_first) {
+        (_, true) => "missing-read-",
+        (true, _) => "joint-",
+        (false, _) => "carried-",
+    });
     let pair = Arc::new(Pair {
         intervention: Some(EDIT),
         ..Pair::default()
@@ -1697,6 +1705,31 @@ async fn joint_delivery(answered: bool) {
             };
             match last.map(|r| r.tool_name.as_str()) {
                 None => Content::tool_call("list", "list_actions", json!({})),
+                Some("list_actions") if read_first => Content::tool_call(
+                    "inspect",
+                    "read",
+                    json!({"name":"shenzhen.html"}),
+                ),
+                Some("read") if read_first => {
+                    let r = last.unwrap();
+                    assert!(!r.is_error);
+                    let result: Value = serde_json::from_str(
+                        &Content::text_only(&r.content, ""),
+                    )
+                    .unwrap();
+                    assert_eq!(result["status"], "error");
+                    assert!(
+                        result["error"]
+                            .as_str()
+                            .unwrap()
+                            .contains("does not exist")
+                    );
+                    make_file(
+                        None,
+                        "shenzhen.html",
+                        &HTML.replace("吃海鲜。", "吃海鲜粥。"),
+                    )
+                }
                 Some("list_actions") => Content::tool_call(
                     "search",
                     "search_actions",

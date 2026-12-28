@@ -251,7 +251,13 @@ fn execute(
             assets::write(&host.root, key, rev, name, param(args, "content")?)?;
             Ok(json!({"path":name, "next":"The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."}).to_string())
         }
-        "read" => assets::read(&host.root, key, rev, param(args, "name")?),
+        "read" => {
+            let name = param(args, "name")?;
+            if !assets::exists(&host.root, key, rev, name)? {
+                return Ok(json!({"status":"error","error":"File does not exist in this revision. For a prior delivery use read_previous if available. Otherwise use the task brief to create this revision."}).to_string());
+            }
+            assets::read(&host.root, key, rev, name)
+        }
         "list_actions" | "search_actions" | "read_action" => {
             // A rejected lookup has made no change. Let Pi correct the query.
             Ok(actions::discover(tool, args)
