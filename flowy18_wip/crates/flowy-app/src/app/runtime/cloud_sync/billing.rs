@@ -1206,7 +1206,7 @@ mod tests {
             + Send
             + 'static,
         ) -> Self {
-            use std::io::{Read, Write};
+            use std::io::Write;
             use std::sync::Arc;
             use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1228,23 +1228,9 @@ mod tests {
                     let _ = stream.set_read_timeout(Some(
                         std::time::Duration::from_secs(15),
                     ));
-                    let mut buf = [0_u8; 4096];
-                    let mut read_len = 0_usize;
-                    while read_len < buf.len() {
-                        match stream.read(&mut buf[read_len..]) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                read_len += n;
-                                if buf[..read_len]
-                                    .windows(4)
-                                    .any(|w| w == b"\r\n\r\n")
-                                {
-                                    break;
-                                }
-                            }
-                        }
-                    }
                     let idx = hits_c.fetch_add(1, Ordering::SeqCst);
+                    flowy_net::test_support::drain_request(&stream)
+                        .expect("read complete billing request");
                     let (status, body) = responder(idx);
                     let resp = format!(
                         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1282,8 +1268,11 @@ mod tests {
         fn drop(&mut self) {
             self.stop.store(true, std::sync::atomic::Ordering::Release);
             let _ = std::net::TcpStream::connect(self.addr);
-            if let Some(handle) = self.handle.take() {
-                let _ = handle.join();
+            if let Some(handle) = self.handle.take()
+                && let Err(payload) = handle.join()
+                && !std::thread::panicking()
+            {
+                std::panic::resume_unwind(payload);
             }
         }
     }

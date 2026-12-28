@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1454,8 +1454,8 @@ async fn openai_model_provider_rejects_floating_aliases_and_intercepts_length_tr
     let server = std::thread::spawn(move || {
         for req_idx in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0_u8; 8192];
-            let _ = stream.read(&mut buf);
+            flowy_net::test_support::drain_request(&stream)
+                .expect("read complete test request");
             let sse_body = if req_idx == 0 {
                 concat!(
                     "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"gpt-4.1-2025-04-14\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello pinned\"},\"finish_reason\":null}]}\n\n",

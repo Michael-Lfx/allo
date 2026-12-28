@@ -11,6 +11,9 @@
 mod proxy;
 pub mod safe_http;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 pub use proxy::{apply_proxy, apply_proxy_async, effective_proxy_fingerprint};
 
 use reqwest::blocking::{Client, ClientBuilder};

@@ -49,6 +49,7 @@ thiserror = { workspace = true }
 flowy-core = { workspace = true }
 
 [dev-dependencies]
+flowy-net = { workspace = true, features = ["test-support"] }
 flowy-pa-client = { workspace = true, features = ["test-support"] }
 flowy-agent = { workspace = true, features = ["test-support"] }
 flowy-ota = { workspace = true, features = ["test-support"] }
