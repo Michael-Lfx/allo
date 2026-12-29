@@ -204,17 +204,30 @@ pub fn load(h: &Harness, id: &str) -> Result<Schedule, String> {
         .transaction(|tx| decode(&tx.get(&key(id))?.ok_or("unknown schedule")?))
 }
 
-/// The caller supplies a cursor for successive bounded checks in the existing host loop.
+const PAGE_SIZE: usize = 32;
+
+fn page_rows(
+    h: &Harness,
+    before: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    h.app_store(SPACE)?.transaction(|tx| {
+        tx.list("plan/", before.map(key).as_deref(), PAGE_SIZE)
+    })
+}
+
+fn read_row((row_key, value): (String, String)) -> Result<Schedule, String> {
+    let saved = decode(&value)?;
+    if row_key != key(&saved.plan.id) {
+        return Err("invalid schedule key".into());
+    }
+    Ok(saved)
+}
+
 pub fn page(
     h: &Harness,
     before: Option<&str>,
 ) -> Result<Vec<Schedule>, String> {
-    h.app_store(SPACE)?.transaction(|tx| {
-        tx.list("plan/", before.map(key).as_deref(), 32)?
-            .into_iter()
-            .map(|(_, value)| decode(&value))
-            .collect()
-    })
+    page_rows(h, before)?.into_iter().map(read_row).collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -267,6 +280,57 @@ pub(super) fn notify_once(
     Ok(result)
 }
 
+/// One bounded pass for the existing workspace watcher. Reuse the cursor only
+/// for the current authorized workspace, starting at None after reopening.
+pub async fn wake(
+    h: &Harness,
+    work: &impl super::BriefWork,
+    notifications: &impl Notifications,
+    before: &mut Option<String>,
+    now: Timestamp,
+    authorized_since: Timestamp,
+) -> Result<(), String> {
+    let Some(grant) = work.current() else {
+        *before = None;
+        return Ok(());
+    };
+    let rows = page_rows(h, before.as_deref())?;
+    // Advance by the stored key even when the last record cannot be decoded.
+    *before = rows
+        .last()
+        .filter(|_| rows.len() == PAGE_SIZE)
+        .and_then(|(k, _)| k.strip_prefix("plan/"))
+        .map(str::to_owned);
+    let mut failure = None;
+    let mut plans = Vec::with_capacity(rows.len());
+    for row in rows {
+        match read_row(row) {
+            Ok(saved) => plans.push(saved),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    // Never make fixed reminders wait for a brief on the same page.
+    plans.sort_by_key(|p| matches!(p.plan.purpose, Purpose::DailyBrief));
+    for saved in plans {
+        if let Err(error) = check_bound(
+            h,
+            work,
+            notifications,
+            &saved,
+            now,
+            authorized_since,
+            &grant,
+        )
+        .await
+        {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 pub async fn check(
     h: &Harness,
     work: &impl super::BriefWork,
@@ -275,24 +339,36 @@ pub async fn check(
     now: Timestamp,
     authorized_since: Timestamp,
 ) -> Result<Check, String> {
-    use flowy_morning_brief::run::{Operation, State};
     let Some(grant) = work.current() else {
         return Ok(Check::Idle);
     };
+    check_bound(h, work, notifications, saved, now, authorized_since, &grant)
+        .await
+}
+
+async fn check_bound(
+    h: &Harness,
+    work: &impl super::BriefWork,
+    notifications: &impl Notifications,
+    saved: &Schedule,
+    now: Timestamp,
+    authorized_since: Timestamp,
+    grant: &super::Grant,
+) -> Result<Check, String> {
+    use flowy_morning_brief::run::{Operation, State};
     let plan = &saved.plan;
     let latest = || Ok::<_, String>(load(h, &plan.id)? == *saved);
-    if !latest()? {
-        return Ok(Check::Idle);
-    }
     let (period, missed) = match saved.when(now)? {
         When::Inactive | When::Next(_) => return Ok(Check::Idle),
         When::Due(period) => (period, false),
         When::Missed(period) => (period, true),
     };
     let day = period.day.to_string();
-    let current = || {
-        Ok::<_, String>(work.current().as_ref() == Some(&grant) && latest()?)
-    };
+    let current =
+        || Ok::<_, String>(work.current().as_ref() == Some(grant) && latest()?);
+    if !current()? {
+        return Ok(Check::Idle);
+    }
     let delivered = |id: String, allow_alert: bool| -> Result<Effect, String> {
         let notification = if !plan.notify {
             Notification::Off
@@ -341,7 +417,7 @@ pub async fn check(
             if missed || period.at < authorized_since {
                 // Look up committed notices after a restart without a second
                 // execution or a late alert. Never classify uncertainty as a miss.
-                match super::reconcile_notice(h, &op, &grant)? {
+                match super::reconcile_notice(h, &op, grant)? {
                     Some(State::Published(brief)) => {
                         delivered(brief.message_id, false)?
                     }
@@ -369,7 +445,7 @@ pub async fn check(
                     }
                 }
             } else {
-                match super::execute(h, work, &grant, &op, latest).await? {
+                match super::execute(h, work, grant, &op, latest).await? {
                     State::Published(brief) => {
                         delivered(brief.message_id, true)?
                     }
@@ -382,7 +458,7 @@ pub async fn check(
             }
         }
     };
-    if work.current().as_ref() != Some(&grant) {
+    if work.current().as_ref() != Some(grant) {
         return Ok(Check::Pending);
     }
     h.app_store(SPACE)?.transaction(|tx| {
