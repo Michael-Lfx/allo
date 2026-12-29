@@ -18,7 +18,7 @@ fn row(id: i64, personal: i64) -> Value {
 
 fn trend(spent: Option<i64>) -> Value {
     json!({"dim":"day","startTime":"2028-03-01T00:00:00Z",
-        "endTime":"2028-03-02T00:00:00Z","total":spent,
+        "endTime":"2028-03-01T12:00:00Z","total":spent,
         "list":[{"bucket":"2028-03-01","consumed":spent}]})
 }
 

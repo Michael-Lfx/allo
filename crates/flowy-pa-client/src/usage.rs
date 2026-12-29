@@ -1,4 +1,6 @@
 //! Read-only personal account projection. Receipt totals may include team charges.
+mod window;
+
 use flowy_account::{AuthClient, ConsumptionDim, ModelCallItem, Session};
 use time::{
     OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339,
@@ -181,48 +183,17 @@ impl Usage {
             Period::Days14 => "days14",
             Period::All => "all",
         };
-        let Some(clock) = clock else {
-            authorized()?;
-            return Ok((view, Vec::new(), false));
-        };
-        let now = clock.now.to_offset(clock.offset);
-        let today = now.date();
-        let start = match period {
-            Period::Month => today.replace_day(1).ok(),
-            Period::Days14 | Period::All => {
-                today.checked_sub(time::Duration::days(13))
-            }
-        };
-        let Some((first, next)) = start.zip(today.next_day()) else {
-            authorized()?;
-            return Ok((view, Vec::new(), false));
-        };
-        let from = first.midnight().assume_offset(clock.offset);
-        let until = next.midnight().assume_offset(clock.offset);
-        let Ok(start) = from.format(&Rfc3339) else {
-            authorized()?;
-            return Ok((view, Vec::new(), false));
-        };
-        let Ok(end) =
-            (until - time::Duration::milliseconds(1)).format(&Rfc3339)
+        let Some(range) =
+            window::Window::read(auth, &mut authorized, period, clock)?
         else {
             authorized()?;
             return Ok((view, Vec::new(), false));
         };
-        view.time_zone = Some(format!("UTC{}", clock.offset));
-        view.as_of = now.format(&Rfc3339).ok();
+        let (from, until) = (range.from, range.until);
         let bounded = period != Period::All;
-        if let Ok(stats) = auth.credits_consumption_stats(
-            &authorized()?.access_token,
-            ConsumptionDim::Day,
-            &start,
-            &end,
-        ) && stats.dim == "day"
-            && stats.start_time.as_deref().and_then(parse) == Some(from)
-            && stats.end_time.as_deref().and_then(parse) == Some(until)
-        {
-            view.spent = Metric::new(stats.total, bounded);
-        }
+        view.time_zone = Some(range.zone());
+        view.as_of = range.now.format(&Rfc3339).ok();
+        view.spent = Metric::new(range.spent, bounded);
         let mut rows = Vec::new();
         let mut complete = false;
         let mut total = None;

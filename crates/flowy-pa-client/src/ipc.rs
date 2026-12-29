@@ -1,6 +1,9 @@
 //! Named desktop command boundary. The host owns one instance per authorized window.
 use crate::{
-    gateway, session::SessionGate, uploads::UploadError, usage::Usage,
+    gateway,
+    session::SessionGate,
+    uploads::UploadError,
+    usage::{Period, Usage},
     workspace,
 };
 use flowy_account::{AuthClient, AvailableModels};
@@ -475,11 +478,21 @@ impl Command {
                 )
             }
             Self::Usage => {
-                if id(&body["period"])? != "month" {
-                    return Err(Failure::Unsupported);
+                if fields != 1 {
+                    return Err(Failure::InvalidInput);
                 }
-                let balance = gate.auth.credits_balance(token).ok();
-                Ok(json!(Usage::from_balance(balance)))
+                let period = match id(&body["period"])? {
+                    "month" => Period::Month,
+                    "days14" => Period::Days14,
+                    "all" => Period::All,
+                    _ => return Err(Failure::Unsupported),
+                };
+                Ok(json!(Usage::read(
+                    &gate.auth,
+                    || gate.authorized(epoch),
+                    period,
+                    None
+                )?))
             }
             Self::Capabilities => {
                 let task = body.get("taskId").ok_or(Failure::InvalidInput)?;

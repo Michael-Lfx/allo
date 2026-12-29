@@ -191,6 +191,7 @@ mod tests {
                 ("GET /user/me ", json!({"id":7})),
                 ("GET /user/me ", json!({"id":7})),
                 ("GET /credits/balance ", json!({"balance":0})),
+                ("GET /credits/consumptionStats?dim=day ", json!({})),
             ] {
                 let deadline = Instant::now() + Duration::from_secs(6);
                 let mut client = loop {

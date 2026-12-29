@@ -257,6 +257,78 @@ fn identity() -> Result<flowy_account::Session, &'static str> {
 }
 
 #[test]
+fn fixed_window_rejects_call_rows_after_its_claimed_cutoff() {
+    use flowy_pa_client::usage::{FixedClock, Period};
+    let clock = FixedClock {
+        now: time::OffsetDateTime::parse(
+            "2028-03-01T12:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap(),
+        offset: time::UtcOffset::UTC,
+    };
+    let (auth, server) = service(vec![
+        ("GET /credits/balance ", json!({"balance":120})),
+        (
+            "GET /credits/consumptionStats?",
+            json!({"dim":"day","total":20,"startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-01T12:00:00Z"}),
+        ),
+        (
+            "GET /model/calls?",
+            json!({"total":2,"list":[
+                {"chat_id":2,"created_at":"2028-03-01T18:00:00Z","prompt_tokens":11},
+                {"chat_id":1,"created_at":"2028-03-01T12:00:00Z","prompt_tokens":3}
+            ]}),
+        ),
+    ]);
+    let view = json!(
+        Usage::read(&auth, identity, Period::Month, Some(clock)).unwrap()
+    );
+    server.join().unwrap();
+    assert_eq!(view["asOf"], "2028-03-01T12:00:00Z");
+    assert_eq!(view["inputTokens"], json!({"state":"complete","value":"3"}));
+    assert_eq!(view["spent"]["state"], "complete");
+}
+
+#[test]
+fn fixed_window_requires_the_inclusive_end_returned_by_the_service() {
+    use flowy_pa_client::usage::{FixedClock, Period};
+    let clock = FixedClock {
+        now: time::OffsetDateTime::parse(
+            "2028-03-01T23:59:59.999Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap(),
+        offset: time::UtcOffset::UTC,
+    };
+    for (end, state) in [
+        ("2028-03-01T23:59:59.999Z", "complete"),
+        ("2028-03-02T00:00:00Z", "unknown"),
+    ] {
+        let (auth, server) = service(vec![
+            ("GET /credits/balance ", json!({"balance":120})),
+            (
+                "GET /credits/consumptionStats?",
+                json!({"dim":"day","total":20,"startTime":"2028-03-01T00:00:00Z","endTime":end}),
+            ),
+            (
+                "GET /model/calls?",
+                json!({"total":2,"list":[
+                    {"chat_id":2,"created_at":"2028-03-02T00:00:00Z","prompt_tokens":11},
+                    {"chat_id":1,"created_at":"2028-03-01T23:59:59.999Z","prompt_tokens":3}
+                ]}),
+            ),
+        ]);
+        let view = json!(
+            Usage::read(&auth, identity, Period::Month, Some(clock)).unwrap()
+        );
+        server.join().unwrap();
+        assert_eq!(view["inputTokens"]["value"], "3");
+        assert_eq!(view["spent"]["state"], state);
+    }
+}
+
+#[test]
 fn service_periods_separate_call_and_posting_dates_and_limit_history() {
     use flowy_pa_client::usage::{FixedClock, Period};
     let clock = FixedClock {
@@ -277,7 +349,7 @@ fn service_periods_separate_call_and_posting_dates_and_limit_history() {
             (
                 "GET /credits/consumptionStats?",
                 json!({
-                    "dim":"day","total":20,"startTime":format!("{start}T00:00:00+08:00"),"endTime":"2028-03-02T00:00:00+08:00",
+                    "dim":"day","total":20,"startTime":format!("{start}T00:00:00+08:00"),"endTime":"2028-03-01T15:22:01+08:00",
                     "list":[{"bucket":"2028-03-01","consumed":20}]
                 }),
             ),
@@ -293,7 +365,7 @@ fn service_periods_separate_call_and_posting_dates_and_limit_history() {
         let result = Usage::read(&auth, identity, period, Some(clock)).unwrap();
         let requests = server.join().unwrap();
         assert!(requests[1].contains(start));
-        assert!(requests[1].contains("23%3A59%3A59.999"));
+        assert!(requests[1].contains("15%3A22%3A01"));
         let view = serde_json::to_value(&result).unwrap();
         assert_eq!(view["spent"], json!({"state":state,"value":"20"}));
         assert_eq!(view["balance"]["value"], "120");
@@ -336,7 +408,7 @@ fn two_pages_are_bounded_and_an_unstable_second_page_cannot_hide_personal_totals
             (
                 "GET /credits/consumptionStats?",
                 json!({
-                    "dim":"day","total":20,"startTime":"2028-03-01T00:00:00+08:00","endTime":"2028-03-02T00:00:00+08:00"
+                    "dim":"day","total":20,"startTime":"2028-03-01T00:00:00+08:00","endTime":"2028-03-01T15:22:01+08:00"
                 }),
             ),
             (

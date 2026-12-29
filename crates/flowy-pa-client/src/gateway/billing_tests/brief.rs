@@ -76,7 +76,7 @@ fn bill(listener: TcpListener, turn: &str) -> TcpListener {
         &listener,
         "GET /credits/consumptionStats?",
         json!({
-            "dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":15
+            "dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-01T12:00:00Z","total":15
         }),
     );
     response(

@@ -175,7 +175,7 @@ fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
             response(
                 &listener,
                 "GET /credits/consumptionStats?",
-                json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":spent}),
+                json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-01T12:00:00Z","total":spent}),
             );
             let call = |id, charge| json!({"chat_id":id,"model_name":ROUTE,"channel_model_id":17,"credit_consumed":charge,"created_at":AT,"prompt_tokens":1,"completion_tokens":1,"cache_tokens":0});
             let mut rows = vec![
@@ -270,7 +270,7 @@ pub(super) async fn verify_actual_attempts(
         response(
             &listener,
             "GET /credits/consumptionStats?",
-            json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":20}),
+            json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-01T12:00:00Z","total":20}),
         );
         let rows = [(31, IDS[0], 4), (32, IDS[1], 2), (40, IDS[0], 14)];
         let page=rows.iter().rev().map(|(id,model,amount)|json!({"chat_id":id,"model_name":model,"channel_model_id":17,"credit_consumed":amount,"created_at":AT})).collect::<Vec<_>>();

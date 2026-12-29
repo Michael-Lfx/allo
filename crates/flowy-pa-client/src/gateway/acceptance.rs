@@ -124,6 +124,13 @@ fn leap_answer_distinguishes_numbers_and_negation() {
 }
 
 mod documents;
+mod statement;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Read-only statement comparison on the approved test account"]
+async fn live_statement() -> Check<()> {
+    statement::check().await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Manual approved account and a paid inference window required"]
