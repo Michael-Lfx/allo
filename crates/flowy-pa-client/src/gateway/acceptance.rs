@@ -53,6 +53,17 @@ pub(super) fn call_shape(
     if let Some(verified) = network::observe(turn, context) {
         outcome["verifiedWeb"] = json!(verified);
     }
+    if let Some(rpi_ai::Message::ToolResult(result)) = context.messages.last()
+        && result.tool_name == "execute_action"
+        && !result.is_error
+        && let Ok(page) = serde_json::from_str::<Value>(
+            &rpi_ai::Content::text_only(&result.content, ""),
+        )
+        && let Some(id) = page["items"][0]["messageId"].as_str()
+        && uuid::Uuid::parse_str(id).is_ok_and(|id| id.get_version_num() == 7)
+    {
+        outcome["historyHead"] = json!(id);
+    }
     for item in &message.content {
         let rpi_ai::Content::ToolCall(call) = item else {
             continue;
@@ -62,6 +73,16 @@ pub(super) fn call_shape(
                 "live_file_shape {}",
                 json!({"turn":turn,"kind":call.name,"shape":tool_trace(context,call)})
             );
+        }
+        if call.name == "execute_action"
+            && call.arguments["action_name"] == "morning-brief:generate"
+        {
+            outcome["briefAction"] = json!(true);
+        }
+        if call.name == "execute_action"
+            && call.arguments["action_name"] == "morning-brief:history"
+        {
+            outcome["briefHistory"] = json!(true);
         }
         if call.name != "chat_start" {
             continue;
@@ -157,9 +178,16 @@ fn leap_answer_distinguishes_numbers_and_negation() {
     }
 }
 
+mod brief;
 mod documents;
 mod network;
 mod statement;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires an isolated approved account for a paid morning brief test"]
+async fn live_brief() -> Check<()> {
+    brief::verify().await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Manual approved account, one public topic and a paid inference window required"]

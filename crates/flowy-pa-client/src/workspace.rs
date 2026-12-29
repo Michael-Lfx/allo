@@ -102,6 +102,8 @@ type Notify = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
 pub(crate) struct Workspace {
     pub(crate) notify: std::sync::OnceLock<Notify>,
+    #[cfg(test)]
+    restore_checked: tokio::sync::Notify,
     pub(crate) files: Uploads,
     sources: sources::Sources,
     web_http: flowy_http::safe_http::SafeHttpClient,
@@ -123,6 +125,8 @@ impl Workspace {
         Self {
             files: Uploads::new(root),
             notify: Default::default(),
+            #[cfg(test)]
+            restore_checked: Default::default(),
             sources: sources::Sources::default(),
             web_search: crate::web_tools::discovery(web_http.clone()),
             web_http,

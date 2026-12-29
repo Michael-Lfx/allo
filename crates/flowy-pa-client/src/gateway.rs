@@ -352,6 +352,8 @@ struct Turns {
 }
 
 struct Turn {
+    #[cfg(test)]
+    reservation: Option<String>,
     id: String,
     route: String,
     inference: String,
@@ -395,6 +397,8 @@ fn reserve(
     }
     turns.total = turns.total.saturating_add(1);
     turns.recent.push_back(Turn {
+        #[cfg(test)]
+        reservation: run.map(|(source, _)| source.to_owned()),
         id: id.clone(),
         route: route.to_owned(),
         inference: inference.to_owned(),

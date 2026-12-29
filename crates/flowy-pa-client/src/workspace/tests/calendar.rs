@@ -204,8 +204,9 @@ async fn pending_restore_follows_login_not_the_dropped_window() {
         let (pa, account) = super::sources::test_pa(&path);
         let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
         assert!(pa.on_notification(move |id| {
-            sent.send(id.to_owned()).unwrap();
-            Ok(true)
+            sent.send(id.to_owned())
+                .map(|()| true)
+                .map_err(|_| "receiver closed".to_owned())
         }));
         let (model, stream) = crate::fixture::sample();
         let old = Harness::open(&path, OWNER, model, stream).unwrap();
@@ -219,6 +220,14 @@ async fn pending_restore_follows_login_not_the_dropped_window() {
             pa.window_closed();
         }
         drop(old);
+        // Both outcomes require the login-scoped retry to have run. A quiet
+        // receiver alone cannot distinguish logout from a delayed retry.
+        tokio::time::timeout(
+            Duration::from_secs(7),
+            pa.gate.workspace.restore_checked.notified(),
+        )
+        .await
+        .expect("the blocked workspace did not finish its login check");
         let observed =
             tokio::time::timeout(Duration::from_secs(2), seen.recv()).await;
         if logout {

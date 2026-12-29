@@ -33,6 +33,34 @@ impl WorkspaceWork {
         })
     }
 
+    /// Read both identities from the same committed operation, independently
+    /// of the history page, action reply and the model's in-memory turn list.
+    #[cfg(test)]
+    pub(crate) fn publication(
+        &self,
+        op: &Operation,
+    ) -> Result<(String, String), String> {
+        use flowy_morning_brief::run::{self, State, Step};
+        let grant = self.current().ok_or("authorization required")?;
+        let proof = self.store.transaction(|tx| {
+            let rows = Rows(tx);
+            let Some(Step::Known(State::Published(item))) =
+                run::inspect(&rows, op, &grant.owner)?
+            else {
+                return Err("no original publication".into());
+            };
+            let (work, rev) = run::published_work(&rows, op, &grant.owner)?
+                .ok_or("unbound publication")?;
+            Ok((item.message_id, format!("work/{work}/{rev}")))
+        })?;
+        if self.current().as_ref() != Some(&grant)
+            || !enabled_in(&self.settings)?
+        {
+            return Err("binding changed".into());
+        }
+        Ok(proof)
+    }
+
     /// This is a read of a published operation, never a new model invocation.
     pub fn usage(
         &self,

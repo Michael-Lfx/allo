@@ -128,7 +128,12 @@ impl Workspace {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
                 let Some(gate) = weak.upgrade() else { return };
                 let retry = tokio::task::spawn_blocking(move || {
-                    gate.workspace.restore(&gate, login)
+                    let result = gate.workspace.restore(&gate, login);
+                    #[cfg(test)]
+                    if result.is_ok() {
+                        gate.workspace.restore_checked.notify_one();
+                    }
+                    result
                 })
                 .await;
                 if !matches!(retry, Ok(Err(Failure::Unavailable))) {

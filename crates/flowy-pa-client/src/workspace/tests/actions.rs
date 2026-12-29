@@ -8,6 +8,74 @@ const READ: &str = "morning-brief:history";
 const GENERATE: &str = "morning-brief:generate";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn first_main_request_explains_only_current_application_actions() {
+    for enabled in [false, true] {
+        let (root, _stub, gateway, _) = local_gateway();
+        let path = root.path().join("main");
+        let account = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (pa, epoch) =
+            super::catalog::signed_in(&path, &account, true).await;
+        let (model, _) = crate::fixture::sample();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let stream = stream_fn(move |m, c, _| {
+            let catalog = c
+                .tools
+                .iter()
+                .find(|t| t.name == "execute_action")
+                .map(|t| t.description.clone());
+            let _ = tx.send(catalog);
+            crate::fixture::reply(m, Content::text("done"), None)
+        });
+        let active = pa
+            .gate
+            .install(epoch.as_str().unwrap(), || {
+                let h = Harness::open(&path, OWNER, model, stream)
+                    .map_err(|_| Failure::Unavailable)?;
+                crate::due::set_enabled(&h, enabled)
+                    .map_err(|_| Failure::Unavailable)?;
+                Running::bind(gateway, h)
+            })
+            .unwrap_or_else(|_| panic!("binding failed"));
+        active
+            .harness
+            .submit_once(&key(), "总结今天还要我处理的事")
+            .unwrap();
+        let description =
+            tokio::time::timeout(Duration::from_secs(20), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        if !enabled {
+            assert!(
+                description.is_none(),
+                "disabled application still offered"
+            );
+            continue;
+        }
+        let description = description.unwrap();
+        let mut catalog = Vec::new();
+        for action in flowy_morning_brief::actions(true) {
+            assert!(
+                description.contains(action.name)
+                    && description.contains(action.description),
+                "no first-turn purpose for {}",
+                action.name
+            );
+            let args: Vec<_> = action
+                .optional_strings
+                .iter()
+                .map(|n| json!({"name":n,"type":"string","required":false}))
+                .collect();
+            catalog.push(json!({"name":action.name,"description":action.description,
+                "sideEffects":action.effect,"requiresApproval":false,"arguments":args}));
+        }
+        assert!(description.contains(&json!(catalog).to_string()));
+        assert!(!description.contains("core:show_file"));
+        assert_eq!(active.gateway.requests(), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
     let (root, _stub, gateway, _) = local_gateway();
     let path = root.path().join("main");

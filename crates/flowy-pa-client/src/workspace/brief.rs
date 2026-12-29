@@ -225,6 +225,17 @@ impl Pending {
 }
 
 impl Running {
+    #[cfg(test)]
+    pub(crate) fn recorded_brief(
+        &self,
+        input: &str,
+    ) -> Result<(String, String), String> {
+        self.work.publication(&Operation::Manual {
+            input_id: input.to_owned(),
+            day: String::new(),
+        })
+    }
+
     pub(super) async fn generate(
         self: &Arc<Self>,
         gate: &Arc<SessionGate>,

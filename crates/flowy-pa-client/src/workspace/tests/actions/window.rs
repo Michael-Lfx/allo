@@ -295,18 +295,10 @@ async fn repeated_main_tool_calls_share_the_user_key_and_private_work() {
     catalog::catalog_reply(held, Some(1));
     tokio::time::timeout(Duration::from_secs(7), async {
         loop {
-            let stats = w.stats();
-            let writes = stats["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|v| v["tool"] == "execute_action")
-                .collect::<Vec<_>>();
-            if writes.len() == 2 {
-                for result in writes {
-                    assert_eq!(result["error"], false, "{stats}");
-                    assert_eq!(result["value"]["inputId"], id);
-                }
+            let snapshot = w.running.harness.snapshot().unwrap();
+            let input = snapshot.messages.iter().find(|m| m.id == id).unwrap();
+            assert_ne!(input.status, "interrupted");
+            if input.status == "done" {
                 let receipt = data(
                     w.command(
                         "pa_brief_get",
@@ -316,6 +308,42 @@ async fn repeated_main_tool_calls_share_the_user_key_and_private_work() {
                     .unwrap(),
                 );
                 if receipt["state"] == "published" {
+                    // Publication can precede Main's final tool result.
+                    let stats = w.stats();
+                    let tools = stats["tools"].as_array().unwrap();
+                    assert_eq!(
+                        tools
+                            .iter()
+                            .map(|r| r["tool"].as_str().unwrap())
+                            .collect::<Vec<_>>(),
+                        [
+                            "list_actions",
+                            "search_actions",
+                            "read_action",
+                            "execute_action",
+                            "execute_action",
+                            "say"
+                        ],
+                        "{stats}"
+                    );
+                    assert_eq!(stats["mainAttempts"], 7);
+                    assert!(
+                        tools.iter().all(|v| v["error"] == false),
+                        "{stats}"
+                    );
+                    for result in &tools[3..5] {
+                        assert_eq!(result["value"]["inputId"], id);
+                    }
+                    let replies = snapshot
+                        .messages
+                        .iter()
+                        .filter(|m| {
+                            m.origin == "main"
+                                && m.reply_to.as_deref() == Some(id.as_str())
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(replies.len(), 1);
+                    assert_eq!(tools[5]["value"]["posted"], replies[0].id);
                     assert_eq!(
                         stats["operations"],
                         json!([format!("op/manual/{id}")])
