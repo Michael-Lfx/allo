@@ -110,7 +110,7 @@ flowchart TD
 
 | 实施顺序 | 对应任务单 | 迁移与建设内容 | 本步可运行交付目标 | 对应门禁与验收 |
 |---|---|---|---|---|
-| **01** | `00` + `00A` + `03` | 仓根 Bun 工作区、Vite 6 构建（适配 Tauri v2）、三层包边界（`design-system`/`desktop-bridge`/`assistant-web`）、B1 静态导入门禁、`@rome-os/ui` 61 核心文件 + 5 本地扩展、双主题引擎、本地 `.woff2` 字体与 OFL 许可、`i18next` 双语骨架、00A（A/M/E/U）Zod 解码红灯测试 | **独立启动**：无后端可运行开发壳，双主题、中英文、零外链字体与 00A 样本解码全绿 | B1、PV01、PV04、W09（来源与字体） |
+| **01** | `00` + `00A` + `03` | 仓根 Bun 工作区、Vite 6 构建（适配 Tauri v2）、三层包边界（`design-system`/`desktop-bridge`/`assistant-web`）、B1 静态导入门禁、`@rome-os/ui` 61 核心文件 + 5 本地扩展、`Ember` / `Slate` 双主题、本地 `.woff2` 字体与 OFL 许可、`i18next` 双语骨架、00A（A/M/E/U）Zod 解码红灯测试 | **独立启动**　无后端可运行开发壳，两套主题均可切换深浅色，支持中英文，字体可离线加载，00A 样本解码通过 | B1、PV01、PV04、W09（来源与字体） |
 | **02** | `03` | `AuthGate`、`LoginPage`（邮箱 + `input-otp` 验证码）、精简 `FlowyShellLayout`、`ProfileMenu`、`SettingsDialog`（外观/语言/账号）、`desktop-bridge` 接 Tauri `pa_session_*` 与 `epoch` 拦截器、`QueryClient` 切号清缓存 | **正常登录进入产品**：未登录锁门，登录后进空主界面，登出/切号/重登隔离正确 | PV02–03、W01/02/06 |
 | **03** | `12` | 主聊 `Chat` / `MessageList` / `ConciergeTranscript` / `ConciergeGroup` / `ChatBubble`、`Streamdown` 三层 Markdown/代码块渲染、`ChatComposer` + `use-composed-input`（中文 IME 组字）、`pa_input_submit/get` + `pa_messages_get` + `pa-text` 流式预览、移除内部思考/工具原始块与 PV07 吞错过滤 | **完成一次真实对话**：主聊发消息、流式渲染、重挂不重复提交、错误单次清晰展示 | IN01/02、PV07 |
 | **04** | `12` | `TaskList`（改读 `Workspace.tasks`）、`TaskChatCard`（改读 `Task.state`/`revision`/`received`）、`FreeGrid` + `ToolWorkspace` 右侧分栏以 `taskId` 挂载独立任务会话、`QuestionCard`、`ApprovalCard`、任务状态 8 态动作约束 | **完成一次真实委托**：主聊交办单任务 → 任务卡与列表可见 → 右侧打开独立任务会话并响应等待/审批 | TC01（单任务）、TC02、PV05–06 |
@@ -205,13 +205,14 @@ frontend/
 - **`globals.css`（1,223 行）裁剪**：保留 `.prose` 重映射、`[data-chat-code-block]`、`.rome-live-caret`、`[data-chat-bubble]:has(...)`、`.rome-bubble-on-primary`、`[data-task-link]` 与聊天微动效；删除 `rome-mascot-*`、`voice-input-*`、`rome-upgrade-row`、`rome-advanced-easter-egg-*`、iOS safe-area 兼容及 `@rome-os/rome-web-components` / `@rome-os/node-ui` 样式导入。
 
 ### 4. 字体、图标、静态资源与许可
-- **字体本地化（顺序 01 必做）**：上游 [`index.html`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/index.html) 外链 Google Fonts 加载 `Funnel Sans`、`Petrona`、`IBM Plex Mono`。Flowy 桌面端禁止依赖外链 CDN（违反离线可用与 W09 零外部请求要求），必须通过 `@fontsource/*` 或本地 `.woff2` 随静态包打包，并在仓根 `NOTICE` 与来源表登记 **SIL OFL 1.1** 许可。中文系统字体无 `500` 字重，界面层级辅以颜色、间距与字号角色区分。
+- **字体本地化（顺序 01 必做）**　主界面使用 `Funnel Sans`，长文使用 `Petrona`，代码和等宽数字使用 `IBM Plex Mono`。按[来源索引 §5.3](FRONTEND-INVENTORY.md) 将三款字体的 `.woff2` 文件随应用打包，可通过 `@fontsource/*` 引入。在仓根 `NOTICE` 和来源表登记 **SIL OFL 1.1** 许可。移除上游 [`index.html`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/index.html) 的 Google Fonts 样式表和预连接。W09 验收时确认三款字体在离线环境下均能加载，字体加载过程零外部请求。
+- 中文回退到系统字体栈。系统字体缺少 `500` 字重时，辅以颜色、间距与字号区分界面层级。
 - **图标收口**：统一使用 `lucide-react`（ISC License），替换迁移范围内仅存的 3 处 `@radix-ui/react-icons`（`shell/RomeShellLayout.tsx`、`shell/builtin-nav.ts`、`components/chat/entries/TaskChatCard.tsx`）后彻底移除该包。
 - **静态资源（`packages/web/public/`，96 文件）**：`service-icons/`（70）、`provider-logos/`（5）、`trace-icons/`（5）、`assets/guides/`（2）与 Rome PWA 图标清单（6）全部不迁；`builtin-icons/`（8）由 `lucide-react` 或 Flowy 自有图标替代。
 
-### 5. 深浅色主题
+### 5. Ember / Slate 主题与深浅色模式
 - 复用 [`lib/themes.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/themes.ts) + [`lib/theme.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/theme.ts) + [`hooks/use-theme.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/use-theme.tsx) + `index.html` 首屏防闪烁内联脚本（保留 `@import`/`url()` 注入防护）。
-- `localStorage` 存储键与 `<style id>` 更名为 Flowy 命名；首版精简为 1–2 套主题（如 `ember` / `slate` 或 Flowy 品牌主题），同步更新 `components/markdown.tsx` 的 Mermaid sRGB 配色映射。
+- 首版沿用 Rome 的 `Ember`（`ember`）和 `Slate`（`slate`）两套主题，每套均保留浅色与深色模式。`localStorage` 存储键与 `<style id>` 使用 Flowy 命名，`components/markdown.tsx` 的 Mermaid sRGB 配色随主题和模式切换。
 
 ### 6. 国际化（i18n）
 - 复用 [`i18n/index.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/i18n/index.ts)（`i18next` + `react-i18next` 同步内联打包、`zh* → zh-CN` 归并），去除 `zh-TW`（`opencc-js`）与 Electron 语言同步桥。
@@ -246,7 +247,7 @@ frontend/
 ### 12. UI 视觉验收与 CI 静态门禁
 - 提炼上游 `scripts/check-token-contract.mjs` / `check-tailwind-policy.mjs` 进入前端 CI，拦截硬编码色值与漏配语义令牌。
 - 仅在 `import.meta.env.DEV` 下提供样本画廊读取 [contract-v1.examples.json](contract-v1.examples.json)，生产构建静态剔除（B1）。
-- 对 **5 个核心视图**（登录门、主聊+任务双栏、输入框+草稿、资料库+静态阅读器、用量中心）按 **Light/Dark × `zh-CN`/`en` × 宽窗（1280px）/窄窗（768px）** 建立基准截图与布局不变量验收。
+- 对 **5 个核心视图**（登录门、主聊+任务双栏、输入框+草稿、资料库+静态阅读器、用量中心）按 **`Ember`/`Slate` × Light/Dark × `zh-CN`/`en` × 宽窗（1280px）/窄窗（768px）** 建立基准截图与布局不变量验收。
 
 ---
 
@@ -258,7 +259,7 @@ frontend/
 ### 6.2 开工前工程决策（[#877](https://github.com/Michael-Lfx/allo/issues/877)）
 - [x] **决策 1 · 锁定唯一上游基线 SHA**　全部前端提取与 W09 来源表统一以 Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b) 为唯一迁移基线。
 - [x] **决策 2 · 打包器选型**　仓根 Bun 工作区采用 **Vite 6（适配 Tauri v2）**。
-- [ ] **决策 3 · 品牌主题与本地字体**　确认沿用 `Ember`/`Slate` + 本地化 `Funnel Sans / Petrona / IBM Plex Mono`（OFL-1.1），还是独立品牌配色与字体。
+- [x] **决策 3 · 品牌主题与本地字体**　沿用 Rome 的 `Ember` / `Slate` 主题，两套主题均支持浅色和深色模式。`Funnel Sans`、`Petrona`、`IBM Plex Mono` 以本地 `.woff2` 随应用打包（SIL OFL 1.1）。
 - [ ] **决策 4 · P1 预览器支持矩阵**　确认顺序 05 首版是否严格收敛为纯文本 + Markdown + CSV/TSV + CSP 静态 HTML + 图片，暂缓 `docx-preview` 与 SheetJS `xlsx`。
 - [ ] **决策 5 · CSS 自定义属性前缀**　确认是否将内部变量 `--rome-*` 批量重命名为 `--flowy-*`，或仅替换包名、存储键与可见文案。
 - [ ] **决策 6 · W09 来源清单自动化**　确认是否将 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md) 升级为 CI 可自动核验的机器来源清单。
