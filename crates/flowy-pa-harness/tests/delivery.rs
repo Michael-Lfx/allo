@@ -517,9 +517,27 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
                     }]}),
                 )
             }
-            "fix" => read("after"),
+            "fix" => {
+                assert!(
+                    !context
+                        .tools
+                        .iter()
+                        .any(|t| matches!(t.name.as_str(), "write" | "edit"))
+                );
+                read("after")
+            }
             "after" => {
                 assert_eq!(Content::text_only(&tool.content, ""), check);
+                if context.tools.iter().any(|t| t.name == "edit") {
+                    return Content::tool_call(
+                        "fix-again",
+                        "edit",
+                        json!({"edits":[{
+                            "old_string":"命中 1 条", "new_string":"只命中 1 条"
+                        }]}),
+                    );
+                }
+                assert!(!context.tools.iter().any(|t| t.name == "write"));
                 make_file(Some("write"), "fts5.md", &check)
             }
             "show" => Content::text(WORK_REPLY),
@@ -571,6 +589,10 @@ async fn exercise_single(
     let source = trace.submit(&h, RESEARCH);
     let done = trace
         .wait(&h, "first delivery", |s| {
+            assert!(
+                !s.tasks.iter().any(|t| t.status == "interrupted"),
+                "interrupted before delivery"
+            );
             s.tasks.iter().any(|t| t.status == "done")
                 && s.messages.iter().any(|m| !m.assets.is_empty())
         })

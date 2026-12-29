@@ -593,13 +593,13 @@ fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
     Ok(result)
 }
 
-fn receipt(name: &str, editable: bool) -> Outcome<String> {
+fn receipt(name: &str, editable: bool) -> Value {
     let next = if editable {
         "Check your draft against the source and the data in your own examples, including claimed results and exceptions. If inconsistent, correct it once with edit. Then use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
     } else {
         "The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
     };
-    Ok(json!({"path":name, "next":next}).to_string())
+    json!({"path":name, "next":next})
 }
 
 fn execute(
@@ -639,7 +639,10 @@ fn execute(
     match tool {
         "edit" => {
             if let Some(draft) = first {
-                return receipt(&draft.correct(host, &t, args)?, false);
+                let mut result =
+                    receipt(&draft.correct(host, &t, args)?, false);
+                result["corrected"] = json!(true);
+                return Ok(result.to_string());
             }
             let delivered = host.store()?.delivered(&t)?;
             let base = draft_for_edit(&t, delivered.as_ref())?
@@ -654,7 +657,7 @@ fn execute(
                 return Err("this edit is no longer current".into());
             }
             assets::write(&host.root, key, rev, &base.name, &content)?;
-            receipt(&base.name, false)
+            Ok(receipt(&base.name, false).to_string())
         }
         "write" => {
             if first.as_deref().is_some_and(FirstDraft::corrected) {
@@ -663,10 +666,11 @@ fn execute(
             let name = param(args, "name")?;
             let content = param(args, "content")?;
             assets::write(&host.root, key, rev, name, content)?;
-            receipt(
+            Ok(receipt(
                 name,
                 first.is_some_and(|draft| draft.remember(&t, name, content)),
             )
+            .to_string())
         }
         "read" => {
             let name = param(args, "name")?;
@@ -958,6 +962,12 @@ mod tests {
         let change =
             json!({"edits":[{"old_string":"东门","new_string":"西门"}]});
         let result = execute(host, &key, 2, "edit", &change, None).unwrap();
+        assert!(
+            serde_json::from_str::<Value>(&result)
+                .unwrap()
+                .get("corrected")
+                .is_none()
+        );
         assert_eq!(
             serde_json::from_str::<Value>(&result).unwrap()["path"],
             name

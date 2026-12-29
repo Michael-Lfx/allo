@@ -248,8 +248,21 @@ fn config(
                             && result["data"]["asset"].is_string()
                     })
             });
-            let update = sealed.then(|| {
+            let corrected = ctx.tool_results.iter().any(|t| {
+                !t.is_error
+                    && t.tool_name == "edit"
+                    && serde_json::from_str::<Value>(&Content::text_only(
+                        &t.content, "",
+                    ))
+                    .is_ok_and(|r| r["corrected"] == true)
+            });
+            let update = (sealed || corrected).then(|| {
                 let mut context=ctx.context.clone();
+                if !sealed {
+                    // Keep the handles holding the corrected draft for read and show.
+                    context.tools.retain(|t| !matches!(t.schema().name.as_str(), "write" | "edit"));
+                    return rpi_agent::AgentLoopTurnUpdate {context:Some(context),model:None,thinking_level:None};
+                }
                 context.tools.clear();
                 // Remove the execution instructions together with the tools. A staged
                 // revision is evidence for review, never authority to deliver.
