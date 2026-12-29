@@ -26,6 +26,7 @@ rpi-ai.workspace = true
 rpi-agent.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 flowy-http = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "test-util"] }

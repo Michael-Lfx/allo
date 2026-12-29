@@ -41,3 +41,42 @@ fn media_type(name: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
+
+mod drafts;
+pub use drafts::{
+    MAX_UPLOAD, ParseState, Selection, Upload, UploadError, UploadState,
+    Uploads,
+};
+
+mod library;
+pub use library::LibraryItem;
+#[cfg(test)]
+mod tests;
+const PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Preview<T> {
+    #[serde(rename = "ref")]
+    pub reference: T,
+    pub text: String,
+}
+
+pub(crate) fn preview_text(
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, UploadError> {
+    if bytes.len() > PREVIEW_BYTES {
+        return Err(UploadError::PreviewLimit);
+    }
+    let valid =
+        std::str::from_utf8(bytes).map_err(|_| UploadError::Unsupported)?;
+    if valid.contains('\0') {
+        return Err(UploadError::Unsupported);
+    }
+    match media_type(name) {
+        "text/plain" | "text/markdown" => Ok(valid.to_owned()),
+        "text/html" => crate::client::static_html(valid)
+            .map_err(|_| UploadError::Unsupported),
+        _ => Err(UploadError::Unsupported),
+    }
+}

@@ -2,7 +2,7 @@ use super::*;
 use flowy_account::CloudModel;
 use std::{io::Write, net::TcpListener};
 
-const IDS: [&str; 3] =
+pub(super) const IDS: [&str; 3] =
     ["AIPC-deepseek-v4.1-flash", ROUTE, "AIPC-deepseek-v4-flash"];
 
 fn catalog() -> AvailableModels {
@@ -88,6 +88,11 @@ fn attempts_share_the_pi_limit_and_cancelled_runs_retire() {
 }
 
 fn read_attempt(socket: &std::net::TcpStream) -> (String, String) {
+    let (turn, value) = read_payload(socket);
+    (turn, value["model"].as_str().unwrap().to_owned())
+}
+
+pub(super) fn read_payload(socket: &std::net::TcpStream) -> (String, Value) {
     use std::io::{BufRead, BufReader, Read};
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -111,7 +116,7 @@ fn read_attempt(socket: &std::net::TcpStream) -> (String, String) {
     let mut bytes = vec![0; length.unwrap()];
     reader.read_exact(&mut bytes).unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();
-    (turn.unwrap(), value["model"].as_str().unwrap().to_owned())
+    (turn.unwrap(), value)
 }
 
 pub(crate) fn local_gateway()
@@ -152,6 +157,7 @@ pub(crate) fn local_gateway()
         probe_limit: None,
         turns: Mutex::default(),
         streams: Arc::default(),
+        attempts: OnceLock::new(),
     }));
     (root, listener, gateway, models)
 }
@@ -312,8 +318,14 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
         let ctx = Context::new(vec![rpi_ai::Message::User(
             rpi_ai::UserMessage::new("test".to_owned(), 0),
         )]);
-        let mut events = (gateway.stream())(
-            &gateway.model(),
+        let (model, stream) = gateway.work_resolver()(
+            "test",
+            1,
+            flowy_pa_harness::Depth::Standard,
+        )
+        .unwrap();
+        let mut events = stream(
+            &model,
             &ctx,
             &SimpleStreamOptions {
                 session_id: Some("work/test/1".into()),
@@ -439,6 +451,373 @@ async fn unconfirmed_vision_does_not_send_images_to_a_text_route() {
         "image requires a confirmed vision route"
     );
     assert!(matches!(event, Ok(Some(Event::Error { .. }))));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+pub(super) fn account_with_local_billing(
+    uid: i64,
+) -> (tempfile::TempDir, TcpListener, Gateway) {
+    let (auth, listener, mut gateway, _) = local_gateway();
+    let binding = Arc::get_mut(&mut gateway.0).unwrap();
+    let mut data = binding.store.load().unwrap();
+    data.user_id = Some(uid);
+    data.access_token = format!("fixture-{uid}");
+    binding.store.save(&data).unwrap();
+    binding.login = Sha256::digest(&data.access_token).into();
+    binding.owner = owner_key(uid);
+    binding.auth = AuthClient::new(flowy_account::Config {
+        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        ..flowy_account::Config::default()
+    });
+    listener.set_nonblocking(true).unwrap();
+    (auth, listener, gateway)
+}
+
+async fn unauthorized_receipt_requests(
+    gateway: Gateway,
+    listener: TcpListener,
+    turn: String,
+) -> usize {
+    let mut read =
+        tokio::task::spawn_blocking(move || gateway.receipts(&[turn]));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut requests = 0;
+        loop {
+            match listener.accept() {
+                Ok((mut socket,_)) => {
+                    requests += 1;
+                    socket.set_nonblocking(false).unwrap();
+                    flowy_http::test_support::drain_request(&socket).unwrap();
+                    write!(socket, "HTTP/1.1 403 Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if read.is_finished() {
+                        let _ = (&mut read).await.unwrap();
+                        return requests;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(err) => panic!("unexpected billing transport failure: {err}"),
+            }
+        }
+    }).await.unwrap()
+}
+async fn prior_account_session(
+    statuses: &[u16],
+) -> (tempfile::TempDir, String, Vec<(String, String)>) {
+    use tokio::runtime::Handle;
+    let workspace = tempfile::tempdir().unwrap();
+    let input = uuid::Uuid::now_v7();
+    let attempts = {
+        let (_auth, listener, gateway, models) = local_gateway();
+        *gateway.0.routes.lock().unwrap() = models;
+        let client = crate::account_client(
+            gateway.clone(),
+            workspace.path(),
+            Handle::current(),
+        )
+        .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(client.submit_once(input, "hello".to_owned()));
+        let mut turns = Vec::new();
+        for status in statuses {
+            let mut socket =
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(e)
+                                if e.kind()
+                                    == std::io::ErrorKind::WouldBlock =>
+                            {
+                                tokio::time::sleep(Duration::from_millis(10))
+                                    .await;
+                            }
+                            Err(err) => {
+                                panic!("unexpected loopback failure: {err}")
+                            }
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            socket.set_nonblocking(false).unwrap();
+            turns.push(read_attempt(&socket));
+            let body = match status {
+                403 => "",
+                503 => r#"{"error":{"code":"model_unavailable"}}"#,
+                200 => {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                }
+                _ => unreachable!(),
+            };
+            write!(socket, "HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+        assert!(gateway.wait_for_idle(Duration::from_secs(10)));
+        assert_eq!(
+            gateway.turn_ids(),
+            turns.iter().map(|pair| pair.0.clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(gateway.requests(), statuses.len());
+        drop(client);
+        turns
+    };
+    let snapshot = closed_snapshot(workspace.path()).await;
+    assert!(snapshot.messages.iter().any(|m| m.id == input.to_string()));
+    (workspace, input.to_string(), attempts)
+}
+
+pub(super) async fn closed_snapshot(
+    workspace: &Path,
+) -> flowy_pa_harness::Snapshot {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(snapshot) =
+                Harness::read_snapshot(workspace, "local-workspace")
+            {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("workspace not released")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_account_cannot_query_a_prior_turn() {
+    use tokio::runtime::Handle;
+    let (workspace, input, mut attempts) = prior_account_session(&[403]).await;
+    let attempt = attempts.remove(0).0;
+    let (_auth, listener, other) = account_with_local_billing(2);
+    let _session = crate::account_client(
+        other.clone(),
+        workspace.path(),
+        Handle::current(),
+    )
+    .unwrap();
+    assert_eq!(other.requests(), 0);
+    assert_eq!(other.reserved_attempts_for_input(&input).unwrap(), 0);
+    let requests =
+        unauthorized_receipt_requests(other, listener, attempt).await;
+    println!("otherAccountReceiptRequests={requests}");
+    assert_eq!(
+        requests, 0,
+        "a prior account receipt must not trigger a lookup"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_preserves_only_the_previous_inputs_reservations() {
+    for statuses in [&[403][..], &[503, 200]] {
+        let (workspace, input, turns) = prior_account_session(statuses).await;
+        let (_auth, listener, same_user, _) = local_gateway();
+        let _session = crate::account_client(
+            same_user.clone(),
+            workspace.path(),
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        assert_eq!(same_user.requests(), 0);
+        assert!(same_user.turn_ids().is_empty());
+        let restored = same_user.recorded_attempts(&input).unwrap();
+        assert_eq!(
+            restored.len(),
+            turns.len(),
+            "lookup after same-account restart"
+        );
+        for (attempt, (id, route)) in restored.iter().zip(turns) {
+            assert_eq!(attempt.turn_id, id);
+            assert_eq!(attempt.route, route);
+            assert_eq!(attempt.inference, restored[0].inference);
+            assert_eq!(attempt.session, format!("chat/{input}"));
+            assert!(attempt.reserved_at_ms > 0);
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        same_user.revoke();
+        assert!(same_user.reserved_attempts_for_input(&input).is_err());
+    }
+}
+
+#[test]
+fn session_gate_binding_must_match_the_current_session_and_default_service() {
+    let (root, _listener, gateway, _) = local_gateway();
+    let mut session = gateway.0.store.load().unwrap();
+    let service = AuthClient::new(flowy_account::Config {
+        base_url: DEFAULT_BASE_URL.to_owned(),
+        channel: DEFAULT_CHANNEL.to_owned(),
+        app: DEFAULT_APP.to_owned(),
+        invite_code: String::new(),
+    });
+    let bound =
+        Gateway::for_session(&service, root.path(), &session, &catalog())
+            .unwrap();
+    assert!(bound.has_route());
+    assert_eq!(bound.requests(), 0);
+    let foreign = AuthClient::new(flowy_account::Config {
+        base_url: "https://example.invalid".into(),
+        ..service.config().clone()
+    });
+    assert!(
+        Gateway::for_session(&foreign, root.path(), &session, &catalog())
+            .is_err()
+    );
+    session.user_id = Some(2);
+    assert!(
+        Gateway::for_session(&service, root.path(), &session, &catalog())
+            .is_err()
+    );
+    session.user_id = Some(1);
+    session.access_token = "fixture-replaced".into();
+    assert!(
+        Gateway::for_session(&service, root.path(), &session, &catalog())
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn main_stream_must_reject_an_unbound_work_before_reservation() {
+    let (_root, listener, gateway, models) = local_gateway();
+    listener.set_nonblocking(true).unwrap();
+    *gateway.0.routes.lock().unwrap() = models;
+    let task = uuid::Uuid::now_v7();
+    let mut events = (gateway.stream())(
+        &gateway.model(),
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "work".to_string(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(format!("work/{task}/1")),
+            ..Default::default()
+        },
+    );
+    let event =
+        tokio::time::timeout(Duration::from_secs(1), events.next()).await;
+    println!("unboundWorkAttempts={}", gateway.requests());
+    assert_eq!(gateway.requests(), 0);
+    assert!(matches!(event, Ok(Some(Event::Error { .. }))));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_work_stream_cannot_be_reused_for_a_different_task_or_revision()
+ {
+    let (_root, listener, gateway, models) = local_gateway();
+    listener.set_nonblocking(true).unwrap();
+    *gateway.0.routes.lock().unwrap() = models;
+    let task = uuid::Uuid::now_v7();
+    let other = uuid::Uuid::now_v7();
+    let (model, stream) = gateway.work_resolver()(
+        &task.to_string(),
+        1,
+        flowy_pa_harness::Depth::Quick,
+    )
+    .unwrap();
+    // Confirm that this exact model and stream are live on the first work item.
+    let mut initial = stream(
+        &model,
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "work".to_string(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(format!("work/{task}/1")),
+            ..Default::default()
+        },
+    );
+    let mut socket = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    tokio::time::sleep(Duration::from_millis(5)).await
+                }
+                Err(err) => {
+                    panic!("failed to receive the authorized work: {err}")
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    socket.set_nonblocking(false).unwrap();
+    let (_, id) = read_attempt(&socket);
+    assert_eq!(id, IDS[0]);
+    write!(socket,"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    assert!(matches!(initial.next().await, Some(Event::Error { .. })));
+    assert_eq!(gateway.requests(), 1);
+    for session in [
+        format!("work/{other}/1"),
+        format!("work/{task}/2"),
+        format!("chat/{task}"),
+    ] {
+        let mut events = stream(
+            &model,
+            &Context::new(vec![rpi_ai::Message::User(
+                rpi_ai::UserMessage::new("work".to_string(), 0),
+            )]),
+            &SimpleStreamOptions {
+                session_id: Some(session),
+                ..Default::default()
+            },
+        );
+        let event =
+            tokio::time::timeout(Duration::from_secs(1), events.next()).await;
+        println!("wrongTargetAttempts={}", gateway.requests() - 1);
+        assert_eq!(
+            gateway.requests(),
+            1,
+            "wrong identity reached a billable stream"
+        );
+        assert!(matches!(event, Ok(Some(Event::Error { .. }))));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bound_work_stops_when_same_id_loses_its_required_level() {
+    let (_auth, listener, gateway, models) = local_gateway();
+    let endpoint = models[0].base_url.clone();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let task = uuid::Uuid::now_v7().to_string();
+    let resolve = gateway.work_resolver();
+    let (model, stream) =
+        resolve(&task, 1, flowy_pa_harness::Depth::Deep).unwrap();
+    gateway.refresh_catalog(&catalog());
+    for model in gateway.0.routes.lock().unwrap().iter_mut() {
+        model.base_url.clone_from(&endpoint);
+    }
+    let mut events = stream(
+        &model,
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "continuation".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(format!("work/{task}/1")),
+            ..Default::default()
+        },
+    );
+    let event =
+        tokio::time::timeout(Duration::from_secs(1), events.next()).await;
+    assert_eq!(gateway.requests(), 0);
+    assert!(matches!(event, Ok(Some(Event::Error { .. }))));
+    assert!(resolve(&task, 2, flowy_pa_harness::Depth::Quick).is_err());
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

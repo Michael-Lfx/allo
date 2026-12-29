@@ -91,16 +91,7 @@ pub fn account_client(
     root: &std::path::Path,
     handle: Handle,
 ) -> Result<Client, String> {
-    account.check_owner()?;
-    let harness = {
-        let _scope = handle.enter();
-        Harness::open(
-            root,
-            "local-workspace",
-            account.model(),
-            account.stream(),
-        )?
-    };
+    let harness = open_account_harness(&account, root, &handle)?;
     let binding = account.clone();
     Ok(attach_checked(
         harness,
@@ -108,6 +99,24 @@ pub fn account_client(
         move || !binding.is_revoked(),
         move || account.check_owner().is_ok(),
     ))
+}
+
+pub(crate) fn open_account_harness(
+    account: &Gateway,
+    root: &std::path::Path,
+    handle: &Handle,
+) -> Result<Harness, String> {
+    account.check_owner()?;
+    let _scope = handle.enter();
+    let harness = Harness::open(
+        root,
+        "local-workspace",
+        account.model(),
+        account.stream(),
+    )?;
+    harness.register_work_resolver(account.work_resolver())?;
+    account.attach_attempts(&harness)?;
+    Ok(harness)
 }
 
 #[cfg(test)]
@@ -212,16 +221,8 @@ fn attach_checked(
 
 fn read(h: &Harness, parent: &str, key: &str) -> Result<Update, String> {
     let (title, bytes) = h.read_document(parent, key)?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return Err("document exceeds preview limit".to_owned());
-    }
-    let body = String::from_utf8(bytes)
-        .map_err(|_| "invalid document encoding".to_owned())?;
-    let text = if title.to_ascii_lowercase().ends_with(".html") {
-        static_html(&body)?
-    } else {
-        body
-    };
+    let text = crate::uploads::preview_text(&title, &bytes)
+        .map_err(|error| error.code().to_owned())?;
     Ok(Update::File {
         parent: parent.into(),
         asset: key.into(),

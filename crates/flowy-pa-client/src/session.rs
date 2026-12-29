@@ -1,4 +1,7 @@
-use crate::ipc::Failure;
+use crate::{
+    ipc::Failure,
+    workspace::{Running, Workspace},
+};
 use flowy_account::{
     AuthClient, AuthError, EMAIL_OTP_LENGTH, Session, SessionStore,
     normalize_email,
@@ -7,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{sync::broadcast, time::Instant};
@@ -21,6 +24,8 @@ struct Challenge {
 }
 
 struct State {
+    running: Option<Arc<Running>>,
+    visible: bool,
     epoch: String,
     requests: HashSet<String>,
     active: Option<Session>,
@@ -49,6 +54,7 @@ impl State {
 }
 
 pub(crate) struct SessionGate {
+    pub(crate) workspace: Workspace,
     pub(crate) store: SessionStore,
     pub(crate) auth: AuthClient,
     pub(crate) events: broadcast::Sender<Value>,
@@ -60,10 +66,13 @@ pub(crate) struct SessionGate {
 impl SessionGate {
     pub(crate) fn new(root: PathBuf, auth: AuthClient) -> Self {
         Self {
-            store: SessionStore::for_config(root, auth.config()),
+            store: SessionStore::for_config(root.clone(), auth.config()),
+            workspace: Workspace::new(&root),
             auth,
             events: broadcast::channel(32).0,
             state: Mutex::new(State {
+                visible: false,
+                running: None,
                 epoch: Uuid::now_v7().to_string(),
                 requests: HashSet::new(),
                 active: None,
@@ -99,6 +108,8 @@ impl SessionGate {
 
     pub(crate) fn window_closed(&self) {
         if let Ok(mut state) = self.state.lock() {
+            state.visible = false;
+            self.workspace.files.forget(&state.epoch);
             state.epoch = Uuid::now_v7().to_string();
             state.requests.clear();
             state.challenge = None;
@@ -107,6 +118,11 @@ impl SessionGate {
     }
 
     fn replace(&self, state: &mut State, active: Option<Session>) {
+        if let Some(running) = state.running.take() {
+            running.gateway.revoke();
+        }
+        self.workspace.files.forget(&state.epoch);
+        state.visible = active.is_some();
         let previous =
             std::mem::replace(&mut state.epoch, Uuid::now_v7().to_string());
         state.active = active;
@@ -156,6 +172,7 @@ impl SessionGate {
                         && last.user_id == session.user_id
                 }) {
                     state.active = Some(session);
+                    state.visible = true;
                 } else {
                     self.replace(&mut state, Some(session));
                 }
@@ -262,9 +279,63 @@ impl SessionGate {
         Ok(state.view("signedOut"))
     }
 
+    pub(crate) fn visible_epoch(&self) -> Option<String> {
+        let state = self.lock(None).ok()?;
+        (state.visible && !state.checking && state.active.is_some())
+            .then(|| state.epoch.clone())
+    }
+
+    pub(crate) fn running(
+        &self,
+        epoch: &str,
+    ) -> Result<Option<Arc<Running>>, Failure> {
+        let state = self.lock(Some(epoch))?;
+        if !state.visible || state.checking {
+            return Err(Failure::AuthRequired);
+        }
+        Ok(state.running.clone())
+    }
+
+    pub(crate) fn install(
+        self: &Arc<Self>,
+        epoch: &str,
+        open: impl FnOnce() -> Result<Running, Failure>,
+    ) -> Result<Arc<Running>, Failure> {
+        let mut state = self.lock(Some(epoch))?;
+        if !state.visible || state.checking {
+            return Err(Failure::AuthRequired);
+        }
+        if state.running.is_some() {
+            return Err(Failure::Unavailable);
+        }
+        let running = Arc::new(open()?);
+        state.running = Some(running.clone());
+        running.watch(self);
+        Ok(running)
+    }
+
+    pub(crate) fn notify(&self, running: &Arc<Running>, seq: u64) {
+        let Some(epoch) = self.visible_epoch() else {
+            return;
+        };
+        if self.authorized(&epoch).is_err() {
+            return;
+        }
+        if let Ok(state) = self.lock(Some(&epoch))
+            && state.visible
+            && !state.checking
+            && state
+                .running
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, running))
+        {
+            let _=self.events.send(json!({"v":1,"epoch":epoch,"kind":"workspace","seq":seq.to_string(),"taskId":null,"turnId":null}));
+        }
+    }
+
     pub(crate) fn authorized(&self, epoch: &str) -> Result<Session, Failure> {
         let mut state = self.lock(Some(epoch))?;
-        if state.checking {
+        if state.checking || !state.visible {
             return Err(Failure::AuthRequired);
         }
         let active = state.active.as_ref().ok_or(Failure::AuthRequired)?;

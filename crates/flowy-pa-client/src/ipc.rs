@@ -1,13 +1,19 @@
 //! Named desktop command boundary. The host owns one instance per authorized window.
-use crate::{gateway, session::SessionGate, uploads::AssetRef, usage::Usage};
+use crate::{
+    gateway, session::SessionGate, uploads::UploadError, usage::Usage,
+    workspace,
+};
 use flowy_account::{AuthClient, AvailableModels};
-use flowy_pa_harness::{Harness, Snapshot};
+use flowy_pa_harness::InputError;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 
+type Choose =
+    Box<dyn FnOnce(&str) -> Result<Vec<PathBuf>, &'static str> + Send>;
+
 pub struct PaIpc {
-    gate: Arc<SessionGate>,
+    pub(crate) gate: Arc<SessionGate>,
 }
 
 enum Command {
@@ -18,6 +24,16 @@ enum Command {
     Capabilities,
     Usage,
     Snapshot,
+    InputSubmit,
+    InputGet,
+    Messages,
+    Select,
+    Accept,
+    UploadGet,
+    Cancel,
+    UploadOpen,
+    Library,
+    AssetOpen,
 }
 
 pub(crate) enum Failure {
@@ -29,11 +45,25 @@ pub(crate) enum Failure {
     Unavailable,
     NotFound,
     CursorExpired,
+    Input(InputError),
+    Upload(UploadError),
+}
+
+impl From<UploadError> for Failure {
+    fn from(error: UploadError) -> Self {
+        Self::Upload(error)
+    }
+}
+
+impl From<InputError> for Failure {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
+    }
 }
 
 impl Failure {
-    fn error(self, command: &Command) -> Value {
-        let (code, action) = match self {
+    fn error(self, command: &Command, body: &Value) -> Value {
+        let (code, action) = match &self {
             Self::StaleEpoch => ("STALE_EPOCH", "refresh"),
             Self::AuthRequired => ("AUTH_REQUIRED", "signIn"),
             Self::Forbidden => ("FORBIDDEN", "none"),
@@ -42,15 +72,80 @@ impl Failure {
             Self::Unavailable => ("UNAVAILABLE", "refresh"),
             Self::NotFound => ("NOT_FOUND", "refresh"),
             Self::CursorExpired => ("CURSOR_EXPIRED", "refresh"),
+            Self::Upload(error) => (
+                error.code(),
+                match error {
+                    UploadError::Unsupported
+                    | UploadError::PreviewLimit
+                    | UploadError::Forbidden => "none",
+                    UploadError::InvalidInput => "edit",
+                    UploadError::Unconfirmed | UploadError::Conflict => {
+                        "lookup"
+                    }
+                    _ => "refresh",
+                },
+            ),
+            Self::Input(error) => (
+                error.code(),
+                match error {
+                    InputError::Unconfirmed | InputError::Conflict => "lookup",
+                    InputError::Unsupported => "none",
+                    InputError::InvalidInput => "edit",
+                    _ => "refresh",
+                },
+            ),
         };
         let scope = match (&self, command) {
             (Self::StaleEpoch | Self::AuthRequired, _) => "session",
             (_, Command::Usage) => "usage",
-            (Self::NotFound, Command::Capabilities) => "task",
+            (Self::NotFound, Command::Capabilities)
+            | (
+                Self::Input(
+                    InputError::StaleRevision(_) | InputError::StaleWait,
+                ),
+                _,
+            )
+            | (_, Command::Messages) => "task",
+            (_, Command::InputSubmit | Command::InputGet) => "input",
+            (
+                _,
+                Command::Select
+                | Command::Accept
+                | Command::UploadGet
+                | Command::Cancel
+                | Command::UploadOpen
+                | Command::Library
+                | Command::AssetOpen,
+            ) => "asset",
             _ => "session",
         };
-        json!({"code":code,"messageKey":format!("pa.error.{}",code.to_ascii_lowercase()),
-            "scope":scope,"inputId":null,"taskId":null,"revision":null,"intake":"notApplicable","action":action})
+        let mut error = json!({"code":code,"messageKey":format!("pa.error.{}",code.to_ascii_lowercase()),
+            "scope":scope,"inputId":null,"taskId":null,"revision":null,"intake":"notApplicable","action":action});
+        if let Self::Input(input) = self {
+            error["intake"] = json!(input.intake());
+            error["inputId"] = json!(body["inputId"].as_str().filter(|key| {
+                uuid::Uuid::try_parse(key).is_ok_and(|id| {
+                    id.get_version_num() == 7
+                        && id.get_variant() == uuid::Variant::RFC4122
+                        && id.to_string() == **key
+                })
+            }));
+            if input != InputError::Conflict {
+                error["taskId"] = json!(id(&body["taskId"]).ok());
+                error["revision"] = match input {
+                    InputError::StaleRevision(current) => {
+                        json!(current.to_string())
+                    }
+                    _ => json!(
+                        body["expectedRevision"]
+                            .as_str()
+                            .filter(|s| !s.is_empty()
+                                && s.bytes().all(|d| d.is_ascii_digit()))
+                    ),
+                };
+            }
+        }
+        error
     }
 }
 
@@ -111,10 +206,95 @@ impl PaIpc {
         self.run(Command::Snapshot, request).await
     }
 
+    pub async fn pa_input_submit(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::InputSubmit, request).await
+    }
+    pub async fn pa_input_get(&self, request: Value) -> Result<Value, String> {
+        self.run(Command::InputGet, request).await
+    }
+    pub async fn pa_messages_get(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::Messages, request).await
+    }
+    pub async fn pa_upload_accept(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::Accept, request).await
+    }
+    pub async fn pa_upload_get(&self, request: Value) -> Result<Value, String> {
+        self.run(Command::UploadGet, request).await
+    }
+    pub async fn pa_upload_cancel(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::Cancel, request).await
+    }
+    pub async fn pa_upload_open(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::UploadOpen, request).await
+    }
+    pub async fn pa_library_get(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::Library, request).await
+    }
+    pub async fn pa_asset_open(&self, request: Value) -> Result<Value, String> {
+        self.run(Command::AssetOpen, request).await
+    }
+    pub async fn pa_upload_select<F>(
+        &self,
+        request: Value,
+        choose: F,
+    ) -> Result<Value, String>
+    where
+        F: FnOnce(&str) -> Result<Vec<PathBuf>, &'static str> + Send + 'static,
+    {
+        self.run_with(Command::Select, request, Some(Box::new(choose)))
+            .await
+    }
+
+    pub fn selection_epoch(&self) -> Option<String> {
+        self.gate.visible_epoch()
+    }
+
+    pub async fn dropped(
+        &self,
+        epoch: String,
+        paths: Vec<PathBuf>,
+    ) -> Option<Value> {
+        let gate = self.gate.clone();
+        tokio::task::spawn_blocking(move || {
+            gate.authorized(&epoch).ok()?;
+            let selected = gate.workspace.select(&epoch, paths).ok()?;
+            gate.authorized(&epoch).ok()?;
+            Some(json!({"v":1,"epoch":epoch,"selections":selected}))
+        })
+        .await
+        .ok()?
+    }
+
     async fn run(
         &self,
         command: Command,
         request: Value,
+    ) -> Result<Value, String> {
+        self.run_with(command, request, None).await
+    }
+    async fn run_with(
+        &self,
+        command: Command,
+        request: Value,
+        choose: Option<Choose>,
     ) -> Result<Value, String> {
         let gate = self.gate.clone();
         tokio::task::spawn_blocking(move || {
@@ -132,7 +312,13 @@ impl PaIpc {
             )?;
             if matches!(
                 command,
-                Command::Begin | Command::Finish | Command::Logout
+                Command::Begin
+                    | Command::Finish
+                    | Command::Logout
+                    | Command::InputSubmit
+                    | Command::Select
+                    | Command::Accept
+                    | Command::Cancel
             ) && request.as_object().is_some_and(|object| object.len() != 4)
             {
                 return Ok(command.reply(&request, Err(Failure::InvalidInput)));
@@ -141,6 +327,7 @@ impl PaIpc {
                 &gate,
                 request["epoch"].as_str(),
                 &request["body"],
+                choose,
             );
             Ok(command.reply(&request, result))
         })
@@ -149,7 +336,7 @@ impl PaIpc {
     }
 }
 
-fn id(value: &Value) -> Result<&str, Failure> {
+pub(crate) fn id(value: &Value) -> Result<&str, Failure> {
     value
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -161,16 +348,17 @@ impl Command {
         let mut reply = json!({"v":1,"requestId":request["requestId"],"epoch":request["epoch"],"ok":result.is_ok()});
         match result {
             Ok(data) => reply["data"] = data,
-            Err(error) => reply["error"] = error.error(self),
+            Err(error) => reply["error"] = error.error(self, &request["body"]),
         }
         reply
     }
 
     fn execute(
         &self,
-        gate: &SessionGate,
+        gate: &Arc<SessionGate>,
         epoch: Option<&str>,
         body: &Value,
+        choose: Option<Choose>,
     ) -> Result<Value, Failure> {
         let fields = body.as_object().ok_or(Failure::InvalidInput)?;
         if matches!(self, Self::Session) {
@@ -187,25 +375,105 @@ impl Command {
                 id(&body["code"])?,
             ),
             Self::Logout if fields.is_empty() => gate.logout(epoch),
-            Self::Capabilities | Self::Usage | Self::Snapshot => {
+            Self::Begin | Self::Finish | Self::Logout => {
+                Err(Failure::InvalidInput)
+            }
+            _ => {
                 let active = gate.authorized(epoch)?;
-                let result = self.read(gate, body, epoch, &active.access_token);
+                let result =
+                    self.read(gate, body, epoch, &active.access_token, choose);
                 // Even a failed query may finish after sign-out or same-account re-login.
                 gate.authorized(epoch)?;
                 result
             }
-            _ => Err(Failure::InvalidInput),
         }
     }
 
     fn read(
         &self,
-        gate: &SessionGate,
+        gate: &Arc<SessionGate>,
         body: &Value,
         epoch: &str,
         token: &str,
+        choose: Option<Choose>,
     ) -> Result<Value, Failure> {
+        let workspace = &gate.workspace;
+        let fields = body.as_object().ok_or(Failure::InvalidInput)?.len();
+        let snapshot = || workspace.snapshot(gate, epoch);
         match self {
+            Self::InputSubmit => {
+                let input = serde_json::from_value(body.clone())
+                    .map_err(|_| Failure::Input(InputError::InvalidInput))?;
+                workspace.submit(gate, epoch, input)
+            }
+            Self::InputGet => {
+                workspace.receipt(gate, epoch, id(&body["inputId"])?)
+            }
+            Self::Messages => {
+                let (seq, view) = snapshot()?;
+                workspace::messages(&view, seq, epoch, body)
+            }
+            Self::Select if fields == 1 => {
+                let source = id(&body["source"])?;
+                if !matches!(source, "picker" | "paste") {
+                    return Err(Failure::InvalidInput);
+                }
+                let paths = choose.ok_or(Failure::Unavailable)?(source)
+                    .map_err(|_| Failure::Unavailable)?;
+                gate.authorized(epoch)?;
+                Ok(json!({"selections":workspace.select(epoch,paths)?}))
+            }
+            Self::Accept if fields == 2 => Ok(json!(workspace.files.accept(
+                "main",
+                epoch,
+                id(&body["uploadId"])?,
+                id(&body["selectionId"])?
+            )?)),
+            Self::UploadGet => {
+                Ok(json!(workspace.files.get(id(&body["uploadId"])?)?))
+            }
+            Self::Cancel if fields == 1 => Ok(json!(
+                workspace.files.cancel_from(id(&body["uploadId"])?, || {
+                    snapshot()
+                        .map(|(_, view)| view)
+                        .map_err(|_| UploadError::Unavailable)
+                })?
+            )),
+            Self::UploadOpen => Ok(json!(workspace.files.open_from(
+                &snapshot()?.1,
+                id(&body["messageId"])?,
+                id(&body["uploadId"])?
+            )?)),
+            Self::AssetOpen => workspace.asset(
+                gate,
+                epoch,
+                id(&body["parentId"])?,
+                id(&body["assetId"])?,
+            ),
+            Self::Library => {
+                let query = match body
+                    .get("query")
+                    .ok_or(Failure::InvalidInput)?
+                {
+                    Value::Null => None,
+                    value => Some(value.as_str().ok_or(Failure::InvalidInput)?),
+                };
+                let cursor = body.get("cursor").ok_or(Failure::InvalidInput)?;
+                let (seq, view) = snapshot()?;
+                let rows = workspace
+                    .files
+                    .library_from(&view, query)?
+                    .into_iter()
+                    .map(|item| json!(item))
+                    .collect();
+                workspace::page(
+                    rows,
+                    epoch,
+                    seq,
+                    json!(["library", query]),
+                    Some(cursor),
+                )
+            }
             Self::Usage => {
                 if id(&body["period"])? != "month" {
                     return Err(Failure::Unsupported);
@@ -217,8 +485,7 @@ impl Command {
                 let task = body.get("taskId").ok_or(Failure::InvalidInput)?;
                 if !task.is_null() {
                     let key = id(task)?;
-                    if !snapshot(gate)?.tasks.iter().any(|item| item.id == key)
-                    {
+                    if !snapshot()?.1.tasks.iter().any(|item| item.id == key) {
                         return Err(Failure::NotFound);
                     }
                 }
@@ -229,9 +496,9 @@ impl Command {
             Self::Snapshot => {
                 if let Some(cursor) = body.get("cursor") {
                     id(cursor)?;
-                    return Err(Failure::CursorExpired);
                 }
-                Ok(project(snapshot(gate)?))
+                let (seq, view) = snapshot()?;
+                workspace::tasks(&view, seq, epoch, body)
             }
             _ => Err(Failure::InvalidInput),
         }
@@ -243,7 +510,7 @@ fn capability_view(task: &Value, catalog: Option<&AvailableModels>) -> Value {
     json!({"taskId":task,"features":{
         "text":feature(capabilities.map(|(text,_)|text)),
         "vision":feature(capabilities.and_then(|(_,vision)|vision)),
-        "upload":feature(None),"parseText":feature(None),
+        "upload":feature(Some(true)),"parseText":feature(Some(true)),
         "search":feature(None),"fetch":feature(None)
     }})
 }
@@ -258,30 +525,6 @@ fn feature(available: Option<bool>) -> Value {
     }
 }
 
-fn snapshot(gate: &SessionGate) -> Result<Snapshot, Failure> {
-    Harness::read_snapshot(gate.store.root(), "local-workspace")
-        .map_err(|_| Failure::Unavailable)
-}
-
-fn project(view: Snapshot) -> Value {
-    let tasks=view.tasks.iter().map(|task| {
-        let state=match task.status.as_str(){
-            "done"=>"finished",
-            "queued"|"running"|"paused"|"waiting"|"stopped"|"failed"|"finished"=>task.status.as_str(),
-            _=>"unknown",
-        };
-        let latest=view.messages.iter().rev().find_map(|message|{
-            let parent=message.reply_to.as_deref()?;
-            let asset=message.assets.iter().find(|asset|asset.task==task.id && asset.revision==task.revision)?;
-            Some(AssetRef::new(parent,asset))
-        });
-        json!({"taskId":task.id,"sourceId":task.source,"title":task.title,
-            "revision":task.revision.to_string(),"received":task.received.to_string(),
-            "state":state,"progress":task.progress,"waiting":null,"latest":latest})
-    }).collect::<Vec<_>>();
-    json!({"seq":"0","mainChatId":"main","tasks":tasks,"nextCursor":null})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,7 +532,7 @@ mod tests {
     #[test]
     fn usage_wire_preserves_large_token_counts_and_missing_cache() {
         let row: flowy_account::ModelCallItem = serde_json::from_str(
-            r#"{"prompt_tokens":9007199254740993,"completion_tokens":7}"#,
+            r#"{"chat_id":1,"prompt_tokens":9007199254740993,"completion_tokens":7}"#,
         )
         .unwrap();
         let usage = Usage::from_balance(Some(0)).with_calls(&[row], true);
