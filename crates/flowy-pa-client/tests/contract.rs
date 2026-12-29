@@ -28,6 +28,8 @@ fn rejection_is_never_a_success_payload() {
         assert!(reply.get("data").is_none(), "{id}");
         let error = &reply["error"];
         assert_eq!(error["code"], code, "{id}");
+        let key = format!("pa.error.{}", code.to_ascii_lowercase());
+        assert_eq!(error["messageKey"], key, "{id}");
         assert_eq!(error["scope"], scope, "{id}");
         assert_eq!(error["intake"], intake, "{id}");
         assert_eq!(error["action"], action, "{id}");

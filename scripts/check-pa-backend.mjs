@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 const desktop = "flowy-pa-desktop";
 const capture = (cmd, ...args) => execFileSync(cmd, args, {
@@ -61,12 +62,38 @@ function run(cmd, ...args) {
   if (result.status !== 0) throw new Error("Failed: " + cmd + " " + args[0]);
 }
 
+const dist = "frontend/assistant-web/dist";
+
 function verifyFrontend() {
+  for (const dir of ["frontend", "frontend/assistant-web", dist]) {
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("Linked web directory");
+  }
   for (const path of ["package.json", "bun.lock", "frontend/assistant-web/package.json"]) {
     if (!existsSync(path)) throw new Error("Incomplete frontend workspace: " + path);
   }
   run(process.execPath, "run", "check:frontend");
-  if (!statSync("frontend/assistant-web/dist/index.html").size) throw new Error("Missing web build");
+  return webAssets(dist);
+}
+
+export function webAssets(root) {
+  const assets = {};
+  let entry;
+  function scan(dir) {
+    for (const file of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const name = dir + file.name;
+      if (file.isDirectory()) scan(name + "/");
+      else {
+        if (!file.isFile()) throw new Error("Expected regular web assets");
+        const bytes = readFileSync(join(root, name));
+        assets[name] = Bun.SHA256.hash(bytes, "hex");
+        if (name === "index.html") entry = bytes.toString("utf8");
+      }
+    }
+  }
+  if (!lstatSync(root).isDirectory()) throw new Error("Expected a web build directory");
+  scan("");
+  if (!entry) throw new Error("Missing web build");
+  return { assets, entry };
 }
 
 function verifyWorkspace() {
@@ -78,14 +105,35 @@ function verifyWorkspace() {
   }
 }
 
-export function checkHost(report, hasWebSource) {
-  if (report?.identifier !== "com.flowy.pa" || report.icon !== true ||
-    report.frontend !== hasWebSource) {
-    throw new Error("Desktop identity or embedded resources do not match this checkout");
-  }
+// Tauri parses the HTML and inserts CSP nonces. Compare the other attributes,
+// text and tag order, including the script and stylesheet references.
+function entryStructure(html) {
+  const nodes = [];
+  new HTMLRewriter().on("*", {
+    element(el) {
+      nodes.push([el.tagName, [...el.attributes].filter(([key]) => key !== "nonce").sort()]);
+      if (el.canHaveContent) el.onEndTag(() => { nodes.push("/"); });
+    },
+  }).onDocument({ text(t) { if (t.text.trim()) nodes.push(t.text.trim()); } }).transform(html);
+  return nodes;
 }
 
-function buildDesktop() {
+export function checkHost(report, web) {
+  if (report?.identifier !== "com.flowy.pa" || report.icon !== true ||
+    report.frontend !== Boolean(web)) {
+    throw new Error("Desktop identity or embedded resources do not match this checkout");
+  }
+  const expected = { ...web?.assets };
+  if (web) {
+    if (!report.entry || !isDeepStrictEqual(entryStructure(report.entry), entryStructure(web.entry))) {
+      throw new Error("Unexpected desktop web entry");
+    }
+    expected["index.html"] = Bun.SHA256.hash(report.entry, "hex");
+  } else if (report.entry !== null) throw new Error("Unexpected web entry in a host-only build");
+  if (!isDeepStrictEqual(report.assets, expected)) throw new Error("Embedded web asset mismatch");
+}
+
+function buildDesktop(web) {
   const messages = capture("cargo", "build", "--locked", "--release", "-p", desktop,
     "--bin", desktop, "--message-format=json-render-diagnostics");
   const artifact = messages.trim().split("\n").map(line => JSON.parse(line)).find(msg =>
@@ -94,7 +142,7 @@ function buildDesktop() {
   const report = JSON.parse(execFileSync(artifact.executable, ["--check-host"], {
     encoding: "utf8", windowsHide: true, timeout: 15_000,
   }));
-  checkHost(report, existsSync("frontend/assistant-web"));
+  checkHost(report, web);
   console.log("Flowy desktop:", report.frontend ? "web assets embedded" : "host only; web UI unavailable");
   return artifact.executable;
 }
@@ -126,9 +174,9 @@ if (import.meta.main) {
       if (required.includes(desktop) && !hasDesktop(workspace)) {
         throw new Error("Required desktop/Cargo.toml is missing from the root workspace");
       }
-      if (required.includes("frontend")) verifyFrontend();
+      const web = required.includes("frontend") ? verifyFrontend() : null;
       verifyWorkspace();
-      if (required.includes(desktop)) exe = buildDesktop();
+      if (required.includes(desktop)) exe = buildDesktop(web);
       else console.log("Desktop unavailable: backend libraries only");
     }
     const sha = git("rev-parse", "HEAD");

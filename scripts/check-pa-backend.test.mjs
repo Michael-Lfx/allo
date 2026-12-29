@@ -93,23 +93,42 @@ test("host changes cannot pass without a successful build and matching upload", 
 });
 
 test("a Windows host must identify its own embedded assets before upload", () => {
-  const host = { identifier: "com.flowy.pa", icon: true, frontend: true };
-  backend.checkHost(host, true);
-  backend.checkHost({ ...host, frontend: false }, false);
+  const host = { identifier: "com.flowy.pa", icon: true, frontend: false, entry: null, assets: {} };
+  backend.checkHost(host, null);
   for (const report of [
     { ...host, identifier: "com.flowy.desktop" },
     { ...host, icon: false },
-    { ...host, frontend: false },
+    { ...host, frontend: true },
     { ...host, frontend: "true" },
+    { ...host, entry: "<html></html>" },
+    { ...host, assets: { "assets/app.js": "unexpected" } },
   ]) {
-    expect(() => backend.checkHost(report, true)).toThrow();
+    expect(() => backend.checkHost(report, null)).toThrow();
   }
-  expect(() => backend.checkHost(host, false)).toThrow();
+  expect(() => backend.checkHost(host, { assets: {}, entry: "<html></html>" })).toThrow();
 });
 
 test("normal and build dependencies must not enable test-only features", () => {
   backend.checkProduction("flowy-http v0.1.0::\n");
   expect(() => backend.checkProduction("flowy-http v0.1.0::test-support (*)\n")).toThrow("test-support");
+});
+
+test("a previous web build cannot pass with the current product identifier", () => {
+  const entry = '<html><head><title>Flowy</title><script src="./assets/app.js"></script></head><body></body></html>';
+  const dist = { entry, assets: { "index.html": Bun.SHA256.hash(entry, "hex"), "assets/app.js": "1".repeat(64) } };
+  const report = html => ({
+    identifier: "com.flowy.pa", icon: true, frontend: true, entry: html,
+    assets: { ...dist.assets, "index.html": Bun.SHA256.hash(html, "hex") },
+  });
+  backend.checkHost(report(entry.replace("<script ", '<script nonce="local" ')), dist);
+  for (const stale of [
+    report(entry.replace("app.js", "old.js")),
+    report(entry.replace("Flowy", "Previous")),
+    { ...report(entry), assets: { ...dist.assets, "assets/app.js": "2".repeat(64) } },
+    { ...report(entry), assets: { "index.html": dist.assets["index.html"] } },
+    { ...report(entry), assets: { ...dist.assets, "assets/old.css": "3".repeat(64) } },
+    { ...report(entry), entry: null },
+  ]) expect(() => backend.checkHost(stale, dist)).toThrow();
 });
 
 test("the desktop package must belong to the root workspace at its own manifest", () => {
