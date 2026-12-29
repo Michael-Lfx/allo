@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": { "types": ["node", "bun"] },
-  "include": ["./*.ts", "../*/tests/**/*.ts", "../assistant-web/vite.config.ts"]
+  "include": ["./*.ts", "../*/tests/**/*.ts", "../*/tests/**/*.tsx", "../assistant-web/vite.config.ts"]
 }

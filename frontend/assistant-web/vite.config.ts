@@ -19,7 +19,7 @@ function themeBoot(): Plugin {
       const path = ctx.bundle ? Object.values(ctx.bundle).find(asset =>
         asset.type === "asset" && asset.name === "theme-boot.js")?.fileName : "src/theme-boot.js";
       if (!path) throw Error("Missing theme bootstrap " + ref);
-      return [{ tag: "script", attrs: { src: "./" + path }, injectTo: "head-prepend" }];
+      return [{ tag: "script", attrs: { src: (ctx.bundle ? "./" : "/") + path }, injectTo: "head-prepend" }];
     },
   };
 }

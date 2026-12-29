@@ -22,5 +22,14 @@
       "denied": "Unavailable",
       "checking": "Checking…"
     }
-  }
+  },
+  "library": "Library",
+  "usage": "Usage",
+  "text": "Text",
+  "available": "Available",
+  "tasks": "Tasks",
+  "empty": "No tasks yet",
+  "unconfirmed": "Waiting for workspace data",
+  "balance": "Current balance",
+  "partial": "Known subtotal"
 }

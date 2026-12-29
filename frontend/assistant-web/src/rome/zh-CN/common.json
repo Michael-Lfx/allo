@@ -22,5 +22,14 @@
       "denied": "暂不可用",
       "checking": "待核实"
     }
-  }
+  },
+  "library": "资料库",
+  "usage": "用量",
+  "text": "文字能力",
+  "available": "可用",
+  "tasks": "任务",
+  "empty": "暂无任务",
+  "unconfirmed": "等待工作区数据",
+  "balance": "当前余额",
+  "partial": "已知小计"
 }

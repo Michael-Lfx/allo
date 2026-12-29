@@ -27,3 +27,10 @@ export function InfoDialog({ title, description, closeLabel, children }: InfoDia
     </Dialog.Root>
   );
 }
+
+export { Input } from "./rome/input";
+export { InputOTP, InputOTPGroup, InputOTPSlot, REGEXP_ONLY_DIGITS } from "./rome/input-otp";
+export { Dialog, DialogTitle, DialogDescription } from "./rome/dialog";
+export { TimestampProvider } from "./rome/timestamp";
+export { UiScaleProvider, type UiScalePreference } from "./rome/ui-scale";
+export { BookOpen, ChartColumn, MessageCircle, Settings, LogOut, ArrowRight, Mail, ChevronLeft } from "lucide-react";

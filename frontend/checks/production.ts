@@ -39,7 +39,7 @@ export function checkModule(id: string, root: string, importers: string[] = []) 
 
 export function checkAsset(name: string, contents: string, emitted: Set<string>) {
   if (name !== "index.html" && !/^assets\/[\w.-]+\.(js|css|woff2)$/.test(name)) reject(name);
-  if (testOnly.test(name) || /contract-v1\.examples\.json|@rome(-os)?\/|fonts\.(googleapis|gstatic)\.com/i.test(contents)) {
+  if (testOnly.test(name) || /contract-v1\.examples\.json|demo@example\.invalid|<synthetic-otp>|Offline contract preview|@rome(-os)?\/|fonts\.(googleapis|gstatic)\.com/i.test(contents)) {
     reject(name + " contains a fixture or upstream dependency");
   }
   if (name === "index.html") {

@@ -75,3 +75,8 @@
 | packages/web/src/i18n/locales/zh-CN/common.json | frontend/assistant-web/src/rome/zh-CN/common.json | Trim to PA labels and localize lock screen | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/auth.json | frontend/assistant-web/src/rome/zh-CN/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/settings.json | frontend/assistant-web/src/rome/zh-CN/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/shell/AuthGate.tsx | frontend/assistant-web/src/rome/AuthGate.tsx | Gate on confirmed PA session without upstream bootstrap | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/LoginPage.tsx | frontend/assistant-web/src/rome/LoginPage.tsx | Replace password form with email and masked single-use code | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/shell/ProfileMenu.tsx | frontend/assistant-web/src/rome/ProfileMenu.tsx | Local profile and settings link only | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/rome/FlowyShellLayout.tsx | Replace dashboard routes with PA identity-scoped navigation | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/SettingsDialog.tsx | frontend/assistant-web/src/rome/SettingsDialog.tsx | Keep appearance, shortcuts and account controls | frontend/assistant-web/tests/gate.test.ts | MIT |

@@ -17,9 +17,15 @@
 
 - `assistant-web` 组合另外两包的公开入口。内部 `assistant-api/` 使用共同样本离线验证四类解码，测试数据不进入应用。
 - `design-system` 仅有展示依赖。根 overrides 与组件包锁定同一份 Radix Dialog 1.1.15。
-- `desktop-bridge` 是唯一可依赖 Tauri API 的包。当前只读取环境提示，不提供授权判断。
+- `desktop-bridge` 是唯一可依赖 Tauri API 的包。提供具名命令和事件传输，正式入口只读取环境提示。会话和公开数据由 assistant-api 处理。
 - `checks/` 为仓库检查脚本。新增依赖、别名、资源类型或宿主能力时，先在对应测试中记录越界反例，再逐项更新允许范围。生产构建不复制 public 目录，不读取环境文件。
 
 复验 B1-FE-01 可在隔离检出中的 `frontend/assistant-web/src/` 增加一个未被入口引用的 TS 文件，内容为 `import { invoke } from "@tauri-apps/api/core";`。执行 `bun run check:frontend` 应报告文件名和 B1-FE-01。去掉该反例后同命令应成功。B1-FE-02 检查导入方向与路径，03 检查渲染层能力访问，04 检查实际模块图与产物。静态检查不替代运行时授权。
 
 集成席负责共享 CI、pre-push 路径调度和桌面装配。按 [B1](../docs/TDD.md) 对桥、接口、根锁及工作流变更追加跨端验证。独立前端检查不代表宿主、00A 或 Windows 安装验收通过。
+
+## T2 离线复验
+
+运行 `bun run dev` 后访问 [开发预览](http://127.0.0.1:1420/tests/preview.html#/usage)。仅用 demo@example.invalid 和合成验证码 000000。不会发送邮件或调用桌面。先输入不同数字验证拒绝和锁屏，再重新申请并正确提交，检查个人余额 0、主聊文字能力、资料未就绪状态、设置和退出。验证码长度依据旧 PA 交互暂用六位，真实接线前由连接席确认。
+
+此入口位于 tests 下，禁止把预览适配器或合成数据引入生产。生产包继续锁定，待 00A 会签及真实输出对照后再绑定桌面。运行 `bun test frontend/assistant-web/tests` 复验迟到错误、旧快照、注册晚于卸载、重复点击和退出失败。

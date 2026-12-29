@@ -13,5 +13,11 @@
       "light": "Light",
       "dark": "Dark"
     }
-  }
+  },
+  "title": "Settings",
+  "scale": "Interface size",
+  "normal": "Standard",
+  "large": "Large",
+  "shortcut": "Ctrl / ⌘ + , opens settings. Esc closes this window.",
+  "logout": "Sign out"
 }

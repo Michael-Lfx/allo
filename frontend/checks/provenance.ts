@@ -9,7 +9,7 @@ export function verify(entries: Entry[], files: string[]) {
   for (const row of entries) {
     if (row.sha !== pin || row.license !== "MIT" || !row.changes.trim() ||
         !/^packages\/(ui|web)\/src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)+$/.test(row.source) ||
-        !/^frontend\/checks\/[\w-]+\.test\.ts$/.test(row.tests) || !existsSync(row.tests) ||
+        !/^frontend\/(checks|assistant-web\/tests)\/[\w-]+\.test\.ts$/.test(row.tests) || !existsSync(row.tests) ||
         !pending.delete(row.target)) throw Error("W09 invalid or duplicate source for " + row.target);
   }
   if (pending.size) throw Error("W09 missing " + [...pending].join(", "));

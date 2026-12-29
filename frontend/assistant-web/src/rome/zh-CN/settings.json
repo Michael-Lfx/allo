@@ -13,5 +13,11 @@
       "light": "浅色",
       "dark": "深色"
     }
-  }
+  },
+  "title": "设置",
+  "scale": "界面大小",
+  "normal": "标准",
+  "large": "大号",
+  "shortcut": "Ctrl / ⌘ + , 打开设置，Esc 关闭。",
+  "logout": "退出登录"
 }

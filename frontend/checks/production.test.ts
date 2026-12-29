@@ -43,3 +43,8 @@ test("B1: a resolved alias cannot invert workspace dependencies", () => {
   expect(() => checkModule(resolve("frontend/desktop-bridge/src/index.ts"), root,
     [resolve("frontend/design-system/src/index.tsx")])).toThrow("B1-FE-04");
 });
+
+test("B1 blocks the synthetic login preview even if its module names disappear",()=>{
+  for (const marker of ["demo@example.invalid","<synthetic-otp>","Offline contract preview"])
+    expect(()=>checkAsset("assets/entry.js",marker,emitted)).toThrow("B1-FE-04");
+});
