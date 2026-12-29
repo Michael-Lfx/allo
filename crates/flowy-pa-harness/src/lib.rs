@@ -10,6 +10,9 @@ mod intake;
 mod pi;
 mod work;
 
+pub use actions::application::{
+    ApplicationAction, ApplicationResolver, Applications,
+};
 pub use assets::Asset;
 pub use attempts::{AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef};
 pub use chat::application::{
@@ -56,6 +59,7 @@ struct Inner {
     cancel: CancellationToken,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
+    applications: std::sync::OnceLock<ApplicationResolver>,
     resolve_work: std::sync::OnceLock<WorkResolver>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
@@ -165,6 +169,7 @@ impl Harness {
             cancel: CancellationToken::new(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
+            applications: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),

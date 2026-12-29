@@ -16,7 +16,7 @@ fn cursor(epoch: &str, table: &str, key: &str) -> String {
     format!("{boundary:x}.{key}")
 }
 
-fn boundary<'a>(
+pub(super) fn boundary<'a>(
     epoch: &str,
     table: &str,
     body: &'a Value,

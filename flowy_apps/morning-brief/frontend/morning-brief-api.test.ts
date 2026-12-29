@@ -94,3 +94,22 @@ test("a lost plan write is not repeated by the application API", async () => {
   await expect(api.save(request.body.plan, "0")).rejects.toThrow();
   expect(calls).toBe(1);
 });
+
+test("a stalled write releases the caller before the transport recovers, without retrying", async () => {
+  let calls = 0;
+  let release: ReturnType<typeof setTimeout> | undefined;
+  const api = createBriefApi({
+    send() {
+      calls++;
+      return new Promise((_, reject) => {
+        release = setTimeout(() => reject(new Error("late")), 13_000);
+      });
+    },
+  }, "app-window");
+  try {
+    await expect(api.generate("018f353d-3777-7ae9-a62e-55a04bd5e400", "0")).rejects.toThrow("Unconfirmed");
+    expect(calls).toBe(1);
+  } finally {
+    clearTimeout(release);
+  }
+}, 15_000);

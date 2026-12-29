@@ -113,7 +113,7 @@ async fn cold_application_reads_preserve_settings_and_reject_writes_or_a_second_
     assert_eq!(inspect().unwrap(), Some((false, 1)));
 }
 
-async fn wait_for_question(h: &Harness) -> String {
+pub(super) async fn wait_for_question(h: &Harness) -> String {
     h.submit("受控询问").unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -152,7 +152,7 @@ enum Change {
     DuringInference,
 }
 
-async fn toggle(pa: &PaIpc, epoch: &Value) {
+pub(super) async fn toggle(pa: &PaIpc, epoch: &Value) {
     for (enabled, revision, next) in
         [(false, "0", "1"), (false, "1", "1"), (true, "1", "2")]
     {

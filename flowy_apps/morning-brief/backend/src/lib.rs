@@ -18,17 +18,21 @@ pub struct Action {
     pub name: &'static str,
     pub effect: &'static str,
     pub description: &'static str,
+    #[serde(rename = "optionalStrings")]
+    pub optional_strings: &'static [&'static str],
 }
 const HISTORY: Action = Action {
     name: "morning-brief:history",
     effect: "read",
     description: "查阅已发布的晨报和来源，不启动生成。",
+    optional_strings: &["cursor"],
 };
 
 const GENERATE: Action = Action {
     name: "morning-brief:generate",
     effect: "write",
-    description: "根据当前待回应的事项生成带来源的晨报。",
+    description: "用户主动要求晨报或总结今天要处理的事项时，按当前账号额度生成并发到主聊。只查历史不能调用。",
+    optional_strings: &[],
 };
 
 pub fn actions(enabled: bool) -> &'static [Action] {

@@ -18,6 +18,7 @@ use std::{
 use tokio::runtime::Handle;
 
 const OWNER: &str = "local-workspace";
+mod actions;
 mod brief;
 mod calendar;
 mod plans;
@@ -521,6 +522,7 @@ mod tests {
         }
         println!("\npa_workspace_case={line}");
     }
+    mod actions;
     mod brief;
     mod calendar;
     mod catalog;

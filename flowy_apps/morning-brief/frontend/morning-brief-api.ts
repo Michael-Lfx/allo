@@ -119,7 +119,16 @@ export function createBriefApi(port: BriefPort, epoch: string) {
   id.parse(epoch);
   const call = async <K extends BriefCommand>(command: K, body: Request["body"]) => {
     const request: Request = { v: 1, epoch, requestId: crypto.randomUUID(), body };
-    return decode(command, request, await port.send(command, request));
+    // End only the local wait. A timed-out request may already have committed.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Unconfirmed application response")), 10_000);
+    });
+    try {
+      return decode(command, request, await Promise.race([port.send(command, request), deadline]));
+    } finally {
+      clearTimeout(timer);
+    }
   };
   return {
     history: (cursor: string | null) => call("pa_brief_history", { cursor }),

@@ -29,7 +29,26 @@ struct LocalTool {
 
 enum Handler {
     Local(Call),
+    Application(Arc<super::Applications>, Arc<super::concierge::Effects>),
     Web(super::WebRead, AtomicBool),
+}
+
+pub(super) fn application(
+    name: &str,
+    description: &str,
+    parameters: Value,
+    actions: Arc<super::Applications>,
+    effects: Arc<super::concierge::Effects>,
+) -> Arc<dyn AgentTool> {
+    Arc::new(LocalTool {
+        schema: Tool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            parameters: parameters.into(),
+            constrained_sampling: None,
+        },
+        call: Handler::Application(actions, effects),
+    })
 }
 
 pub(super) fn web_read(read: super::WebRead) -> Arc<dyn AgentTool> {
@@ -76,6 +95,11 @@ impl AgentTool for LocalTool {
     }
 
     fn prepare_arguments(&self, mut args: Value) -> Result<Value, AgentError> {
+        if let Handler::Application(actions, _) = &self.call {
+            actions
+                .validate(&self.schema.name, &args)
+                .map_err(AgentError::Tool)?;
+        }
         // Pi normalizes optional nulls and coerces scalar types before
         // validation. A decision that widens an effect must be unambiguous.
         let invalid = |value: &Value, key: &str| {
@@ -119,6 +143,21 @@ impl AgentTool for LocalTool {
         }
         match &self.call {
             Handler::Local(call) => call(params),
+            Handler::Application(actions, effects) => {
+                let response = signal
+                    .run_until_cancelled(actions.invoke(
+                        &self.schema.name,
+                        params,
+                        signal.clone(),
+                        effects,
+                    ))
+                    .await
+                    .ok_or(AgentError::Abort)?;
+                if signal.is_cancelled() {
+                    return Err(AgentError::Abort);
+                }
+                response
+            }
             Handler::Web(read, used) => {
                 if !params.as_object().is_some_and(|m| m.is_empty())
                     || used.swap(true, Ordering::AcqRel)
