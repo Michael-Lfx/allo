@@ -1,0 +1,96 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { createBriefApi, decode, Rejected, type BriefPort, type Request } from "./morning-brief-api";
+
+const examples = JSON.parse(
+  readFileSync(new URL("../../../docs/contract-v1.examples.json", import.meta.url), "utf8")
+).applicationCases;
+const wire = process.env.FLOWY_APP_WIRE;
+test.skipIf(!wire)("the running Rust host returns data accepted by the application decoder", () => {
+  const rows = readFileSync(wire!, "utf8").split(/\r?\n/)
+    .filter(line => line.startsWith("app_command "))
+    .map(line => JSON.parse(line.slice("app_command ".length)));
+  expect(rows.length).toBe(examples.length);
+  for (const { caseId, command, response } of rows) {
+    const example = sample(caseId);
+    expect(command).toBe(example.command);
+    const request = { ...example.request, epoch: rows[0].response.epoch };
+    expect(decode(command, request, response)).toEqual(example.response.data);
+  }
+  expect(new Set(rows.map(row => row.caseId)).size).toBe(rows.length);
+});
+function sample(id: string) {
+  return structuredClone(examples.find((e: { caseId: string }) => e.caseId === id));
+}
+
+for (const { command, request, response, caseId } of examples) {
+  test(caseId + " reads the agreed wire type and rejects stale replies", () => {
+    expect(decode(command, request, response)).toEqual(response.data);
+    expect(() => decode(command, request, { ...response, epoch: "other" })).toThrow();
+    expect(() => decode(command, request, { ...response, requestId: "stale" })).toThrow();
+    expect(() => decode(command, request, { ...response, v: 2 })).toThrow();
+    expect(() => decode(command, request, { ...response, error: {} })).toThrow();
+  });
+}
+
+test("a correct envelope cannot substitute another operation or plan", () => {
+  const other = "01956bb6-d013-7cfe-b814-290aa208d59a";
+  for (const name of ["MB02", "MB02Q", "REM01", "REM01Q"]) {
+    const { command, request, response } = sample(name);
+    if (name.startsWith("MB")) response.data.inputId = other;
+    else (response.data.items?.[0] ?? response.data).plan.planId = other;
+    expect(() => decode(command, request, response)).toThrow();
+  }
+});
+
+test("conflicting settings may have an initial revision of zero", () => {
+  const { command, request } = sample("MBS2");
+  request.body.expectedRevision = "1";
+  const response = {
+    v: 1, requestId: request.requestId, epoch: request.epoch, ok: false,
+    error: { code: "STALE_REVISION", scope: "app", messageKey: "pa.error.stale_revision",
+      inputId: null, taskId: null, revision: "0", intake: "notApplicable", action: "lookup" },
+  };
+  expect(() => decode(command, request, response)).toThrow(Rejected);
+});
+
+test("unknown status, malformed time and lossy schedule versions fail closed", () => {
+  const { command, request, response } = sample("REM01");
+  for (const patch of [{ phase: "seen" }, { revision: 1 }, { nextAt: "today" }, { plan: {} }]) {
+    expect(() => decode(command, request, { ...response, data: { ...response.data, ...patch } })).toThrow();
+  }
+});
+
+test("two empty history reads never schedule work and issue distinct requests", async () => {
+  const sent: Request[] = [];
+  const port: BriefPort = {
+    async send(command, request) {
+      expect(command).toBe("pa_brief_history");
+      expect(request.body).toEqual({ cursor: null });
+      sent.push(request);
+      const { response } = sample("MB01");
+      return { ...response, requestId: request.requestId };
+    },
+  };
+  const api = createBriefApi(port, "app-window");
+  for (let i = 0; i < 2; i++) {
+    expect(await api.history(null)).toEqual({ items: [], nextCursor: null });
+  }
+  expect(sent).toHaveLength(2);
+  expect(sent[0].requestId).not.toBe(sent[1].requestId);
+});
+
+test("a lost plan write is not repeated by the application API", async () => {
+  let calls = 0;
+  const { request } = sample("REM01");
+  const api = createBriefApi({
+    async send(command, actual) {
+      calls++;
+      expect(command).toBe("pa_schedule_save");
+      expect(actual.body).toEqual(request.body);
+      throw new Error("lost");
+    },
+  }, "app-window");
+  await expect(api.save(request.body.plan, "0")).rejects.toThrow();
+  expect(calls).toBe(1);
+});

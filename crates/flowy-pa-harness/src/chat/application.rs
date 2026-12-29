@@ -32,24 +32,38 @@ impl Harness {
         namespace: &str,
         prefix: &str,
     ) -> Outcome<bool> {
-        valid(namespace)?;
         valid(prefix)?;
+        Self::read_closed_app(root, owner, namespace, |app| {
+            Ok(!app.list(prefix, None, 1)?.is_empty())
+        })
+        .map(Option::unwrap_or_default)
+    }
+
+    /// Inspect the application's own records with the workspace lock held.
+    /// SQLite is opened read-only. No schema changes, jobs, or recovery.
+    pub fn read_closed_app<T>(
+        root: &std::path::Path,
+        owner: &str,
+        namespace: &str,
+        query: impl FnOnce(&AppTx<'_>) -> Outcome<T>,
+    ) -> Outcome<Option<T>> {
+        valid(namespace)?;
         let Some(store) = Store::read_only(&crate::workspace(root, owner)?)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let installed:bool=store.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='application_record')",
             [],|r|r.get(0)
         ).map_err(err)?;
         if !installed {
-            return Ok(false);
+            return Ok(None);
         }
         let app = AppTx {
             db: &store.db,
             namespace,
         };
-        Ok(!app.list(prefix, None, 1)?.is_empty())
+        query(&app).map(Some)
     }
 
     /// A caller owns its operation key. No user input or inference is created.

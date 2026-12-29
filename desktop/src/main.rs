@@ -121,6 +121,13 @@ register!(pa_upload_select;
     pa_upload_open,
     pa_library_get,
     pa_asset_open,
+    pa_schedules_get,
+    pa_schedule_save,
+    pa_brief_settings_get,
+    pa_brief_settings_save,
+    pa_brief_generate,
+    pa_brief_get,
+    pa_brief_history,
 );
 
 fn open_main<R: Runtime>(

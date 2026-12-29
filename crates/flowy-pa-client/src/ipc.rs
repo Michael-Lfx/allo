@@ -37,6 +37,13 @@ enum Command {
     UploadOpen,
     Library,
     AssetOpen,
+    Schedules,
+    ScheduleSave,
+    BriefHistory,
+    BriefSettings,
+    BriefConfigure,
+    BriefGenerate,
+    BriefGet,
 }
 
 pub(crate) enum Failure {
@@ -48,6 +55,8 @@ pub(crate) enum Failure {
     Unavailable,
     NotFound,
     CursorExpired,
+    Changed(u64),
+    Unconfirmed,
     Input(InputError),
     Upload(UploadError),
 }
@@ -75,6 +84,8 @@ impl Failure {
             Self::Unavailable => ("UNAVAILABLE", "refresh"),
             Self::NotFound => ("NOT_FOUND", "refresh"),
             Self::CursorExpired => ("CURSOR_EXPIRED", "refresh"),
+            Self::Changed(_) => ("STALE_REVISION", "lookup"),
+            Self::Unconfirmed => ("UNCONFIRMED", "lookup"),
             Self::Upload(error) => (
                 error.code(),
                 match error {
@@ -101,6 +112,19 @@ impl Failure {
         let scope = match (&self, command) {
             (Self::StaleEpoch | Self::AuthRequired, _) => "session",
             (_, Command::Usage) => "usage",
+            (
+                _,
+                Command::BriefSettings
+                | Command::BriefConfigure
+                | Command::BriefGenerate
+                | Command::BriefGet,
+            ) => "app",
+            (
+                _,
+                Command::Schedules
+                | Command::ScheduleSave
+                | Command::BriefHistory,
+            ) => "app",
             (Self::NotFound, Command::Capabilities)
             | (
                 Self::Input(
@@ -124,6 +148,9 @@ impl Failure {
         };
         let mut error = json!({"code":code,"messageKey":format!("pa.error.{}",code.to_ascii_lowercase()),
             "scope":scope,"inputId":null,"taskId":null,"revision":null,"intake":"notApplicable","action":action});
+        if let Self::Changed(current) = self {
+            error["revision"] = json!(current.to_string());
+        }
         if let Self::Input(input) = self {
             error["intake"] = json!(input.intake());
             error["inputId"] = json!(body["inputId"].as_str().filter(|key| {
@@ -264,6 +291,45 @@ impl PaIpc {
     pub async fn pa_asset_open(&self, request: Value) -> Result<Value, String> {
         self.run(Command::AssetOpen, request).await
     }
+    pub async fn pa_schedules_get(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::Schedules, request).await
+    }
+    pub async fn pa_schedule_save(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::ScheduleSave, request).await
+    }
+    pub async fn pa_brief_history(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefHistory, request).await
+    }
+    pub async fn pa_brief_settings_get(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefSettings, request).await
+    }
+    pub async fn pa_brief_settings_save(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefConfigure, request).await
+    }
+    pub async fn pa_brief_generate(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefGenerate, request).await
+    }
+    pub async fn pa_brief_get(&self, request: Value) -> Result<Value, String> {
+        self.run(Command::BriefGet, request).await
+    }
     pub async fn pa_upload_select<F>(
         &self,
         request: Value,
@@ -332,6 +398,9 @@ impl PaIpc {
                     | Command::Select
                     | Command::Accept
                     | Command::Cancel
+                    | Command::BriefConfigure
+                    | Command::BriefGenerate
+                    | Command::ScheduleSave
             ) && request.as_object().is_some_and(|object| object.len() != 4)
             {
                 return Ok(command.reply(&request, Err(Failure::InvalidInput)));
@@ -414,6 +483,15 @@ impl Command {
         let fields = body.as_object().ok_or(Failure::InvalidInput)?.len();
         let snapshot = || workspace.snapshot(gate, epoch);
         match self {
+            Self::BriefSettings => workspace.brief_settings(gate, epoch, body),
+            Self::BriefConfigure => {
+                workspace.configure_brief(gate, epoch, body)
+            }
+            Self::BriefGenerate => workspace.generate_brief(gate, epoch, body),
+            Self::BriefGet => workspace.get_brief(gate, epoch, body),
+            Self::Schedules => workspace.schedules(gate, epoch, body),
+            Self::ScheduleSave => workspace.save_schedule(gate, epoch, body),
+            Self::BriefHistory => workspace.brief_history(gate, epoch, body),
             Self::InputSubmit => {
                 let input = serde_json::from_value(body.clone())
                     .map_err(|_| Failure::Input(InputError::InvalidInput))?;

@@ -46,6 +46,7 @@ impl Calendar {
                 gate: &gate,
                 running: &running,
             };
+            Handle::current().block_on(running.pending.check(&work));
             let now = Timestamp::now();
             let result = Handle::current().block_on(schedule::wake(
                 &running.harness,

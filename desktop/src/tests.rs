@@ -1,4 +1,6 @@
 use serde_json::{Value, json};
+#[cfg(windows)]
+mod plans;
 use tauri::{
     Manager, WebviewWindow, WebviewWindowBuilder,
     ipc::{CallbackFn, InvokeBody},

@@ -175,7 +175,7 @@ impl Drop for StreamGuard {
     }
 }
 
-fn owner_key(id: i64) -> String {
+pub(crate) fn owner_key(id: i64) -> String {
     format!(
         "{:x}",
         Sha256::digest(format!("{DEFAULT_BASE_URL}/user/{id}"))

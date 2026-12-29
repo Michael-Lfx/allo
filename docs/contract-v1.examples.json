@@ -1049,6 +1049,231 @@
       }
     }
   ],
+  "applicationCases": [
+    {
+      "caseId": "MB01",
+      "command": "pa_brief_history",
+      "request": {
+        "v": 1,
+        "requestId": "MB01",
+        "epoch": "app-window",
+        "body": {
+          "cursor": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "MB01",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "items": [],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "caseId": "MB01R",
+      "command": "pa_brief_history",
+      "request": {
+        "v": 1,
+        "requestId": "MB01R",
+        "epoch": "app-window",
+        "body": {
+          "cursor": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "MB01R",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "items": [],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "caseId": "REM01",
+      "command": "pa_schedule_save",
+      "request": {
+        "v": 1,
+        "requestId": "REM01",
+        "epoch": "app-window",
+        "body": {
+          "expectedRevision": "0",
+          "plan": {
+            "planId": "01956bb6-d013-7cfe-b814-290aa208d56e",
+            "kind": "once",
+            "text": "确认回访时间",
+            "mode": "active",
+            "startDate": "2100-03-01",
+            "time": "09:00",
+            "timeZone": "Asia/Shanghai",
+            "graceSeconds": "300",
+            "notify": false
+          }
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "REM01",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "plan": {
+            "planId": "01956bb6-d013-7cfe-b814-290aa208d56e",
+            "kind": "once",
+            "text": "确认回访时间",
+            "mode": "active",
+            "startDate": "2100-03-01",
+            "time": "09:00",
+            "timeZone": "Asia/Shanghai",
+            "graceSeconds": "300",
+            "notify": false
+          },
+          "revision": "1",
+          "nextAt": "2100-03-01T01:00:00Z",
+          "phase": "next",
+          "lastPeriod": null,
+          "lastEffect": null
+        }
+      }
+    },
+    {
+      "caseId": "REM01Q",
+      "command": "pa_schedules_get",
+      "request": {
+        "v": 1,
+        "requestId": "REM01Q",
+        "epoch": "app-window",
+        "body": {
+          "planId": "01956bb6-d013-7cfe-b814-290aa208d56e",
+          "cursor": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "REM01Q",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "items": [
+            {
+              "plan": {
+                "planId": "01956bb6-d013-7cfe-b814-290aa208d56e",
+                "kind": "once",
+                "text": "确认回访时间",
+                "mode": "active",
+                "startDate": "2100-03-01",
+                "time": "09:00",
+                "timeZone": "Asia/Shanghai",
+                "graceSeconds": "300",
+                "notify": false
+              },
+              "revision": "1",
+              "nextAt": "2100-03-01T01:00:00Z",
+              "phase": "next",
+              "lastPeriod": null,
+              "lastEffect": null
+            }
+          ],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "caseId": "MBS1",
+      "command": "pa_brief_settings_get",
+      "request": {
+        "v": 1,
+        "requestId": "MBS1",
+        "epoch": "app-window",
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "MBS1",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "enabled": true,
+          "revision": "0"
+        }
+      }
+    },
+    {
+      "caseId": "MB02",
+      "command": "pa_brief_generate",
+      "request": {
+        "v": 1,
+        "requestId": "MB02",
+        "epoch": "app-window",
+        "body": {
+          "inputId": "01956bb6-d013-7cfe-b814-290aa208d59f",
+          "expectedRevision": "0"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "MB02",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "inputId": "01956bb6-d013-7cfe-b814-290aa208d59f",
+          "state": "noNewSources",
+          "brief": null
+        }
+      }
+    },
+    {
+      "caseId": "MB02Q",
+      "command": "pa_brief_get",
+      "request": {
+        "v": 1,
+        "requestId": "MB02Q",
+        "epoch": "app-window",
+        "body": {
+          "inputId": "01956bb6-d013-7cfe-b814-290aa208d59f"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "MB02Q",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "inputId": "01956bb6-d013-7cfe-b814-290aa208d59f",
+          "state": "noNewSources",
+          "brief": null
+        }
+      }
+    },
+    {
+      "caseId": "MBS2",
+      "command": "pa_brief_settings_save",
+      "request": {
+        "v": 1,
+        "requestId": "MBS2",
+        "epoch": "app-window",
+        "body": {
+          "enabled": false,
+          "expectedRevision": "0"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "MBS2",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "enabled": false,
+          "revision": "1"
+        }
+      }
+    }
+  ],
   "sourceUtf8": {
     "asset-a1": "# SQLite FTS5\n",
     "asset-b1": "<p>第三天：原计划</p>",

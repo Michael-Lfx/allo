@@ -54,17 +54,64 @@ pub fn enabled(h: &Harness) -> Result<bool, String> {
 }
 
 fn enabled_in(store: &flowy_pa_harness::AppStore) -> Result<bool, String> {
-    store.transaction(|tx| match tx.get("brief/enabled")?.as_deref() {
-        None | Some("1") => Ok(true),
-        Some("0") => Ok(false),
-        _ => Err("invalid enable setting".into()),
-    })
+    store.transaction(|tx| Ok(read_settings(tx)?.0))
+}
+
+pub(crate) fn read_settings(tx: &AppTx<'_>) -> Result<(bool, u64), String> {
+    let value = match tx.get("brief/enabled")?.as_deref() {
+        None | Some("1") => true,
+        Some("0") => false,
+        _ => return Err("invalid enable setting".into()),
+    };
+    let version = tx
+        .get("brief/revision")?
+        .as_deref()
+        .unwrap_or("0")
+        .parse()
+        .map_err(|_| "invalid settings revision")?;
+    Ok((value, version))
+}
+
+pub(crate) fn settings(h: &Harness) -> Result<(bool, u64), String> {
+    h.app_store("due")?.transaction(read_settings)
 }
 
 pub fn set_enabled(h: &Harness, value: bool) -> Result<(), String> {
+    update_settings(h, value, None).map(|_| ())
+}
+
+pub(crate) enum SettingsChange {
+    Applied(u64),
+    Changed(u64),
+}
+
+pub(crate) fn update_settings(
+    h: &Harness,
+    value: bool,
+    expected: Option<u64>,
+) -> Result<SettingsChange, String> {
     h.app_store("due")?.transaction(|tx| {
-        tx.put("brief/enabled", if value { "1" } else { "0" })
+        let (old, revision) = read_settings(tx)?;
+        if expected.is_some_and(|v| v != revision) {
+            return Ok(SettingsChange::Changed(revision));
+        }
+        if old == value {
+            return Ok(SettingsChange::Applied(revision));
+        }
+        let revision = revision
+            .checked_add(1)
+            .ok_or("settings version exhausted")?;
+        tx.put("brief/enabled", if value { "1" } else { "0" })?;
+        tx.put("brief/revision", &revision.to_string())?;
+        Ok(SettingsChange::Applied(revision))
     })
+}
+
+pub(crate) fn read_history(
+    tx: &AppTx<'_>,
+    before: Option<&str>,
+) -> Result<Page, String> {
+    flowy_morning_brief::history(&Rows(tx), true, before)
 }
 
 pub fn history(
@@ -76,9 +123,9 @@ pub fn history(
     if !enabled(h)? {
         return Err("application disabled".into());
     }
-    let page = h.app_store("morning-brief")?.transaction(|tx| {
-        flowy_morning_brief::history(&Rows(tx), true, before)
-    })?;
+    let page = h
+        .app_store("morning-brief")?
+        .transaction(|tx| read_history(tx, before))?;
     if work.current() != Some(grant) || !enabled(h)? {
         return Err("application unavailable".into());
     }
@@ -143,7 +190,7 @@ fn reconcile_notice(
     })
 }
 
-async fn execute(
+pub(crate) async fn execute(
     h: &Harness,
     work: &impl BriefWork,
     grant: &Grant,
@@ -223,6 +270,23 @@ async fn execute(
     Ok(if active()? { posted } else { State::Pending })
 }
 
+pub(crate) fn read_step(
+    tx: &AppTx<'_>,
+    op: &Operation,
+    owner: &str,
+) -> Result<Option<Step>, String> {
+    run::inspect(&Rows(tx), op, owner)
+}
+
+pub(crate) fn inspect_step(
+    h: &Harness,
+    op: &Operation,
+    grant: &Grant,
+) -> Result<Option<Step>, String> {
+    h.app_store("morning-brief")?
+        .transaction(|tx| read_step(tx, op, &grant.owner))
+}
+
 pub async fn lookup_pending(
     h: &Harness,
     work: &impl BriefWork,
@@ -232,9 +296,7 @@ pub async fn lookup_pending(
     if !enabled(h)? {
         return Err("application disabled".into());
     }
-    let original = h
-        .app_store("morning-brief")?
-        .transaction(|tx| run::inspect(&Rows(tx), op, &grant.owner))?;
+    let original = inspect_step(h, op, &grant)?;
     let Some(Step::Lookup(input)) = original else {
         return Ok(WorkResult::Pending);
     };

@@ -131,9 +131,12 @@ impl WorkspaceWork {
 impl BriefWork for WorkspaceWork {
     fn current(&self) -> Option<Grant> {
         self.gateway.check_owner().ok()?;
+        // Disabling and enabling again must not reinstate an in-flight grant.
+        let (_, revision) =
+            self.settings.transaction(super::read_settings).ok()?;
         Some(Grant {
             owner: self.gateway.owner().to_owned(),
-            generation: self.generation.clone(),
+            generation: format!("{}-{revision}", self.generation),
         })
     }
 

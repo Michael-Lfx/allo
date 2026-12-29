@@ -18,13 +18,16 @@ use std::{
 use tokio::runtime::Handle;
 
 const OWNER: &str = "local-workspace";
+mod brief;
 mod calendar;
+mod plans;
 mod sources;
 
 pub(crate) struct Running {
     pub(crate) gateway: Gateway,
     harness: Harness,
     work: crate::due::WorkspaceWork,
+    pending: brief::Pending,
 }
 
 impl Drop for Running {
@@ -47,6 +50,7 @@ impl Running {
             gateway,
             harness,
             work,
+            pending: Default::default(),
         })
     }
 
@@ -517,6 +521,7 @@ mod tests {
         }
         println!("\npa_workspace_case={line}");
     }
+    mod brief;
     mod calendar;
     mod catalog;
     mod sources;
