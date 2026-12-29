@@ -294,7 +294,31 @@ async fn an_omitted_upload_selection_gets_one_effect_free_correction() {
         })).unwrap();
         let key = input.input_id.clone();
         harness.input_submit_with_uploads(input, &files).unwrap();
-        let (first, _, _) = receive(&listener).await;
+        let (first, _, payload) = receive(&listener).await;
+        let messages = payload["messages"].as_array().unwrap();
+        let current = messages
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].to_string())
+            .collect::<Vec<_>>()
+            .join("");
+        let system = messages
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .map(|m| m["content"].to_string())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(current.contains("按第一份资料写入门"));
+        assert!(
+            files.iter().all(|file| current.contains(&file.upload_id)
+                && current.contains(&file.name)
+                && !current.contains(&file.text)),
+            "current message must carry its own attachment references"
+        );
+        assert!(
+            !system.contains(&files[0].name),
+            "untrusted names must not be system instructions"
+        );
         let mut args = json!({"title":"入门","brief":"整理图书馆培训"});
         if empty {
             args["upload_ids"] = json!([]);
@@ -537,6 +561,115 @@ async fn upload_selection_can_exclude_material_from_an_unrelated_task() {
     let tasks = harness.snapshot().unwrap().tasks;
     assert_eq!(tasks.len(), 1);
     assert!(tasks[0].requests[0].upload_ids.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn past_attachments_are_local_to_their_commission_and_work() {
+    use flowy_pa_harness::UploadBinding;
+    let workspace = tempfile::tempdir().unwrap();
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let harness = crate::client::open_account_harness(
+        &gateway,
+        workspace.path(),
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let submit = |text: &str, mark: &str| {
+        let file = UploadBinding {
+            name: format!("file-{mark}.txt"),
+            text: mark.into(),
+            upload_id: uuid::Uuid::now_v7().to_string(),
+            sha256: format!("{:x}", Sha256::digest(mark)),
+        };
+        let input = serde_json::from_value(json!({
+            "inputId":uuid::Uuid::now_v7().to_string(),"taskId":null,"expectedRevision":null,
+            "kind":"message","text":text,"uploadIds":[file.upload_id],"waitId":null
+        })).unwrap();
+        harness
+            .input_submit_with_uploads(input, std::slice::from_ref(&file))
+            .unwrap();
+        file
+    };
+    let a = submit("write a memo", "alpha-794");
+    let (main, _, _) = receive(&listener).await;
+    respond_tool(
+        main,
+        "new",
+        "chat_start",
+        json!({"title":"memo","brief":"prepare memo","upload_ids":[a.upload_id]}),
+    );
+    let mut work = None;
+    for _ in 0..2 {
+        let (socket, _, payload) = receive(&listener).await;
+        if payload["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "write")
+        {
+            assert!(payload["messages"].to_string().contains(&a.text));
+            work = Some(socket);
+        } else {
+            respond(socket, 200, DONE);
+        }
+    }
+    let b = submit("check the other report", "bravo-165");
+    let (main, _, payload) = receive(&listener).await;
+    let current = &payload["messages"];
+    assert!(current.to_string().contains("write a memo"));
+    assert!(
+        current
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "user"
+                && m["content"].to_string().contains(&b.name))
+    );
+    respond(main, 403, "");
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !harness.snapshot().unwrap().messages.iter().any(|m| {
+            m.upload_ids.contains(&b.upload_id) && m.status == "interrupted"
+        }) {
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+    })
+    .await
+    .unwrap();
+    respond(work.unwrap(), 200, DONE);
+    let (report, _, review) = receive(&listener).await;
+    let later = review["messages"].to_string();
+    assert!(
+        later.contains("<task_events>")
+            && later.contains("check the other report")
+    );
+    respond_tool(
+        report,
+        "answer",
+        "say",
+        json!({"text":"needs input","complete":false}),
+    );
+    let leaked = |body: &str, file: &UploadBinding| {
+        [&file.name, &file.upload_id, &file.sha256]
+            .iter()
+            .any(|s| body.contains(s.as_str()))
+    };
+    assert_eq!(
+        (leaked(&current.to_string(), &a), leaked(&later, &b)),
+        (false, false),
+        "an unrelated attachment entered the next main or earlier report"
+    );
+    let saved = harness.snapshot().unwrap();
+    for file in [&a, &b] {
+        assert!(
+            saved
+                .messages
+                .iter()
+                .any(|m| m.upload_names.contains(&file.name)
+                    && m.upload_sha256.contains(&file.sha256))
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

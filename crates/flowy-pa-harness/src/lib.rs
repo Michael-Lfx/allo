@@ -93,11 +93,18 @@ impl Inner {
     }
 
     fn document(&self, asset: &Asset) -> Outcome<String> {
+        self.document_reference(asset)?
+            .ok_or_else(|| "document exceeds this turn's read limit".into())
+    }
+
+    fn document_reference(&self, asset: &Asset) -> Outcome<Option<String>> {
         let bytes = assets::open(&self.root, asset)?;
         if bytes.len() > 64 * 1024 {
-            return Err("document exceeds this turn's read limit".into());
+            return Ok(None);
         }
-        String::from_utf8(bytes).map_err(|_| "not a text document".to_owned())
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "not a text document".to_owned())
     }
 
     fn store(&self) -> Outcome<std::sync::MutexGuard<'_, chat::Store>> {

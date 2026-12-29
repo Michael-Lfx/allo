@@ -22,13 +22,14 @@ pub fn controlled(
         let user = c
             .messages
             .iter()
-            .find_map(|t| match t {
+            .map_while(|t| match t {
                 Message::User(u) => Some(match &u.content {
                     UserContent::Text(s) => s.clone(),
                     UserContent::Blocks(b) => Content::text_only(b, ""),
                 }),
                 _ => None,
             })
+            .last()
             .unwrap_or_default();
         assert!(!user.trim().is_empty(), "fixture requires a user prompt");
         let last = match c.messages.last() {
@@ -82,6 +83,11 @@ pub fn controlled(
                     if user == "SQLite A"
                         && let Some(id) = &upload
                     {
+                        assert!(
+                            matches!(c.messages.first(), Some(Message::User(message))
+                            if matches!(&message.content, UserContent::Text(text)
+                                if serde_json::from_str::<serde_json::Value>(text).unwrap()["attachments"][0]["upload_id"] == *id))
+                        );
                         json!({"title":title,"brief":user,"upload_ids":[id]})
                     } else {
                         json!({"title":title,"brief":user})
