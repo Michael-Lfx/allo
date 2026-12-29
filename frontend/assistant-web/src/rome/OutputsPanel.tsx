@@ -11,7 +11,9 @@ export function OutputsPanel({message}:{message:Message}) {
   const files=app?.files;
   const {t}=useTranslation();
   if (!files) return null;
-  const latest=app?.view.snapshot?.tasks.filter(task=>task.sourceId===message.messageId);
+  // Rust reuses the original message ID in a task's forward projection.
+  const latest=message.taskId===null && message.origin==="user"
+    ? app?.view.snapshot?.tasks.filter(task=>task.sourceId===message.messageId) : undefined;
   return <div className="output-files">
     {message.uploadIds.map((uploadId,i)=><FileChip key={uploadId} files={files}
       item={{messageId:message.messageId,uploadId}} label={t("files.original")+" "+(i+1)}/>)}

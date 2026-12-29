@@ -46,3 +46,26 @@ test("PV07 formatted main responses are inert and preserve visible fault text",(
   expect(html).toContain("provider_failure");
   expect(html).not.toMatch(/<(img|iframe|script|a)\b/i);
 });
+
+import {readFileSync} from "node:fs";
+import {FileContext,OutputsPanel} from "../src/rome/OutputsPanel";
+import {FileStore} from "../src/assistant-api/files";
+test("task forward retains source identity without repeating main's latest file or task action",()=>{
+  const port={send:async()=>undefined,listen:async()=>()=>{}};
+  const app=new SessionController(port);
+  const cases=JSON.parse(readFileSync("docs/contract-v1.examples.json","utf8")).cases;
+  const snapshot=cases.find((c:{caseId:string})=>c.caseId==="D2").response.data;
+  const task=snapshot.tasks[1];
+  app.view={snapshot};
+  app.files=new FileStore(port,"one",()=>{});
+  function render(forward:boolean){
+    return renderToStaticMarkup(createElement(FileContext.Provider,{value:app},createElement(OutputsPanel,{
+      message:{messageId:task.sourceId,taskId:forward?task.taskId:null,turnId:null,replyTo:null,
+        origin:forward?"forward":"user",text:"request",uploadIds:[],assets:[],createdAt:"2026-12-01T00:00:00Z"},
+    })));
+  }
+  expect(render(false)).toContain("open-source-task");
+  expect(render(false)).toContain(task.latest.name);
+  expect(render(true)).not.toContain("<button");
+  app.stop();
+});

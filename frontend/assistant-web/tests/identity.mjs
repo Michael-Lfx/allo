@@ -6,7 +6,8 @@ import {readdirSync,readFileSync,mkdirSync} from "node:fs";
 import {createRequire} from "node:module";
 import assert from "node:assert/strict";
 const {chromium}=createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT);
-const paired=process.argv.includes("--paired");
+const workspace=process.argv.includes("--workspace");
+const paired=workspace || process.argv.includes("--paired");
 if (paired && (!process.env.B1_SESSION_PORT || process.platform!=="win32"))
   throw Error("Windows paired run requires the isolated cleanup_port test executable in B1_SESSION_PORT");
 const out=resolve(".scratch/identity",new Date().toISOString().replaceAll(":","-"));
@@ -31,14 +32,15 @@ for(const early of [true,false]){
  const {history}=port;
  try {
    await page.exposeFunction("sendToHost",port.send);
-   await page.goto(url+"#/library");
-   await page.evaluate(async({bundle,early})=>{
+   await page.goto(url+(workspace?"#/":"#/library"));
+   await page.evaluate(async({bundle,early,workspace})=>{
      document.querySelector("#root").hidden=true;
-     const {mountIdentity}=await import("/assets/"+bundle);
+     const module=await import("/assets/"+bundle);
+     const render=workspace?module.mount:module.mountIdentity;
      const listeners=new Set();
      window.topics=[];
-     mountIdentity(document.body.appendChild(document.createElement("div")),{
-       listen:async(name,fn)=>{window.topics.push(name);listeners.add(fn);return ()=>listeners.delete(fn)},
+     render(document.body.appendChild(document.createElement("div")),{
+       listen:async(name,fn)=>{window.topics.push(name);if(name==="pa-changed")listeners.add(fn);return ()=>listeners.delete(fn)},
        send:async(name,request)=>{
          const {reply,event}=await window.sendToHost(name,request);
          const emit=()=>{if(event)for(const receive of Array.from(listeners))receive(event);};
@@ -46,13 +48,16 @@ for(const early of [true,false]){
          return reply;
        },
      });
-   },{bundle,early});
+   },{bundle,early,workspace});
    await page.fill("#email","local@example.test");
    await page.click("button[type=submit]");
    await page.fill("#otp","123456");
    await page.click("button[type=submit]");
-   await page.getByText("暂无任务").waitFor();
-   assert.equal(await page.locator('a[href="#/library"]').count(),0);
+   if (workspace) await verifyWorkspace(page,history);
+   else {
+     await page.getByText("暂无任务").waitFor();
+     assert.equal(await page.locator('a[href="#/library"]').count(),0);
+   }
    await page.click('a[href="#/usage"]');
    await page.getByText("0",{exact:true}).waitFor();
    await page.click(".account-link");
@@ -71,11 +76,11 @@ for(const early of [true,false]){
    assert.equal(history.at(-1).epoch,history.at(-3).next);
    assert.notEqual(history.at(-1).epoch,history.at(-4).epoch);
    assert.equal(history.at(-1).stored,false);
-   assert.deepEqual(await page.evaluate(()=>[...new Set(window.topics)]),["pa-changed"]);
+   assert.deepEqual(await page.evaluate(()=>[...new Set(window.topics)].sort()),workspace?["pa-changed","pa-selected","pa-text"]:["pa-changed"]);
    assert.deepEqual(issues,[]);
-   assert.equal(new Set(history.map(r=>r.name)).size,7);
+   assert.equal(new Set(history.map(r=>r.name)).size,workspace?17:7);
    await port.finish();
-   console.log(early?"early":"late",paired?"Windows PaIpc":"synthetic","PASS 7 commands, denied cleanup, 2 null-epoch reads, 1 explicit retry");
+   console.log(early?"early":"late",paired?"Windows PaIpc":"synthetic",workspace?17:7,"commands PASS, denied cleanup, 2 null-epoch reads, 1 explicit retry");
  } finally {await ctx.close();port.close();}
 }
 } finally {await browser.close();await server.close();}
@@ -149,4 +154,42 @@ function simulatedPort(){
     history.push(record(name,{epoch},row));
     return row;
   },finish(){assert(denied && !stored);},close(){}};
+}
+
+async function verifyWorkspace(page,history) {
+   const main=page.locator(".chat-page");
+   await main.locator(".task-list button").nth(1).waitFor();
+   const original=main.locator(".message[data-origin=user]").filter({hasText:"深圳行程"});
+   await original.locator(".open-source-task").waitFor();
+   await original.locator(".file-chip").click();
+   await page.locator(".file-body").getByText(/第三天盐田海鲜粥/).waitFor();
+   assert.equal(await page.locator(".file-body script,iframe").count(),0);
+   assert(!((await page.locator(".file-body").innerText()).includes("hidden()")));
+   await page.keyboard.press("Escape");
+   await original.locator(".open-source-task").click();
+   await page.locator("aside .message[data-origin=forward]").first().waitFor();
+   assert.equal(await page.locator("aside .file-chip,aside .open-source-task").count(),0);
+   await page.click("aside > button");
+   await main.locator(".composer button[type=button]").click();
+   await main.locator(".pending-files>div").waitFor();
+   await main.locator(".pending-files button").first().click();
+   await main.locator(".pending-files button").last().click();
+   await main.locator(".pending-files>div").waitFor({state:"detached"});
+   await page.click('a[href="#/library"]');
+   await page.locator(".library .file-chip").nth(1).waitFor();
+   await page.locator(".library .file-chip").filter({hasText:"fts5.md"}).click();
+   await page.locator(".file-body").getByText(/SQLite 正文/).waitFor();
+   await page.keyboard.press("Escape");
+   await page.locator(".library .file-chip").filter({hasText:"seed.md"}).click();
+   await page.locator(".file-body").getByText("Synthetic attachment").waitFor();
+   await page.keyboard.press("Escape");
+   await page.click('a[href="#/"]');
+   await main.locator("textarea").fill("本地占用反例");
+   assert.equal(await main.locator('button[type=submit]').isEnabled(),false);
+   await main.locator(".message[data-origin=user]").filter({hasText:"受控询问"}).locator(".open-source-task").click();
+   await page.locator("aside").getByRole("button",{name:"暂停",exact:true}).click();
+   await page.locator("aside").getByText("查询原请求").click();
+   await page.locator("aside").getByText("查询原请求").waitFor();
+   assert.equal(history.filter(r=>r.name==="pa_input_submit").length,1);
+   assert.equal(history.filter(r=>r.name==="pa_input_get").length,1);
 }

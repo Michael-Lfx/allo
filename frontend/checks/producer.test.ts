@@ -7,3 +7,14 @@ test("PV01 no credit for empty, incomplete, duplicated or malformed Rust output"
     expect(()=>projections(log)).toThrow();
   }
 });
+
+import { workspaceProjections } from "./producer";
+
+test("workspace producer cannot substitute P0, missing, malformed or repeated rows for real facts",()=>{
+  const line="pa_workspace_case="+JSON.stringify({caseId:"F1",command:"pa_upload_select",
+    response:{v:1,epoch:"x",requestId:"r",ok:true,data:{selections:[]}}});
+  for (const log of ["pa_case={}","pa_workspace_case={",line,line+"\n"+line,
+      line.replace("pa_upload_select","pa_library_get"),line.replace('"x"','"accessToken"')]) {
+    expect(()=>workspaceProjections(log)).toThrow(/P1/);
+  }
+});

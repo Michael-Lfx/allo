@@ -1,3 +1,5 @@
+import {workspaceProjections} from "./workspace-producer";
+export {workspaceProjections};
 import { spawnSync } from "node:child_process";
 import { currentReply, decode, totalTokens } from "../assistant-web/src/assistant-api/decode";
 
@@ -52,4 +54,5 @@ if (import.meta.main) {
   if(result.error) throw result.error;
   requireFact(result.status===0,"Rust tests");
   console.log("Rust → TypeScript",projections(result.stdout).join(", "));
+  console.log("Rust → TypeScript P1",workspaceProjections(result.stdout).join(", "));
 }
