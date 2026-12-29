@@ -13,6 +13,7 @@
     "react-dom": "19.2.8",
     "react-i18next": "17.1.13",
     "react-router-dom": "7",
+    "uuid": "14",
     "zod": "4.6.7"
   }
 }

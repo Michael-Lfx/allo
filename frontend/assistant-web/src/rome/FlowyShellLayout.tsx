@@ -5,6 +5,7 @@ import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvide
   type UiScalePreference } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import { ProfileMenu } from "./ProfileMenu";
+import { Chat } from "./Chat";
 import { SettingsDialog } from "./SettingsDialog";
 
 function initialScale():UiScalePreference {
@@ -45,13 +46,14 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
         </nav>
         <main>
           <Routes>
-            <Route path="/" element={<article>
-              <h1>{t("chat")}</h1>
-              <p>{t("text")} · {t(text==="available"?"available":text==="denied"?"pa.feature.denied":"pa.feature.checking")}</p>
-              <h2>{t("tasks")}</h2>
-              {!snapshot ? <p>{t("unconfirmed")}</p> : snapshot.tasks.length===0 ?
-                <p>{t("empty")}</p> : snapshot.tasks.map(task=><p key={task.taskId}>{task.title}</p>)}
-            </article>}/>
+            <Route path="/" element={<div className="chat-page">
+              <div className="chat-context">
+                <span>{t("text")} · {t(text==="available"?"available":text==="denied"?"pa.feature.denied":"pa.feature.checking")}</span>
+                {!snapshot ? t("unconfirmed") : snapshot.tasks.length===0 ?
+                  t("empty") : snapshot.tasks.map(task=><span key={task.taskId}>{task.title}</span>)}
+              </div>
+              <Chat app={app}/>
+            </div>}/>
             <Route path="/usage" element={<article>
               <h1>{t("usage")}</h1>
               <p>{t("balance")}</p>

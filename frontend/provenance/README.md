@@ -80,3 +80,9 @@
 | packages/web/src/shell/ProfileMenu.tsx | frontend/assistant-web/src/rome/ProfileMenu.tsx | Local profile and settings link only | frontend/assistant-web/tests/gate.test.ts | MIT |
 | packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/rome/FlowyShellLayout.tsx | Replace dashboard routes with PA identity-scoped navigation | frontend/assistant-web/tests/gate.test.ts | MIT |
 | packages/web/src/pages/SettingsDialog.tsx | frontend/assistant-web/src/rome/SettingsDialog.tsx | Keep appearance, shortcuts and account controls | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/components/chat/Chat.tsx | frontend/assistant-web/src/rome/Chat.tsx | Mount an epoch-scoped transcript and composer | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/ChatComposer.tsx | frontend/assistant-web/src/rome/ChatComposer.tsx | Use PA drafts and one-shot intents only | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/composer/ConciergeComposer.tsx | frontend/assistant-web/src/rome/ConciergeComposer.tsx | Keep IME and textarea flow without model or voice services | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeTranscript.tsx | frontend/assistant-web/src/rome/ConciergeTranscript.tsx | Render persisted PA messages without provider filters | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeGroup.tsx | frontend/assistant-web/src/rome/ConciergeGroup.tsx | Preserve every origin and raw message | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/MessageList.tsx | frontend/assistant-web/src/rome/MessageList.tsx | Use IPC pages and cumulative live text | frontend/assistant-web/tests/input.test.ts | MIT |

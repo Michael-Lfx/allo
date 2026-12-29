@@ -2,6 +2,8 @@ import { request, type Port } from "@flowy/desktop-bridge";
 import { QueryClient } from "@tanstack/react-query";
 import { currentReply, notification, success } from "./decode";
 import type { z } from "zod";
+import { InputQueue } from "./inputs";
+import { Transcript } from "./transcript";
 
 type Data<C extends keyof typeof success> = z.output<typeof success[C]>;
 type View = {
@@ -26,6 +28,24 @@ export class SessionController {
   private high = -1n;
   private pending = new Map<string,bigint>();
   view:View = {};
+  inputs?:InputQueue;
+  private chats = new Map<string|null,Transcript>();
+  readonly drafts = new Map<string|null,string>();
+  openChat(taskId:string|null) {
+    if (!this.epoch || this.view.session?.state!=="signedIn") return;
+    if (taskId!==null && !this.view.snapshot?.tasks.some(t=>t.taskId===taskId)) return;
+    const existing = this.chats.get(taskId);
+    if (existing) return existing;
+    const chat = new Transcript(this.port,this.epoch,taskId,()=>void this.start());
+    this.chats.set(taskId,chat);
+    void chat.start();
+    return chat;
+  }
+  private confirm(session:Data<"pa_session_get">) {
+    if (session.state==="signedIn")
+      this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start());
+    this.publish({session});
+  }
   constructor(private readonly port:Port) {}
   private exiting = false;
   private get mayLogin() {
@@ -56,7 +76,7 @@ export class SessionController {
       const session = await this.read("pa_login_finish",{challengeId,code});
       if (gen !== this.generation || !session) return;
       this.resetScope(session.epoch);
-      this.publish({session});
+      this.confirm(session);
       if (session.state === "signedIn") await this.hydrate();
     } catch (e) {
       if (gen === this.generation) this.publish({session:this.view.session,
@@ -102,6 +122,11 @@ export class SessionController {
     this.publish(this.exiting ? {error:"logout"} : {});
   }
   private resetScope(epoch:string|null) {
+    this.inputs?.close();
+    this.inputs=undefined;
+    for(const chat of this.chats.values()) chat.close();
+    this.chats.clear();
+    this.drafts.clear();
     this.cache.clear();
     this.latest.clear();
     this.high = -1n;
@@ -126,6 +151,7 @@ export class SessionController {
         }
         if (marker <= this.high || this.view.session?.state !== "signedIn") return;
         this.high = marker;
+        for (const chat of this.chats.values()) void chat.refresh();
         void this.hydrate();
       });
   }
@@ -142,7 +168,7 @@ export class SessionController {
       this.epoch = session.epoch;
       this.high = this.pending.get(session.epoch) ?? -1n;
       this.pending.clear();
-      this.publish({session});
+      this.confirm(session);
       if (session.state === "signedIn") await this.hydrate();
     } catch {
       if (gen === this.generation) this.publish({error:"unavailable"});

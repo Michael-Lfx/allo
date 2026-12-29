@@ -176,3 +176,21 @@ test("failed logout remains locked across foreground events until explicit retry
   expect(app.view.session?.state).toBe("signedOut");
   app.stop();
 });
+
+test("logout immediately revokes held composer and transcript handles", async()=>{
+  const {app,calls,replies}=harness();
+  replies.pa_messages_get=()=>data("F6");
+  await app.start();
+  const chat=app.openChat(null);
+  expect(chat).toBeDefined();
+  await tick();
+  expect(chat!.view.messages).toHaveLength(1);
+  const queue=app.inputs!;
+  const leave=app.logout();
+  await queue.submit({taskId:null,expectedRevision:null,kind:"message",text:"blocked",uploadIds:[],waitId:null});
+  expect(calls).not.toContain("pa_input_submit");
+  expect(chat!.view.messages).toHaveLength(0);
+  await leave;
+  expect(app.openChat(null)).toBeUndefined();
+  app.stop();
+});

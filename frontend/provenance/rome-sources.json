@@ -606,5 +606,53 @@
     "changes": "Keep appearance, shortcuts and account controls",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/Chat.tsx",
+    "target": "frontend/assistant-web/src/rome/Chat.tsx",
+    "changes": "Mount an epoch-scoped transcript and composer",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatComposer.tsx",
+    "target": "frontend/assistant-web/src/rome/ChatComposer.tsx",
+    "changes": "Use PA drafts and one-shot intents only",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/ConciergeComposer.tsx",
+    "target": "frontend/assistant-web/src/rome/ConciergeComposer.tsx",
+    "changes": "Keep IME and textarea flow without model or voice services",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeTranscript.tsx",
+    "target": "frontend/assistant-web/src/rome/ConciergeTranscript.tsx",
+    "changes": "Render persisted PA messages without provider filters",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeGroup.tsx",
+    "target": "frontend/assistant-web/src/rome/ConciergeGroup.tsx",
+    "changes": "Preserve every origin and raw message",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/MessageList.tsx",
+    "target": "frontend/assistant-web/src/rome/MessageList.tsx",
+    "changes": "Use IPC pages and cumulative live text",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
   }
 ]

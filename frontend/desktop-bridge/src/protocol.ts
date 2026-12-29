@@ -1,4 +1,5 @@
 export const commands = ["pa_session_get","pa_login_begin","pa_login_finish","pa_logout",
+  "pa_input_submit","pa_input_get","pa_messages_get",
   "pa_capabilities_get","pa_usage_get","pa_snapshot_get"] as const;
 export type Command = typeof commands[number];
 export type Envelope = { v:1; requestId:string; epoch:string|null; body:Record<string,unknown> };

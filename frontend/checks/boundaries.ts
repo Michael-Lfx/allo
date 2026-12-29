@@ -49,7 +49,7 @@ function checkImport(layer: Layer, file: string, spec: string) {
   if (spec.startsWith("@tauri-apps/") && layer !== "desktop-bridge") {
     throw new Error(`B1-FE-01: ${file} imports ${spec} outside desktop-bridge`);
   }
-  if (spec === "zod" && layer === "assistant-web" &&
+  if ((spec === "zod" || spec === "uuid") && layer === "assistant-web" &&
       (file === "package.json" || file.replaceAll("\\", "/").startsWith("assistant-api/"))) return;
   if (allowed[layer].includes(spec)) return;
   if (/^\.{1,2}\//.test(spec) && !/[\\%?#]/.test(spec)) {

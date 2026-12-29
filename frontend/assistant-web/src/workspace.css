@@ -92,3 +92,22 @@
   .workspace main { grid-row: 1; }
   .account-link { margin: 0; justify-content: center; }
 }
+
+.chat-page, .chat-panel { display:flex; flex-direction:column; min-height:0; height:100%; }
+.chat-context { display:flex; justify-content:space-between; padding:.8rem 1rem; color:var(--muted-foreground); font-size:.85rem; }
+.chat-panel { width:min(100%,50rem); margin:auto; padding:0 1rem; }
+.message-list { flex:1; overflow:auto; min-height:0; }
+.transcript { display:flex; flex-direction:column; gap:1rem; padding:1rem 0; }
+.message { max-width:92%; }
+.message small, .compose-area [role=status] { color:var(--muted-foreground); font-size:.8rem; }
+.message-body, .preview-text { white-space:pre-wrap; overflow-wrap:anywhere; }
+.message[data-origin=user] { align-self:flex-end; background:var(--surface-muted); padding:.7rem 1rem; border-radius:1rem; }
+.compose-area { padding:.75rem 0 1.5rem; }
+.composer {
+  display:flex; gap:.6rem; align-items:flex-end; padding:1rem;
+  background:var(--surface); border:1px solid var(--border); border-radius:1.25rem;
+  box-shadow:var(--rome-shadow-1);
+}
+.composer:focus-within { border-color:var(--ring); }
+.composer textarea { flex:1; min-width:0; min-height:3rem; resize:none; background:transparent; outline:none; }
+.composer button { border-radius:50%; width:2.3rem; height:2.3rem; padding:0; }

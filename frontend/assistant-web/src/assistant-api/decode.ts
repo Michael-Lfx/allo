@@ -68,17 +68,32 @@ const workspace = z.object({seq:decimal,mainChatId:id,tasks:z.array(task),nextCu
 export const notification = z.object({
   v:z.literal(1),epoch:id,seq:decimal,kind:id,taskId:id.nullable(),turnId:id.nullable(),
 });
+const receipt = z.object({
+  inputId:z.uuidv7().lowercase(), intake:z.enum(["accepted","notAccepted","unknown"]),
+  messageId:id.nullable(),turnId:id.nullable(),
+  disposition:z.enum(["queued","started","steering"]).nullable(),
+  links:z.array(z.object({taskId:id,revision:decimal,received:decimal})),
+}).refine(r=>r.intake!=="accepted" || r.messageId!==null);
+const message = z.object({
+  messageId:id,taskId:id.nullable(),turnId:id.nullable(),replyTo:id.nullable(),
+  origin:z.enum(["user","main","work","forward","report","notice"]),
+  text:z.string(),uploadIds:z.array(z.uuidv7().lowercase()),assets:z.array(asset),
+  createdAt:z.iso.datetime({offset:true}),
+});
+export type Message = z.output<typeof message>;
+export type Receipt = z.output<typeof receipt>;
 export const success = {
+  pa_input_get:receipt, pa_input_submit:receipt,
+  pa_messages_get:z.object({items:z.array(message),nextCursor:id.nullable()}),
   pa_session_get: session, pa_login_begin: z.object({challengeId: id}),
   pa_login_finish: session, pa_logout: session, pa_capabilities_get: capabilities,
   pa_usage_get: usage, pa_snapshot_get: workspace,
 };
 
-// H2 exercises only the rejection envelope. Receipt is outside the P0 decoder.
 export function decode(command: string, response: unknown) {
   const wire = header.extend({ok: z.boolean()}).passthrough().parse(response);
   const base = header.parse(wire);
-  if (!wire.ok && !("data" in wire) && (command === "pa_input_submit" || Object.hasOwn(success, command))) {
+  if (!wire.ok && !("data" in wire) && Object.hasOwn(success, command)) {
     return { ...base, ok: false as const, error: failure.parse(wire.error) };
   }
   if (wire.ok && !("error" in wire) && Object.hasOwn(success, command) && !failure.safeParse(wire.data).success) {

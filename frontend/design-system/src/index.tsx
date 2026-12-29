@@ -34,3 +34,5 @@ export { Dialog, DialogTitle, DialogDescription } from "./rome/dialog";
 export { TimestampProvider } from "./rome/timestamp";
 export { UiScaleProvider, type UiScalePreference } from "./rome/ui-scale";
 export { BookOpen, ChartColumn, MessageCircle, Settings, LogOut, ArrowRight, Mail, ChevronLeft } from "lucide-react";
+export { shouldSubmitOnEnter } from "./rome/keyboard-submit";
+export { ArrowUp } from "lucide-react";

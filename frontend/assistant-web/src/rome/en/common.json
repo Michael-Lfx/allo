@@ -31,5 +31,26 @@
   "empty": "No tasks yet",
   "unconfirmed": "Waiting for workspace data",
   "balance": "Current balance",
-  "partial": "Known subtotal"
+  "partial": "Known subtotal",
+  "compose": "Write a message…",
+  "send": "Send",
+  "older": "Earlier messages",
+  "retryRead": "Reload messages",
+  "lookup": "Check original request",
+  "staleRevision": "Task changed. Review your draft.",
+  "origin": {
+    "user": "You",
+    "main": "Flowy PA",
+    "work": "Task",
+    "forward": "Forwarded",
+    "report": "Report",
+    "notice": "Notice"
+  },
+  "submission": {
+    "pending": "Submitting…",
+    "accepted": "Received",
+    "notAccepted": "Not accepted. Draft retained.",
+    "unknown": "Awaiting confirmation",
+    "conflict": "Request conflict. Draft retained."
+  }
 }

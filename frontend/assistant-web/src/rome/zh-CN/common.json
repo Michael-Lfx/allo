@@ -31,5 +31,26 @@
   "empty": "暂无任务",
   "unconfirmed": "等待工作区数据",
   "balance": "当前余额",
-  "partial": "已知小计"
+  "partial": "已知小计",
+  "compose": "输入消息…",
+  "send": "发送",
+  "older": "查看更早的消息",
+  "retryRead": "重新读取消息",
+  "lookup": "查询原请求",
+  "staleRevision": "任务版本有变化，请核对草稿。",
+  "origin": {
+    "user": "你",
+    "main": "Flowy PA",
+    "work": "任务",
+    "forward": "转达",
+    "report": "回报",
+    "notice": "通知"
+  },
+  "submission": {
+    "pending": "正在提交…",
+    "accepted": "已受理",
+    "notAccepted": "未受理，已保留草稿。",
+    "unknown": "待核实",
+    "conflict": "请求冲突，已保留草稿。"
+  }
 }
