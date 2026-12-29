@@ -100,7 +100,7 @@ flowchart TD
 | **③ 历史首稿消息中的成品卡片** | 首稿 `Message.assets[i]` 不可变 `{ parentId, assetId }` | **永久打开 B v1**（严禁跟随跳转至 v2） | 不变（保证 B2 / LIB01 历史可比对） |
 | **④ 资料库列表行** | `LibraryItem{ kind: "output" \| "upload", messageId, ref }` | 重名分列显示任务与版本号，各自按 `pa_asset_open` / `pa_upload_open` 打开对应精确字节，并支持跳回原消息 | 不变（换云账号仍可读本机共用资料，且零模型请求） |
 
-4. **打开与异常校验**：点击任意成品均调用 `pa_asset_open({ parentId, assetId })`（原料上传调用 `pa_upload_open({ messageId, uploadId })`），由 Rust 核验版本、字节摘要与 2 MiB 预览边界；遇到 `NOT_FOUND`、`ASSET_CHANGED`、`PREVIEW_LIMIT` 时在阅读器内明示原因与“系统打开”入口，**严禁打开同名文件替代**，且 A 的延迟打开失败绝不遮挡 B。
+4. **打开与异常校验**　成品预览调用 `pa_asset_open({ parentId, assetId })`，上传原料调用 `pa_upload_open({ messageId, uploadId })`。Rust 核验引用、版本、字节与 2 MiB 预览边界。遇到 `NOT_FOUND`、`ASSET_CHANGED`、`PREVIEW_LIMIT` 时明示原因，**严禁打开同名文件替代**。A 的迟到错误不得遮挡 B。系统打开单独验收，仅在宿主支持且核验通过后由用户主动触发。
 
 ---
 
@@ -114,7 +114,7 @@ flowchart TD
 | **02** | `03` | `AuthGate`、`LoginPage`（邮箱 + `input-otp` 验证码）、精简 `FlowyShellLayout`、`ProfileMenu`、`SettingsDialog`（外观/语言/账号）、`desktop-bridge` 接 Tauri `pa_session_*` 与 `epoch` 拦截器、`QueryClient` 切号清缓存 | **正常登录进入产品**：未登录锁门，登录后进空主界面，登出/切号/重登隔离正确 | PV02–03、W01/02/06 |
 | **03** | `12` | 主聊 `Chat` / `MessageList` / `ConciergeTranscript` / `ConciergeGroup` / `ChatBubble`、`Streamdown` 三层 Markdown/代码块渲染、`ChatComposer` + `use-composed-input`（中文 IME 组字）、`pa_input_submit/get` + `pa_messages_get` + `pa-text` 流式预览、移除内部思考/工具原始块与 PV07 吞错过滤 | **完成一次真实对话**：主聊发消息、流式渲染、重挂不重复提交、错误单次清晰展示 | IN01/02、PV07 |
 | **04** | `12` | `TaskList`（改读 `Workspace.tasks`）、`TaskChatCard`（改读 `Task.state`/`revision`/`received`）、`FreeGrid` + `ToolWorkspace` 右侧分栏以 `taskId` 挂载独立任务会话、`QuestionCard`、`ApprovalCard`、任务状态 8 态动作约束 | **完成一次真实委托**：主聊交办单任务 → 任务卡与列表可见 → 右侧打开独立任务会话并响应等待/审批 | TC01（单任务）、TC02、PV05–06 |
-| **05** | `13` | `PendingUploadsList` / `FileChip` / `DropOverlay` / `use-file-drop-area` 接 `pa_upload_*` 与 `pa-selected`；主聊 `report` 成果回显、`FilePreview` 改造为 2 MiB 静态阅读器（MD/CSV/纯文本/图片 + **严格 CSP 静态 HTML** + 系统打开） | **打通单任务完整交付**：带附件交办单任务 → 主聊与侧栏收到成果 → 从原委托打开安全静态预览与原件 | AT01/02、FS01、W09（HTML 安全） |
+| **05** | `13` | `PendingUploadsList` / `FileChip` / `DropOverlay` / `use-file-drop-area` 接 `pa_upload_*` 与 `pa-selected`。主聊回显 `report` 成果。`FilePreview` 按决策 4 提供 2 MiB 只读预览，图片须有受控接口 | **打通单任务完整交付**　带附件交办单任务 → 主聊与侧栏收到成果 → 从原委托预览正文，另验系统打开原件 | AT01/02、FS01、W09（HTML 安全） |
 | **06** | `12` + `13` | 多任务并发视图（`sourceId` + `links[]`）、主聊在途问答与实收进度、仅对 B 定向改稿（`expectedRevision` 与 `revision > received` 展示）、A 独立交付、`ProviderFailureCard` / `ErrorEventView` 异常隔离、1.2 节统一恢复流水线（掉末帧/关窗重挂/退出重启） | **打通双任务完整旅程**：完整跑通 A/B 双任务并发交办 → 仅改 B → A 独立交付 → 重启恢复 | B2、TC01/03、PV08、W03–05 |
 | **07** | `13` | 新建 `assistant-web/src/library/` 资料库页面（`pa_library_get` 分页与按名搜索）、同名分列、三入口版本精确绑定（原委托 `Task.latest`→v2、修订消息→v2、历史首稿→v1）、缺件/变动/超限提示 | **支持成果管理与回溯**：跨重启与换号核对所有历史版本、上传原件与公开发布成品 | LIB01、B2（首稿再改对照） |
 | **08** | `U2` | 引入 `recharts` 与 `usage.json`、从 `ProjectDashboard.tsx` / `UsageSummaryView.tsx` 抽取总览卡、趋势图与表格进 `assistant-web/src/usage-dashboard/`，对接 `pa_usage_get` 与分页归因 | **对账与消费展示**：头像进入用量中心，个人余额/趋势/Token 命中率/来源/本机任务归因精确无串号 | UC01–09、PV11 |
@@ -201,6 +201,7 @@ frontend/
 > **版本锁定红线**：依据上游 [`packages/web/AGENTS.md`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/AGENTS.md)，`@radix-ui/react-dialog` 在全工作区必须严格锁定同一版本且仅保留单一副本，防止 `@radix-ui/react-dismissable-layer` 双实例导致关闭弹窗后 `document.body.style.pointerEvents` 残留为 `none`。
 
 ### 3. CSS、设计变量、颜色与间距
+- 迁入时保留已有 `--rome-*` 定义和 `var()` 引用，避免批量改名导致字体、间距或圆角失效。优先复用语义变量，新增 Flowy 专属变量使用 `--flowy-*`。包名、存储键和可见品牌文案改用 Flowy，保留来源记录和许可中的 Rome 名称。
 - **完整保留语义令牌层**：沿用 [`DESIGN.md`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/DESIGN.md) 与 [`packages/ui/src/styles.css`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/ui/src/styles.css)（957 行，Tailwind CSS v4 `@theme inline`）定义的 4px 栅格间距、控件高度、同心圆角、7 个字体角色与语义色组；组件禁止写原始色值或色阶，聚焦态统一使用完整轮廓公式。
 - **`globals.css`（1,223 行）裁剪**：保留 `.prose` 重映射、`[data-chat-code-block]`、`.rome-live-caret`、`[data-chat-bubble]:has(...)`、`.rome-bubble-on-primary`、`[data-task-link]` 与聊天微动效；删除 `rome-mascot-*`、`voice-input-*`、`rome-upgrade-row`、`rome-advanced-easter-egg-*`、iOS safe-area 兼容及 `@rome-os/rome-web-components` / `@rome-os/node-ui` 样式导入。
 
@@ -234,17 +235,20 @@ frontend/
 - 拆除 [`chat-view.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/chat-view.ts)、[`parse-entries.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/parse-entries.ts)、[`ConciergeGroup.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/ConciergeGroup.tsx)、[`entries/render.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/render.tsx)、[`concierge-groups.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/concierge-groups.ts) 中的专用卡片抑制与整组删错逻辑（PV07）。
 
 ### 10. 静态文件阅读器与 HTML CSP 安全加固
-- 放弃 `components/file-browser/`（29 文件）与 `monaco-editor`；基于 [`file-preview.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/file-preview.tsx) 移除 `AskRome` 后承接 2 MiB 受控只读预览（Markdown、CSV/TSV 零依赖解析、轻量等宽纯文本、受控图片、安全静态 HTML）+ 系统打开。DOCX / XLSX（注意上游 `xlsx` 为 SheetJS 外链 tarball）按需延后。
+- 基于 [`file-preview.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/file-preview.tsx) 移除 `AskRome`，不迁入完整文件浏览器或 `monaco-editor`。支持等宽纯文本、Markdown、CSV/TSV（零依赖解析）与静态 HTML。按 AT02 分测小于、等于和超过 2 MiB 的预览请求，上传限制另验。
+- [IPC v1](IPC-CONTRACT.md) 的 `Preview = {ref,text}` 仅提供核验后的引用与受限文本。用[样本](contract-v1.examples.json) D3、F8 分验成果和原料。图片在前后端约定受控读取方式、补齐共同样本并通过核验后启用。此前显示“暂不支持图片预览”，不得从文件名拼路径、读取本机文件或借用 `text` 传二进制。
 - **HTML 静态预览 CSP 红线（W09）**：仅设置 `<iframe srcDoc={text} sandbox="" />` 仍无法阻断内部 `<img src="https://...">` / `<link>` / CSS `url()` 发起外链请求。前端必须在构造 `srcDoc` 前前置严格 CSP：`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;">`，严禁 `allow-scripts` / `allow-same-origin`，并实测零脚本与零外链请求。
 
 ### 11. 前端依赖包裁决与构建链
 - 仓根使用单一 Bun 工作区和冻结的 `bun.lock`（不引入 pnpm）。`assistant-web` 使用 **Vite 6（适配 Tauri v2）** 启动开发服务器并构建生产静态资源。
 - **P0 必留**：`react` (19)、`react-dom` (19)、`react-router-dom` (7)、`@tanstack/react-query` (5)、`zod` (4)、`i18next`、`react-i18next`、`i18next-browser-languagedetector`、`tailwindcss` (4)、`@tailwindcss/postcss`、`@tailwindcss/typography`、`class-variance-authority`、`clsx`、`tailwind-merge`、15 个 `@radix-ui/react-*` 原语、`lucide-react`、`sonner`、`input-otp`；仅 `desktop-bridge` 新增 `@tauri-apps/api`。
 - **P1 必留**：`streamdown`、`@streamdown/code`、`@streamdown/math`、`@streamdown/cjk`、`katex`、`pele`、`react-medium-image-zoom`、`date-fns`。
-- **P2 延后**：`recharts` (3)。**按需评估**：`cmdk`、`react-day-picker`、`@tanstack/react-form`、`motion`、`docx-preview`、`xlsx`。
+- **P2 延后**　`recharts` (3)。**按需评估**　`cmdk`、`react-day-picker`、`@tanstack/react-form`、`motion`。首版暂缓 DOCX / XLSX 内嵌预览，不引入 `docx-preview` 或 SheetJS `xlsx`。
 - **明确移除（12 项）**：`@rome/api-types`、`@rome-os/node-ui`、`@rome-os/rome-web-components`、`@a2ui/react`、`@a2ui/web_core`、`@novnc/novnc`、`@monaco-editor/react`、`monaco-editor`、`zustand`、`ajv`、`@radix-ui/react-icons`、`opencc-js`。
 
 ### 12. UI 视觉验收与 CI 静态门禁
+- **W09 来源校验（顺序 01 起）**　[来源索引](FRONTEND-INVENTORY.md) 保留上游盘点。首次迁入时，前端按实际文件维护 JSON 清单，记录上游完整 SHA、源路径、目标路径、改动、测试和许可。Markdown 中的实际迁入明细由该清单生成，避免双写。
+- 前端提供只读校验命令，集成负责人接入 CI。用缺少许可、SHA 偏离决策 1、迁入文件漏登或目标路径失效的反例验证检查会失败。检查时比对 Markdown 明细，不自动改写。W09 的离线运行、包体与桌面交互另验。
 - 提炼上游 `scripts/check-token-contract.mjs` / `check-tailwind-policy.mjs` 进入前端 CI，拦截硬编码色值与漏配语义令牌。
 - 仅在 `import.meta.env.DEV` 下提供样本画廊读取 [contract-v1.examples.json](contract-v1.examples.json)，生产构建静态剔除（B1）。
 - 对 **5 个核心视图**（登录门、主聊+任务双栏、输入框+草稿、资料库+静态阅读器、用量中心）按 **`Ember`/`Slate` × Light/Dark × `zh-CN`/`en` × 宽窗（1280px）/窄窗（768px）** 建立基准截图与布局不变量验收。
@@ -260,6 +264,6 @@ frontend/
 - [x] **决策 1 · 锁定唯一上游基线 SHA**　全部前端提取与 W09 来源表统一以 Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b) 为唯一迁移基线。
 - [x] **决策 2 · 打包器选型**　仓根 Bun 工作区采用 **Vite 6（适配 Tauri v2）**。
 - [x] **决策 3 · 品牌主题与本地字体**　沿用 Rome 的 `Ember` / `Slate` 主题，两套主题均支持浅色和深色模式。`Funnel Sans`、`Petrona`、`IBM Plex Mono` 以本地 `.woff2` 随应用打包（SIL OFL 1.1）。
-- [ ] **决策 4 · P1 预览器支持矩阵**　确认顺序 05 首版是否严格收敛为纯文本 + Markdown + CSV/TSV + CSP 静态 HTML + 图片，暂缓 `docx-preview` 与 SheetJS `xlsx`。
-- [ ] **决策 5 · CSS 自定义属性前缀**　确认是否将内部变量 `--rome-*` 批量重命名为 `--flowy-*`，或仅替换包名、存储键与可见文案。
-- [ ] **决策 6 · W09 来源清单自动化**　确认是否将 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md) 升级为 CI 可自动核验的机器来源清单。
+- [x] **决策 4 · 顺序 05 预览范围**　首版支持纯文本、Markdown、CSV/TSV 和严格 CSP 下的静态 HTML。图片列入首版目标，受控接口就绪后启用。暂缓 DOCX / XLSX 内嵌预览。
+- [x] **决策 5 · CSS 自定义属性前缀**　保留迁入的 `--rome-*` 及其引用，新增品牌变量用 `--flowy-*`。自有包名、存储键和界面文案统一使用 Flowy。
+- [x] **决策 6 · W09 来源清单**　用 JSON 逐文件记录实际迁入来源，CI 自动校验，保留 Markdown 索引供查阅。

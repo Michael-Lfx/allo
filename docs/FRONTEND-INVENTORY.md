@@ -2,7 +2,9 @@
 
 > **基准提交**：Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）。
 >
-> **配套主文档**：架构原则、12 项细则、安全加固与分阶段排程见 [FRONTEND-MIGRATION.md](FRONTEND-MIGRATION.md)；Provider 专项去耦见 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md)。本清单可直接作为任务 03 与 [TDD.md](TDD.md) W09 逐文件来源表的初始基线。
+> **配套主文档**　架构原则、12 项细则、安全加固与分阶段排程见 [FRONTEND-MIGRATION.md](FRONTEND-MIGRATION.md)。Provider 专项去耦见 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md)。
+>
+> **W09 来源记录**　以下统计是固定提交的迁移候选盘点，含暂缓项。按决策 6，首次迁入时用 JSON 登记实际来源、改动、测试和许可，并由清单生成 Markdown 迁入明细供 CI 核对。候选行不能作为 [W09](TDD.md) 已验收的证据。
 
 ## 一、全量统计汇总
 
@@ -345,12 +347,12 @@
 | [`components/chat/outputs/OutputActions.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/outputs/OutputActions.tsx) | 136 | 改造 | `assistant-web/reader` | P1 | — | 改造为成果查看侧栏，绑定 AssetRef 与版本预览 |
 | [`components/chat/outputs/OutputsPane.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/outputs/OutputsPane.tsx) | 71 | 改造 | `assistant-web/reader` | P1 | — | 改造为成果查看侧栏，绑定 AssetRef 与版本预览 |
 | [`components/chat/outputs/OutputsPanel.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/outputs/OutputsPanel.tsx) | 812 | 改造 | `assistant-web/reader` | P1 | fetch, api-types | 改造为成果查看侧栏，绑定 AssetRef 与版本预览 |
-| [`components/docx-preview-pane.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/docx-preview-pane.tsx) | 330 | 保留 | `assistant-web/reader` | P1(可选) | fetch | 按 P1 实际解析支持按需启用，注意 xlsx 许可核查 |
+| [`components/docx-preview-pane.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/docx-preview-pane.tsx) | 330 | 保留 | `assistant-web/reader` | 首版暂缓 | fetch | 仅保留来源记录，首版不迁入 DOCX 预览组件 |
 | [`components/file-browser/DropOverlay.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/file-browser/DropOverlay.tsx) | 29 | 保留 | `assistant-web/reader` | P1 | — | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
 | [`components/file-browser/FileView.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/file-browser/FileView.tsx) | 375 | 改造 | `assistant-web/reader` | P1 | api-types | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
 | [`components/file-browser/PreviewNeedsReload.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/file-browser/PreviewNeedsReload.tsx) | 18 | 改造 | `assistant-web/reader` | P1 | — | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
 | [`components/file-preview.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/file-preview.tsx) | 310 | 改造 | `assistant-web/reader` | P1 | api-types | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
-| [`components/spreadsheet-preview-pane.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/spreadsheet-preview-pane.tsx) | 194 | 保留 | `assistant-web/reader` | P1(可选) | fetch | 按 P1 实际解析支持按需启用，注意 xlsx 许可核查 |
+| [`components/spreadsheet-preview-pane.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/spreadsheet-preview-pane.tsx) | 194 | 保留 | `assistant-web/reader` | 首版暂缓 | fetch | 仅保留来源记录，首版不迁入 XLSX 预览组件。CSV/TSV 独立解析 |
 | [`lib/artifact-name.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/artifact-name.ts) | 16 | 改造 | `assistant-web/reader` | P1 | — | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
 | [`lib/asset-links.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/asset-links.ts) | 86 | 改造 | `assistant-web/reader` | P1 | api-types | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
 | [`lib/clipboard-files.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/clipboard-files.ts) | 81 | 保留 | `assistant-web/reader` | P1 | — | 对接 pa_asset_open/pa_upload_open，HTML 静态预览补严格 CSP |
@@ -460,7 +462,7 @@
 | `ajv` | `^8.18.0` | 1 | 0 | MIT | **移除** | 仅服务动态工具/应用 JSON Schema，首版用 zod 统一解码 |
 | `cmdk` | `^1.1.1` | 0 | 1 | MIT | **按需评估** | 由 design-system/command 消费，首版不做 Cmd+K 时可暂缓 |
 | `date-fns` | `^4.4.0` | 1 | 0 | MIT | **P1 必留** | 日期与时区格式化辅助 |
-| `docx-preview` | `^0.3.7` | 1 | 0 | Apache-2.0 | **按需延后** | 仅在 P1 明确启用 DOCX 内嵌预览时引入 |
+| `docx-preview` | `^0.3.7` | 1 | 0 | Apache-2.0 | **首版暂缓** | 首版不引入 DOCX 内嵌预览依赖 |
 | `i18next` | `^26.0.10` | 27 | 0 | MIT | **P0 必留** | 中英文双语核心引擎 |
 | `i18next-browser-languagedetector` | `^8.2.1` | 1 | 0 | MIT | **P0 必留** | 浏览器/系统语言自动识别 |
 | `input-otp` | `^1.4.2` | 0 | 1 | MIT | **P0 必留** | 邮箱验证码输入组件（pa_login_finish） |
@@ -478,7 +480,7 @@
 | `recharts` | `^3.9.2` | 2 | 0 | MIT | **P2 延后** | 仅在 U2 用量中心趋势图表接入时引入 |
 | `sonner` | `^2.0.7` | 39 | 1 | MIT | **P0 必留** | 轻量级 Toast 通知组件 |
 | `streamdown` | `^2.6.0` | 0 | 6 | MIT | **P1 必留** | 流式 Markdown 渲染核心 |
-| `xlsx` | `cdn.sheetjs.com/0.20.3` | 1 | 0 | Apache-2.0 (非npm外链) | **按需延后** | 上游使用 SheetJS CDN tarball，未核实许可与版本前不引入 |
+| `xlsx` | `cdn.sheetjs.com/0.20.3` | 1 | 0 | Apache-2.0 (非npm外链) | **首版暂缓** | 首版不引入 SheetJS CDN tarball，后续启用前复核版本与许可 |
 | `zod` | `^4.3.6` | 24 | 0 | MIT | **P0 必留** | assistant-api 公开 DTO 严格运行时解码校验 |
 | `zustand` | `^5.0.2` | 2 | 0 | MIT | **移除** | 上游仅用于不迁入的 file-browser 目录编辑器 |
 
