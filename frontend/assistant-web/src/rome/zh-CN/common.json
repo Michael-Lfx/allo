@@ -52,5 +52,30 @@
     "notAccepted": "未受理，已保留草稿。",
     "unknown": "待核实",
     "conflict": "请求冲突，已保留草稿。"
+  },
+  "version": "版本",
+  "received": "实收版本",
+  "backChat": "返回主聊",
+  "question": "需要补充信息",
+  "approval": "请核对审批请求",
+  "waitSubmitted": "答复已受理，等待状态更新。",
+  "awaitReceipt": "修改已受理，等待任务实收。",
+  "staleWait": "问题已更新，请核对后再答复。",
+  "states": {
+    "queued": "已排队",
+    "running": "执行中",
+    "paused": "已暂停",
+    "waiting": "等待答复",
+    "stopped": "已停止",
+    "failed": "执行失败",
+    "finished": "运行结束",
+    "unknown": "待核实"
+  },
+  "action": {
+    "pause": "暂停",
+    "resume": "恢复",
+    "stop": "停止",
+    "approve": "批准",
+    "decline": "拒绝"
   }
 }

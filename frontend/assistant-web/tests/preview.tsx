@@ -11,7 +11,7 @@ function fixture(id:string) {
   return examples.cases.find(c => c.caseId === id)!.response;
 }
 let signedIn = false;
-const messages:unknown[]=[];
+const messages:{taskId:unknown;[key:string]:unknown}[]=[];
 const pending = new Map<unknown,unknown>();
 const port: Port = {
   async listen() { return () => {}; },
@@ -24,7 +24,7 @@ const port: Port = {
         if (body.code !== "000000") return {...header,ok:false,error:fixture("L4").error};
         signedIn=true; data=fixture("L2").data; break;
       case "pa_logout": signedIn=false; messages.length=0; pending.clear(); data=fixture("L3").data; break;
-      case "pa_messages_get": data={items:messages.slice().reverse(),nextCursor:null}; break;
+      case "pa_messages_get": data={items:messages.filter(m=>m.taskId===body.taskId).reverse(),nextCursor:null}; break;
       case "pa_input_submit": {
         const messageId=crypto.randomUUID();
         messages.push({messageId,taskId:body.taskId,turnId:null,replyTo:null,origin:"user",

@@ -93,3 +93,10 @@
 | packages/ui/src/code-highlighter.worker.ts | frontend/design-system/src/rome/code-highlighter.worker.ts | Run Shiki in dedicated module worker | frontend/checks/markdown.test.ts | MIT |
 | packages/ui/src/diagram-renderer.ts | frontend/design-system/src/rome/diagram-renderer.ts | Restrict SVG output to local diagrams | frontend/checks/markdown.test.ts | MIT |
 | packages/ui/src/mermaid-download-menu.tsx | frontend/design-system/src/rome/mermaid-download-menu.tsx | Local popover imports, disabled for PA message content | frontend/checks/markdown.test.ts | MIT |
+| packages/web/src/components/concierge/TaskList.tsx | frontend/assistant-web/src/rome/TaskList.tsx | Select by public taskId and show confirmed projection only | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/components/chat/entries/TaskChatCard.tsx | frontend/assistant-web/src/rome/TaskChatCard.tsx | Use state, revision and received without inferred status | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/components/chat/entries/QuestionCard.tsx | frontend/assistant-web/src/rome/QuestionCard.tsx | Render current public question only | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/components/chat/approval/ApprovalCard.tsx | frontend/assistant-web/src/rome/ApprovalCard.tsx | Explicit answer buttons bound to current question | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/components/chat/entries/SettledCard.tsx | frontend/assistant-web/src/rome/SettledCard.tsx | Show intake without implying execution | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/pages/free/FreeGrid.tsx | frontend/assistant-web/src/rome/FreeGrid.tsx | Main plus one selected independent task | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/pages/free/ToolWorkspace.tsx | frontend/assistant-web/src/rome/ToolWorkspace.tsx | Responsive workspace by taskId | frontend/assistant-web/tests/task.test.ts | MIT |

@@ -5,6 +5,7 @@ import type { SessionController } from "../assistant-api/session";
 import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
 import { ConciergeComposer } from "./ConciergeComposer";
+import { actions, bindTask } from "../assistant-api/task";
 
 export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transcript;queue:InputQueue}) {
   const {t}=useTranslation();
@@ -25,20 +26,21 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
     }
     void chat.refresh();
   },[attempt,app,taskId,chat]);
-  const disabled=taskId!==null ? !task || task.state==="unknown" || task.waiting?.kind==="approval"
+  const disabled=taskId!==null ? !task || !actions(task).includes("message") || queue.answered(bindTask(task,"message"))
     : app.view.capabilities?.features.text.state!=="available";
   return <div className="compose-area">
     {attempt && <div role="status">
       {t("submission." + attempt.status)}
       {attempt.error==="STALE_REVISION" && <span> · {t("staleRevision")}</span>}
+      {attempt.error==="STALE_WAIT" && <span> · {t("staleWait")}</span>}
       {attempt.status==="unknown" && <Button variant="outline" onClick={()=>void queue.lookup(taskId)}>
         {t("lookup")}
       </Button>}
     </div>}
-    <ConciergeComposer text={text} busy={busy} disabled={disabled} edit={edit} send={()=>{
+    {(!task || !disabled) && <ConciergeComposer text={text} busy={busy} disabled={disabled} edit={edit} send={()=>{
       if (busy || disabled || !text.trim()) return;
-      void queue.submit({kind:"message",text,taskId,expectedRevision:task?.revision ?? null,
-        uploadIds:[],waitId:task?.waiting?.kind==="information"?task.waiting.waitId:null});
-    }}/>
+      void queue.submit(task ? bindTask(task,"message",text) :
+        {kind:"message",text,taskId:null,expectedRevision:null,uploadIds:[],waitId:null});
+    }}/>}
   </div>;
 }

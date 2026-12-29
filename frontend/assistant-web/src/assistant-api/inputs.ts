@@ -32,7 +32,13 @@ export class InputQueue {
   private attempts = new Map<string|null,Attempt>();
   private active = true;
   private listeners = new Set<()=>void>();
-  constructor(private port:Port, private epoch:string, private invalidate:()=>void) {}
+  private settled = new Set<string>();
+  constructor(private port:Port, private epoch:string, private invalidate:()=>void,
+    private allowed:(input:Intent)=>boolean = ()=>true,
+    private refresh:()=>void = ()=>{}) {}
+  answered(input:Intent) {
+    return !!input.waitId && this.settled.has(JSON.stringify([input.taskId,input.expectedRevision,input.waitId]));
+  }
   subscribe = (listener:()=>void) => {
     this.listeners.add(listener);
     return ()=>{this.listeners.delete(listener);};
@@ -45,6 +51,7 @@ export class InputQueue {
   close() {
     this.active=false;
     this.attempts.clear();
+    this.settled.clear();
     for(const fn of this.listeners) fn();
     this.listeners.clear();
   }
@@ -52,6 +59,7 @@ export class InputQueue {
     const status = this.get(draft.taskId)?.status;
     if (!this.active || status==="unknown" || status==="pending") return;
     const value = intent.parse(draft);
+    if (!this.allowed(value) || this.answered(value)) return;
     await this.send({inputId:v7(),intent:value,status:"pending"},false);
   }
   async lookup(target:string|null) {
@@ -80,10 +88,14 @@ export class InputQueue {
         const status = code==="INPUT_CONFLICT" ? "conflict" :
           !lookup && intake==="notAccepted" ? "notAccepted" : "unknown";
         this.set({...attempt,status,error:code});
+        if (code==="STALE_REVISION" || code==="STALE_WAIT") this.refresh();
         return;
       }
       if (!("inputId" in reply.data) || reply.data.inputId!==inputId) throw Error("Mismatched receipt");
+      if (reply.data.intake==="accepted" && body.waitId)
+        this.settled.add(JSON.stringify([body.taskId,body.expectedRevision,body.waitId]));
       this.set({inputId,intent:body,status:reply.data.intake,receipt:reply.data});
+      if (reply.data.intake==="accepted") this.refresh();
     } catch {
       if (this.active && this.get(body.taskId)===attempt)
         this.set({...attempt,status:"unknown",error:"UNCONFIRMED"});

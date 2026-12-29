@@ -52,5 +52,30 @@
     "notAccepted": "Not accepted. Draft retained.",
     "unknown": "Awaiting confirmation",
     "conflict": "Request conflict. Draft retained."
+  },
+  "version": "Version",
+  "received": "Received version",
+  "backChat": "Back to chat",
+  "question": "More information needed",
+  "approval": "Review this request",
+  "waitSubmitted": "Response accepted. Waiting for an update.",
+  "awaitReceipt": "Updated request accepted, awaiting task receipt.",
+  "staleWait": "This question changed. Check the new request.",
+  "states": {
+    "queued": "Queued",
+    "running": "Running",
+    "paused": "Paused",
+    "waiting": "Waiting",
+    "stopped": "Stopped",
+    "failed": "Failed",
+    "finished": "Run ended",
+    "unknown": "Unconfirmed"
+  },
+  "action": {
+    "pause": "Pause",
+    "resume": "Resume",
+    "stop": "Stop",
+    "approve": "Approve",
+    "decline": "Decline"
   }
 }

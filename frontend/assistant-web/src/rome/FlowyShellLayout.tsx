@@ -5,7 +5,7 @@ import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvide
   type UiScalePreference } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import { ProfileMenu } from "./ProfileMenu";
-import { Chat } from "./Chat";
+import { FreeGrid } from "./FreeGrid";
 import { SettingsDialog } from "./SettingsDialog";
 
 function initialScale():UiScalePreference {
@@ -21,7 +21,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
   const navigate = useNavigate();
   const [scale,setScale] = useState(initialScale);
   const read = () => app.view;
-  const {session,snapshot,usage,capabilities} = useSyncExternalStore(app.subscribe,read,read);
+  const {session,usage} = useSyncExternalStore(app.subscribe,read,read);
   useEffect(()=>{
     function shortcut(event:KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key===",") {
@@ -33,7 +33,6 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
     return ()=>window.removeEventListener("keydown",shortcut);
   },[navigate]);
   if (!session?.profile) return null;
-  const text = capabilities?.features.text.state ?? "unknown";
   return <TimestampProvider locale={i18n.resolvedLanguage}>
     <UiScaleProvider scale={scale}>
       <div className="workspace">
@@ -46,14 +45,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
         </nav>
         <main>
           <Routes>
-            <Route path="/" element={<div className="chat-page">
-              <div className="chat-context">
-                <span>{t("text")} · {t(text==="available"?"available":text==="denied"?"pa.feature.denied":"pa.feature.checking")}</span>
-                {!snapshot ? t("unconfirmed") : snapshot.tasks.length===0 ?
-                  t("empty") : snapshot.tasks.map(task=><span key={task.taskId}>{task.title}</span>)}
-              </div>
-              <Chat app={app}/>
-            </div>}/>
+            <Route path="/" element={<FreeGrid app={app}/>}/>
             <Route path="/usage" element={<article>
               <h1>{t("usage")}</h1>
               <p>{t("balance")}</p>

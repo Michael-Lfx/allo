@@ -4,6 +4,7 @@ import { currentReply, notification, success } from "./decode";
 import type { z } from "zod";
 import { InputQueue } from "./inputs";
 import { Transcript } from "./transcript";
+import { matchesTarget } from "./task";
 
 type Data<C extends keyof typeof success> = z.output<typeof success[C]>;
 type View = {
@@ -43,7 +44,11 @@ export class SessionController {
   }
   private confirm(session:Data<"pa_session_get">) {
     if (session.state==="signedIn")
-      this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start());
+      this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start(),intent=>{
+        if (intent.taskId===null) return this.view.capabilities?.features.text.state==="available";
+        const task=this.view.snapshot?.tasks.find(row=>row.taskId===intent.taskId);
+        return !!task && matchesTarget(task,intent);
+      },()=>void this.refreshTasks());
     this.publish({session});
   }
   constructor(private readonly port:Port) {}
@@ -198,6 +203,7 @@ export class SessionController {
     return reply.data as Data<C>;
   }
   private async hydrate() {
+    if (this.view.session?.state!=="signedIn") return;
     const gen = this.generation;
     async function task<T>(key:keyof View, input:Promise<T|undefined>, apply:(v:T)=>void) {
       try {
@@ -219,5 +225,17 @@ export class SessionController {
       task("capabilities",this.read("pa_capabilities_get",{taskId:null}),capabilities =>
         this.publish({...this.view,capabilities})),
     ]);
+  }
+  async refreshTasks() {
+    if (this.view.session?.state!=="signedIn") return;
+    const gen = this.generation;
+    try {
+      const snapshot = await this.read("pa_snapshot_get",{});
+      if (!snapshot || gen!==this.generation || BigInt(snapshot.seq)<this.high) return;
+      this.high=BigInt(snapshot.seq);
+      this.publish({...this.view,snapshot});
+    } catch {
+      if (gen===this.generation) this.publish({...this.view,snapshot:undefined});
+    }
   }
 }

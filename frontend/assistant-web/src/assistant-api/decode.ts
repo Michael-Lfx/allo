@@ -61,7 +61,7 @@ const task = z.object({
   taskId:id, sourceId:id, title:z.string(), revision:decimal, received:decimal,
   state:id.transform(s => ["queued","running","waiting","paused","stopped","failed","finished"].includes(s) ? s : "unknown"),
   progress:z.string().nullable(),
-  waiting:z.object({waitId:id,kind:z.enum(["information","approval"]),prompt:z.string()}).nullable(),
+  waiting:z.object({waitId:id,kind:id.transform(s=>s==="information" || s==="approval" ? s : "unknown"),prompt:z.string()}).nullable(),
   latest:asset.nullable(),
 });
 const workspace = z.object({seq:decimal,mainChatId:id,tasks:z.array(task),nextCursor:id.nullable()});

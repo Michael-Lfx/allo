@@ -710,5 +710,61 @@
     "changes": "Local popover imports, disabled for PA message content",
     "tests": "frontend/checks/markdown.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TaskList.tsx",
+    "target": "frontend/assistant-web/src/rome/TaskList.tsx",
+    "changes": "Select by public taskId and show confirmed projection only",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/TaskChatCard.tsx",
+    "target": "frontend/assistant-web/src/rome/TaskChatCard.tsx",
+    "changes": "Use state, revision and received without inferred status",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/QuestionCard.tsx",
+    "target": "frontend/assistant-web/src/rome/QuestionCard.tsx",
+    "changes": "Render current public question only",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/ApprovalCard.tsx",
+    "target": "frontend/assistant-web/src/rome/ApprovalCard.tsx",
+    "changes": "Explicit answer buttons bound to current question",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/SettledCard.tsx",
+    "target": "frontend/assistant-web/src/rome/SettledCard.tsx",
+    "changes": "Show intake without implying execution",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/FreeGrid.tsx",
+    "target": "frontend/assistant-web/src/rome/FreeGrid.tsx",
+    "changes": "Main plus one selected independent task",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/ToolWorkspace.tsx",
+    "target": "frontend/assistant-web/src/rome/ToolWorkspace.tsx",
+    "changes": "Responsive workspace by taskId",
+    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "license": "MIT"
   }
 ]
