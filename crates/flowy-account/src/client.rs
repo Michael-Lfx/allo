@@ -148,30 +148,34 @@ impl AuthClient {
     ) -> Result<Session, AuthError> {
         let email = normalize_email(email);
         let token = self.login_by_email(&email, code, req_no)?;
-        match self.fetch_me(&token) {
-            Ok(profile) => {
-                let display_name = profile
-                    .nickname
-                    .filter(|value| !value.trim().is_empty())
-                    .unwrap_or_else(|| display_name_from_email(&email));
-                let email = profile
-                    .email
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or(email);
-                Ok(Session {
-                    access_token: token,
-                    email,
-                    display_name,
-                    user_id: Some(profile.id),
-                })
-            }
-            Err(_) => Ok(Session {
-                access_token: token,
-                email: email.clone(),
-                display_name: display_name_from_email(&email),
-                user_id: None,
-            }),
+        self.confirm_session(token, &email, None)
+    }
+
+    /// A cache supplies a credential and expected identity, never proof of access.
+    pub fn confirm_session(
+        &self,
+        token: String,
+        email: &str,
+        expected: Option<i64>,
+    ) -> Result<Session, AuthError> {
+        let profile = self.fetch_me(&token)?;
+        if profile.id <= 0 || expected.is_some_and(|id| id != profile.id) {
+            return Err(AuthError::AuthRequired);
         }
+        let email = profile
+            .email
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| email.to_owned());
+        let display_name = profile
+            .nickname
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| display_name_from_email(&email));
+        Ok(Session {
+            access_token: token,
+            email,
+            display_name,
+            user_id: Some(profile.id),
+        })
     }
 
     /// Reads the account-scoped credit balance. This never mutates the
@@ -239,7 +243,7 @@ impl AuthClient {
 
     /// Lightweight reachability check against the configured API root.
     pub fn diagnose_network(&self) -> bool {
-        let Ok(client) = http_client() else {
+        let Ok(client) = http_client(&self.config) else {
             return false;
         };
         let url = format!("{}/", self.config.effective_base_url());
@@ -256,7 +260,7 @@ impl AuthClient {
         body: &impl Serialize,
     ) -> Result<FlowyEnvelope, AuthError> {
         let started = std::time::Instant::now();
-        let client = http_client()?;
+        let client = http_client(&self.config)?;
         let url = self.url(path);
         let safe_url = flowy_http::sanitize_url_for_log(&url);
         let mut request = client
@@ -314,7 +318,7 @@ impl AuthClient {
                     has_bearer = bearer.is_some(),
                     status,
                     duration_ms,
-                    error = %error,
+                    error = error.key(),
                     "auth HTTP request rejected"
                 );
             }
@@ -328,7 +332,7 @@ impl AuthClient {
         bearer: Option<&str>,
     ) -> Result<FlowyEnvelope, AuthError> {
         let started = std::time::Instant::now();
-        let client = http_client()?;
+        let client = http_client(&self.config)?;
         let url = self.url(path);
         let safe_url = flowy_http::sanitize_url_for_log(&url);
         let mut request = client
@@ -384,7 +388,7 @@ impl AuthClient {
                     has_bearer = bearer.is_some(),
                     status,
                     duration_ms,
-                    error = %error,
+                    error = error.key(),
                     "auth HTTP request rejected"
                 );
             }
@@ -433,7 +437,7 @@ impl AuthClient {
                 "authorized requests stay on the signed-in API host".into(),
             ));
         }
-        let client = http_client()?;
+        let client = http_client(&self.config)?;
         let url = self.url(path);
         let safe_url = flowy_http::sanitize_url_for_log(&url);
         let method_name = method.trim().to_ascii_uppercase();
@@ -581,7 +585,7 @@ fn parse_response(
             return Err(AuthError::SessionExpired);
         }
     }
-    if env.code != 200 && status >= 400 {
+    if !(200..300).contains(&status) {
         return Err(AuthError::Server(env.msg));
     }
     Ok(env)
@@ -615,8 +619,20 @@ fn elapsed_ms(started: std::time::Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn http_client() -> Result<reqwest::blocking::Client, AuthError> {
-    flowy_http::blocking_client().map_err(|_| AuthError::Transport)
+fn http_client(
+    config: &Config,
+) -> Result<reqwest::blocking::Client, AuthError> {
+    let builder = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never());
+    let builder = if reqwest::Url::parse(&config.effective_base_url())
+        .is_ok_and(|url| is_loopback_http_origin(&url))
+    {
+        builder.no_proxy()
+    } else {
+        flowy_http::configure(builder.https_only(true))
+    };
+    builder.build().map_err(|_| AuthError::Transport)
 }
 
 fn user_agent() -> String {
@@ -710,6 +726,51 @@ mod tests {
     use super::{
         is_invalid_otp, is_session_expired_message, normalize_otp, valid_email,
     };
+
+    #[test]
+    fn login_token_without_a_confirmed_profile_cannot_open_a_session() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let auth = super::AuthClient::new(super::Config {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            channel: String::new(),
+            app: String::new(),
+            invite_code: String::new(),
+        });
+        let server = std::thread::spawn(move || {
+            for body in
+                [r#"{"code":200,"data":"test-only"}"#, r#"{"code":401}"#]
+            {
+                let (mut socket, _) = listener.accept().unwrap();
+                flowy_http::test_support::drain_request(&socket).unwrap();
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let result =
+            auth.complete_login("local@example.test", "123456", "controlled");
+        assert!(matches!(result, Err(super::AuthError::AuthRequired)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_rejected_http_status_cannot_confirm_a_successful_profile() {
+        use std::{io::Write, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let auth = super::AuthClient::new(super::Config {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            channel: String::new(),
+            app: String::new(),
+            invite_code: String::new(),
+        });
+        let server = std::thread::spawn(move || {
+            let body = r#"{"code":200,"data":{"id":7}}"#;
+            let (mut socket, _) = listener.accept().unwrap();
+            flowy_http::test_support::drain_request(&socket).unwrap();
+            write!(socket, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        });
+        assert!(auth.fetch_me("test-only").is_err());
+        server.join().unwrap();
+    }
 
     #[test]
     fn credits_balance_requires_the_success_envelope_and_a_balance() {
