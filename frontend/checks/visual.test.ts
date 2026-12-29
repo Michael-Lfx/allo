@@ -32,3 +32,8 @@ test("boot restores approved preferences without executing stored CSS", () => {
     expect(root.dataset.theme).toBe(name==="slate"?"slate":"ember");
   }
 });
+
+test("the unlayered shell cannot override semantic button foregrounds", () => {
+  const css = readFileSync("frontend/design-system/src/styles.css","utf8");
+  expect(css).not.toMatch(/^button\s*\{[^}]*\bcolor\s*:/m);
+});

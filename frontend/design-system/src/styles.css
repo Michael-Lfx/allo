@@ -21,7 +21,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--flowy-ink); background: var(--flowy-background); }
-button { font: inherit; color: inherit; cursor: pointer; }
+button:enabled { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--flowy-accent); outline-offset: 3px; }
 .flowy-overlay { position: fixed; inset: 0; background: var(--flowy-dim); }
 .flowy-dialog {
