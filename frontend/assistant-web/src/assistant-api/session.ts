@@ -66,7 +66,7 @@ export class SessionController {
   private chats = new Map<string|null,Transcript>();
   readonly drafts = new Map<string|null,string>();
   openChat(taskId:string|null) {
-    if (!this.epoch || this.view.session?.state!=="signedIn") return;
+    if (this.phase==="p0" || !this.epoch || this.view.session?.state!=="signedIn") return;
     if (taskId!==null && !this.view.snapshot?.tasks.some(t=>t.taskId===taskId)) return;
     const existing = this.chats.get(taskId);
     if (existing) return existing;
@@ -76,7 +76,7 @@ export class SessionController {
     return chat;
   }
   private confirm(session:Data<"pa_session_get">) {
-    if (session.state==="signedIn") {
+    if (this.phase==="p1" && session.state==="signedIn") {
       this.files=new FileStore(this.port,session.epoch,()=>void this.start());
       this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start(),intent=>{
         if (intent.uploadIds.length && (this.features(intent.taskId)?.upload.state!=="available" ||
@@ -97,7 +97,7 @@ export class SessionController {
     }
     this.publish({session});
   }
-  constructor(private readonly port:Port) {}
+  constructor(private readonly port:Port,readonly phase:"p0"|"p1"="p1") {}
   private exiting = false;
   private get mayLogin() {
     return !this.view.busy && !this.exiting &&
@@ -134,14 +134,46 @@ export class SessionController {
         error:e instanceof Error && e.message === "INVALID_INPUT" ? "invalid" : "unavailable"});
     }
   }
+  private exitStatus:"logout"|"exitProbe"|"exitChanged"="exitProbe";
+  private async confirmCleanup(gen:number,expected?:string|null) {
+    // The host rotates its epoch before it attempts disk cleanup. Never
+    // authorize a second write with a signed-in or a guessed generation.
+    this.epoch=null;
+    let current:Data<"pa_session_get">|undefined;
+    try {current=await this.read("pa_session_get",{});}
+    catch { /* A failed probe offers only another read. */ }
+    if (gen!==this.generation) return false;
+    if (current?.state==="signedOut") {
+      this.epoch=current.epoch;
+      if (expected===current.epoch) return true;
+      this.exitStatus="logout";
+    } else {
+      this.exitStatus=current?.state==="signedIn" || current?.state==="reauthRequired"
+        ? "exitChanged":"exitProbe";
+    }
+    this.publish({error:this.exitStatus});
+    return false;
+  }
+  async retryIdentity() {
+    if (this.view.busy) return;
+    if (this.exiting && this.exitStatus!=="exitChanged") return this.logout();
+    this.exiting=false;
+    return this.start();
+  }
   async logout() {
-    if (!this.epoch || this.view.busy || (!this.exiting && this.view.session?.state !== "signedIn")) return;
+    if (this.view.busy || (!this.exiting && (!this.epoch || this.view.session?.state!=="signedIn"))) return;
+    const retry=this.exiting;
+    if (retry && this.exitStatus==="exitChanged") return;
+    const expected=retry && this.exitStatus==="logout"?this.epoch:null;
     this.exiting = true;
+    this.exitStatus="exitProbe";
     const gen = ++this.generation;
     this.release?.();
     this.release = undefined;
     this.resetScope(this.epoch);
     this.publish({busy:true});
+    if (retry && !await this.confirmCleanup(gen,expected)) return;
+    if (gen!==this.generation) return;
     try {
       const session = await this.read("pa_logout",{});
       if (gen !== this.generation) return;
@@ -153,7 +185,9 @@ export class SessionController {
       this.release = release;
       this.publish({session});
     } catch {
-      if (gen === this.generation) this.publish({error:this.exiting ? "logout" : "unavailable"});
+      if (gen!==this.generation) return;
+      if (this.exiting) await this.confirmCleanup(gen);
+      else this.publish({error:"unavailable"});
     }
   }
 
@@ -176,7 +210,7 @@ export class SessionController {
     this.release?.();
     this.release = undefined;
     this.resetScope(this.exiting ? this.epoch : null);
-    this.publish(this.exiting ? {error:"logout"} : {});
+    this.publish(this.exiting ? {error:this.exitStatus} : {});
   }
   private resetScope(epoch:string|null) {
     this.targetTask=undefined;

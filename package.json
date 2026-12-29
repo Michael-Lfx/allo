@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
     "test:frontend": "bun test ./frontend/",
     "build:workspace-preview": "bun frontend/checks/candidate.ts",
+    "test:identity": "node frontend/assistant-web/tests/identity.mjs",
     "test:journey": "node frontend/assistant-web/tests/journey.mjs",
     "test:matrix": "node frontend/assistant-web/tests/matrix.mjs",
     "check:ipc": "bun frontend/checks/producer.ts",

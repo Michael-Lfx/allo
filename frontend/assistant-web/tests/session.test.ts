@@ -165,6 +165,7 @@ test("failed logout remains locked across foreground events until explicit retry
   const {app,replies,calls,event} = harness();
   await app.start();
   replies.pa_logout = () => {throw Error("offline")};
+  replies.pa_session_get = () => guest;
   await app.logout();
   event("session");
   await app.start();
@@ -371,5 +372,77 @@ test("slow usage must not delay same-epoch original-key lookup",async()=>{
   await resume;
   expect(lookups).toBe(1);
   expect(calls.filter(c=>c==="pa_input_submit")).toHaveLength(1);
+  app.stop();
+});
+
+test("W03 cleanup failure probes null epoch under lock and retries explicitly with rotated epoch",async()=>{
+  const {app,port,replies,calls}=harness();
+  const base=port.send;
+  const envelopes:[string,string|null][]=[];
+  port.send=async(name,envelope)=>{
+    envelopes.push([name,envelope.epoch]);
+    return base(name,envelope);
+  };
+  await app.start();
+  envelopes.length=0;
+  replies.pa_logout=()=>({...stale,code:"UNAVAILABLE",action:"none"});
+  replies.pa_session_get=()=>({...guest,epoch:"locked-2"});
+  await app.logout();
+  expect(app.view.session).toBeUndefined();
+  expect(app.view.error).toBe("logout");
+  expect(envelopes).toEqual([["pa_logout","e1"],["pa_session_get",null]]);
+  await app.start();
+  expect(calls.filter(c=>c==="pa_logout")).toHaveLength(1);
+  replies.pa_logout=()=>({...guest,epoch:"cleared"});
+  await Promise.all([app.logout(),app.logout()]);
+  expect(envelopes.slice(2)).toEqual([["pa_session_get",null],["pa_logout","locked-2"]]);
+  expect(app.view.session?.state).toBe("signedOut");
+  app.stop();
+});
+test("W05 another account arriving before cleanup retry never receives logout",async()=>{
+  const {app,replies,calls}=harness();
+  await app.start();
+  replies.pa_logout=()=>({...stale,code:"UNAVAILABLE",action:"none"});
+  replies.pa_session_get=()=>({...guest,epoch:"locked-2"});
+  await app.logout();
+  replies.pa_session_get=()=>({...data("A1"),epoch:"replacement"});
+  await app.logout();
+  expect(calls.filter(c=>c==="pa_logout")).toHaveLength(1);
+  expect(app.view.session).toBeUndefined();
+  expect(app.view.snapshot).toBeUndefined();
+  expect(app.inputs).toBeUndefined();
+  app.stop();
+});
+
+test("P0 seven-command host cannot reach P1 reads, writes or subscriptions",async()=>{
+  const {port,calls}=harness();
+  const app=new SessionController(port,"p0");
+  await app.start();
+  expect(app.view.session?.state).toBe("signedIn");
+  expect(app.view.snapshot).toEqual(snapshot);
+  expect(app.files).toBeUndefined();
+  expect(app.inputs).toBeUndefined();
+  expect(app.openChat(null)).toBeUndefined();
+  expect(calls).toEqual(["pa-changed","pa_session_get","pa_snapshot_get","pa_usage_get","pa_capabilities_get"]);
+  app.stop();
+});
+test("W05 an unavailable exit probe permits reads only until a new explicit cleanup",async()=>{
+  const {app,replies,calls}=harness();
+  await app.start();
+  replies.pa_logout=()=>{throw Error("disconnect");};
+  replies.pa_session_get=()=>{throw Error("offline");};
+  await app.logout();
+  expect(app.view.error).toBe("exitProbe");
+  replies.pa_session_get=()=>guest;
+  await app.retryIdentity();
+  expect(app.view.error).toBe("logout");
+  expect(calls.filter(c=>c==="pa_logout")).toHaveLength(1);
+  replies.pa_session_get=()=>({...guest,epoch:"moved"});
+  await app.retryIdentity();
+  expect(app.view.session).toBeUndefined();
+  expect(calls.filter(c=>c==="pa_logout")).toHaveLength(1);
+  replies.pa_logout=()=>guest;
+  await app.retryIdentity();
+  expect(app.view.session?.state).toBe("signedOut");
   app.stop();
 });

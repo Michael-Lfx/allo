@@ -171,12 +171,31 @@ try {
   assert.equal(writes.length,5);
   assert.equal(new Set(writes.map(w=>w.inputId)).size,5);
   assert.equal((await page.evaluate(()=>Object.fromEntries(window.activeListeners())))["pa-changed"],1);
-  epoch="guest";
   await change("session");
+  await source(2).locator(".file-chip").waitFor();
+  assert.equal((await page.evaluate(()=>Object.fromEntries(window.activeListeners())))["pa-changed"],1);
+  // Keep a dialog open while the window is hidden. A revoked account must
+  // never see that preview, even while the next session read is pending.
+  await source(2).locator(".file-chip").click();
+  await page.locator(".file-body").waitFor();
+  const visibility=state=>page.evaluate(state=>{
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:state});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },state);
+  await visibility("hidden");
+  await page.locator(".file-body").waitFor({state:"detached"});
+  assert.equal(await page.locator(".message").count(),0);
+  assert.equal(await page.locator(".workspace").count(),0);
+  epoch="guest";
+  await visibility("visible");
   await page.locator("#email").waitFor();
+  assert.equal(await page.locator(".file-body").count(),0);
+  assert.equal(writes.length,5);
+  assert.equal(lookups.length,1);
+  assert.equal(opened.length,4);
   assert.equal(await page.locator(".message").count(),0);
   assert.deepEqual(errors,[]);
-  console.log(width,"B2 simulated port PASS",writes.length,"writes",lookups.length,"readback",opened.length,"exact reads");
+  console.log(width,"B2 simulated port PASS",writes.length,"writes",lookups.length,"readback",opened.length,"exact reads including pre-hide dialog");
   await ctx.close();
  }
 } finally {await browser.close();await server.close();}

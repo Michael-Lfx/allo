@@ -37,6 +37,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
     return ()=>window.removeEventListener("keydown",shortcut);
   },[navigate]);
   const files=app.files;
+  const workspace=app.phase==="p1";
   useEffect(()=>{
     if (!files) return;
     void files.listen(()=>{
@@ -53,8 +54,8 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
       <div className="workspace">
         <nav>
           <strong>Flowy PA</strong>
-          <NavLink to="/" end><MessageCircle/>{t("chat")}</NavLink>
-          <NavLink to="/library"><BookOpen/>{t("library")}</NavLink>
+          <NavLink to="/" end><MessageCircle/>{t(workspace?"chat":"overview")}</NavLink>
+          {workspace && <NavLink to="/library"><BookOpen/>{t("library")}</NavLink>}
           <NavLink to="/usage"><ChartColumn/>{t("usage")}</NavLink>
           <ProfileMenu name={session.profile.displayName}/>
         </nav>
@@ -62,13 +63,18 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           <FileContext.Provider value={app}>
           {files && <FileView files={files}/>}
           <Routes>
-            <Route path="/" element={<FreeGrid app={app}/>}/>
+            <Route path="/" element={workspace?<FreeGrid app={app}/>:<article>
+              <h1>{session.profile.displayName}</h1>
+              <p>{t("accountOnly")}</p>
+              <h2>{t("tasks")}</h2>
+              <p>{app.view.snapshot?.tasks.length===0?t("empty"):t("unconfirmed")}</p>
+            </article>}/>
             <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
             <Route path="/settings" element={<SettingsDialog app={app} scale={scale} onScale={value=>{
               setScale(value);
               try { localStorage.setItem("flowy-ui-scale",value); } catch { /* ephemeral */ }
             }}/>}/>
-            <Route path="/library" element={<Library app={app}/>}/>
+            {workspace && <Route path="/library" element={<Library app={app}/>}/>}
             <Route path="/login" element={<Navigate to="/" replace/>}/>
             <Route path="*" element={<Navigate to="/" replace/>}/>
           </Routes>

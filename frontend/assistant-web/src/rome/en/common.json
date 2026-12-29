@@ -1,4 +1,6 @@
 {
+  "overview": "Overview",
+  "accountOnly": "You can view your account and usage. Chat and files are not available in this build.",
   "appName": "Flowy PA",
   "chat": "Chat",
   "shell": {

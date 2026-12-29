@@ -6,9 +6,15 @@ import {Workspace} from "./Workspace";
 import "./i18n";
 import "@flowy/design-system/styles.css";
 
-export function mount(node:HTMLElement,port:Port,details:{epoch:string;periods:Partial<Record<Period,Details>>}|null=null) {
+type Projection={epoch:string;periods:Partial<Record<Period,Details>>};
+export function mountIdentity(node:HTMLElement,port:Port) {
+  return renderWorkspace(node,new SessionController(port,"p0"),null);
+}
+export function mount(node:HTMLElement,port:Port,details:Projection|null=null) {
+  return renderWorkspace(node,new SessionController(port,"p1"),details);
+}
+function renderWorkspace(node:HTMLElement,app:SessionController,details:Projection|null) {
   const root=createRoot(node);
-  const app=new SessionController(port);
   root.render(<DetailContext.Provider value={details}><Workspace app={app}/></DetailContext.Provider>);
   return ()=>{root.unmount();app.stop();};
 }

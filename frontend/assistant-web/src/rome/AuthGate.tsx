@@ -18,9 +18,9 @@ export function AuthGate({app,children}:{app:SessionController; children?:ReactN
       </svg>
       {login ? <LoginPage app={app} /> : <>
         <h1>{t("common:shell.locked")}</h1>
-        <p role="status">{t(error==="logout"?"login.exitFailed":"login.check")}</p>
-        <Button disabled={busy} onClick={()=>void (error==="logout"?app.logout():app.start())}>
-          {t("login.retry")}
+        <p role="status">{t(error==="logout"?"login.exitFailed":error==="exitChanged"?"login.exitChanged":"login.check")}</p>
+        <Button disabled={busy} onClick={()=>void app.retryIdentity()}>
+          {t(error==="logout"?"login.retryCleanup":error==="exitChanged"?"login.confirmCurrent":"login.retry")}
         </Button>
       </>}
     </div>
