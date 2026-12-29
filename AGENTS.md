@@ -1,5 +1,11 @@
 # AGENTS.md
 
+> **main-latest · Flowy PA** — Work under [flowy-pa/](flowy-pa/README.md)
+> starts with [its AGENTS.md](flowy-pa/AGENTS.md) and [TDD matrix](flowy-pa/docs/TDD.md).
+> For this product only, branch from `origin/main-latest` and target `main-latest` in PRs.
+> The existing `main` workflow below still applies to the original product lines.
+> Do not run legacy host checks as proof of the new product.
+
 > 中文版请参阅 [AGENTS.zh-CN.md](AGENTS.zh-CN.md)。
 
 Flowy is a Rust + Tauri + React local-first automation platform. It drives
