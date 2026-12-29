@@ -110,7 +110,7 @@ flowchart TD
 
 | 实施顺序 | 对应任务单 | 迁移与建设内容 | 本步可运行交付目标 | 对应门禁与验收 |
 |---|---|---|---|---|
-| **01** | `00` + `00A` + `03` | 仓根 Bun 工作区、三层包边界（`design-system`/`desktop-bridge`/`assistant-web`）、B1 静态导入门禁、`@rome-os/ui` 61 核心文件 + 5 本地扩展、双主题引擎、本地 `.woff2` 字体与 OFL 许可、`i18next` 双语骨架、00A（A/M/E/U）Zod 解码红灯测试 | **独立启动**：无后端可运行开发壳，双主题、中英文、零外链字体与 00A 样本解码全绿 | B1、PV01、PV04、W09（来源与字体） |
+| **01** | `00` + `00A` + `03` | 仓根 Bun 工作区、Vite 6 构建（适配 Tauri v2）、三层包边界（`design-system`/`desktop-bridge`/`assistant-web`）、B1 静态导入门禁、`@rome-os/ui` 61 核心文件 + 5 本地扩展、双主题引擎、本地 `.woff2` 字体与 OFL 许可、`i18next` 双语骨架、00A（A/M/E/U）Zod 解码红灯测试 | **独立启动**：无后端可运行开发壳，双主题、中英文、零外链字体与 00A 样本解码全绿 | B1、PV01、PV04、W09（来源与字体） |
 | **02** | `03` | `AuthGate`、`LoginPage`（邮箱 + `input-otp` 验证码）、精简 `FlowyShellLayout`、`ProfileMenu`、`SettingsDialog`（外观/语言/账号）、`desktop-bridge` 接 Tauri `pa_session_*` 与 `epoch` 拦截器、`QueryClient` 切号清缓存 | **正常登录进入产品**：未登录锁门，登录后进空主界面，登出/切号/重登隔离正确 | PV02–03、W01/02/06 |
 | **03** | `12` | 主聊 `Chat` / `MessageList` / `ConciergeTranscript` / `ConciergeGroup` / `ChatBubble`、`Streamdown` 三层 Markdown/代码块渲染、`ChatComposer` + `use-composed-input`（中文 IME 组字）、`pa_input_submit/get` + `pa_messages_get` + `pa-text` 流式预览、移除内部思考/工具原始块与 PV07 吞错过滤 | **完成一次真实对话**：主聊发消息、流式渲染、重挂不重复提交、错误单次清晰展示 | IN01/02、PV07 |
 | **04** | `12` | `TaskList`（改读 `Workspace.tasks`）、`TaskChatCard`（改读 `Task.state`/`revision`/`received`）、`FreeGrid` + `ToolWorkspace` 右侧分栏以 `taskId` 挂载独立任务会话、`QuestionCard`、`ApprovalCard`、任务状态 8 态动作约束 | **完成一次真实委托**：主聊交办单任务 → 任务卡与列表可见 → 右侧打开独立任务会话并响应等待/审批 | TC01（单任务）、TC02、PV05–06 |
@@ -237,7 +237,7 @@ frontend/
 - **HTML 静态预览 CSP 红线（W09）**：仅设置 `<iframe srcDoc={text} sandbox="" />` 仍无法阻断内部 `<img src="https://...">` / `<link>` / CSS `url()` 发起外链请求。前端必须在构造 `srcDoc` 前前置严格 CSP：`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;">`，严禁 `allow-scripts` / `allow-same-origin`，并实测零脚本与零外链请求。
 
 ### 11. 前端依赖包裁决与构建链
-- 仓根统一使用单一 Bun 工作区与冻结 `bun.lock`（不引入 pnpm）；打包器在 **Rsbuild 2** 与 **Vite 6** 中选定其一。
+- 仓根使用单一 Bun 工作区和冻结的 `bun.lock`（不引入 pnpm）。`assistant-web` 使用 **Vite 6（适配 Tauri v2）** 启动开发服务器并构建生产静态资源。
 - **P0 必留**：`react` (19)、`react-dom` (19)、`react-router-dom` (7)、`@tanstack/react-query` (5)、`zod` (4)、`i18next`、`react-i18next`、`i18next-browser-languagedetector`、`tailwindcss` (4)、`@tailwindcss/postcss`、`@tailwindcss/typography`、`class-variance-authority`、`clsx`、`tailwind-merge`、15 个 `@radix-ui/react-*` 原语、`lucide-react`、`sonner`、`input-otp`；仅 `desktop-bridge` 新增 `@tauri-apps/api`。
 - **P1 必留**：`streamdown`、`@streamdown/code`、`@streamdown/math`、`@streamdown/cjk`、`katex`、`pele`、`react-medium-image-zoom`、`date-fns`。
 - **P2 延后**：`recharts` (3)。**按需评估**：`cmdk`、`react-day-picker`、`@tanstack/react-form`、`motion`、`docx-preview`、`xlsx`。
@@ -255,10 +255,10 @@ frontend/
 ### 6.1 盘点复核口径
 上游源码更新后，可在固定提交下排除 `*.test.*`、`*.spec.*`、`*.stories.*`、`*.verify.*` 及 `__tests__/`、`test/`、`tests/`、`dev/`、`mock/`，重新统计 `packages/web/src` 与 `packages/ui/src` 文件数及 6 类耦合（`fetch`、`WS/SSE`、`Electron`、`@rome/api-types`、`@radix-ui/react-icons` 与 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 正则）。
 
-### 6.2 开工前需确认的 6 项工程决策
-1. **锁定唯一上游提取 SHA**：统一以 `7a2e7456b` 作为全部前端提取与 W09 来源表基线。
-2. **打包器选型（Rsbuild 2 vs Vite 6）**：在任务 00（顺序 01）前确定仓根 Bun 工作区打包器。
-3. **品牌主题与本地字体**：确认沿用 `Ember`/`Slate` + 本地化 `Funnel Sans / Petrona / IBM Plex Mono`（OFL-1.1），还是独立品牌配色与字体。
-4. **P1 预览器支持矩阵**：确认顺序 05 首版是否严格收敛为纯文本 + Markdown + CSV/TSV + CSP 静态 HTML + 图片，暂缓 `docx-preview` 与 SheetJS `xlsx`。
-5. **CSS 自定义属性前缀**：确认是否将内部变量 `--rome-*` 批量重命名为 `--flowy-*`，或仅替换包名、存储键与可见文案。
-6. **W09 来源清单自动化**：确认是否将 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md) 升级为 CI 可自动核验的机器来源清单。
+### 6.2 开工前工程决策（[#877](https://github.com/Michael-Lfx/allo/issues/877)）
+- [ ] **决策 1 · 锁定唯一上游提取 SHA**　统一以 `7a2e7456b` 作为全部前端提取与 W09 来源表基线。
+- [x] **决策 2 · 打包器选型**　仓根 Bun 工作区采用 **Vite 6（适配 Tauri v2）**。
+- [ ] **决策 3 · 品牌主题与本地字体**　确认沿用 `Ember`/`Slate` + 本地化 `Funnel Sans / Petrona / IBM Plex Mono`（OFL-1.1），还是独立品牌配色与字体。
+- [ ] **决策 4 · P1 预览器支持矩阵**　确认顺序 05 首版是否严格收敛为纯文本 + Markdown + CSV/TSV + CSP 静态 HTML + 图片，暂缓 `docx-preview` 与 SheetJS `xlsx`。
+- [ ] **决策 5 · CSS 自定义属性前缀**　确认是否将内部变量 `--rome-*` 批量重命名为 `--flowy-*`，或仅替换包名、存储键与可见文案。
+- [ ] **决策 6 · W09 来源清单自动化**　确认是否将 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md) 升级为 CI 可自动核验的机器来源清单。
