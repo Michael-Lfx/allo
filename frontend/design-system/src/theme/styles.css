@@ -1,5 +1,6 @@
-@source "./*.tsx";
-@source "./*.ts";
+@source "../components";
+@source "../markdown";
+@source "../theme";
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Radix sets data-state / data-orientation; shadcn-derived primitives use

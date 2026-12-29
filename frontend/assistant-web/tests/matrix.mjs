@@ -112,6 +112,21 @@ try {
   await page.locator(".library .file-chip").nth(1).click();
   await page.getByText("第三天：盐田海鲜粥").waitFor();
   assert.equal(await page.locator("iframe").count(),0);
+  const dialog = page.locator('[role="dialog"]');
+  const panel = await dialog.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return {position:getComputedStyle(el).position, visible:box.top >= -1 && box.bottom <= innerHeight+1 &&
+      box.left >= -1 && box.right <= innerWidth+1 && el.contains(document.elementFromPoint(
+        box.left + box.width / 2, box.top + box.height / 2))};
+  });
+  assert.deepEqual(panel,{position:"fixed",visible:true},"reader dialog must be fixed and inside viewport");
+  // A flex parent blockifies inline-flex. Check layout and fill independently.
+  const button = await page.locator(".library button[type=submit]").evaluate(el=>{
+    const style=getComputedStyle(el);
+    return {display:style.display,fill:style.backgroundColor};
+  });
+  assert.match(button.display,/^(inline-)?flex$/);
+  assert.notEqual(button.fill,"rgba(0, 0, 0, 0)");
   await capture("library");
   await page.keyboard.press("Escape");
   await page.locator("[role=dialog]").waitFor({state:"hidden"});
