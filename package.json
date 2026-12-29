@@ -14,7 +14,7 @@
     "build": "bun --bun vite build frontend/assistant-web",
     "preview": "bun --bun vite preview frontend/assistant-web",
     "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
-    "test:frontend": "bun test frontend/checks",
+    "test:frontend": "bun test ./frontend/",
     "check:frontend": "bun install --frozen-lockfile && bun run test:frontend && bun run typecheck && bun run build"
   },
   "devDependencies": {
