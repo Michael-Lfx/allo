@@ -28,11 +28,17 @@ const port: Port = {
       case "pa_upload_accept": case "pa_upload_get": case "pa_upload_cancel":
         data={...fixture(name==="pa_upload_cancel"?"F4":name==="pa_upload_get"?"F3":"F2").data,uploadId:body.uploadId};break;
       case "pa_upload_open": data={ref:{...fixture("F3").data,uploadId:body.uploadId},text:"**Original**"};break;
-      case "pa_asset_open": data={...fixture("D3").data,
+      case "pa_library_get": {
+        const items=["D4","D3"].map(id=>({kind:"output",messageId:id==="D4"?"m-b1":"m-b2",ref:fixture(id).data?.ref}));
+        const match=!body.query || "shenzhen.html".includes(String(body.query));
+        data={items:match?[items[body.cursor?1:0]]:[],nextCursor:match && !body.cursor?"p2":null};
+        break;
+      }
+      case "pa_asset_open": data=body.assetId==="asset-b1"?fixture("D4").data:{...fixture("D3").data,
         text:'<script>parent.postMessage("bad","*")</script><img src="https://example.invalid/x"><p>Safe</p>'}; break;
       case "pa_messages_get": data={items:messages.filter(m=>m.taskId===body.taskId).reverse(),nextCursor:null}; break;
       case "pa_input_submit": {
-        const messageId=crypto.randomUUID();
+        const messageId=body.text==="[files]"?"m-b1":crypto.randomUUID();
         messages.push({messageId,taskId:body.taskId,turnId:null,replyTo:null,origin:"user",
           text:body.text,uploadIds:body.uploadIds,assets:[],createdAt:new Date().toISOString()});
         data={inputId:body.inputId,messageId,intake:"accepted",turnId:null,disposition:null,links:[]};

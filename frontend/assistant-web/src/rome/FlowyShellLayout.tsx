@@ -6,6 +6,7 @@ import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvide
 import type { SessionController } from "../assistant-api/session";
 import { FileContext } from "./OutputsPanel";
 import { FileView } from "./FileView";
+import { Library } from "../library/Library";
 import { ProfileMenu } from "./ProfileMenu";
 import { FreeGrid } from "./FreeGrid";
 import { SettingsDialog } from "./SettingsDialog";
@@ -72,7 +73,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
               setScale(value);
               try { localStorage.setItem("flowy-ui-scale",value); } catch { /* ephemeral */ }
             }}/>}/>
-            <Route path="/library" element={<article><h1>{t("library")}</h1><p>{t("unconfirmed")}</p></article>}/>
+            <Route path="/library" element={<Library app={app}/>}/>
             <Route path="/login" element={<Navigate to="/" replace/>}/>
             <Route path="*" element={<Navigate to="/" replace/>}/>
           </Routes>

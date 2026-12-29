@@ -104,3 +104,16 @@ test("PV07 previews are cumulative, scoped and final messages win", async()=>{
   expect(chat.view.messages.map(v=>v.text)).toEqual(["provider_failure","done"]);
   chat.close();
 });
+
+test("B2 a wrong target error never rejects A or interferes with queued B",async()=>{
+  const {queue,calls}=setup("B5","B1","B4");
+  await queue.submit({...message,taskId:"task-a"});
+  expect(queue.get("task-a")?.status).toBe("unknown");
+  await queue.submit(message);
+  expect(queue.get("task-b")?.receipt?.disposition).toBe("queued");
+  expect(queue.get("task-b")?.receipt?.links[0].received).toBe("1");
+  await queue.submit({...message,taskId:null,expectedRevision:null,text:"independent"});
+  expect(queue.get(null)?.status).toBe("accepted");
+  expect(queue.get("task-a")?.status).toBe("unknown");
+  expect(calls.map(c=>c.body.taskId)).toEqual(["task-a","task-b",null]);
+});

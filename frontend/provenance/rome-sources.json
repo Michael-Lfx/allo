@@ -822,5 +822,29 @@
     "changes": "Route host drag events by composer without reading native paths.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ProviderFailureCard.tsx",
+    "target": "frontend/assistant-web/src/rome/ProviderFailureCard.tsx",
+    "changes": "Map structured E codes to localized reasons without provider controls.",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ErrorEventView.tsx",
+    "target": "frontend/assistant-web/src/rome/ErrorEventView.tsx",
+    "changes": "Reuse existing attempt status for conflicts and unconfirmed writes.",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ProviderOutageNotice.tsx",
+    "target": "frontend/assistant-web/src/rome/ProviderOutageNotice.tsx",
+    "changes": "Refresh only the failed read in this conversation.",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
   }
 ]

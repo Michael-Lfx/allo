@@ -16,7 +16,10 @@ function setup() {
   const calls:string[]=[];
   const port:Port={listen:async()=>()=>{},send:async(name,{requestId,epoch,body})=>{
     calls.push(name);
-    return {v:1,requestId,epoch,ok:true,data:await replies[name](body)};
+    const data=await replies[name](body);
+    if (data && typeof data==="object" && "error" in data)
+      return {v:1,requestId,epoch,ok:false,error:data.error};
+    return {v:1,requestId,epoch,ok:true,data};
   }};
   return {files:new FileStore(port,"e1",()=>{}),replies,calls};
 }
@@ -99,4 +102,46 @@ test("Only accepted drafts from the exact target are sendable",async()=>{
   replies.pa_upload_get=({uploadId})=>({...sample("F2").response.data,state:"receiving",uploadId});
   await files.check(ids[0]);
   expect(files.ready("b",ids)).toBe(false);
+});
+
+test("LIB01 exact historical bytes, wrong parent and paged names use read commands only",async()=>{
+  const {files,replies,calls}=setup();
+  const a=sample("D2").response.data.tasks[0].latest;
+  const b1=sample("D4").response.data,b2=sample("D3").response.data;
+  const page=[b1,b2].map(({ref})=>({kind:"output",messageId:ref.parentId,ref}));
+  replies.pa_library_get=({cursor,query})=>query==="shenzhen"?
+    {items:[page[cursor?1:0]],nextCursor:cursor?null:"more"}:{items:[],nextCursor:null};
+  await files.search("shenzhen");
+  await files.search("shenzhen",true);
+  expect(files.view.items.map(i=>i.ref.name)).toEqual(["shenzhen.html","shenzhen.html"]);
+  replies.pa_asset_open=({parentId,assetId})=>[b1,b2,{ref:a,text:"A"}].find(item=>
+    item.ref.assetId===assetId && item.ref.parentId===parentId);
+  for (const item of [b2,{ref:a,text:"A"},b2,b1,b1,b2]) {
+    await files.open(item.ref);
+    expect(files.view.reading?.text).toBe(item.text);
+  }
+  replies.pa_asset_open=()=>sample("D5").response;
+  await files.open({...b1.ref,parentId:"wrong"});
+  expect(files.view.readError).toBe("NOT_FOUND");
+  expect(files.view.reading).toBeUndefined();
+  expect(calls).toEqual(["pa_library_get","pa_library_get",...Array(7).fill("pa_asset_open")]);
+});
+test("LIB pagination cursor expiry resets instead of concatenating stale results",async()=>{
+  const {files,replies}=setup();
+  let n=0;
+  replies.pa_library_get=()=>++n===2?{...sample("D5").response,error:{...sample("D5").response.error,code:"CURSOR_EXPIRED"}}:
+    {items:[{kind:"output",messageId:"m",ref:sample(n===1?"D4":"D3").response.data.ref}],nextCursor:n===1?"next":null};
+  await files.search("");
+  await files.search("",true);
+  expect(files.view.items.map(row=>row.ref)).toEqual([sample("D3").response.data.ref]);
+});
+
+test("LIB01 original entry cannot open another task's latest or a future revision",()=>{
+  const {command,response}=sample("D2");
+  const task=response.data.tasks[0];
+  task.latest.taskId="task-b";
+  expect(()=>decode(command,response)).toThrow();
+  task.latest.taskId=task.taskId;
+  task.latest.revision="3";
+  expect(()=>decode(command,response)).toThrow();
 });

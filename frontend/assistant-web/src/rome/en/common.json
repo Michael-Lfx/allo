@@ -104,5 +104,15 @@
     "ASSET_CHANGED": "File version mismatch",
     "PREVIEW_LIMIT": "Preview exceeds 2 MiB",
     "UNAVAILABLE": "File unavailable"
-  }
+  },
+  "invalidRequest": "Check your input. A single turn can create at most four tasks.",
+  "unsupportedRequest": "This action is unsupported",
+  "messagesUnavailable": "Could not read these messages.",
+  "byName": "Search by file name",
+  "searchFiles": "Search",
+  "sourceTask": "Original request",
+  "sourceMessage": "Original message",
+  "moreFiles": "More files",
+  "noFiles": "No matching files",
+  "missingSource": "Could not locate the original message in these pages."
 }

@@ -104,5 +104,15 @@
     "ASSET_CHANGED": "文件版本不一致",
     "PREVIEW_LIMIT": "预览超过 2 MiB",
     "UNAVAILABLE": "暂时无法读取文件"
-  }
+  },
+  "invalidRequest": "请检查输入。每轮最多新建四个任务。",
+  "unsupportedRequest": "暂不支持此操作",
+  "messagesUnavailable": "暂时无法读取本对话。",
+  "byName": "按文件名查找",
+  "searchFiles": "搜索",
+  "sourceTask": "回原委托",
+  "sourceMessage": "回原消息",
+  "moreFiles": "更多文件",
+  "noFiles": "暂无匹配文件",
+  "missingSource": "当前分页中未找到原消息。"
 }

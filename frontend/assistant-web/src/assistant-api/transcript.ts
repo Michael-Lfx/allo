@@ -33,6 +33,7 @@ export class Transcript {
   }
   async start() {
     if (!this.active) return;
+    this.update({loading:true});
     try {
       const release = await this.port.listen("pa-text",raw=>{
         if (!this.active) return;

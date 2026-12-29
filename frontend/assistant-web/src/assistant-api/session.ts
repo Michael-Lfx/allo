@@ -22,6 +22,12 @@ export class SessionController {
     queries:{retry:false, refetchOnWindowFocus:false, refetchOnReconnect:false},
     mutations:{retry:false,networkMode:"always"},
   }});
+  private saved?:{
+    epoch:string; drafts:Map<string|null,string>;
+    inputs:ReturnType<InputQueue["checkpoint"]>;
+    files:ReturnType<FileStore["checkpoint"]>;
+  };
+  private polling=false;
   private generation = 0;
   private epoch:string|null = null;
   private release?: () => void;
@@ -30,6 +36,7 @@ export class SessionController {
   private high = -1n;
   private pending = new Map<string,bigint>();
   view:View = {};
+  anchor?:string;
   files?:FileStore;
   inputs?:InputQueue;
   private taskFeatures=new Map<string,Data<"pa_capabilities_get">["features"]>();
@@ -70,7 +77,11 @@ export class SessionController {
         if (intent.taskId===null) return this.view.capabilities?.features.text.state==="available";
         const task=this.view.snapshot?.tasks.find(row=>row.taskId===intent.taskId);
         return !!task && matchesTarget(task,intent);
-      },()=>void this.refreshTasks());
+      },()=>void this.refreshTasks(),intent=>{
+        if (intent.kind!=="message") return;
+        if (this.drafts.get(intent.taskId)===intent.text) this.drafts.delete(intent.taskId);
+        this.files?.detach(intent.uploadIds);
+      });
     }
     this.publish({session});
   }
@@ -142,7 +153,13 @@ export class SessionController {
     this.view = view;
     for (const notify of this.listeners) notify();
   }
-  stop() {
+  suspend() {
+    if (this.epoch && this.inputs && this.files && this.view.session?.state==="signedIn")
+      this.saved={epoch:this.epoch,drafts:new Map(this.drafts),inputs:this.inputs.checkpoint(),files:this.files.checkpoint()};
+    this.stop(true);
+  }
+  stop(preserve=false) {
+    if (!preserve) this.saved=undefined;
     ++this.generation;
     this.release?.();
     this.release = undefined;
@@ -150,6 +167,7 @@ export class SessionController {
     this.publish(this.exiting ? {error:"logout"} : {});
   }
   private resetScope(epoch:string|null) {
+    this.anchor=undefined;
     this.files?.close();
     this.files=undefined;
     this.taskFeatures.clear();
@@ -188,7 +206,7 @@ export class SessionController {
   }
   async start() {
     if (this.exiting) return;
-    this.stop();
+    this.suspend();
     const gen = this.generation;
     try {
       const release = await this.watch(gen);
@@ -199,8 +217,19 @@ export class SessionController {
       this.epoch = session.epoch;
       this.high = this.pending.get(session.epoch) ?? -1n;
       this.pending.clear();
+      const saved=this.saved;
+      this.saved=undefined;
       this.confirm(session);
-      if (session.state === "signedIn") await this.hydrate();
+      if (session.state === "signedIn") {
+        const resume=saved?.epoch===session.epoch?saved:undefined;
+        if (resume) {
+          for (const [target,text] of resume.drafts) this.drafts.set(target,text);
+          this.inputs?.restore(resume.inputs);
+        }
+        const uploads=resume?this.files?.restore(resume.files):undefined;
+        await this.hydrate();
+        if (gen===this.generation && resume) await Promise.all([uploads,this.inputs?.reconcile()]);
+      }
     } catch {
       if (gen === this.generation) this.publish({error:"unavailable"});
     }
@@ -252,6 +281,20 @@ export class SessionController {
       task("capabilities",this.read("pa_capabilities_get",{taskId:null}),capabilities =>
         this.publish({...this.view,capabilities})),
     ]);
+  }
+  async reconcile() {
+    if (this.polling || this.view.session?.state!=="signedIn") return;
+    const running=!this.view.snapshot || this.view.snapshot.tasks.some(task=>
+      task.state==="running" || task.state==="queued");
+    const pending=this.inputs?.checkpoint().attempts.some(a=>a.status==="unknown");
+    const uploads=this.files?.view.drafts.filter(d=>d.state==="receiving" || d.parseState==="pending");
+    if (!running && !pending && !uploads?.length) return;
+    this.polling=true;
+    try {
+      await Promise.all([this.refreshTasks(),this.inputs?.reconcile(),
+        ...[...this.chats.values()].filter(chat=>!chat.view.loading).map(chat=>chat.refresh()),
+        ...(uploads??[]).map(d=>this.files?.check(d.uploadId))]);
+    } finally {this.polling=false;}
   }
   async refreshTasks() {
     if (this.view.session?.state!=="signedIn") return;

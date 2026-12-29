@@ -147,3 +147,9 @@
 .file-body pre {white-space:pre-wrap;}
 .file-body td {border:1px solid var(--border);padding:.5rem;white-space:pre;}
 .file-body iframe {width:100%;height:55dvh;background:white;color-scheme:light;}
+
+.library form,.library section {display:flex;align-items:center;gap:.75rem;margin-bottom:1rem;}
+.library input {flex:1;min-width:0;padding:.55rem .8rem;border:1px solid var(--border);border-radius:.6rem;}
+.library section {flex-wrap:wrap;border-bottom:1px solid var(--border);padding-block:.8rem;}
+.library small {color:var(--muted-foreground);overflow-wrap:anywhere;flex:1;}
+.message:focus {outline:2px solid var(--ring);outline-offset:-2px;}

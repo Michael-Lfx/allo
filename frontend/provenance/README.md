@@ -107,3 +107,6 @@
 | packages/web/src/components/chat/outputs/OutputsPanel.tsx | frontend/assistant-web/src/rome/OutputsPanel.tsx | Bind reports and latest actions to distinct public references. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/file-browser/DropOverlay.tsx | frontend/assistant-web/src/rome/DropOverlay.tsx | Display host selection hint without paths. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/hooks/use-file-drop-area.ts | frontend/assistant-web/src/rome/use-file-drop-area.ts | Route host drag events by composer without reading native paths. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/entries/ProviderFailureCard.tsx | frontend/assistant-web/src/rome/ProviderFailureCard.tsx | Map structured E codes to localized reasons without provider controls. | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/entries/ErrorEventView.tsx | frontend/assistant-web/src/rome/ErrorEventView.tsx | Reuse existing attempt status for conflicts and unconfirmed writes. | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/ProviderOutageNotice.tsx | frontend/assistant-web/src/rome/ProviderOutageNotice.tsx | Refresh only the failed read in this conversation. | frontend/assistant-web/tests/input.test.ts | MIT |

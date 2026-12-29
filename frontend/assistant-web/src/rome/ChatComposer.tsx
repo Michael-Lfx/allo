@@ -5,6 +5,7 @@ import type { SessionController } from "../assistant-api/session";
 import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
 import { ConciergeComposer } from "./ConciergeComposer";
+import { ErrorEventView } from "./ErrorEventView";
 import { PendingUploadsList } from "./PendingUploadsList";
 import { DropOverlay } from "./DropOverlay";
 import { useFileDropArea } from "./use-file-drop-area";
@@ -33,11 +34,7 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
   }
   useEffect(()=>{
     if (attempt?.status!=="accepted") return;
-    if (attempt.intent.uploadIds.length) files.detach(attempt.intent.uploadIds);
-    if (app.drafts.get(taskId)===attempt.intent.text) {
-      app.drafts.delete(taskId);
-      setText("");
-    }
+    if (attempt.intent.kind==="message") setText(app.drafts.get(taskId)??"");
     void chat.refresh();
   },[attempt,app,taskId,chat,files]);
   const disabled=taskId!==null ? !task || !actions(task).includes("message") || queue.answered(bindTask(task,"message"))
@@ -47,8 +44,13 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
     <PendingUploadsList files={files} target={taskId} busy={busy}/>
     {attempt && <div role="status">
       {t("submission." + attempt.status)}
-      {attempt.error==="STALE_REVISION" && <span> · {t("staleRevision")}</span>}
-      {attempt.error==="STALE_WAIT" && <span> · {t("staleWait")}</span>}
+      {attempt.error && <ErrorEventView code={attempt.error}/>}
+      {attempt.receipt?.links.map(link=>{
+        const current=app.view.snapshot?.tasks.find(row=>row.taskId===link.taskId);
+        return <span key={link.taskId}> · {current?.title??link.taskId} v{link.revision}
+          {BigInt(current?.received??link.received)<BigInt(link.revision) && " · "+t("awaitReceipt")}
+        </span>;
+      })}
       {attempt.status==="unknown" && <Button variant="outline" onClick={()=>void queue.lookup(taskId)}>
         {t("lookup")}
       </Button>}

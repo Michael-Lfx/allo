@@ -9,7 +9,8 @@ export function TaskList({tasks,selected,open}:{tasks:Task[]|undefined;selected:
     {tasks.map(task=><button type="button" key={task.taskId} aria-pressed={selected===task.taskId}
       onClick={()=>open(task.taskId)}>
       <span>{task.title}</span>
-      <small>{t("states."+task.state)} · {t("version")} {task.revision}</small>
+      <small>{t("states."+task.state)} · {t("version")} {task.revision}
+        {BigInt(task.received)<BigInt(task.revision) && " · "+t("awaitReceipt")}</small>
     </button>)}
   </div>;
 }

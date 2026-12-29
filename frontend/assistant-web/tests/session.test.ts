@@ -194,3 +194,53 @@ test("logout immediately revokes held composer and transcript handles", async()=
   expect(app.openChat(null)).toBeUndefined();
   app.stop();
 });
+test("B2 same epoch rechecks unresolved keys without replay, new epoch drops them",async()=>{
+  const {app,calls,replies,port}=harness();
+  const base=port.send;
+  let key:unknown;
+  port.send=async(command,envelope)=>{
+    if(command==="pa_input_submit"){
+      calls.push(command);
+      key=envelope.body.inputId;
+      throw Error("lost");
+    }
+    if(command==="pa_input_get") {
+      calls.push(command);
+      expect(envelope.body.inputId).toBe(key);
+      return {...envelope,ok:true,data:{inputId:key,intake:"accepted",messageId:"m",turnId:null,disposition:"queued",links:[]}};
+    }
+    return base(command,envelope);
+  };
+  await app.start();
+  const input={taskId:null,expectedRevision:null,kind:"message" as const,text:"one",uploadIds:[],waitId:null};
+  app.drafts.set(null,input.text);
+  app.drafts.set("b","two");
+  await app.inputs!.submit(input);
+  await app.start();
+  expect(calls.filter(c=>c==="pa_input_get")).toHaveLength(1);
+  expect(app.inputs?.get(null)?.status).toBe("accepted");
+  expect(app.drafts.has(null)).toBe(false);
+  expect(app.drafts.get("b")).toBe("two");
+  expect(calls.filter(c=>c==="pa_input_submit")).toHaveLength(1);
+  await app.inputs!.submit(input);
+  replies.pa_session_get=()=>({...data("A1"),epoch:"new"});
+  await app.start();
+  expect(app.drafts.size).toBe(0);
+  expect(app.inputs?.get(null)).toBeUndefined();
+  expect(calls.filter(c=>c==="pa_input_get")).toHaveLength(1);
+  app.stop();
+});
+test("lost last event reconciles running work once, terminal tasks stop polling",async()=>{
+  const {app,replies,calls}=harness();
+  const initial=data("H1");
+  const task={...initial.tasks[0],state:"running",waiting:null};
+  replies.pa_snapshot_get=()=>({...initial,tasks:[task]});
+  await app.start();
+  replies.pa_snapshot_get=()=>({...initial,seq:"21",tasks:[{...task,state:"finished"}]});
+  await app.reconcile();
+  await app.reconcile();
+  expect(app.view.snapshot?.tasks[0].state).toBe("finished");
+  expect(calls.filter(c=>c==="pa_snapshot_get")).toHaveLength(2);
+  expect(calls).not.toContain("pa_input_submit");
+  app.stop();
+});

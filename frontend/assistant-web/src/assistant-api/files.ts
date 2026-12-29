@@ -39,6 +39,11 @@ export class FileStore {
     this.view={...this.view,...patch};
     for (const listener of this.listeners) listener();
   }
+  checkpoint() {return this.view.drafts;}
+  restore(drafts:Draft[]) {
+    this.update({drafts:drafts.map(d=>({...d,state:"unknown",cancelling:false}))});
+    return Promise.all(drafts.map(d=>this.check(d.uploadId)));
+  }
   close() {
     this.view=empty();
     this.update({});

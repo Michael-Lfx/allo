@@ -11,8 +11,8 @@ export function FilePreview({file}:{file:Reading}) {
   try {
     switch(kind) {
       case "html":
-        // The native host prohibits frames. Keep the original source inert there.
-        if (isDesktopEnvironment()) return <pre>{text}</pre>;
+        // Rust already extracted inert text. The sandbox is a development-only raw HTML experiment.
+        if (import.meta.env.PROD || isDesktopEnvironment()) return <pre>{text}</pre>;
         return <iframe title={name} sandbox="" referrerPolicy="no-referrer" srcDoc={staticHtml(text)}/>;
       case "csv": case "tsv":
         return <table><tbody>{table(text,kind==="csv"?",":"\t").map((row,i)=>

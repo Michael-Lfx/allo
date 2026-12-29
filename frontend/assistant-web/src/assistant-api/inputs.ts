@@ -35,7 +35,7 @@ export class InputQueue {
   private settled = new Set<string>();
   constructor(private port:Port, private epoch:string, private invalidate:()=>void,
     private allowed:(input:Intent)=>boolean = ()=>true,
-    private refresh:()=>void = ()=>{}) {}
+    private refresh:()=>void = ()=>{},private accepted:(intent:Intent)=>void=()=>{}) {}
   answered(input:Intent) {
     return !!input.waitId && this.settled.has(JSON.stringify([input.taskId,input.expectedRevision,input.waitId]));
   }
@@ -47,6 +47,17 @@ export class InputQueue {
   private set(value:Attempt) {
     this.attempts.set(value.intent.taskId,value);
     for (const fn of this.listeners) fn();
+  }
+  checkpoint() {
+    return {attempts:[...this.attempts.values()],settled:[...this.settled]};
+  }
+  restore(saved:ReturnType<InputQueue["checkpoint"]>) {
+    this.settled=new Set(saved.settled);
+    for(const attempt of saved.attempts)
+      this.set(attempt.status==="pending"?{...attempt,status:"unknown"}:attempt);
+  }
+  async reconcile() {
+    await Promise.all([...this.attempts.keys()].map(target=>this.lookup(target)));
   }
   close() {
     this.active=false;
@@ -84,7 +95,7 @@ export class InputQueue {
           this.invalidate();
           return;
         }
-        if (failedId!==inputId) throw Error("Mismatched error");
+        if (failedId!==inputId || (reply.error.taskId!==null && reply.error.taskId!==body.taskId)) throw Error("Mismatched error");
         const status = code==="INPUT_CONFLICT" ? "conflict" :
           !lookup && intake==="notAccepted" ? "notAccepted" : "unknown";
         this.set({...attempt,status,error:code});
@@ -92,10 +103,15 @@ export class InputQueue {
         return;
       }
       if (!("inputId" in reply.data) || reply.data.inputId!==inputId) throw Error("Mismatched receipt");
+      if (body.taskId!==null && reply.data.links.some(link=>link.taskId!==body.taskId))
+        throw Error("Mismatched task");
       if (reply.data.intake==="accepted" && body.waitId)
         this.settled.add(JSON.stringify([body.taskId,body.expectedRevision,body.waitId]));
       this.set({inputId,intent:body,status:reply.data.intake,receipt:reply.data});
-      if (reply.data.intake==="accepted") this.refresh();
+      if (reply.data.intake==="accepted") {
+        this.accepted(body);
+        this.refresh();
+      }
     } catch {
       if (this.active && this.get(body.taskId)===attempt)
         this.set({...attempt,status:"unknown",error:"UNCONFIRMED"});
