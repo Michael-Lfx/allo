@@ -1,44 +1,14 @@
-## Summary
+## 本次变更
 
-- 
+目标分支、任务号、负责人、变更范围与受影响消费者。
 
-## Change Type
+## 验证
 
-- [ ] feat
-- [ ] fix
-- [ ] docs
-- [ ] refactor
-- [ ] test
-- [ ] build / release
-- [ ] chore
+- [ ] 记录基线、候选提交、关联用例、首败与同条件复验。仅文档变更说明核对方法。
+- [ ] 分开列出已通过、失败、未测与原因。涉及桌面、云端或实物时注明实际证据。
+- [ ] 核对接口样本、双语、两种主题、许可证与文档。标明不适用项。
+- [ ] 无凭据、个人数据、构建产物或生产夹具。涉及高风险变更已按范围确认。
 
-## Scope And Risk
+## 交接
 
-- User impact:
-- Risk level: low / medium / high
-- Affected surfaces: desktop / web / backend / agent engine / MCP / packaging / docs
-- Linked issue: Fixes # / Refs # / Towards #
-
-## Verification
-
-- [ ] Commands run:
-- [ ] Not run, with reason:
-
-## Documentation, I18n, And Assets
-
-- [ ] Documentation updated or not needed
-- [ ] `zh-CN` and `en-US` i18n updated or not needed
-- [ ] Screenshots or screen recording attached for visible UI changes
-- [ ] `docs/images/SCREENSHOTS.md` updated when screenshots changed
-- [ ] `CHANGELOG.md` updated for user-facing release notes or not needed
-
-## Safety Checklist
-
-- [ ] No secrets, tokens, provider keys, local data, or private paths added
-- [ ] No generated build output committed
-- [ ] New dependencies/assets have compatible redistribution licenses
-- [ ] Security-sensitive behavior is explained in the PR notes
-
-## Reviewer Notes
-
-- 
+独立审查人、剩余风险及回退方法。
