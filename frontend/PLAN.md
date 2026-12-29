@@ -31,6 +31,19 @@
 
 在 T1A 期间同步 main-latest 至 0a8b17bed3。上游 62b5527d78 已修正 L4/H2，直接解码共同 JSON 的拒绝响应，保留旧成功信封作反例。补齐各类真实成功、拒绝与缺项，非作者加未知或错序变体后方可签收。
 
+### 00A 前端证据索引（待会签）
+
+基于后端 0a840e42d。仓根先运行 `bun run check:frontend` 复验共同 JSON、状态转换和缺项，再用 `bun run check:ipc` 读取真实 Rust 输出。以下是消费者的断言，独立复验人待指定。连接主责、PA、桌面、React 及非作者仍需确认同一批样本和预期。
+
+| 类别 | Rust 来源及首个正例 | 反例与消费端断言 |
+|---|---|---|
+| A | [session.rs](../crates/flowy-pa-client/tests/session.rs) L1、L2、A1 登录后空代际查询确认同一身份 | L4 伪成功拒收。A2 进入重新认证，L3 清空资料。未知状态不得解锁。[会话测试](assistant-web/tests/session.test.ts)另验退出失败和切号 |
+| M | [ipc.rs](../crates/flowy-pa-client/src/ipc.rs) M1 可用文字与拒绝视觉并存 | session.rs 的 M1-UNKNOWN 不得推断可用。缺字段拒收，跨任务响应丢弃 |
+| E | session.rs 的 E1 是预期拒绝，当前请求可解码 STALE_EPOCH | A2 换代后同一 E1 不可覆盖新身份。错误伪装成功或携带非法输入键均拒收 |
+| U | ipc.rs 的 U1 精确合计 9007199254741000，缓存未知 | session.rs 的 U1-BALANCE 余额零、消费未知。部分统计不得冒充合计，非法小数拒收 |
+
+[消费端契约测试](checks/contract.test.ts)与[生产者检查](checks/producer.ts)分开运行。首败为替换 A1 回包代际后仍通过。现对同一 PaIpc 的九条记录逐一替换信封代际并要求失败。A1 查询回显 null，L1/L2/L4 回显访客代际，A2、M1-UNKNOWN、U1-BALANCE、E1 回显登录代际，L3 回显 A2 返回的新代际。独立单测 M1 和 U1 不参与跨会话关联。九条是作者变体，不能计作额外 Rust 正例或独立复验。
+
 ## T5 与宿主的阅读边界
 
 按 [#878 静态预览答复](https://github.com/Michael-Lfx/allo/issues/878#issuecomment-8186535914)，发布端保留 frame-src 'none'。HTML 的 Preview.text 已由 Rust 提取，前端只以纯文本呈现，不重新解析，也不用它复算原件摘要。严格沙箱仅用于独立开发页恶意 HTML 反例，不进入桌面阅读路径。正式验收分别核对原件字节、阅读内容与宿主拒绝。

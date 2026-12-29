@@ -35,6 +35,16 @@ export function projections(output:string) {
   requireFact("state" in a1 && a1.state==="signedIn" && a1.epoch===l2.epoch,"A1");
   requireFact("state" in a2 && a2.state==="reauthRequired" && a2.epoch!==a1.epoch,"A2");
   requireFact("state" in l3 && l3.state==="signedOut" && l3.profile===null,"L3");
+  // These nine records come from one PaIpc instance in emits_public_projection_cases.
+  // Envelope epoch echoes the request. A session payload may introduce a new epoch.
+  const guest = rows.get("L1")!.epoch;
+  requireFact(guest !== null && guest !== a1.epoch, "guest epoch");
+  const expected: Record<string,string|null> = {
+    A1:null, L2:guest, L4:guest, A2:a1.epoch, "M1-UNKNOWN":a1.epoch,
+    "U1-BALANCE":a1.epoch, E1:a1.epoch, L3:a2.epoch,
+  };
+  for (const [id, epoch] of Object.entries(expected))
+    requireFact(rows.get(id)!.epoch === epoch, "echo " + id);
   const stale=rows.get("E1")!, expired=rows.get("L4")!;
   requireFact(!expired.ok && expired.error.code==="INVALID_INPUT","L4");
   requireFact(!stale.ok && stale.error.code==="STALE_EPOCH" && stale.epoch===a1.epoch,"E1");
@@ -48,11 +58,35 @@ export function projections(output:string) {
   return [...rows.keys()].sort();
 }
 
+// Mutate one echo at a time, only after the original producer output passed.
+// M1 and U1 are independent unit projections with their own epochs.
+function verifyEpochVariants(output:string) {
+  const cases = ["A1","A2","L1","L2","L3","L4","M1-UNKNOWN","U1-BALANCE","E1"];
+  for (const id of cases) {
+    const changed = output.split(/\r?\n/).map(line => {
+      if (!line.startsWith("pa_case=")) return line;
+      const row = JSON.parse(line.slice(8));
+      if (row.caseId !== id) return line;
+      row.response.epoch = "0193b5a2-37a8-7001-9000-000000000001";
+      return "pa_case=" + JSON.stringify(row);
+    }).join("\n");
+    let rejected = false;
+    try { projections(changed); }
+    catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith("PV01 producer mismatch ")) throw error;
+      rejected = true;
+    }
+    requireFact(rejected, "accepted wrong epoch " + id);
+  }
+  console.log("PV01 rejected wrong epoch", cases.join(", "));
+}
+
 if (import.meta.main) {
   const result=spawnSync("cargo",["test","--locked","-p","flowy-pa-client","--lib","--test","session",
     "--","--nocapture","--test-threads=1"],{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
   if(result.error) throw result.error;
   requireFact(result.status===0,"Rust tests");
   console.log("Rust → TypeScript",projections(result.stdout).join(", "));
+  verifyEpochVariants(result.stdout);
   console.log("Rust → TypeScript P1",workspaceProjections(result.stdout).join(", "));
 }
