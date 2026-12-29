@@ -24,6 +24,34 @@ impl Store {
 }
 
 impl Harness {
+    /// Probe one closed application namespace without opening a writable
+    /// workspace, migrating a database or recovering any earlier sessions.
+    pub fn has_app_records(
+        root: &std::path::Path,
+        owner: &str,
+        namespace: &str,
+        prefix: &str,
+    ) -> Outcome<bool> {
+        valid(namespace)?;
+        valid(prefix)?;
+        let Some(store) = Store::read_only(&crate::workspace(root, owner)?)?
+        else {
+            return Ok(false);
+        };
+        let installed:bool=store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='application_record')",
+            [],|r|r.get(0)
+        ).map_err(err)?;
+        if !installed {
+            return Ok(false);
+        }
+        let app = AppTx {
+            db: &store.db,
+            namespace,
+        };
+        Ok(!app.list(prefix, None, 1)?.is_empty())
+    }
+
     /// A caller owns its operation key. No user input or inference is created.
     pub fn publish_notice(&self, key: &str, text: &str) -> Outcome<String> {
         valid(key)?;

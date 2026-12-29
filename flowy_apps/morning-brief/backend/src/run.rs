@@ -138,6 +138,24 @@ fn current(
             || rows.get(&told(source)?)?.is_none()))
 }
 
+/// Read-only preflight. A slow model directory must not claim a period for
+/// which no dispatch has been attempted. Only begin can claim it.
+pub fn needs_work(
+    rows: &dyn Records,
+    op: &Operation,
+    visible: &[Source],
+) -> Result<bool, String> {
+    if Run::load(rows, &op.key()?)?.is_some() {
+        return Ok(false);
+    }
+    for source in visible {
+        if current(rows, op, source, visible)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn begin(
     rows: &dyn Records,
     op: &Operation,

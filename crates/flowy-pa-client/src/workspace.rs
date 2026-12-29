@@ -18,11 +18,13 @@ use std::{
 use tokio::runtime::Handle;
 
 const OWNER: &str = "local-workspace";
+mod calendar;
 mod sources;
 
 pub(crate) struct Running {
     pub(crate) gateway: Gateway,
     harness: Harness,
+    work: crate::due::WorkspaceWork,
 }
 
 impl Drop for Running {
@@ -35,12 +37,23 @@ impl Running {
     pub(crate) fn open(gateway: Gateway, root: &Path) -> Result<Self, Failure> {
         let harness = open_account_harness(&gateway, root, &Handle::current())
             .map_err(|_| Failure::Unavailable)?;
-        Ok(Self { gateway, harness })
+        Self::bind(gateway, harness)
+    }
+
+    fn bind(gateway: Gateway, harness: Harness) -> Result<Self, Failure> {
+        let work = crate::due::WorkspaceWork::bind(&harness, gateway.clone())
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(Self {
+            gateway,
+            harness,
+            work,
+        })
     }
 
     pub(crate) fn watch(self: &Arc<Self>, gate: &Arc<SessionGate>) {
         let runtime = Arc::downgrade(self);
         let session = Arc::downgrade(gate);
+        let mut calendar = calendar::Calendar::new();
         tokio::spawn(async move {
             let mut cursor = Some(0);
             loop {
@@ -50,6 +63,7 @@ impl Running {
                 else {
                     break;
                 };
+                calendar.tick(&gate, &running).await;
                 let observed = tokio::task::spawn_blocking(move || {
                     if running.gateway.is_revoked() {
                         return None;
@@ -79,7 +93,10 @@ struct CatalogOrder {
     latest: Option<AvailableModels>,
 }
 
+type Notify = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
+
 pub(crate) struct Workspace {
+    pub(crate) notify: std::sync::OnceLock<Notify>,
     pub(crate) files: Uploads,
     sources: sources::Sources,
     web_http: flowy_http::safe_http::SafeHttpClient,
@@ -100,6 +117,7 @@ impl Workspace {
             flowy_http::safe_http::SafeHttpClient::new(Default::default());
         Self {
             files: Uploads::new(root),
+            notify: Default::default(),
             sources: sources::Sources::default(),
             web_search: crate::web_tools::discovery(web_http.clone()),
             web_http,
@@ -196,6 +214,30 @@ impl Workspace {
         epoch: &str,
         token: &str,
     ) -> Result<std::sync::MutexGuard<'_, CatalogOrder>, Failure> {
+        self.refresh_bound(gate, token, || {
+            gate.authorized(epoch)?;
+            Ok(gate.running(epoch)?.map(|r| r.gateway.clone()))
+        })
+    }
+
+    fn dispatch_allowed(&self, gate: &SessionGate, running: &Running) -> bool {
+        let Ok(session) = gate.background(running) else {
+            return false;
+        };
+        self.refresh_bound(gate, &session.access_token, || {
+            gate.background(running)?;
+            Ok(Some(running.gateway.clone()))
+        })
+        .is_ok()
+            && running.gateway.has_route()
+    }
+
+    fn refresh_bound(
+        &self,
+        gate: &SessionGate,
+        token: &str,
+        current: impl FnOnce() -> Result<Option<Gateway>, Failure>,
+    ) -> Result<std::sync::MutexGuard<'_, CatalogOrder>, Failure> {
         let sequence = {
             let mut state =
                 self.owner.lock().map_err(|_| Failure::Unavailable)?;
@@ -204,12 +246,11 @@ impl Workspace {
             state.issued
         };
         let catalog = (self.catalog)(&gate.auth, token).ok();
-        gate.authorized(epoch)?;
         let mut state = self.owner.lock().map_err(|_| Failure::Unavailable)?;
-        let active = gate.running(epoch)?;
+        let active = current()?;
         if sequence > state.applied {
             if let Some(active) = active {
-                active.gateway.refresh_catalog(
+                active.refresh_catalog(
                     catalog.as_ref().unwrap_or(&AvailableModels::default()),
                 );
             }
@@ -225,7 +266,16 @@ impl Workspace {
         epoch: &str,
         token: &str,
     ) -> Result<Option<AvailableModels>, Failure> {
-        Ok(self.refresh(gate, epoch, token)?.latest.clone())
+        let order = self.refresh(gate, epoch, token)?;
+        let mut snapshot = order.latest.clone();
+        if let Some(catalog) = snapshot.as_mut()
+            && gate
+                .running(epoch)?
+                .is_some_and(|running| !running.gateway.has_route())
+        {
+            catalog.cloud.clear();
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn submit(
@@ -467,6 +517,7 @@ mod tests {
         }
         println!("\npa_workspace_case={line}");
     }
+    mod calendar;
     mod catalog;
     mod sources;
 
@@ -604,10 +655,10 @@ mod tests {
         gateway.attach_attempts(&harness).unwrap();
         assert!(
             pa.gate
-                .install(epoch.as_str().unwrap(), || Ok(Running {
-                    harness,
-                    gateway: gateway.clone()
-                }))
+                .install(epoch.as_str().unwrap(), || Running::bind(
+                    gateway.clone(),
+                    harness
+                ))
                 .is_ok()
         );
 
@@ -964,10 +1015,9 @@ mod tests {
         assert!(
             restored
                 .gate
-                .install(current.as_str().unwrap(), || Ok(Running {
-                    harness,
-                    gateway: active
-                }))
+                .install(current.as_str().unwrap(), || Running::bind(
+                    active, harness
+                ))
                 .is_ok()
         );
         let reject = restored
@@ -1019,10 +1069,9 @@ mod tests {
         let source = json!(harness.submit("受控改稿").unwrap());
         assert!(
             pa.gate
-                .install(epoch.as_str().unwrap(), || Ok(Running {
-                    harness,
-                    gateway
-                }))
+                .install(epoch.as_str().unwrap(), || Running::bind(
+                    gateway, harness
+                ))
                 .is_ok()
         );
         let active =

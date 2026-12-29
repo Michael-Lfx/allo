@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod roles;
 
-fn test_pa(root: &Path) -> (PaIpc, TcpListener) {
+pub(super) fn test_pa(root: &Path) -> (PaIpc, TcpListener) {
     let account = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = Config {
         base_url: format!("http://{}", account.local_addr().unwrap()),
@@ -149,10 +149,9 @@ async fn opened_with_search(
     let harness = Harness::open(root, OWNER, model, stream).unwrap();
     assert!(
         pa.gate
-            .install(epoch.as_str().unwrap(), || Ok(Running {
-                harness,
-                gateway
-            }))
+            .install(epoch.as_str().unwrap(), || Running::bind(
+                gateway, harness
+            ))
             .is_ok()
     );
     (pa, epoch, account)

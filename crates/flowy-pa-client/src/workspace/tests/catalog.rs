@@ -1,7 +1,7 @@
 use super::*;
 use crate::gateway::routing_tests::routed_loopback;
 
-async fn signed_in(
+pub(super) async fn signed_in(
     root: &Path,
     account: &TcpListener,
     synthetic_grants: bool,
@@ -37,7 +37,7 @@ async fn signed_in(
     (Arc::new(pa), epoch)
 }
 
-fn catalog_reply(socket: std::net::TcpStream, tier: Option<i64>) {
+pub(super) fn catalog_reply(socket: std::net::TcpStream, tier: Option<i64>) {
     let endpoint = format!("http://{}/v1", socket.local_addr().unwrap());
     let body = match tier {
         Some(level) => json!({"code":200,"data":{
@@ -128,10 +128,7 @@ async fn older_submit_cannot_restore_a_grant_after_a_newer_catalog() {
         let active = pa
             .gate
             .install(epoch.as_str().unwrap(), || {
-                Ok(Running {
-                    gateway: gateway.clone(),
-                    harness,
-                })
+                Running::bind(gateway.clone(), harness)
             })
             .unwrap_or_else(|_| panic!("failed to install test session"));
         let first = input("test earlier submission");

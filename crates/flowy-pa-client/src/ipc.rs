@@ -157,6 +157,16 @@ impl PaIpc {
         Self::with_auth(root, AuthClient::from_env())
     }
 
+    /// Bind the native host once. Only the committed notice ID crosses this
+    /// boundary. An error means its delivery acknowledgement is unknown.
+    #[must_use]
+    pub fn on_notification(
+        &self,
+        send: impl Fn(&str) -> Result<bool, String> + Send + Sync + 'static,
+    ) -> bool {
+        self.gate.workspace.notify.set(Box::new(send)).is_ok()
+    }
+
     pub fn with_auth(root: PathBuf, auth: AuthClient) -> Self {
         Self {
             gate: Arc::new(SessionGate::new(root, auth)),

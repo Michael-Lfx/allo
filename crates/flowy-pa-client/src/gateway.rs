@@ -451,7 +451,22 @@ impl Gateway {
         session: &Session,
         catalog: &AvailableModels,
     ) -> Result<Self, String> {
-        Self::check_service(auth)?;
+        Self::for_workspace(auth, auth_root, session, Some(catalog))
+    }
+
+    /// No catalog means only local operations. No model route exists until an
+    /// authorized refresh. A non-default issuer cannot gain cloud routes.
+    pub(crate) fn for_workspace(
+        auth: &AuthClient,
+        auth_root: &Path,
+        session: &Session,
+        catalog: Option<&AvailableModels>,
+    ) -> Result<Self, String> {
+        let routes: &'static [&'static str] = match Self::check_service(auth) {
+            Ok(()) => &CLOUD_ROUTES,
+            Err(_) if catalog.is_none() => &[],
+            Err(error) => return Err(error),
+        };
         let id = session
             .user_id
             .filter(|id| *id > 0)
@@ -461,12 +476,12 @@ impl Gateway {
         }
         Self::assemble(
             auth.clone(),
-            SessionStore::new(auth_root.to_owned()),
+            SessionStore::for_config(auth_root.to_owned(), auth.config()),
             session,
             owner_key(id),
             catalog,
             RoutePolicy {
-                routes: &CLOUD_ROUTES,
+                routes,
                 required_level: 0,
                 request_limit: None,
             },
@@ -529,7 +544,7 @@ impl Gateway {
             store,
             &session,
             owner,
-            &catalog,
+            Some(&catalog),
             RoutePolicy {
                 routes,
                 required_level,
@@ -543,16 +558,32 @@ impl Gateway {
         store: SessionStore,
         session: &Session,
         owner: String,
-        catalog: &AvailableModels,
+        catalog: Option<&AvailableModels>,
         RoutePolicy {
             routes,
             required_level,
             request_limit,
         }: RoutePolicy,
     ) -> Result<Self, String> {
-        let eligible = permitted_routes(catalog, routes, required_level)?;
-        let model =
-            eligible.first().cloned().ok_or("no enabled cloud route")?;
+        let (eligible, model) = if let Some(catalog) = catalog {
+            let eligible = permitted_routes(catalog, routes, required_level)?;
+            let model =
+                eligible.first().cloned().ok_or("no enabled cloud route")?;
+            (eligible, model)
+        } else {
+            // Pi needs a logical identity. Dispatch only ever uses the current
+            // physical routes and never sends a request to this identity.
+            (
+                Vec::new(),
+                Model::new(
+                    "flowy-workspace",
+                    "Flowy",
+                    Api::OpenaiCompletions,
+                    "flowy",
+                    DEFAULT_BASE_URL,
+                ),
+            )
+        };
         let http = flowy_http::configure_async(reqwest::Client::builder())
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())

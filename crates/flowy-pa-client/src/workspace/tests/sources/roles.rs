@@ -90,10 +90,9 @@ async fn run(work: bool, keywords: bool) {
     let harness = Harness::open(&base, OWNER, model, stream).unwrap();
     assert!(
         pa.gate
-            .install(epoch.as_str().unwrap(), || Ok(Running {
-                harness,
-                gateway
-            }))
+            .install(epoch.as_str().unwrap(), || Running::bind(
+                gateway, harness
+            ))
             .is_ok()
     );
     let keyword_prompt = format!("请联网搜索「{QUERY}」");

@@ -6,6 +6,10 @@ pub use production::{BriefUsage, WorkspaceWork};
 pub trait BriefWork: Send + Sync {
     /// The current verified workspace binding, independent of window visibility.
     fn current(&self) -> Option<Grant>;
+    /// Finish any blocking route checks before revalidating the operation.
+    fn prepare(&self) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
     /// Bind exactly one work to this original operation. Check the grant again at dispatch.
     fn start(
         &self,
@@ -160,7 +164,22 @@ async fn execute(
         return Ok(if active()? { saved } else { State::Pending });
     }
     let store = h.app_store("morning-brief")?;
-    let visible = sources(h)?;
+    let mut visible = sources(h)?;
+    let prepare =
+        store.transaction(|tx| run::needs_work(&Rows(tx), op, &visible))?;
+    let allowed = if prepare {
+        let allowed = work.prepare().await;
+        if !active()? {
+            return Ok(State::Pending);
+        }
+        visible = sources(h)?;
+        allowed
+    } else {
+        false
+    };
+    if !active()? {
+        return Ok(State::Pending);
+    }
     let next =
         store.transaction(|tx| run::begin(&Rows(tx), op, grant, &visible))?;
     if !active()? {
@@ -178,7 +197,8 @@ async fn execute(
     };
     let state = match next {
         Step::Known(state) => state,
-        Step::Start(input) => finish(work.start(input).await)?,
+        Step::Start(input) if allowed => finish(work.start(input).await)?,
+        Step::Start(_) => finish(WorkResult::Failed)?,
         Step::Lookup(input) => finish(work.lookup(input).await)?,
     };
     if !active()? {

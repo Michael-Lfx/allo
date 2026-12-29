@@ -5,6 +5,8 @@ use std::{io::Write, net::TcpListener, path::Path, time::Duration};
 
 #[path = "session/periods.rs"]
 mod periods;
+#[path = "session/schedule.rs"]
+mod schedule;
 
 fn request(epoch: &Value, body: Value) -> Value {
     json!({"v":1,"requestId":uuid::Uuid::now_v7().to_string(),"epoch":epoch,"body":body})
