@@ -654,5 +654,61 @@
     "changes": "Use IPC pages and cumulative live text",
     "tests": "frontend/assistant-web/tests/input.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/markdown.tsx",
+    "target": "frontend/design-system/src/rome/markdown.tsx",
+    "changes": "Use non-loading HTML, image and link rendering with local plugins",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/markdown.css",
+    "target": "frontend/design-system/src/rome/markdown.css",
+    "changes": "Scan workspace package sources and use bundled KaTeX",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/markdown-plugins.ts",
+    "target": "frontend/design-system/src/rome/markdown-plugins.ts",
+    "changes": "Local dynamic imports only",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/code-highlighter.ts",
+    "target": "frontend/design-system/src/rome/code-highlighter.ts",
+    "changes": "Resolve Vite TS worker",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/code-highlighter.worker.ts",
+    "target": "frontend/design-system/src/rome/code-highlighter.worker.ts",
+    "changes": "Run Shiki in dedicated module worker",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/diagram-renderer.ts",
+    "target": "frontend/design-system/src/rome/diagram-renderer.ts",
+    "changes": "Restrict SVG output to local diagrams",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/mermaid-download-menu.tsx",
+    "target": "frontend/design-system/src/rome/mermaid-download-menu.tsx",
+    "changes": "Local popover imports, disabled for PA message content",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
   }
 ]

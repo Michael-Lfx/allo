@@ -28,6 +28,7 @@ export default defineConfig({
   plugins: [react(), themeBoot(), productionBoundary()],
   css: { postcss: { plugins: [tailwind()] } },
   base: "./",
+  worker: { format: "es" },
   publicDir: false,
   envDir: false,
   server: { host: "127.0.0.1", port: 1420, strictPort: true },

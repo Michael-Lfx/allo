@@ -31,6 +31,11 @@ const port: Port = {
           text:body.text,uploadIds:[],assets:[],createdAt:new Date().toISOString()});
         data={inputId:body.inputId,messageId,intake:"accepted",turnId:null,disposition:null,links:[]};
         pending.set(body.inputId,data);
+        if(body.text==="[markdown]") messages.push({
+          messageId:crypto.randomUUID(),taskId:body.taskId,turnId:"md",replyTo:messageId,origin:"main",
+          uploadIds:[],assets:[],createdAt:new Date().toISOString(),
+          text:"**Local** ![No load](https://example.invalid/no.png) [No link](https://example.invalid) <iframe src='https://example.invalid'></iframe>\n\n```js\nconst n = 3;\n```\n\n$$\na^2 + b^2\n$$\n\n```mermaid\ngraph LR\nA --> B\n```"
+        });
         if(body.text==="[drop]") throw Error("Simulated lost response");
         break;
       }

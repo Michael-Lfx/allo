@@ -86,3 +86,10 @@
 | packages/web/src/components/chat/ConciergeTranscript.tsx | frontend/assistant-web/src/rome/ConciergeTranscript.tsx | Render persisted PA messages without provider filters | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/ConciergeGroup.tsx | frontend/assistant-web/src/rome/ConciergeGroup.tsx | Preserve every origin and raw message | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/MessageList.tsx | frontend/assistant-web/src/rome/MessageList.tsx | Use IPC pages and cumulative live text | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/ui/src/markdown.tsx | frontend/design-system/src/rome/markdown.tsx | Use non-loading HTML, image and link rendering with local plugins | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/markdown.css | frontend/design-system/src/rome/markdown.css | Scan workspace package sources and use bundled KaTeX | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/markdown-plugins.ts | frontend/design-system/src/rome/markdown-plugins.ts | Local dynamic imports only | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/code-highlighter.ts | frontend/design-system/src/rome/code-highlighter.ts | Resolve Vite TS worker | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/code-highlighter.worker.ts | frontend/design-system/src/rome/code-highlighter.worker.ts | Run Shiki in dedicated module worker | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/diagram-renderer.ts | frontend/design-system/src/rome/diagram-renderer.ts | Restrict SVG output to local diagrams | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/mermaid-download-menu.tsx | frontend/design-system/src/rome/mermaid-download-menu.tsx | Local popover imports, disabled for PA message content | frontend/checks/markdown.test.ts | MIT |

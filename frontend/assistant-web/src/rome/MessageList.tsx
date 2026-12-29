@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@flowy/design-system";
 import type { Transcript } from "../assistant-api/transcript";
+import { Markdown } from "@flowy/design-system/markdown";
 import { ConciergeTranscript } from "./ConciergeTranscript";
 
 export function MessageList({chat}:{chat:Transcript}) {
@@ -20,6 +21,6 @@ export function MessageList({chat}:{chat:Transcript}) {
     {next && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
     {unavailable && <Button variant="outline" onClick={()=>void chat.refresh()}>{t("retryRead")}</Button>}
     <ConciergeTranscript messages={messages}/>
-    {previews.map(item=><p key={item.messageId} className="preview-text">{item.text}</p>)}
+    {previews.map(item=><Markdown key={item.messageId} controls={false}>{item.text}</Markdown>)}
   </div>;
 }

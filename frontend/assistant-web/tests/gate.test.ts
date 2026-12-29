@@ -34,3 +34,15 @@ test("scale preference permits only the literal designated key",()=>{
   expect(()=>checkSource("assistant-web","prefs.ts",'localStorage.setItem("flowy-ui-scale-secret","large")')).toThrow();
   checkSource("assistant-web","prefs.ts",'localStorage.setItem("flowy-ui-scale","large")');
 });
+
+import { ConciergeGroup } from "../src/rome/ConciergeGroup";
+test("PV07 formatted main responses are inert and preserve visible fault text",()=>{
+  const html=renderToStaticMarkup(createElement(ConciergeGroup,{message:{
+    messageId:"one",taskId:null,turnId:null,replyTo:null,origin:"main",createdAt:"2026-01-01T00:00:00Z",
+    text:"**provider_failure** [example](https://example.invalid) ![photo](https://example.invalid/p.png) <iframe src='https://example.invalid'></iframe>",
+    uploadIds:[],assets:[],
+  }}));
+  expect(html).toContain('data-streamdown="strong"');
+  expect(html).toContain("provider_failure");
+  expect(html).not.toMatch(/<(img|iframe|script|a)\b/i);
+});

@@ -8,12 +8,15 @@ export type Layer = (typeof packages)[number];
 // Keep both manifests and imports explicit. Unknown aliases and package internals fail closed.
 const allowed: Record<Layer, string[]> = {
   "assistant-web": [
+    "@flowy/design-system/markdown", "@flowy/design-system/markdown.css",
     "react-router-dom", "@tanstack/react-query",
     "i18next", "react-i18next", "i18next-browser-languagedetector",
     "react", "react-dom", "react-dom/client", "@flowy/design-system",
     "@flowy/design-system/styles.css", "@flowy/desktop-bridge",
   ],
   "design-system": [
+    "streamdown", "@streamdown/code", "@streamdown/cjk", "@streamdown/math",
+    "katex", "pele", "pele/lazy",
     "react",
     "react-dom",
     "@radix-ui/react-avatar",
@@ -63,7 +66,7 @@ function checkImport(layer: Layer, file: string, spec: string) {
 // Check capability access, not words in messages, translations or type declarations.
 const restricted = new Set([
   "__TAURI__", "__TAURI_INTERNALS__", "fetch", "XMLHttpRequest", "WebSocket",
-  "EventSource", "sendBeacon", "indexedDB", "sessionStorage",
+  "EventSource", "sendBeacon", "indexedDB", "sessionStorage", "SharedWorker",
 ]);
 
 function checkCapability(node: ts.Node, file: string) {
@@ -104,6 +107,23 @@ export function checkSource(layer: Layer, file: string, source: string) {
     checkImport(layer, file, spec.text);
   }
   function visit(node: ts.Node) {
+    if (ts.isIdentifier(node) && node.text==="Worker" && !ts.isTypeReferenceNode(node.parent)
+        && !ts.isTypeOfExpression(node.parent)) {
+      const ctor = node.parent;
+      const args = ts.isNewExpression(ctor) ? ctor.arguments : undefined;
+      const url = args?.[0];
+      const options = args?.[1];
+      if (layer!=="design-system" || file.replaceAll("\\","/")!=="rome/code-highlighter.ts" ||
+          !url || !ts.isNewExpression(url) || url.expression.getText(ast)!=="URL" ||
+          url.arguments?.length!==2 || !ts.isStringLiteral(url.arguments[0]) ||
+          url.arguments[0].text!=="./code-highlighter.worker.ts" ||
+          url.arguments[1].getText(ast)!=="import.meta.url" || !options ||
+          !ts.isObjectLiteralExpression(options) ||
+          !options.properties.some(p=>ts.isPropertyAssignment(p) && p.name.getText(ast)==="type" &&
+            ts.isStringLiteral(p.initializer) && p.initializer.text==="module")) {
+        throw Error("B1-FE-03: unexpected worker in " + file);
+      }
+    }
     checkCapability(node, file);
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier) inspect(node.moduleSpecifier);
