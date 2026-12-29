@@ -10,10 +10,12 @@ function sample(id: string) {
 
 for (const id of ["L4", "H2"]) test("PV01-" + id + " rejects disguised errors", () => {
   const {command, response} = sample(id);
-  const error = response.error ?? response.data;
+  expect(response.ok).toBe(false);
+  expect(response.error.code).toBe(id === "L4" ? "INVALID_INPUT" : "STALE_WAIT");
+  const error = response.error;
   const {v, requestId, epoch} = response;
   expect(() => decode(command, {v, requestId, epoch, ok: true, data: error})).toThrow();
-  expect(decode(command, {v, requestId, epoch, ok: false, error})).toEqual({v, requestId, epoch, ok: false, error});
+  expect(decode(command, response)).toEqual({v, requestId, epoch, ok: false, error});
 });
 
 test("B1 Zod belongs to assistant-api", () => {
