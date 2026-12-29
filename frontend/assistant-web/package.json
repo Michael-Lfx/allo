@@ -1,0 +1,12 @@
+{
+  "name": "@flowy/assistant-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@flowy/design-system": "workspace:*",
+    "@flowy/desktop-bridge": "workspace:*",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  }
+}

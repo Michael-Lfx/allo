@@ -1,0 +1,32 @@
+{
+  "name": "@flowy/pa",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "bun@1.4.0",
+  "workspaces": [
+    "frontend/design-system",
+    "frontend/desktop-bridge",
+    "frontend/assistant-web"
+  ],
+  "scripts": {
+    "dev": "bun --bun vite frontend/assistant-web",
+    "build": "bun --bun vite build frontend/assistant-web",
+    "preview": "bun --bun vite preview frontend/assistant-web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
+    "test:frontend": "bun test frontend/checks",
+    "check:frontend": "bun install --frozen-lockfile && bun run test:frontend && bun run typecheck && bun run build"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "@types/node": "22.19.7",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.5",
+    "@vitejs/plugin-react": "4.7.0",
+    "typescript": "5.9.3",
+    "vite": "6.4.6"
+  },
+  "overrides": {
+    "@radix-ui/react-dialog": "1.1.15"
+  }
+}

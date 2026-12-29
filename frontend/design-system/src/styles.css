@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.55 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --flowy-background: #faf8f4;
+  --flowy-surface: #fffefa;
+  --flowy-ink: #2d2926;
+  --flowy-muted: #706960;
+  --flowy-line: #ded9d2;
+  --flowy-accent: #c54b2e;
+  --flowy-dim: #19161255;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --flowy-background: #1c1b1a;
+    --flowy-surface: #272624;
+    --flowy-ink: #f8f4ec;
+    --flowy-muted: #c1bab2;
+    --flowy-line: #46413d;
+    --flowy-accent: #ff8866;
+    --flowy-dim: #0008;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--flowy-ink); background: var(--flowy-background); }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--flowy-accent); outline-offset: 3px; }
+.flowy-button {
+  padding: .55rem 1.25rem;
+  border: 1px solid var(--flowy-line);
+  border-radius: 999px;
+  background: var(--flowy-surface);
+  font-size: .9rem;
+  font-weight: 500;
+}
+.flowy-button:hover { border-color: var(--flowy-accent); }
+.flowy-overlay { position: fixed; inset: 0; background: var(--flowy-dim); }
+.flowy-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(25rem, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 1.5rem;
+  border-radius: 1.25rem;
+  background: var(--flowy-surface);
+  box-shadow: 0 12px 72px var(--flowy-dim);
+}
+.flowy-dialog h2 { margin: 0; font-size: 1.2rem; }
+.flowy-dialog p { color: var(--flowy-muted); }
+.flowy-dialog .flowy-button { display: block; margin: 1.5rem 0 0 auto; }
