@@ -20,6 +20,7 @@ impl std::fmt::Debug for AttemptRef {
 }
 
 pub type AttemptRecorder = Arc<dyn Fn(AttemptRef) -> Outcome<()> + Send + Sync>;
+pub type AttemptGuard = Arc<dyn Fn(&str) -> Outcome<()> + Send + Sync>;
 pub type AttemptLookup =
     Arc<dyn Fn(&str, &str) -> Outcome<Vec<AttemptRef>> + Send + Sync>;
 
@@ -40,7 +41,25 @@ pub(super) fn task_key(session: &str) -> Outcome<(&str, u64)> {
     Ok((id, revision))
 }
 
+fn source(session: &str) -> Outcome<&str> {
+    match session.strip_prefix("chat/") {
+        Some(id) if !id.contains('/') => Ok(id),
+        None if session.contains('/') => Ok(session),
+        _ => Err("unknown attempt source".into()),
+    }
+}
+
 impl Harness {
+    /// Check the original input before each new transport attempt, including
+    /// fallbacks. Do not require completion of a prior charge lookup.
+    pub fn attempt_guard(&self) -> AttemptGuard {
+        let weak = Arc::downgrade(&self.inner);
+        Arc::new(move |session| {
+            live(&weak)?.store()?.active_attempt(source(session)?)?;
+            Ok(())
+        })
+    }
+
     /// Read private attribution from a closed workspace without running recovery.
     /// The client obtains the account key from its authorized session.
     pub fn read_closed_attempts(
@@ -75,13 +94,7 @@ impl Harness {
             {
                 return Err("incomplete attempt".into());
             }
-            let input = match attempt.session.strip_prefix("chat/") {
-                Some(id) if !id.contains('/') => id,
-                None if attempt.session.contains('/') => {
-                    attempt.session.as_str()
-                }
-                _ => return Err("unknown attempt source".into()),
-            };
+            let input = source(&attempt.session)?;
             live(&weak)?.store()?.record_attempt(input, &attempt)
         })
     }

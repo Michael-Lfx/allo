@@ -9,6 +9,70 @@ use tokio::time::sleep;
 type Check<T> = Result<T, &'static str>;
 const LEAP: &str = "闰年二月有几天？";
 
+// Only the shape, never the text or the file references supplied by a model.
+fn tool_trace(context: &Context, call: &rpi_ai::types::ToolCall) -> Value {
+    let written = context.messages.iter().rev().find_map(|m| {
+        let rpi_ai::Message::ToolResult(result) = m else {
+            return None;
+        };
+        if result.is_error
+            || !matches!(result.tool_name.as_str(), "write" | "edit")
+        {
+            return None;
+        }
+        let receipt: Value = serde_json::from_str(&rpi_ai::Content::text_only(
+            &result.content,
+            "",
+        ))
+        .ok()?;
+        receipt["path"].as_str().map(str::to_owned)
+    });
+    let validated = context
+        .tools
+        .iter()
+        .find(|t| t.name == call.name)
+        .and_then(|t| rpi_ai::validate_tool_arguments(t, call).ok());
+    let args = validated.as_ref().unwrap_or(&call.arguments);
+    let path = if call.name == "execute_action" {
+        &args["json_args"]["path"]
+    } else {
+        &args["name"]
+    };
+    json!({"valid":validated.is_some(),"written":written.is_some(),"exact":written.as_ref().is_some_and(|p|path==p),
+        "show":args["action_name"]=="core:show_file","object":args["json_args"].is_object(),"string":args["json_args"].is_string(),
+        "fields":args.as_object().map(serde_json::Map::len),"nested":args["json_args"].as_object().map(serde_json::Map::len),
+        "relative":path.as_str().is_some_and(|s|s.starts_with("./")||s.starts_with(".\\"))})
+}
+
+pub(super) fn call_shape(
+    turn: &str,
+    context: &Context,
+    message: &AssistantMessage,
+) {
+    for item in &message.content {
+        let rpi_ai::Content::ToolCall(call) = item else {
+            continue;
+        };
+        if matches!(call.name.as_str(), "execute_action" | "read") {
+            println!(
+                "live_file_shape {}",
+                json!({"turn":turn,"kind":call.name,"shape":tool_trace(context,call)})
+            );
+        }
+        if call.name != "chat_start" {
+            continue;
+        }
+        let args = &call.arguments;
+        let present =
+            |k: &str| args[k].as_str().is_some_and(|v| !v.trim().is_empty());
+        let shape = json!({"turn":turn,"title":present("title"),"brief":present("brief"),
+            "parameters":args.as_object().map(serde_json::Map::len),
+            "upload_count":args["upload_ids"].as_array().map(Vec::len),
+            "depth_valid":args.get("depth").is_none_or(|v|matches!(v.as_str(),Some("quick"|"standard"|"deep")))});
+        println!("live_start_shape {shape}");
+    }
+}
+
 fn leap_answer(text: &str) -> bool {
     // This narrow check deliberately sends longer or ambiguous answers for review.
     let compact: String = text
@@ -63,6 +127,18 @@ mod documents;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Manual approved account and a paid inference window required"]
+async fn live_pair() -> Check<()> {
+    documents::pair::pair().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required"]
+async fn live_revision() -> Check<()> {
+    documents::revision::revision().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required"]
 async fn live_attachment() -> Check<()> {
     documents::attachment().await
 }
@@ -82,6 +158,7 @@ struct Window {
     ipc: PaIpc,
     epoch: Value,
     gateway: Gateway,
+    workspace: PathBuf,
 }
 
 fn bounded(mut gateway: Gateway, limit: usize) -> Check<Gateway> {
@@ -147,6 +224,17 @@ impl Window {
         let (ipc, epoch) = Self::signed(scenario).await?;
         let gate = ipc.gate.clone();
         let id = epoch.as_str().ok_or("missing epoch")?.to_owned();
+        // A previous commission with the same subject would make an
+        // otherwise unambiguous revision ambiguous. Keep its evidence.
+        let trial = matches!(scenario, "pair" | "revision" | "brief")
+            .then(uuid::Uuid::now_v7);
+        let mut workspace = gate.store.root().to_owned();
+        if let Some(trial) = trial {
+            workspace.push(trial.to_string());
+            std::fs::create_dir(&workspace)
+                .map_err(|_| "new trial directory")?;
+        }
+        let root = workspace.clone();
         let gateway = tokio::task::spawn_blocking(move || -> Check<Gateway> {
             let session =
                 gate.authorized(&id).map_err(|_| "session changed")?;
@@ -164,22 +252,21 @@ impl Window {
                 .map_err(|_| "no permitted route")?,
                 limit,
             )?;
-            gate.install(&id, || {
-                Running::open(gateway.clone(), gate.store.root())
-            })
-            .map_err(|_| "workspace unavailable")?;
+            gate.install(&id, || Running::open(gateway.clone(), &root))
+                .map_err(|_| "workspace unavailable")?;
             Ok(gateway)
         })
         .await
         .map_err(|_| "startup failed")??;
         println!(
             "live_start {}",
-            json!({"scenario":scenario,"max":limit,"allowed":gateway.0.routes.lock().unwrap().iter().map(|m|&m.id).collect::<Vec<_>>()})
+            json!({"scenario":scenario,"trial":trial.map(|id|id.to_string()),"max":limit,"generation_verified":ipc.gate.authorized(epoch.as_str().ok_or("missing epoch")?).is_ok(),"allowed":gateway.0.routes.lock().unwrap().iter().map(|m|&m.id).collect::<Vec<_>>()})
         );
         Ok(Self {
             ipc,
             epoch,
             gateway,
+            workspace,
         })
     }
 
@@ -436,8 +523,12 @@ fn read_charge(
     for delay in [0, 1, 3, 6] {
         std::thread::sleep(Duration::from_secs(delay));
         let session = authorize()?;
-        let usage =
-            auth.credits_usage_by_turn(&session.access_token, id).ok()?;
+        let usage = match auth.credits_usage_by_turn(&session.access_token, id)
+        {
+            Ok(usage) => usage,
+            Err(AuthError::Transport) => continue,
+            Err(_) => return None,
+        };
         authorize()?;
         if usage.calls.is_empty() && delay < 6 {
             continue;

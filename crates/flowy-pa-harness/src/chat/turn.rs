@@ -7,6 +7,22 @@ pub(crate) enum Landing {
 }
 
 impl Store {
+    pub(crate) fn start_main(&self, msg: &mut super::Message) -> Outcome<()> {
+        let turn = crate::id();
+        let changed = self.db.execute(
+            "UPDATE chat_message SET body=json_set(body,'$.turn_id',?1,'$.status','running')
+             WHERE id=?2 AND parent IS NULL AND json_extract(body,'$.task_id') IS NULL
+             AND json_extract(body,'$.status')='queued' AND json_extract(body,'$.turn_id') IS NULL",
+            params![turn,msg.id],
+        ).map_err(err)?;
+        if changed != 1 {
+            return Err("main input no longer queued".into());
+        }
+        msg.turn_id = Some(turn);
+        msg.status = "running".into();
+        Ok(())
+    }
+
     // The Work conversation owns its receipt. A forwarded request keeps
     // its original Main receipt even when it targets several tasks.
     pub(crate) fn take_turn(

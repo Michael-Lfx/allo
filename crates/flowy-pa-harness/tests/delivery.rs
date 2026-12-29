@@ -1760,7 +1760,10 @@ async fn late_edit_keeps_a_detail_only_present_in_the_actual_private_copy() {
     joint_delivery(
         true,
         false,
-        Some(HTML.replace("喝早茶", &format!("喝早茶，预约号 {unique}"))),
+        Some(
+            HTML.replace("喝早茶", &format!("喝早茶，预约号 {unique}"))
+                .replace("</body>", "<footer>第三天吃海鲜。</footer></body>"),
+        ),
     )
     .await;
 }
@@ -1902,6 +1905,17 @@ async fn joint_delivery(
                     "read_action",
                     json!({"action_name":"core:show_file"}),
                 ),
+                Some("read_action") if original.is_some() => {
+                    Content::tool_call(
+                        "update",
+                        "edit",
+                        json!({"edits":[
+                            {"old_string":"第三天吃海鲜。","new_string":"第三天吃海鲜粥。"},
+                            {"old_string":"盐田吃海鲜。","new_string":"盐田吃海鲜粥。"}
+                        ]}),
+                    )
+                }
+                Some("edit") => show(),
                 Some("read_action") => show(),
                 Some("execute_action") => {
                     let r = last.unwrap();

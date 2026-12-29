@@ -11,7 +11,7 @@ mod pi;
 mod work;
 
 pub use assets::Asset;
-pub use attempts::{AttemptLookup, AttemptRecorder, AttemptRef};
+pub use attempts::{AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef};
 pub use chat::application::{
     AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
 };

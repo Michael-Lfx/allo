@@ -14,7 +14,8 @@ use flowy_account::{
     DEFAULT_CHANNEL, Session, SessionStore, TurnCreditUsage,
 };
 use flowy_pa_harness::{
-    AttemptLookup, AttemptRecorder, AttemptRef, Harness, WorkResolver,
+    AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef, Harness,
+    WorkResolver,
 };
 use rpi_agent::StreamFn;
 use rpi_ai::{
@@ -122,7 +123,13 @@ struct Binding {
     request_limit: Option<usize>,
     turns: Mutex<Turns>,
     streams: Arc<ActiveStreams>,
-    attempts: OnceLock<(AttemptRecorder, AttemptLookup)>,
+    attempts: OnceLock<WorkspaceAttempts>,
+}
+
+struct WorkspaceAttempts {
+    current: AttemptGuard,
+    record: AttemptRecorder,
+    lookup: AttemptLookup,
 }
 
 #[derive(Default)]
@@ -600,7 +607,11 @@ impl Gateway {
         self.check_owner()?;
         self.0
             .attempts
-            .set((harness.attempt_recorder(), harness.attempt_lookup()))
+            .set(WorkspaceAttempts {
+                current: harness.attempt_guard(),
+                record: harness.attempt_recorder(),
+                lookup: harness.attempt_lookup(),
+            })
             .map_err(|_| "account already bound to a workspace".into())
     }
 
@@ -609,9 +620,8 @@ impl Gateway {
         input_id: &str,
     ) -> Result<Vec<AttemptRef>, String> {
         self.check_owner()?;
-        let (_, lookup) =
-            self.0.attempts.get().ok_or("workspace unavailable")?;
-        let attempts = lookup(self.owner(), input_id)?;
+        let access = self.0.attempts.get().ok_or("workspace unavailable")?;
+        let attempts = (access.lookup)(self.owner(), input_id)?;
         self.check_owner()?;
         let expected = if input_id.contains('/') {
             input_id.to_string()
@@ -859,6 +869,16 @@ impl Gateway {
             else {
                 continue;
             };
+            let origin = binding.attempts.get().zip(run.as_ref()).filter(
+                |(_, (id, _))| {
+                    id.starts_with("chat/")
+                        || id.starts_with("work/")
+                        || id.starts_with("report/")
+                },
+            );
+            if let Some((access, (id, _))) = origin {
+                (access.current)(id).map_err(|_| "input no longer active")?;
+            }
             let turn = reserve(
                 &binding.turns,
                 binding.request_limit,
@@ -866,15 +886,8 @@ impl Gateway {
                 run.as_ref().map(|(name, token)| (name.as_str(), token)),
                 &inference,
             )?;
-            if let Some((record, _)) = binding.attempts.get()
-                && let Some((run_id, _)) = &run
-                && (run_id.starts_with("chat/")
-                    || run_id.starts_with("work/")
-                    || run_id.starts_with("report/"))
-            {
-                // A missing local mapping leaves this attempt unattributed.
-                // It must not cause a model replay or prevent useful work.
-                let _ = record(AttemptRef {
+            if let Some((access, (run_id, _))) = origin {
+                let saved = (access.record)(AttemptRef {
                     owner: binding.owner.clone(),
                     session: run_id.clone(),
                     turn_id: turn.clone(),
@@ -886,6 +899,12 @@ impl Gateway {
                         .and_then(|time| u64::try_from(time.as_millis()).ok())
                         .unwrap_or_default(),
                 });
+                // A failed attribution alone cannot justify a replay. Distinguish
+                // a storage failure from a revision lost during reservation.
+                if saved.is_err() {
+                    (access.current)(run_id)
+                        .map_err(|_| "input no longer active")?;
+                }
             }
             if self.is_revoked()
                 || signal.is_cancelled()
@@ -943,6 +962,10 @@ impl Gateway {
                 }
                 started = true;
                 if let Event::Done { message, .. } = &event {
+                    #[cfg(test)]
+                    if binding.request_limit.is_some() {
+                        acceptance::call_shape(&turn, context, message);
+                    }
                     let outcome = completed_outcome(
                         context,
                         message,
@@ -1002,6 +1025,13 @@ impl Gateway {
             stream_idle_timeout: Some(Duration::from_secs(45)),
             ..Default::default()
         };
+        #[cfg(test)]
+        if binding.request_limit.is_some() {
+            println!(
+                "live_transport {}",
+                json!({"turn":turn,"route":model.id})
+            );
+        }
         provider.stream_simple(model, context, &options).await
     }
 

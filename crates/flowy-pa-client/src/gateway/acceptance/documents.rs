@@ -2,6 +2,75 @@
 use super::*;
 use flowy_pa_harness::Task;
 
+pub(super) mod pair;
+pub(super) mod revision;
+
+// These fixtures use either daily timetables, a column per meal, or one
+// row per field under a day label. Unknown layouts require manual review.
+fn third_day_dinner(html: &str, dish: &str) -> bool {
+    let doc = scraper::Html::parse_document(html);
+    let sections =
+        scraper::Selector::parse("h1,h2,h3,h4,caption,table,tr").unwrap();
+    let cells = scraper::Selector::parse("td,th").unwrap();
+    let mut current = None;
+    let mut dinner_col = None;
+    let mut matched = false;
+    for node in doc.select(&sections) {
+        let tag = node.value().name();
+        if tag == "table" {
+            dinner_col = None;
+            continue;
+        }
+        let text = node
+            .text()
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<String>()
+            .to_lowercase();
+        for (day, labels) in [
+            (1, ["第一天", "第1天", "day1", "d1"]),
+            (2, ["第二天", "第2天", "day2", "d2"]),
+            (3, ["第三天", "第3天", "day3", "d3"]),
+        ] {
+            if labels.iter().any(|label| text.starts_with(label)) {
+                current = Some(day);
+            }
+        }
+        if tag != "tr" {
+            continue;
+        }
+        let fields: Vec<_> = node
+            .select(&cells)
+            .map(|td| td.text().collect::<String>())
+            .collect();
+        if fields.iter().any(|item| item.trim() == "午餐")
+            && fields.iter().any(|item| item.trim() == "晚餐")
+        {
+            dinner_col = fields.iter().position(|item| item.trim() == "晚餐");
+            continue;
+        }
+        if !text.contains(dish) {
+            continue;
+        }
+        if current != Some(3) {
+            return false;
+        }
+        if let Some(i) = dinner_col {
+            if fields.get(i).is_none_or(|cell| !cell.contains(dish)) {
+                return false;
+            }
+            matched = true;
+        } else {
+            if text.contains("午餐") || text.contains("午饭") {
+                return false;
+            }
+            matched |=
+                ["晚餐", "晚饭", "晚膳"].iter().any(|m| text.contains(m));
+        }
+    }
+    matched
+}
+
 const NOTES: &str = "分馆代号：澄江-47\n开放日：每周三\n柜台名称：青藤\n";
 
 fn check(valid: bool, reason: &'static str) -> Check<()> {
@@ -26,19 +95,16 @@ fn terminal(view: &Snapshot, source: &str) -> bool {
 struct Material {
     id: String,
     note: &'static str,
-    path: tempfile::TempPath,
+    path: PathBuf,
+    _dir: tempfile::TempDir,
 }
 
 impl Window {
     async fn upload(&self, note: &'static str) -> Check<Material> {
-        let file = tempfile::Builder::new()
-            .prefix("flowy-")
-            .suffix(".txt")
-            .tempfile()
-            .map_err(|_| "fixture")?
-            .into_temp_path();
+        let dir = tempfile::tempdir().map_err(|_| "fixture")?;
+        let file = dir.path().join("资料.txt");
         std::fs::write(&file, note).map_err(|_| "fixture")?;
-        let path = file.to_path_buf();
+        let path = file.clone();
         let pick = data(
             self.ipc
                 .pa_upload_select(
@@ -70,6 +136,7 @@ impl Window {
             id,
             note,
             path: file,
+            _dir: dir,
         })
     }
 
@@ -155,7 +222,7 @@ fn closed(root: &Path, asset: &Value) -> Check<String> {
 
 pub(super) async fn attachment() -> Check<()> {
     let window = Window::start("attachment", 24).await?;
-    let root = window.ipc.gate.store.root().to_path_buf();
+    let root = window.workspace.clone();
     let material = window.upload(NOTES).await?;
     let key = uuid::Uuid::now_v7().to_string();
     let mut original_and_routed = false;

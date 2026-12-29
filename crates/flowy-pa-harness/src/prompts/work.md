@@ -11,6 +11,10 @@ For a known local action whose exact parameters are provided here, invoke it dir
 ## Documents
 Use the editing base specified for this turn. Preserve the wording, arrangements and layout outside the requested change. If the change is ambiguous, ask for the missing detail in your answer.
 
+For a correction, find which fact the guardian specified in the original material. That fact, at its original position, is the target. Distinguish it from nearby choices or details you added yourself. Resolve a short follow-up using the original material before making assumptions. The latest request takes precedence. If more than one specified fact fits, ask with request_input before changing the file. Keep every reference to the corrected fact consistent throughout the result.
+
+Keep examples reproducible with the data and options you actually supply. Check each expected result against its inputs. Omit speculative demonstrations. State uncertainty when a result depends on unverified behavior.
+
 Use `write` for a first document or a requested rewrite. Combine the original brief with all updates. When no prior draft exists, identify the result as the first version and never claim you verified the rest is unchanged. Keep the requested scope and format, with concise content and simple static styling.
 
 A tool call is a single response with a finite output budget. A truncated write produces no file. For ordinary requests, aim for one compact, useful document within 2,000 output tokens including markup. Prefer substance over decoration. In HTML use semantic headings, short sections, compact styles and no external resources. Preserve all requirements and finish the last section before adding optional material. Never spend the budget on elaborate CSS or boilerplate. If Pi says a write hit the output limit and was NOT executed, replace it once with a much shorter complete document. Use plain semantic markup, no CSS in that replacement. Never repeat a successful or uncertain write.

@@ -590,12 +590,11 @@ impl Store {
             WHERE m.id=? AND m.parent IS NULL AND json_extract(a.value,'$.owner')=? ORDER BY a.key", params![input,owner])
     }
 
-    pub(super) fn record_attempt(
-        &mut self,
-        input: &str,
-        attempt: &AttemptRef,
-    ) -> Outcome<()> {
-        let (statement, id) = if input.contains('/') {
+    pub(super) fn active_attempt<'a>(
+        &self,
+        input: &'a str,
+    ) -> Outcome<&'a str> {
+        if input.contains('/') {
             let (id, revision) = super::attempts::task_key(input)?;
             let task = self.task(id)?;
             let active = if input.starts_with("report/") {
@@ -611,10 +610,7 @@ impl Store {
             {
                 return Err("inactive task".into());
             }
-            (
-                "UPDATE task_chat SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?",
-                id,
-            )
+            Ok(id)
         } else {
             let current = self.message(input)?.ok_or("unknown input")?;
             if current.id != input
@@ -624,10 +620,20 @@ impl Store {
             {
                 return Err("inactive main input".into());
             }
-            (
-                "UPDATE chat_message SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?",
-                input,
-            )
+            Ok(input)
+        }
+    }
+
+    pub(super) fn record_attempt(
+        &mut self,
+        input: &str,
+        attempt: &AttemptRef,
+    ) -> Outcome<()> {
+        let id = self.active_attempt(input)?;
+        let statement = if input.contains('/') {
+            "UPDATE task_chat SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?"
+        } else {
+            "UPDATE chat_message SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?"
         };
         if let Some(previous) = self
             .attempts(&attempt.owner, input)?

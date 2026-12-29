@@ -87,9 +87,10 @@ fn charge_lookup_rejects_a_mismatched_attempt_before_any_billing_read() {
         gateway
             .0
             .attempts
-            .set((
-                Arc::new(|_| Ok(())),
-                Arc::new(move |owner, source| {
+            .set(WorkspaceAttempts {
+                current: Arc::new(|_| Ok(())),
+                record: Arc::new(|_| Ok(())),
+                lookup: Arc::new(move |owner, source| {
                     Ok(vec![AttemptRef {
                         owner: if other_account {
                             owner_key(2)
@@ -107,7 +108,7 @@ fn charge_lookup_rejects_a_mismatched_attempt_before_any_billing_read() {
                         reserved_at_ms: 1,
                     }])
                 }),
-            ))
+            })
             .ok()
             .unwrap();
         let count = gateway
@@ -142,9 +143,10 @@ fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
         gateway
             .0
             .attempts
-            .set((
-                Arc::new(|_| Ok(())),
-                Arc::new(move |owner, key| {
+            .set(WorkspaceAttempts {
+                current: Arc::new(|_| Ok(())),
+                record: Arc::new(|_| Ok(())),
+                lookup: Arc::new(move |owner, key| {
                     let index = keys.iter().position(|id| id == key).unwrap();
                     Ok(vec![AttemptRef {
                         owner: owner.to_string(),
@@ -159,7 +161,7 @@ fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
                         reserved_at_ms: 1,
                     }])
                 }),
-            ))
+            })
             .ok()
             .unwrap();
         let clock = clock();

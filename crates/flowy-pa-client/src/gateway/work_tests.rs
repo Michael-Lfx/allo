@@ -118,11 +118,26 @@ async fn independent_work_revisions_keep_their_routes_in_both_orders() {
         let change=serde_json::from_value(json!({"inputId":uuid::Uuid::now_v7().to_string(),"taskId":b_id,"expectedRevision":"1","kind":"message","text":"updated B","uploadIds":[],"waitId":null})).unwrap();
         let receipt = harness.input_submit(change).unwrap();
         assert_eq!(receipt.links[0].revision, "2");
-        respond(held_b.unwrap(), 403, "");
+        // A superseded revision must not spend a fallback request even
+        // when its original route explicitly allows a retry.
+        if order[0] == "task-A" {
+            respond(
+                held_b.unwrap(),
+                503,
+                r#"{"error":{"code":"model_unavailable"}}"#,
+            );
+        } else {
+            respond(held_b.unwrap(), 403, "");
+        }
         let (socket, turn, payload) = receive(&listener).await;
+        assert!(
+            payload["messages"].to_string().contains("updated B"),
+            "obsolete B v1 sent an extra request to {}",
+            payload["model"]
+        );
         assert_eq!(payload["model"], IDS[0]);
         let messages = payload["messages"].to_string();
-        assert!(messages.contains("updated B") && !messages.contains("task-A"));
+        assert!(!messages.contains("task-A"));
         assert!(messages.contains("Requested depth: deep"));
         b.push(turn);
         respond(socket, 403, "");
@@ -244,6 +259,284 @@ async fn independent_work_revisions_keep_their_routes_in_both_orders() {
             std::io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_omitted_upload_selection_gets_one_effect_free_correction() {
+    use flowy_pa_harness::{Input, UploadBinding};
+    for (correct, premature_ack, empty) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let (_auth, listener, gateway, models) = local_gateway();
+        *gateway.0.routes.lock().unwrap() = models;
+        listener.set_nonblocking(true).unwrap();
+        let harness = crate::client::open_account_harness(
+            &gateway,
+            workspace.path(),
+            &tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        let doc = |text: &str| UploadBinding {
+            name: "资料.txt".into(),
+            text: text.into(),
+            upload_id: uuid::Uuid::now_v7().to_string(),
+            sha256: format!("{:x}", Sha256::digest(text)),
+        };
+        let files = [doc("library-317"), doc("private-924")];
+        let input:Input = serde_json::from_value(json!({
+            "inputId":uuid::Uuid::now_v7().to_string(),"taskId":null,"expectedRevision":null,
+            "kind":"message","text":"按第一份资料写入门","uploadIds":[files[0].upload_id,files[1].upload_id],"waitId":null
+        })).unwrap();
+        let key = input.input_id.clone();
+        harness.input_submit_with_uploads(input, &files).unwrap();
+        let (first, _, _) = receive(&listener).await;
+        let mut args = json!({"title":"入门","brief":"整理图书馆培训"});
+        if empty {
+            args["upload_ids"] = json!([]);
+        }
+        if premature_ack {
+            let calls = json!([
+                {"index":0,"id":"first","type":"function","function":{"name":"chat_start","arguments":args.to_string()}},
+                {"index":1,"id":"early","type":"function","function":{"name":"say","arguments":json!({"text":"已开始了"}).to_string()}}
+            ]);
+            let chunk = json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":calls},"finish_reason":"tool_calls"}]});
+            respond(first, 200, &format!("data: {chunk}\n\ndata: [DONE]\n\n"));
+        } else {
+            respond_tool(first, "first", "chat_start", args.clone());
+        }
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while gateway.requests() == 1
+                && harness.snapshot().unwrap().messages[0].status == "running"
+            {
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(harness.snapshot().unwrap().tasks.is_empty());
+        assert_eq!(
+            harness.snapshot().unwrap().messages.len(),
+            1,
+            "an unresolved commission cannot be acknowledged"
+        );
+        assert_eq!(
+            gateway.requests(),
+            2,
+            "missing a selection must permit explicit correction"
+        );
+        let (next, _, body) = receive(&listener).await;
+        let messages = body["messages"].to_string();
+        assert!(messages.contains("upload_selection_required"));
+        if premature_ack {
+            assert!(messages.contains("acknowledgement_withheld"));
+        }
+        assert!(
+            files.iter().all(|f| messages.contains(&f.upload_id)
+                && !messages.contains(&f.text))
+        );
+        if correct {
+            args["upload_ids"] = json!([files[0].upload_id]);
+        }
+        respond_tool(next, "retry", "chat_start", args);
+        if correct {
+            let mut workers = 0;
+            for _ in 0..2 {
+                let (socket, _, payload) = receive(&listener).await;
+                let messages = payload["messages"].to_string();
+                if payload["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == "write")
+                {
+                    workers += 1;
+                    assert!(messages.contains(&files[0].text));
+                    assert!(!messages.contains(&files[1].text));
+                    respond(socket, 403, "");
+                } else {
+                    respond(socket, 200, DONE);
+                }
+            }
+            assert_eq!(workers, 1);
+            let tasks = harness.snapshot().unwrap().tasks;
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].source, key);
+            assert_eq!(
+                tasks[0].requests[0].upload_ids,
+                [files[0].upload_id.clone()]
+            );
+            let target = &tasks[0].id;
+            let update = doc("catalog-268");
+            let edit:Input=serde_json::from_value(json!({
+                "inputId":uuid::Uuid::now_v7().to_string(),"taskId":null,"expectedRevision":null,
+                "kind":"message","text":"补上这份目录","uploadIds":[update.upload_id],"waitId":null
+            })).unwrap();
+            let edit_id = edit.input_id.clone();
+            harness
+                .input_submit_with_uploads(edit, std::slice::from_ref(&update))
+                .unwrap();
+            let (first, _, _) = receive(&listener).await;
+            let mut args = json!({"task":target,"message":"增补目录"});
+            if empty {
+                args["upload_ids"] = json!([]);
+            }
+            respond_tool(first, "edit", "chat_send", args.clone());
+            let (retry, _, payload) = receive(&listener).await;
+            assert!(
+                payload["messages"]
+                    .to_string()
+                    .contains("upload_selection_required")
+            );
+            assert_eq!(harness.snapshot().unwrap().tasks[0].revision, 1);
+            assert!(harness.input_get(&edit_id).unwrap().links.is_empty());
+            args["upload_ids"] = json!([update.upload_id]);
+            respond_tool(retry, "edit-retry", "chat_send", args);
+            for _ in 0..2 {
+                let (socket, _, payload) = receive(&listener).await;
+                if payload["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == "write")
+                {
+                    let messages = payload["messages"].to_string();
+                    assert!(
+                        messages.contains(&update.text)
+                            && messages.contains(&files[0].text)
+                    );
+                    assert!(!messages.contains(&files[1].text));
+                    respond(socket, 403, "");
+                } else {
+                    respond(socket, 200, DONE);
+                }
+            }
+            let view = harness.snapshot().unwrap();
+            assert_eq!(view.tasks.len(), 1);
+            let revised = &view.tasks[0];
+            assert_eq!(
+                (&revised.id, revised.revision, revised.received),
+                (target, 2, 2)
+            );
+            assert_eq!(revised.requests.len(), 2);
+            assert_eq!(revised.requests[1].upload_ids, [update.upload_id]);
+            assert_eq!(revised.requests[1].parent, edit_id);
+        } else {
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while harness.snapshot().unwrap().messages[0].status
+                    == "running"
+                    && gateway.requests() == 2
+                {
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(gateway.requests(), 2);
+            assert!(harness.snapshot().unwrap().tasks.is_empty());
+            assert!(harness.input_get(&key).unwrap().links.is_empty());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upload_selection_can_exclude_material_from_an_unrelated_task() {
+    use flowy_pa_harness::{Input, UploadBinding};
+    let dir = tempfile::tempdir().unwrap();
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let harness = crate::client::open_account_harness(
+        &gateway,
+        dir.path(),
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let text = "not-for-the-other-task-390";
+    let upload = || UploadBinding {
+        name: "资料.txt".into(),
+        text: text.into(),
+        upload_id: uuid::Uuid::now_v7().to_string(),
+        sha256: format!("{:x}", Sha256::digest(text)),
+    };
+    let file = upload();
+    let input:Input=serde_json::from_value(json!({"inputId":uuid::Uuid::now_v7().to_string(),"taskId":null,"expectedRevision":null,
+        "kind":"message","text":"请先写一份独立的入门，别用这份资料","uploadIds":[file.upload_id],"waitId":null})).unwrap();
+    for selection in [
+        json!({"uploads_unrelated":true}),
+        json!({"upload_ids":[file.upload_id],"uploads_unrelated":true}),
+        json!({"upload_ids":[],"uploads_unrelated":"true"}),
+        json!({"upload_ids":[],"uploads_unrelated":1}),
+    ] {
+        let mut trial = input.clone();
+        trial.input_id = uuid::Uuid::now_v7().to_string();
+        let material = upload();
+        trial.upload_ids = vec![material.upload_id.clone()];
+        let key = trial.input_id.clone();
+        let mut args = selection;
+        if args["upload_ids"].as_array().is_some_and(|a| !a.is_empty()) {
+            args["upload_ids"] = json!([material.upload_id]);
+        }
+        args["title"] = json!("入门");
+        args["brief"] = json!("整理入门");
+        harness
+            .input_submit_with_uploads(trial, &[material])
+            .unwrap();
+        let (socket, _, _) = receive(&listener).await;
+        let prior = gateway.requests();
+        respond_tool(socket, "invalid", "chat_start", args);
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let view = harness.snapshot().unwrap();
+                assert!(view.tasks.is_empty());
+                assert_eq!(gateway.requests(), prior);
+                if view
+                    .messages
+                    .iter()
+                    .any(|m| m.id == key && m.status == "interrupted")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(harness.input_get(&key).unwrap().links.is_empty());
+    }
+    harness.input_submit_with_uploads(input, &[file]).unwrap();
+    let (socket, _, payload) = receive(&listener).await;
+    let tool = payload["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "chat_start")
+        .unwrap();
+    let schema = &tool["function"]["parameters"];
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("upload_ids"))
+    );
+    respond_tool(
+        socket,
+        "unrelated",
+        "chat_start",
+        json!({"title":"入门","brief":"整理入门","upload_ids":[],"uploads_unrelated":true}),
+    );
+    for _ in 0..2 {
+        let (socket, _, payload) = receive(&listener).await;
+        assert!(!payload["messages"].to_string().contains(text));
+        respond(socket, 200, DONE);
+    }
+    let tasks = harness.snapshot().unwrap().tasks;
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].requests[0].upload_ids.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
