@@ -196,17 +196,24 @@ impl Pending {
                 Some(_) => {
                     let h = &work.running.harness;
                     match due::inspect_step(h, &op, &grant) {
-                        Ok(Some(Step::Lookup(input)))
-                            if input.grant == grant =>
-                        {
-                            matches!(
-                                due::execute(h, work, &grant, &op, || Ok(true))
-                                    .await,
-                                Ok(State::Pending) | Err(_)
-                            )
-                        }
                         Err(_) => true,
-                        _ => false,
+                        Ok(step) => {
+                            let ready = match step {
+                                Some(Step::Lookup(input)) => {
+                                    input.grant == grant
+                                }
+                                Some(Step::Known(State::Ready(_))) => true,
+                                _ => false,
+                            };
+                            ready
+                                && matches!(
+                                    due::execute(h, work, &grant, &op, || Ok(
+                                        true
+                                    ))
+                                    .await,
+                                    Ok(State::Pending) | Err(_)
+                                )
+                        }
                     }
                 }
             };

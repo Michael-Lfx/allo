@@ -317,11 +317,11 @@ impl Store {
         lock.try_lock().map_err(err)?;
         let db = open_database(&db_path, OpenFlags::default()).map_err(err)?;
         db.execute_batch("PRAGMA synchronous=FULL;
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS chat_message(id TEXT PRIMARY KEY,parent TEXT,body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS parent_message ON chat_message(parent);
         CREATE TABLE IF NOT EXISTS task_chat(id TEXT PRIMARY KEY,source TEXT NOT NULL,body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS source_task ON task_chat(source);
-        BEGIN IMMEDIATE;
         CREATE UNIQUE INDEX IF NOT EXISTS notice_operation
           ON chat_message(json_extract(body,'$.notice_key'))
           WHERE json_extract(body,'$.origin')='notice';

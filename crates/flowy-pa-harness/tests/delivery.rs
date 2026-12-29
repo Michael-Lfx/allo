@@ -958,13 +958,27 @@ async fn start_pair(
             .any(|m| m.reply_to.as_ref() == Some(&sources[first]))
     );
     pair.first.release.notify_one();
+    // Main serves the two queued requests in order. Give each turn its
+    // own step while both Work responses remain held behind their gates.
+    let observed = Mutex::new(None);
+    let observe = |s: &Snapshot| {
+        let entered = pair.work.each_ref().map(|work| work.entered());
+        let ack = [0, 1].map(|i| has_reply(s, &sources[i], DOCUMENTS[i].ack));
+        let mut last = observed.lock().unwrap();
+        if last.replace((entered, ack)) != Some((entered, ack)) {
+            eprintln!(
+                "pair {:?} first={first} entered={entered:?} ack={ack:?}",
+                trace.start.elapsed()
+            );
+        }
+        [0, 1].map(|i| entered[i] && ack[i])
+    };
+    trace
+        .wait(h, "first worker and acknowledgement", |s| observe(s)[first])
+        .await;
     let active = trace
         .wait(h, "both workers waiting on content", |s| {
-            pair.work.iter().all(|p| p.entered())
-                && sources
-                    .iter()
-                    .enumerate()
-                    .all(|(i, id)| has_reply(s, id, DOCUMENTS[i].ack))
+            observe(s) == [true; 2]
         })
         .await;
     let identities = pending_pair(&active, &sources);

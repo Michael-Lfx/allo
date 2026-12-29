@@ -251,23 +251,42 @@ pub(crate) async fn execute(
     if !active()? {
         return Ok(State::Pending);
     }
-    if !matches!(state, State::Ready(_)) {
+    let State::Ready(draft) = state else {
         return Ok(state);
-    }
-    let current = sources(h)?;
-    let checked = store.transaction(|tx| {
-        run::before_publish(&Rows(tx), op, grant, &current)
-    })?;
-    let State::Ready(draft) = checked else {
-        return Ok(checked);
     };
+    let mut checked = State::Pending;
+    let saved = store.publish_notice(
+        &op.key()?,
+        &draft.text,
+        || {
+            let current = sources(h)?;
+            checked = store.transaction(|tx| {
+                run::before_publish(&Rows(tx), op, grant, &current)
+            })?;
+            Ok(matches!(&checked,State::Ready(valid) if valid==&draft)
+                && active()?)
+        },
+        |tx, id| {
+            let receipt =
+                run::published(&Rows(tx), op, grant, id, &draft.text)?;
+            match &receipt {
+                State::Published(item)
+                    if item.message_id == id && item.text == draft.text =>
+                {
+                    Ok(receipt)
+                }
+                _ => Err("unconfirmed publication".into()),
+            }
+        },
+    )?;
     if !active()? {
         return Ok(State::Pending);
     }
-    h.publish_notice(&format!("morning-brief/{}", op.key()?), &draft.text)?;
-    let posted =
-        reconcile_notice(h, op, grant)?.ok_or("unconfirmed publication")?;
-    Ok(if active()? { posted } else { State::Pending })
+    match saved {
+        Some(published) => Ok(published),
+        None if matches!(checked, State::Ready(_)) => Ok(State::Pending),
+        None => Ok(checked),
+    }
 }
 
 pub(crate) fn read_step(
@@ -308,6 +327,8 @@ pub async fn lookup_pending(
     })
 }
 
+#[cfg(test)]
+mod consistency;
 #[cfg(test)]
 mod integration;
 

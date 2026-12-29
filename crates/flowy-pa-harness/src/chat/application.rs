@@ -11,16 +11,43 @@ fn valid(key: &str) -> Outcome<()> {
     Ok(())
 }
 
-impl Store {
-    fn notice(&self, key: &str) -> Outcome<Option<Message>> {
-        let raw: Option<String> = self.db.query_row(
-            "SELECT body FROM chat_message WHERE json_extract(body,'$.origin')='notice'
-               AND json_extract(body,'$.notice_key')=?",
-            [key], |r| r.get(0)
-        ).optional().map_err(err)?;
-        raw.map(|s| serde_json::from_str(&s).map_err(err))
-            .transpose()
+fn notice(db: &Connection, key: &str) -> Outcome<Option<Message>> {
+    let raw:Option<String>=db.query_row(
+        "SELECT body FROM chat_message WHERE json_extract(body,'$.origin')='notice'
+           AND json_extract(body,'$.notice_key')=?",
+        [key],|r|r.get(0)
+    ).optional().map_err(err)?;
+    raw.map(|s| serde_json::from_str(&s).map_err(err))
+        .transpose()
+}
+
+fn insert_notice(
+    db: &Connection,
+    key: &str,
+    text: &str,
+) -> Outcome<(String, bool)> {
+    valid(key)?;
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err("invalid notice".into());
     }
+    if let Some(old) = notice(db, key)? {
+        return if old.text == text {
+            Ok((old.id, false))
+        } else {
+            Err("notice operation already published different text".into())
+        };
+    }
+    let msg = Message::publication(None, "notice", text, vec![]);
+    // Keep the private operation key out of the public message projection.
+    let rows=db.execute(
+        "INSERT INTO chat_message(id,parent,body) VALUES(?,NULL,
+            json_set(?,'$.notice_key',?,'$.created_at',strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
+        params![msg.id,serde_json::to_string(&msg).map_err(err)?,key]
+    ).map_err(err)?;
+    if rows != 1 {
+        return Err("notice was not inserted".into());
+    }
+    Ok((msg.id, true))
 }
 
 impl Harness {
@@ -68,31 +95,12 @@ impl Harness {
 
     /// A caller owns its operation key. No user input or inference is created.
     pub fn publish_notice(&self, key: &str, text: &str) -> Outcome<String> {
-        valid(key)?;
-        if text.trim().is_empty() || text.contains('\0') {
-            return Err("invalid notice".into());
-        }
-        let store = self.inner.store()?;
-        if let Some(old) = store.notice(key)? {
-            return if old.text == text {
-                Ok(old.id)
-            } else {
-                Err("notice operation already published different text".into())
-            };
-        }
-        let msg = Message::publication(None, "notice", text, vec![]);
-        // Keep the private operation key out of the public message projection.
-        store.db.execute(
-            "INSERT INTO chat_message(id,parent,body) VALUES(?,NULL,
-                json_set(?,'$.notice_key',?,'$.created_at',strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
-            params![msg.id,serde_json::to_string(&msg).map_err(err)?,key]
-        ).map_err(err)?;
-        Ok(msg.id)
+        insert_notice(&self.inner.store()?.db, key, text).map(|(id, _)| id)
     }
 
     pub fn notice_get(&self, key: &str) -> Outcome<Option<Message>> {
         valid(key)?;
-        self.inner.store()?.notice(key)
+        notice(&self.inner.store()?.db, key)
     }
 
     /// Only the trusted host binds a namespace. The application receives AppTx.
@@ -120,6 +128,44 @@ impl AppStore {
     ) -> Outcome<T> {
         let inner = live(&self.inner)?;
         let mut store = inner.store()?;
+        self.commit(&inner, &mut store, |app| op(app).map(|v| (v, false)))
+    }
+
+    /// Revalidate outside the store lock. Bind the check to this connection's
+    /// change count, including private settings, plans and other publications.
+    /// A concurrent change returns None without inserting or calling record.
+    /// The record callback must only use the supplied transaction.
+    pub fn publish_notice<T>(
+        &self,
+        operation: &str,
+        text: &str,
+        eligible: impl FnOnce() -> Outcome<bool>,
+        record: impl FnOnce(&AppTx<'_>, &str) -> Outcome<T>,
+    ) -> Outcome<Option<T>> {
+        valid(operation)?;
+        let inner = live(&self.inner)?;
+        let before = inner.store()?.db.total_changes();
+        if !eligible()? {
+            return Ok(None);
+        }
+        let key = format!("{}/{operation}", self.namespace);
+        let mut store = inner.store()?;
+        if store.db.total_changes() != before {
+            return Ok(None);
+        }
+        self.commit(&inner, &mut store, |app| {
+            let (id, inserted) = insert_notice(app.db, &key, text)?;
+            Ok((record(app, &id)?, inserted))
+        })
+        .map(Some)
+    }
+
+    fn commit<T>(
+        &self,
+        inner: &Inner,
+        store: &mut Store,
+        op: impl FnOnce(&AppTx<'_>) -> Outcome<(T, bool)>,
+    ) -> Outcome<T> {
         let before = store.db.total_changes();
         let result = (|| {
             let tx = store.db.transaction().map_err(err)?;
@@ -133,11 +179,14 @@ impl AppStore {
             tx.commit().map_err(err)?;
             Ok(result)
         })();
-        // SQLite total_changes counts rows even when their transaction rolls back.
+        // SQLite counts even rolled-back writes. Only one newly committed
+        // notice belongs to the public workspace cursor.
+        let public = u64::from(matches!(&result, Ok((_, true))));
         store.private_changes.set(
-            store.private_changes.get() + (store.db.total_changes() - before),
+            store.private_changes.get() + (store.db.total_changes() - before)
+                - public,
         );
-        result
+        result.map(|(value, _)| value)
     }
 }
 
