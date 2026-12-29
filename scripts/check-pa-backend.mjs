@@ -114,7 +114,10 @@ function entryStructure(html) {
       nodes.push([el.tagName, [...el.attributes].filter(([key]) => key !== "nonce").sort()]);
       if (el.canHaveContent) el.onEndTag(() => { nodes.push("/"); });
     },
-  }).onDocument({ text(t) { if (t.text.trim()) nodes.push(t.text.trim()); } }).transform(html);
+  }).onDocument({
+    doctype(t) { nodes.push(["doctype", t.name, t.publicId, t.systemId]); },
+    text(t) { if (t.text.trim()) nodes.push(t.text.trim()); },
+  }).transform(html);
   return nodes;
 }
 

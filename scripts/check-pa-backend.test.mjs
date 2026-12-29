@@ -114,14 +114,15 @@ test("normal and build dependencies must not enable test-only features", () => {
 });
 
 test("a previous web build cannot pass with the current product identifier", () => {
-  const entry = '<html><head><title>Flowy</title><script src="./assets/app.js"></script></head><body></body></html>';
+  const entry = '<!doctype html><html><head><title>Flowy</title><script src="./assets/app.js"></script></head><body></body></html>';
   const dist = { entry, assets: { "index.html": Bun.SHA256.hash(entry, "hex"), "assets/app.js": "1".repeat(64) } };
   const report = html => ({
     identifier: "com.flowy.pa", icon: true, frontend: true, entry: html,
     assets: { ...dist.assets, "index.html": Bun.SHA256.hash(html, "hex") },
   });
-  backend.checkHost(report(entry.replace("<script ", '<script nonce="local" ')), dist);
+  backend.checkHost(report(entry.replace("doctype", "DOCTYPE").replace("<script ", '<script nonce="local" ')), dist);
   for (const stale of [
+    report(entry.replace("<!doctype html>", "")),
     report(entry.replace("app.js", "old.js")),
     report(entry.replace("Flowy", "Previous")),
     { ...report(entry), assets: { ...dist.assets, "assets/app.js": "2".repeat(64) } },
