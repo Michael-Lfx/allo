@@ -307,3 +307,82 @@ pub(super) async fn verify_actual_attempts(
         std::io::ErrorKind::WouldBlock
     );
 }
+
+fn probe_calls(call_ids: &[i64]) -> Value {
+    let (_root, listener, gateway) = account_with_local_billing(1);
+    let turns = call_ids
+        .iter()
+        .map(|_| reserve(&gateway.0.turns, None, ROUTE, None, "job").unwrap())
+        .collect::<Vec<_>>();
+    let records = turns
+        .iter()
+        .cloned()
+        .zip(call_ids.iter().copied())
+        .collect::<Vec<_>>();
+    let server = std::thread::spawn(move || {
+        for (turn, call) in records {
+            let mut data = receipt(&turn, call, 4);
+            data["calls"][0]["promptTokens"] = json!(20);
+            data["calls"][0]["completionTokens"] = json!(10);
+            response(
+                &listener,
+                &format!("GET /credits/usageByTurn?turnId={turn} "),
+                data,
+            );
+        }
+    });
+    let requests = gateway.requests();
+    let result = gateway.receipts(&turns).unwrap();
+    server.join().unwrap();
+    assert_eq!(gateway.requests(), requests);
+    assert_eq!(result["requests"], call_ids.len());
+    let returned = result["turns"].as_array().unwrap();
+    assert_eq!(returned.len(), turns.len());
+    for (row, turn) in returned.iter().zip(turns) {
+        assert_eq!(row["turn_id"], turn);
+        assert_eq!(row["turn_match"], true);
+        assert_eq!(row["rows"], 1);
+    }
+    eprintln!(
+        "usage-probe {}",
+        json!({"calls":call_ids,"reconciled":result["reconciled"],"credits":result["credits"],
+        "rows":returned.iter().map(|r|&r["reconciled"]).collect::<Vec<_>>()})
+    );
+    result
+}
+
+fn unconfirmed_probe(result: &Value) {
+    assert_eq!(result["reconciled"], false);
+    for field in ["credits", "prompt_tokens", "completion_tokens"] {
+        assert!(result.get(field).is_some_and(Value::is_null));
+    }
+}
+
+#[test]
+fn strict_probe_counts_separate_calls_with_matching_amounts() {
+    let result = probe_calls(&[41, 42]);
+    assert_eq!(result["reconciled"], true);
+    assert_eq!(result["credits"], 8);
+    assert_eq!(result["prompt_tokens"], 40);
+    assert_eq!(result["completion_tokens"], 20);
+}
+
+#[test]
+fn strict_probe_rejects_a_zero_call_id() {
+    let result = probe_calls(&[0]);
+    unconfirmed_probe(&result);
+    assert_eq!(result["turns"][0]["reconciled"], false);
+}
+
+#[test]
+fn strict_probe_rejects_one_call_claimed_by_two_attempts() {
+    let result = probe_calls(&[41, 42, 41]);
+    unconfirmed_probe(&result);
+    for index in [0_usize, 2] {
+        assert_eq!(result["turns"][index]["reconciled"], false);
+        assert!(result["turns"][index]["credits"].is_null());
+    }
+    assert_eq!(result["turns"][1]["credits"], 4);
+}
+
+mod coverage;

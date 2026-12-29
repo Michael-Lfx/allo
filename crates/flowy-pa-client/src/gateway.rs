@@ -585,7 +585,7 @@ impl Gateway {
     /// The host fences catalog updates by account and generation. Keep
     /// Pi's logical binding stable while the permitted physical models change.
     pub fn refresh_catalog(&self, catalog: &AvailableModels) {
-        if self.0.priority.len() > 1 && !self.is_revoked() {
+        if !self.is_revoked() {
             let routes = permitted_routes(
                 catalog,
                 self.0.priority,
@@ -1063,7 +1063,8 @@ impl Gateway {
         let pinned =
             (self.0.priority.len() == 1).then_some(self.0.model.id.as_str());
         let mut model = None::<String>;
-        let mut turns = Vec::with_capacity(ids.len());
+        let mut turns: Vec<Value> = Vec::with_capacity(ids.len());
+        let mut claimed = BTreeMap::<i64, usize>::new();
         let mut total = [0_i128; 3];
         let mut complete = !ids.is_empty();
         for id in ids {
@@ -1101,7 +1102,23 @@ impl Gateway {
                     continue;
                 }
             };
-            let amounts = reconcile(id, &usage, route);
+            let mut amounts = reconcile(id, &usage, route);
+            // A conflicting claim invalidates both attributions, even when
+            // the later receipt would itself fail the amount checks.
+            for call in usage.calls.iter().filter(|row| row.chat_id > 0) {
+                if let Some(&previous) = claimed.get(&call.chat_id) {
+                    let row = &mut turns[previous];
+                    row["reconciled"] = Value::Bool(false);
+                    for key in ["credits", "prompt_tokens", "completion_tokens"]
+                    {
+                        row[key] = Value::Null;
+                    }
+                    amounts = None;
+                }
+            }
+            for call in usage.calls.iter().filter(|row| row.chat_id > 0) {
+                claimed.entry(call.chat_id).or_insert(turns.len());
+            }
             if let Some(values) = amounts {
                 for (sum, value) in total.iter_mut().zip(values) {
                     *sum += i128::from(value);
@@ -1264,6 +1281,7 @@ fn reconcile(
         call.completion_tokens?,
     ];
     (usage.turn_id == id
+        && call.chat_id > 0
         && usage.call_count == Some(1)
         && matches_receipt(route, &call.model_name)
         && call.call_status.eq_ignore_ascii_case("success")
@@ -1507,6 +1525,7 @@ mod tests {
             call_count: Some(1),
             credits_consumed: Some(4),
             calls: vec![TurnCreditUsageCall {
+                chat_id: 1,
                 model_name: ROUTE.into(),
                 prompt_tokens: Some(20),
                 completion_tokens: Some(10),

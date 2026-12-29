@@ -1,5 +1,7 @@
 //! Authorized public sources. Neither page content nor the model supplies a new target.
 mod bind;
+mod explicit;
+pub(crate) use explicit::explicit_url;
 
 use flowy_http::safe_http::{
     ContentKind, HopOutcome, SafeHttpClient, SafeHttpError, SafeHttpResponse,
@@ -174,6 +176,9 @@ impl WebTools {
         let options = self.http.policy().page_options();
         for _ in 0..=5 {
             self.authorize(search)?;
+            if !explicit::public_query(&url) {
+                return Err(WebError::Forbidden);
+            }
             let hop = self.http.fetch_once(&url, &options, cancel).await?;
             match hop {
                 HopOutcome::Redirect { mut location, .. } => {

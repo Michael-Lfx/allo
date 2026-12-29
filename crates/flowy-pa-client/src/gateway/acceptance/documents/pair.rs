@@ -139,8 +139,22 @@ fn status_mentions_both(answer: &str) -> bool {
     found(&["sqlite", "fts5", "检索"])
         && found(&["深圳", "三日游"])
         && found(&[
-            "写", "进行", "处理", "制作", "整理", "准备", "生成", "撰", "工作",
-            "开发", "执行", "起草", "调研",
+            "写",
+            "进行",
+            "处理",
+            "制作",
+            "整理",
+            "准备",
+            "生成",
+            "撰",
+            "工作",
+            "开发",
+            "执行",
+            "起草",
+            "调研",
+            "正在做",
+            "还在跑",
+            "在推进",
         ])
         && !found(&[
             "已交付",
@@ -150,14 +164,30 @@ fn status_mentions_both(answer: &str) -> bool {
             "正在排队",
             "等待确认",
             "暂停",
+            "没有在",
+            "不是正在",
+            "无法确认",
+            "不能确认",
+            "是否正在",
+            "已结束",
+            "已中断",
         ])
 }
 
 #[test]
 fn status_requires_both_topics_and_live_activity() {
     assert!(status_mentions_both("SQLite 入门和深圳三日游都在撰写中"));
+    assert!(status_mentions_both(
+        "两个都还在跑，SQLite 和深圳三日游都已经收到资料，正在做，还没出结果"
+    ));
+    assert!(status_mentions_both("SQLite、深圳都还在跑。"));
+    assert!(status_mentions_both("SQLite 和深圳正在做。"));
     for text in [
         "深圳攻略正在写",
+        "SQLite 和深圳都没有在跑",
+        "SQLite 和深圳都不是正在做",
+        "暂时无法确认 SQLite 和深圳是否正在进行",
+        "SQLite 已结束，深圳三日游还在跑",
         "两个任务都在进行",
         "SQLite 和深圳三日游已完成",
         "SQLite 和深圳三日游已交付，正在整理",

@@ -97,12 +97,16 @@ impl Usage {
 
     /// Rows are for one account and a single time window. Partial rows
     /// cannot establish a zero or a complete cache hit rate.
-    pub fn with_calls(
+    pub fn with_calls(self, rows: &[ModelCallItem], complete: bool) -> Self {
+        let (rows, complete) = distinct(rows, complete);
+        self.with_unique_calls(&rows, complete)
+    }
+
+    fn with_unique_calls(
         mut self,
-        rows: &[ModelCallItem],
+        rows: &[&ModelCallItem],
         complete: bool,
     ) -> Self {
-        let (rows, complete) = distinct(rows, complete);
         let sum = |field: fn(&ModelCallItem) -> Option<i64>| {
             if rows.is_empty() && !complete {
                 return Metric::new(None, false);
@@ -245,15 +249,12 @@ impl Usage {
             received += size;
             for row in batch.list.into_iter().take(200) {
                 valid &= previous.is_none_or(|id| row.chat_id < id)
-                    && row.chat_id > 0;
+                    && row.chat_id > 0
+                    && row.created_at.as_deref().and_then(parse).is_some();
                 previous = Some(row.chat_id);
-                let Some(at) = row.created_at.as_deref().and_then(parse) else {
-                    valid = false;
-                    continue;
-                };
-                if at >= from && at < until {
-                    rows.push(row);
-                }
+                // Keep both sides of an ID conflict, including a row whose
+                // timestamp places it outside the requested period.
+                rows.push(row);
             }
             if !valid || size < 200 || total == Some(received) {
                 complete = valid && total == Some(received);
@@ -261,15 +262,22 @@ impl Usage {
             }
         }
         authorized()?;
+        let (mut window, covered) = distinct(&rows, complete && bounded);
+        window.retain(|row| {
+            row.created_at
+                .as_deref()
+                .and_then(parse)
+                .is_some_and(|at| (from..until).contains(&at))
+        });
         Ok((
-            view.with_calls(&rows, complete && bounded),
-            rows,
-            complete && bounded,
+            view.with_unique_calls(&window, covered),
+            window.into_iter().cloned().collect(),
+            covered,
         ))
     }
 }
 
-pub(crate) fn distinct(
+fn distinct(
     rows: &[ModelCallItem],
     complete: bool,
 ) -> (Vec<&ModelCallItem>, bool) {
@@ -310,7 +318,7 @@ pub struct CallGroup {
 
 impl Breakdown {
     pub(crate) fn from_calls(
-        rows: &[&ModelCallItem],
+        rows: &[ModelCallItem],
         links: &std::collections::BTreeMap<i64, Option<usize>>,
         count: usize,
         complete: bool,

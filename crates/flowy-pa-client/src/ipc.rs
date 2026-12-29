@@ -490,7 +490,7 @@ impl Command {
                     }
                 }
                 gate.authorized(epoch)?;
-                let catalog = gate.auth.available_models(token).ok();
+                let catalog = workspace.current_catalog(gate, epoch, token)?;
                 Ok(capability_view(task, catalog.as_ref()))
             }
             Self::Snapshot => {
@@ -507,11 +507,14 @@ impl Command {
 
 fn capability_view(task: &Value, catalog: Option<&AvailableModels>) -> Value {
     let capabilities = catalog.map(gateway::capabilities);
+    // Each signed-in workspace installs the public URL reader. A live text
+    // route is also required. No discovery service is registered.
+    let fetch = capabilities.map(|(text, _)| text);
     json!({"taskId":task,"features":{
         "text":feature(capabilities.map(|(text,_)|text)),
         "vision":feature(capabilities.and_then(|(_,vision)|vision)),
         "upload":feature(Some(true)),"parseText":feature(Some(true)),
-        "search":feature(None),"fetch":feature(None)
+        "search":feature(None),"fetch":feature(fetch)
     }})
 }
 

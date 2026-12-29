@@ -20,13 +20,12 @@ impl Gateway {
         {
             return Err("invalid usage selection".into());
         }
-        let (view, calls, complete) = Usage::read_details(
+        let (view, rows, mut covered) = Usage::read_details(
             &self.0.auth,
             || self.session(),
             period,
             Some(clock),
         )?;
-        let (rows, mut covered) = crate::usage::distinct(&calls, complete);
         let mut groups = BTreeMap::<i64, Option<usize>>::new();
         let mut seen = std::collections::BTreeSet::new();
         let started = std::time::Instant::now();
@@ -67,6 +66,7 @@ impl Gateway {
                         continue;
                     }
                 };
+                let mut in_this_turn = std::collections::BTreeSet::new();
                 for call in bill.calls {
                     let Some(row) =
                         rows.iter().find(|row| row.chat_id == call.chat_id)
@@ -75,10 +75,13 @@ impl Gateway {
                     };
                     let group =
                         confirmed(row, &attempt.route, &call).then_some(index);
+                    let first = in_this_turn.insert(call.chat_id);
                     groups
                         .entry(call.chat_id)
                         .and_modify(|prior| {
-                            if *prior != group {
+                            // A new receipt claiming an already linked call
+                            // makes the attribution ambiguous even in one group.
+                            if first || *prior != group {
                                 *prior = None;
                             }
                         })

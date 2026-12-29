@@ -6,6 +6,7 @@ use crate::{
     session::SessionGate,
     uploads::{AssetRef, Selection, Uploads},
 };
+use flowy_account::AvailableModels;
 use flowy_pa_harness::{Harness, Input, InputError, InputKind, Snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,7 @@ use std::{
 use tokio::runtime::Handle;
 
 const OWNER: &str = "local-workspace";
+mod sources;
 
 pub(crate) struct Running {
     pub(crate) gateway: Gateway,
@@ -54,7 +56,8 @@ impl Running {
                     }
                     let changed =
                         running.harness.snapshot_since(&mut cursor).ok()?;
-                    if changed.is_some() {
+                    if let Some(view) = changed {
+                        gate.workspace.sources.retain_active(&view);
                         gate.notify(&running, cursor?);
                     }
                     Some(cursor)
@@ -69,10 +72,19 @@ impl Running {
     }
 }
 
+#[derive(Default)]
+struct CatalogOrder {
+    issued: u64,
+    applied: u64,
+    latest: Option<AvailableModels>,
+}
+
 pub(crate) struct Workspace {
     pub(crate) files: Uploads,
+    sources: sources::Sources,
+    web_http: flowy_http::safe_http::SafeHttpClient,
     // Serialize acquisition of the sole owner. No account or picker I/O inside.
-    owner: Mutex<()>,
+    owner: Mutex<CatalogOrder>,
     catalog:
         fn(
             &flowy_account::AuthClient,
@@ -85,7 +97,11 @@ impl Workspace {
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             files: Uploads::new(root),
-            owner: Mutex::new(()),
+            sources: sources::Sources::default(),
+            web_http: flowy_http::safe_http::SafeHttpClient::new(
+                Default::default(),
+            ),
+            owner: Mutex::default(),
             catalog: flowy_account::AuthClient::available_models,
         }
     }
@@ -170,6 +186,46 @@ impl Workspace {
         Ok(json!(receipt))
     }
 
+    // Both IPC entry points refresh the same grants. A slow response may
+    // use a newer decision, but cannot undo it. Never hold owner across HTTP.
+    fn refresh(
+        &self,
+        gate: &SessionGate,
+        epoch: &str,
+        token: &str,
+    ) -> Result<std::sync::MutexGuard<'_, CatalogOrder>, Failure> {
+        let sequence = {
+            let mut state =
+                self.owner.lock().map_err(|_| Failure::Unavailable)?;
+            state.issued =
+                state.issued.checked_add(1).ok_or(Failure::Unavailable)?;
+            state.issued
+        };
+        let catalog = (self.catalog)(&gate.auth, token).ok();
+        gate.authorized(epoch)?;
+        let mut state = self.owner.lock().map_err(|_| Failure::Unavailable)?;
+        let active = gate.running(epoch)?;
+        if sequence > state.applied {
+            if let Some(active) = active {
+                active.gateway.refresh_catalog(
+                    catalog.as_ref().unwrap_or(&AvailableModels::default()),
+                );
+            }
+            state.applied = sequence;
+            state.latest = catalog;
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn current_catalog(
+        &self,
+        gate: &SessionGate,
+        epoch: &str,
+        token: &str,
+    ) -> Result<Option<AvailableModels>, Failure> {
+        Ok(self.refresh(gate, epoch, token)?.latest.clone())
+    }
+
     pub(crate) fn submit(
         &self,
         gate: &Arc<SessionGate>,
@@ -192,17 +248,14 @@ impl Workspace {
             return Ok(json!(active.harness.input_submit(input)?));
         }
         let session = gate.authorized(epoch)?;
-        let catalog = (self.catalog)(&gate.auth, &session.access_token);
-        gate.authorized(epoch)?;
-        let catalog =
-            catalog.map_err(|_| Failure::Input(InputError::Unavailable))?;
         let active = {
-            let _guard = self.owner.lock().map_err(|_| Failure::Unavailable)?;
+            let order = self.refresh(gate, epoch, &session.access_token)?;
+            let catalog = order
+                .latest
+                .as_ref()
+                .ok_or(Failure::Input(InputError::Unavailable))?;
             let active = gate.running(epoch)?;
-            if let Some(running) = &active {
-                running.gateway.refresh_catalog(&catalog);
-            }
-            if !capabilities(&catalog).0 {
+            if !capabilities(catalog).0 {
                 return Err(Failure::Forbidden);
             }
             if let Some(running) = active {
@@ -212,7 +265,7 @@ impl Workspace {
                     &gate.auth,
                     gate.store.root(),
                     &session,
-                    &catalog,
+                    catalog,
                 )
                 .map_err(|_| Failure::Unavailable)?;
                 gate.install(epoch, || {
@@ -224,8 +277,11 @@ impl Workspace {
         if active.gateway.is_revoked() {
             return Err(Failure::AuthRequired);
         }
+        if !active.gateway.has_route() {
+            return Err(Failure::Forbidden);
+        }
         // Only local text parsing is offered. Unsupported formats carry metadata alone.
-        let receipt = self.files.submit(&active.harness, input, true)?;
+        let receipt = self.accept(gate, epoch, &active, input)?;
         Ok(json!(receipt))
     }
 }
@@ -409,12 +465,17 @@ mod tests {
         }
         println!("\npa_workspace_case={line}");
     }
-    async fn confirm(pa: &PaIpc, account: &TcpListener) -> Value {
+    mod catalog;
+    mod sources;
+
+    fn account_request(
+        account: &TcpListener,
+    ) -> tokio::task::JoinHandle<std::net::TcpStream> {
         let server = account.try_clone().unwrap();
-        let service = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             server.set_nonblocking(true).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(6);
-            let mut socket = loop {
+            let socket = loop {
                 match server.accept() {
                     Ok((socket, _)) => break socket,
                     Err(error)
@@ -423,7 +484,7 @@ mod tests {
                     {
                         std::thread::sleep(Duration::from_millis(5))
                     }
-                    _ => panic!("missing local confirmation"),
+                    _ => panic!("missing local request"),
                 }
             };
             socket.set_nonblocking(false).unwrap();
@@ -431,10 +492,20 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
             flowy_http::test_support::drain_request(&socket).unwrap();
-            let payload =
-                json!({"code":200,"data":{"id":1,"nickname":"Synthetic"}})
-                    .to_string();
-            write!(socket,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+            socket
+        })
+    }
+    fn reply_account(mut socket: std::net::TcpStream, body: Value) {
+        let payload = body.to_string();
+        write!(socket,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+    }
+    async fn confirm(pa: &PaIpc, account: &TcpListener) -> Value {
+        let socket = account_request(account);
+        let service = tokio::spawn(async move {
+            reply_account(
+                socket.await.unwrap(),
+                json!({"code":200,"data":{"id":1,"nickname":"Synthetic"}}),
+            );
         });
         let state = data(
             pa.pa_session_get(request(&Value::Null, json!({})))

@@ -109,6 +109,7 @@ impl SessionGate {
     pub(crate) fn window_closed(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.visible = false;
+            self.workspace.clear_sources();
             self.workspace.files.forget(&state.epoch);
             state.epoch = Uuid::now_v7().to_string();
             state.requests.clear();
@@ -121,6 +122,7 @@ impl SessionGate {
         if let Some(running) = state.running.take() {
             running.gateway.revoke();
         }
+        self.workspace.clear_sources();
         self.workspace.files.forget(&state.epoch);
         state.visible = active.is_some();
         let previous =
@@ -309,6 +311,7 @@ impl SessionGate {
             return Err(Failure::Unavailable);
         }
         let running = Arc::new(open()?);
+        self.workspace.wire_sources(self, &running)?;
         state.running = Some(running.clone());
         running.watch(self);
         Ok(running)
