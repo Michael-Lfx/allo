@@ -1,6 +1,6 @@
 # Rome 前端全量迁移方案 · main-latest v2
 
-> **定位与基线**：本文是面向 Flowy PA 前端的全量架构、业务主流程与 UI 迁移方案，与后端包裁决 [CRATES.md](CRATES.md) 对偶。源码盘点锚定 Rome 固定提交 [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）。逐文件来源、耦合标记与依赖核查见配套索引 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md)。
+> **定位与基线**　本文是面向 Flowy PA 前端的全量架构、业务主流程与 UI 迁移方案，与后端包裁决 [CRATES.md](CRATES.md) 对偶。Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）是本次前端迁移的唯一基线。源码盘点、文件提取和 W09 来源核验均使用该提交。逐文件来源、耦合标记与依赖核查见配套索引 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md)。
 >
 > **职责边界**：Provider 去耦以 [PROVIDER.md](PROVIDER.md) 与 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 为准，线格式与字段以 [IPC-CONTRACT.md](IPC-CONTRACT.md) 与 [USAGE-CENTER.md](USAGE-CENTER.md) 为准，产品与工程门槛以 [TDD.md](TDD.md)（B1–B9）为准。**迁移核心原则：保留 Rome 的双栏布局、设计系统、卡片质感与交互体验；任务身份、状态裁决、成果版本与恢复逻辑全部以 Flowy Rust 公开投影为唯一事实来源。**
 
@@ -253,10 +253,10 @@ frontend/
 ## 六、复核口径与开工前 6 项工程决策
 
 ### 6.1 盘点复核口径
-上游源码更新后，可在固定提交下排除 `*.test.*`、`*.spec.*`、`*.stories.*`、`*.verify.*` 及 `__tests__/`、`test/`、`tests/`、`dev/`、`mock/`，重新统计 `packages/web/src` 与 `packages/ui/src` 文件数及 6 类耦合（`fetch`、`WS/SSE`、`Electron`、`@rome/api-types`、`@radix-ui/react-icons` 与 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 正则）。
+上游后续提交不自动纳入本次迁移。复核时检出 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`，排除 `*.test.*`、`*.spec.*`、`*.stories.*`、`*.verify.*` 及 `__tests__/`、`test/`、`tests/`、`dev/`、`mock/`，重新统计 `packages/web/src` 与 `packages/ui/src` 文件数及 6 类耦合（`fetch`、`WS/SSE`、`Electron`、`@rome/api-types`、`@radix-ui/react-icons` 与 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 正则）。
 
 ### 6.2 开工前工程决策（[#877](https://github.com/Michael-Lfx/allo/issues/877)）
-- [ ] **决策 1 · 锁定唯一上游提取 SHA**　统一以 `7a2e7456b` 作为全部前端提取与 W09 来源表基线。
+- [x] **决策 1 · 锁定唯一上游基线 SHA**　全部前端提取与 W09 来源表统一以 Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b) 为唯一迁移基线。
 - [x] **决策 2 · 打包器选型**　仓根 Bun 工作区采用 **Vite 6（适配 Tauri v2）**。
 - [ ] **决策 3 · 品牌主题与本地字体**　确认沿用 `Ember`/`Slate` + 本地化 `Funnel Sans / Petrona / IBM Plex Mono`（OFL-1.1），还是独立品牌配色与字体。
 - [ ] **决策 4 · P1 预览器支持矩阵**　确认顺序 05 首版是否严格收敛为纯文本 + Markdown + CSV/TSV + CSP 静态 HTML + 图片，暂缓 `docx-preview` 与 SheetJS `xlsx`。
