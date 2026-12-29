@@ -1166,7 +1166,7 @@ fn completed_outcome(
     message: &AssistantMessage,
     limit: u64,
 ) -> Value {
-    let lane = if context.tools.iter().any(|t| t.name == "write") {
+    let lane = if context.tools.iter().any(|t| matches!(t.name.as_str(),"write"|"edit")) {
         "work"
     } else if context.tools.iter().any(|t| t.name == "chat_start") {
         "main"
@@ -1307,6 +1307,24 @@ mod tests {
     use super::*;
     use flowy_account::{CloudModel, TurnCreditUsageCall};
     use std::collections::HashSet;
+
+    #[test]
+    fn active_editing_without_a_second_write_is_still_work() {
+        let mut context = Context::new(Vec::new());
+        context.tools.push(rpi_ai::Tool {
+            name: "edit".into(),
+            description: String::new(),
+            parameters: json!({"type":"object"}).into(),
+            constrained_sampling: None,
+        });
+        let (model, _) = crate::fixture::sample();
+        let message =
+            AssistantMessage::empty(model.api, model.provider, model.id, 0);
+        assert_eq!(
+            completed_outcome(&context, &message, OUTPUT_LIMIT)["lane"],
+            "work"
+        );
+    }
 
     #[test]
     fn unavailable_calls_never_log_model_strings_or_assume_a_delivery() {

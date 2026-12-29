@@ -260,7 +260,7 @@ fn config(
                 let mut context=ctx.context.clone();
                 if !sealed {
                     // Keep the handles holding the corrected draft for read and show.
-                    context.tools.retain(|t| !matches!(t.schema().name.as_str(), "write" | "edit"));
+                    context.tools.retain(|t| t.schema().name != "write");
                     return rpi_agent::AgentLoopTurnUpdate {context:Some(context),model:None,thinking_level:None};
                 }
                 context.tools.clear();

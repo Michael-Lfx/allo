@@ -15,6 +15,7 @@ struct Written {
     name: String,
     digest: [u8; 32],
     correction: Option<String>,
+    last_edit: Option<Value>,
 }
 
 impl FirstDraft {
@@ -35,6 +36,7 @@ impl FirstDraft {
             name: name.into(),
             digest: Sha256::digest(text.as_bytes()).into(),
             correction: None,
+            last_edit: None,
         });
         true
     }
@@ -62,12 +64,32 @@ impl FirstDraft {
         t: &Task,
         args: &Value,
     ) -> Outcome<String> {
-        let name = &self
+        let file = self
             .file
             .as_ref()
-            .filter(|f| !self.ambiguous && f.correction.is_none())
-            .ok_or("edit requires one uncorrected draft written in this turn")?
-            .name;
+            .filter(|_| !self.ambiguous)
+            .ok_or("edit requires one draft written in this turn")?;
+        // An insertion may still contain the original quote. Such a change
+        // cannot be repeated safely even if its quote still matches.
+        let mut edit = args.clone();
+        if let Some(items) = edit.get_mut("edits").and_then(Value::as_array_mut)
+        {
+            // Two accepted changes cannot share an old_string: they would overlap.
+            items.sort_unstable_by(|a, b| {
+                a["old_string"].as_str().cmp(&b["old_string"].as_str())
+            });
+            for item in items {
+                if item["replace_all"] == false
+                    && let Some(fields) = item.as_object_mut()
+                {
+                    fields.remove("replace_all");
+                }
+            }
+        }
+        if file.last_edit.as_ref() == Some(&edit) {
+            return Err("duplicate draft edit".into());
+        }
+        let name = &file.name;
         let content = replace_within(
             self.read(host, t, name)?,
             args,
@@ -86,6 +108,7 @@ impl FirstDraft {
         }
         let file = self.file.as_mut().ok_or("missing draft")?;
         file.correction = Some(content);
+        file.last_edit = Some(edit);
         Ok(file.name.clone())
     }
 }

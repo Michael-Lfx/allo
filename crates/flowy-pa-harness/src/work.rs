@@ -395,7 +395,7 @@ fn tools(
         (
             "edit",
             if first.is_some() {
-                "Only after write confirms a single editable first draft. Correct factual inconsistencies once before staging it. Provide all edits together, with a unique verbatim old_string for each new_string. No overlaps or cascading changes. Keep the same path and the document within 64 KiB."
+                "Only after write confirms a single editable first draft. Correct specific errors in the latest private text before staging it. Group related changes, with a unique verbatim old_string for each new_string. No overlaps or cascading changes. Keep the same path and the document within 64 KiB."
             } else {
                 "Create a new revision from the supplied private draft or last delivery. Provide edits together. Each old_string is a unique verbatim quote from that same base, with new_string as its replacement. Use replace_all=true for identical repeated references to the same fact. No overlaps or cascading changes. Limit 64 replacements. Use the returned path for core:show_file."
             },
@@ -595,7 +595,7 @@ fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
 
 fn receipt(name: &str, editable: bool) -> Value {
     let next = if editable {
-        "Check your draft against the source and the data in your own examples, including claimed results and exceptions. If inconsistent, correct it once with edit. Then use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
+        "Check your draft against the source and the data in your own examples, including claimed results and exceptions. If inconsistent, correct the actual errors with edit against the latest text. Never repeat a change. Then use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
     } else {
         "The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
     };
@@ -873,7 +873,27 @@ mod tests {
         assert_eq!(assets::read(&host.root, &a.id, 1, name).unwrap(), text);
         let again =
             json!({"edits":[{"old_string":"10:00","new_string":"11:00"}]});
-        assert!(run(&a, &mut draft, "edit", &again).is_err());
+        run(&a, &mut draft, "edit", &again).unwrap();
+        assert!(run(&a, &mut draft, "edit", &edit).is_err());
+        let expand =
+            json!({"edits":[{"old_string":"line","new_string":"first line"}]});
+        run(&a, &mut draft, "edit", &expand).unwrap();
+        let repeated = json!({"edits":[{"replace_all":false,"new_string":"first line","old_string":"line"}]});
+        assert!(run(&a, &mut draft, "edit", &repeated).is_err());
+        assert_eq!(
+            run(&a, &mut draft, "read", &json!({"name":name})).unwrap(),
+            "first line\r\n11:00\r\n"
+        );
+        let title = json!({"old_string":"line","new_string":"text line"});
+        let at = json!({"old_string":"11:00","new_string":"at 11:00"});
+        run(&a, &mut draft, "edit", &json!({"edits":[title,at]})).unwrap();
+        assert!(
+            run(&a, &mut draft, "edit", &json!({"edits":[at,title]})).is_err()
+        );
+        assert_eq!(
+            run(&a, &mut draft, "read", &json!({"name":name})).unwrap(),
+            "first text line\r\nat 11:00\r\n"
+        );
         assert!(
             run(
                 &a,

@@ -80,6 +80,18 @@ fn leap_answer(text: &str) -> bool {
         .filter(|c| !c.is_whitespace() && *c != '*')
         .collect();
     let sentence = compact.trim_end_matches(['。', '.', '!', '！']);
+    let sentence = match sentence.split_once(['，', ',']) {
+        Some((leap, common))
+            if leap.starts_with("闰年")
+                && matches!(
+                    common,
+                    "平年是28天" | "平年有28天" | "平年二月有28天"
+                ) =>
+        {
+            leap
+        }
+        _ => sentence,
+    };
     if matches!(sentence, "29" | "二十九") {
         return true;
     }
@@ -103,6 +115,7 @@ fn leap_answer(text: &str) -> bool {
 fn leap_answer_distinguishes_numbers_and_negation() {
     for valid in [
         "闰年二月有 29 天。",
+        "闰年二月有 29 天，平年是 28 天。",
         "**二十九天**",
         "闰年 2 月是29天。",
         "29",
@@ -115,6 +128,9 @@ fn leap_answer_distinguishes_numbers_and_negation() {
         "并非二十九天",
         "29 还是 28？",
         "29个月",
+        "闰年二月有 29 天，平年是 29 天。",
+        "闰年二月有 28 天，平年是 29 天。",
+        "闰年二月有 29 天，平年是 28 天，这不对。",
         "29天吗？",
         "3290",
         "不是29",

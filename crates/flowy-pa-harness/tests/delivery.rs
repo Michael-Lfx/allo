@@ -496,7 +496,8 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
         format!("{MD}\r\n插入一条 blue sky 后，MATCH 'sky' 命中 1 条。\r\n");
     let draft = expected.replace("命中 1 条", "命中 0 条");
     let check = expected.clone();
-    exercise_single(&expected, move |context| {
+    let final_text = expected.replace("命中 1 条", "只命中 1 条");
+    exercise_single(&final_text, move |context| {
         let Some(tool) = last_tool(context) else {
             return make_file(None, "fts5.md", &draft);
         };
@@ -518,25 +519,25 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
                 )
             }
             "fix" => {
-                assert!(
-                    !context
-                        .tools
-                        .iter()
-                        .any(|t| matches!(t.name.as_str(), "write" | "edit"))
-                );
+                assert!(!context.tools.iter().any(|t| t.name == "write"));
                 read("after")
             }
             "after" => {
                 assert_eq!(Content::text_only(&tool.content, ""), check);
-                if context.tools.iter().any(|t| t.name == "edit") {
-                    return Content::tool_call(
-                        "fix-again",
-                        "edit",
-                        json!({"edits":[{
-                            "old_string":"命中 1 条", "new_string":"只命中 1 条"
-                        }]}),
-                    );
-                }
+                Content::tool_call(
+                    "fix-again",
+                    "edit",
+                    json!({"edits":[{
+                        "old_string":"命中 1 条", "new_string":"只命中 1 条"
+                    }]}),
+                )
+            }
+            "fix-again" => read("checked"),
+            "checked" => {
+                assert_eq!(
+                    Content::text_only(&tool.content, ""),
+                    check.replace("命中 1 条", "只命中 1 条")
+                );
                 assert!(!context.tools.iter().any(|t| t.name == "write"));
                 make_file(Some("write"), "fts5.md", &check)
             }
