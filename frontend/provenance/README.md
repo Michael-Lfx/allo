@@ -69,3 +69,9 @@
 | packages/web/src/components/ui/mobile-backdrop.tsx | frontend/design-system/src/rome/mobile-backdrop.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
 | packages/web/src/components/ui/stepper.tsx | frontend/design-system/src/rome/stepper.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
 | packages/web/src/components/ui/tile.tsx | frontend/design-system/src/rome/tile.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/i18n/locales/en/common.json | frontend/assistant-web/src/rome/en/common.json | Trim to PA labels and localize lock screen | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/en/auth.json | frontend/assistant-web/src/rome/en/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/en/settings.json | frontend/assistant-web/src/rome/en/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/common.json | frontend/assistant-web/src/rome/zh-CN/common.json | Trim to PA labels and localize lock screen | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/auth.json | frontend/assistant-web/src/rome/zh-CN/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/settings.json | frontend/assistant-web/src/rome/zh-CN/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |

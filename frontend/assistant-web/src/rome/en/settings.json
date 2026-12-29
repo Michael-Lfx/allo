@@ -1,0 +1,17 @@
+{
+  "appearance": {
+    "title": "Appearance",
+    "language": {
+      "title": "Language"
+    },
+    "theme": {
+      "title": "Theme"
+    },
+    "mode": {
+      "title": "Appearance mode",
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark"
+    }
+  }
+}

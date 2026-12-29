@@ -1,0 +1,26 @@
+{
+  "appName": "Flowy PA",
+  "chat": "Chat",
+  "shell": {
+    "palette": "Switch theme",
+    "mode": "Toggle dark mode",
+    "locked": "Workspace locked",
+    "details": "Runtime details",
+    "description": "Sign-in is not available in this build. Chats, tasks and files stay locked until you sign in.",
+    "environment": "Environment",
+    "desktop": "Desktop app",
+    "web": "Browser",
+    "close": "Close"
+  },
+  "pa": {
+    "error": {
+      "invalid_input": "Check your input.",
+      "stale_epoch": "Session expired. Sign in again.",
+      "stale_wait": "This question has changed."
+    },
+    "feature": {
+      "denied": "Unavailable",
+      "checking": "Checking…"
+    }
+  }
+}

@@ -518,5 +518,53 @@
     "changes": "Local imports and display props",
     "tests": "frontend/checks/kit.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/common.json",
+    "target": "frontend/assistant-web/src/rome/en/common.json",
+    "changes": "Trim to PA labels and localize lock screen",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/auth.json",
+    "target": "frontend/assistant-web/src/rome/en/auth.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/settings.json",
+    "target": "frontend/assistant-web/src/rome/en/settings.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/common.json",
+    "target": "frontend/assistant-web/src/rome/zh-CN/common.json",
+    "changes": "Trim to PA labels and localize lock screen",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/auth.json",
+    "target": "frontend/assistant-web/src/rome/zh-CN/auth.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/settings.json",
+    "target": "frontend/assistant-web/src/rome/zh-CN/settings.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
   }
 ]

@@ -5,28 +5,8 @@ import { isDesktopEnvironment } from "@flowy/desktop-bridge";
 import "@flowy/design-system/styles.css";
 import "./shell.css";
 
-const copy = {
-  "zh-CN": {
-    palette: "切换主题", mode: "切换明暗模式",
-    locked: "工作区已锁定",
-    details: "运行信息",
-    description: "此版本尚未接入登录。登录前，聊天、任务和文件均不可用。",
-    environment: "运行环境",
-    desktop: "桌面应用",
-    web: "浏览器",
-    close: "关闭",
-  },
-  en: {
-    palette: "Switch theme", mode: "Toggle dark mode",
-    locked: "Workspace locked",
-    details: "Runtime details",
-    description: "Sign-in is not available in this build. Chats, tasks and files stay locked until you sign in.",
-    environment: "Environment",
-    desktop: "Desktop app",
-    web: "Browser",
-    close: "Close",
-  },
-};
+import { useTranslation } from "react-i18next";
+import "./i18n";
 
 function App() {
   const root = document.documentElement;
@@ -42,20 +22,22 @@ function App() {
       localStorage.setItem("flowy-theme", night ? "dark" : "light");
     } catch { /* Preferences stay in memory. */ }
   }
-  const [language, setLanguage] = useState<keyof typeof copy>(
-    navigator.language.startsWith("zh") ? "zh-CN" : "en",
-  );
-  const text = copy[language];
+  const { t, i18n } = useTranslation("common");
+  const language = i18n.resolvedLanguage === "zh-CN" ? "zh-CN" : "en";
+  function setLanguage(value: string) {
+    void i18n.changeLanguage(value);
+    try { localStorage.setItem("flowy-language", value); } catch { /* In-memory only. */ }
+  }
   const alternate = language === "en" ? "zh-CN" : "en";
   useEffect(() => { document.documentElement.lang = language; }, [language]);
 
   return (
     <main>
       <div className="preferences">
-        <button aria-label={text.palette} onClick={() => changeTheme(theme === "ember" ? "slate" : "ember", dark)}>
+        <button aria-label={t("shell.palette")} onClick={() => changeTheme(theme === "ember" ? "slate" : "ember", dark)}>
           {theme === "ember" ? "Ember" : "Slate"}
         </button>
-        <button aria-label={text.mode} aria-pressed={dark} onClick={() => changeTheme(theme, !dark)}>
+        <button aria-label={t("shell.mode")} aria-pressed={dark} onClick={() => changeTheme(theme, !dark)}>
           {dark ? <Moon size={17} /> : <Sun size={17} />}
         </button>
       </div>
@@ -67,12 +49,12 @@ function App() {
           stroke="currentColor" strokeWidth="8" strokeLinecap="round">
           <path d="M14 37C32 37 23 15 47 15H65M14 51C39 51 31 29 49 29H60M14 65C47 65 41 43 53 43" />
         </svg>
-        <h1>Flowy PA</h1>
-        <p>{text.locked}</p>
-        <InfoDialog title={text.details} description={text.description} closeLabel={text.close}>
+        <h1>{t("appName")}</h1>
+        <p>{t("shell.locked")}</p>
+        <InfoDialog title={t("shell.details")} description={t("shell.description")} closeLabel={t("shell.close")}>
           <dl>
-            <dt>{text.environment}</dt>
-            <dd>{isDesktopEnvironment() ? text.desktop : text.web}</dd>
+            <dt>{t("shell.environment")}</dt>
+            <dd>{isDesktopEnvironment() ? t("shell.desktop") : t("shell.web")}</dd>
           </dl>
         </InfoDialog>
       </section>

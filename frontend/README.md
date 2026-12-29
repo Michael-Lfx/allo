@@ -1,4 +1,4 @@
-# Flowy PA 前端 · 任务 00
+# Flowy PA 前端 · 00 / 00A / 03
 
 在仓根使用 Bun 1.4.0。首次开发先执行 `bun install --frozen-lockfile`。只有仓根维护 Bun 工作区、清单入口与 `bun.lock`。
 
@@ -9,11 +9,13 @@
 | `bun run build` | 检查源码边界并生成 `frontend/assistant-web/dist/`，校验实际模块和发布资源 |
 | `bun run preview` | 构建后从 `http://127.0.0.1:1421` 查看本地静态包 |
 
-入口保持锁定。可切换中英文，查看运行环境，按 Escape 关闭弹窗并恢复焦点。系统深浅色仅用于此工程入口。尚未迁入 Rome 主题和字体，也未接入登录、模型、样本或业务命令。
+入口保持锁定。可切换中英文、Ember / Slate 和明暗模式，刷新后保留偏好。字体随包提供，中文字形使用系统回退。打开运行信息，按 Escape 关闭并恢复焦点。尚未接入登录、模型或业务命令。
+
+参见[执行计划](PLAN.md)。迁入 Rome 的源码统一放在各包 src/rome 下，在 [JSON 清单](provenance/rome-sources.json) 登记。仓根运行 `bun frontend/checks/provenance.ts --print > frontend/provenance/README.md` 更新明细，检查只读。字体另见[来源表](provenance/fonts.json)及 [NOTICE](../NOTICE)。
 
 ## 包与检查
 
-- `assistant-web` 组合另外两包的公开入口。后续由内部 `assistant-api/` 负责公开数据解码。
+- `assistant-web` 组合另外两包的公开入口。内部 `assistant-api/` 使用共同样本离线验证四类解码，测试数据不进入应用。
 - `design-system` 仅有展示依赖。根 overrides 与组件包锁定同一份 Radix Dialog 1.1.15。
 - `desktop-bridge` 是唯一可依赖 Tauri API 的包。当前只读取环境提示，不提供授权判断。
 - `checks/` 为仓库检查脚本。新增依赖、别名、资源类型或宿主能力时，先在对应测试中记录越界反例，再逐项更新允许范围。生产构建不复制 public 目录，不读取环境文件。

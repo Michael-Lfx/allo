@@ -1,0 +1,26 @@
+{
+  "appName": "Flowy PA",
+  "chat": "对话",
+  "shell": {
+    "palette": "切换主题",
+    "mode": "切换明暗模式",
+    "locked": "工作区已锁定",
+    "details": "运行信息",
+    "description": "此版本尚未接入登录。登录前，聊天、任务和文件均不可用。",
+    "environment": "运行环境",
+    "desktop": "桌面应用",
+    "web": "浏览器",
+    "close": "关闭"
+  },
+  "pa": {
+    "error": {
+      "invalid_input": "请检查输入。",
+      "stale_epoch": "会话已过期，请重新登录。",
+      "stale_wait": "问题已更新。"
+    },
+    "feature": {
+      "denied": "暂不可用",
+      "checking": "待核实"
+    }
+  }
+}
