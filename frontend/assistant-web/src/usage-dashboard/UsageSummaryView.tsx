@@ -1,6 +1,6 @@
 import {useTranslation} from "react-i18next";
-import {figures} from "../../usage-dashboard/metrics";
-import {full,type Usage,type Details,type Period} from "../../usage-dashboard/model";
+import {figures} from "./metrics";
+import {full,type Usage,type Details,type Period} from "./model";
 
 export function UsageSummaryView({current,totals,period}:{current?:Usage;totals?:Details["totals"];period:Period}) {
   const {t}=useTranslation("usage");

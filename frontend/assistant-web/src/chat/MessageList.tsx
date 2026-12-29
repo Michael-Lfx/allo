@@ -1,7 +1,7 @@
 import { useContext, useState, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { ProviderOutageNotice } from "./ProviderOutageNotice";
-import { FileContext } from "./OutputsPanel";
+import { FileContext } from "../files/OutputsPanel";
 import { Button } from "@flowy/design-system";
 import type { Transcript } from "../assistant-api/transcript";
 import { Markdown } from "@flowy/design-system/markdown";

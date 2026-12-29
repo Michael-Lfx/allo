@@ -50,7 +50,7 @@ export const testOnly = /(?:^|\/)(?:__tests__|tests?|__fixtures__|fixtures?|mock
 
 function checkImport(layer: Layer, file: string, spec: string) {
   if (spec==="recharts" && layer==="assistant-web" &&
-      (file==="package.json" || file.replaceAll("\\","/")==="rome/usage-dashboard/ProjectDashboard.tsx")) return;
+      (file==="package.json" || file.replaceAll("\\","/")==="usage-dashboard/ProjectDashboard.tsx")) return;
   if (spec==="parse5" && layer==="assistant-web" &&
       (file==="package.json" || file.replaceAll("\\","/")==="reader/static.ts")) return;
   if (spec.startsWith("@tauri-apps/") && layer !== "desktop-bridge") {
@@ -117,7 +117,7 @@ export function checkSource(layer: Layer, file: string, source: string) {
       const args = ts.isNewExpression(ctor) ? ctor.arguments : undefined;
       const url = args?.[0];
       const options = args?.[1];
-      if (layer!=="design-system" || file.replaceAll("\\","/")!=="rome/code-highlighter.ts" ||
+      if (layer!=="design-system" || file.replaceAll("\\","/")!=="markdown/code-highlighter.ts" ||
           !url || !ts.isNewExpression(url) || url.expression.getText(ast)!=="URL" ||
           url.arguments?.length!==2 || !ts.isStringLiteral(url.arguments[0]) ||
           url.arguments[0].text!=="./code-highlighter.worker.ts" ||

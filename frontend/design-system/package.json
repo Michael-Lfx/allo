@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "exports": {
-    "./markdown": "./src/rome/markdown.tsx",
-    "./markdown.css": "./src/rome/markdown.css",
+    "./markdown": "./src/markdown/markdown.tsx",
+    "./markdown.css": "./src/markdown/markdown.css",
     ".": "./src/index.tsx",
     "./styles.css": "./src/styles.css"
   },

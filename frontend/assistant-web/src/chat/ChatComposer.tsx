@@ -6,9 +6,9 @@ import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
 import { ConciergeComposer } from "./ConciergeComposer";
 import { ErrorEventView } from "./ErrorEventView";
-import { PendingUploadsList } from "./PendingUploadsList";
-import { DropOverlay } from "./DropOverlay";
-import { useFileDropArea } from "./use-file-drop-area";
+import { PendingUploadsList } from "../files/PendingUploadsList";
+import { DropOverlay } from "../files/DropOverlay";
+import { useFileDropArea } from "../files/use-file-drop-area";
 import { actions, bindTask } from "../assistant-api/task";
 
 export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transcript;queue:InputQueue}) {

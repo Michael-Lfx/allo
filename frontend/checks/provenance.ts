@@ -1,3 +1,4 @@
+import { join, relative, resolve } from "node:path";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { packages } from "./boundaries";
 
@@ -6,6 +7,7 @@ type Entry = Record<"sha"|"source"|"target"|"changes"|"tests"|"license", string>
 
 export function verify(entries: Entry[], files: string[]) {
   const pending = new Set(files);
+  if (pending.size !== files.length) throw Error("W09 duplicate scanned file");
   for (const row of entries) {
     if (row.sha !== pin || row.license !== "MIT" || !row.changes.trim() ||
         !/^packages\/(ui|web)\/src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)+$/.test(row.source) ||
@@ -15,15 +17,52 @@ export function verify(entries: Entry[], files: string[]) {
   if (pending.size) throw Error("W09 missing " + [...pending].join(", "));
 }
 
+// Explicit Flowy originals and separately verified font assets. New files require review.
+const localFiles = new Set([
+  "frontend/assistant-web/src/Workspace.tsx",
+  "frontend/assistant-web/src/assistant-api/decode.ts",
+  "frontend/assistant-web/src/assistant-api/files.ts",
+  "frontend/assistant-web/src/assistant-api/inputs.ts",
+  "frontend/assistant-web/src/assistant-api/session.ts",
+  "frontend/assistant-web/src/assistant-api/task.ts",
+  "frontend/assistant-web/src/assistant-api/transcript.ts",
+  "frontend/assistant-web/src/i18n.ts",
+  "frontend/assistant-web/src/library/Library.tsx",
+  "frontend/assistant-web/src/main.tsx",
+  "frontend/assistant-web/src/mount.tsx",
+  "frontend/assistant-web/src/reader/static.ts",
+  "frontend/assistant-web/src/shell.css",
+  "frontend/assistant-web/src/theme-boot.js",
+  "frontend/assistant-web/src/usage-dashboard/en/usage.json",
+  "frontend/assistant-web/src/usage-dashboard/metrics.ts",
+  "frontend/assistant-web/src/usage-dashboard/model.ts",
+  "frontend/assistant-web/src/usage-dashboard/zh-CN/usage.json",
+  "frontend/assistant-web/src/workspace.css",
+  "frontend/design-system/src/fonts/funnel-sans-latin-400-normal.woff2",
+  "frontend/design-system/src/fonts/funnel-sans-latin-500-normal.woff2",
+  "frontend/design-system/src/fonts/funnel-sans-latin-600-normal.woff2",
+  "frontend/design-system/src/fonts/ibm-plex-mono-latin-400-normal.woff2",
+  "frontend/design-system/src/fonts/petrona-latin-400-normal.woff2",
+  "frontend/design-system/src/index.tsx",
+  "frontend/design-system/src/styles.css",
+  "frontend/desktop-bridge/src/index.ts",
+  "frontend/desktop-bridge/src/protocol.ts",
+]);
+
+export function scanSources(root = process.cwd()) {
+  return packages.flatMap(layer => {
+    const src = resolve(root, "frontend", layer, "src");
+    if (!existsSync(src)) return [];
+    return readdirSync(src, {recursive:true, withFileTypes:true})
+      .filter(f => !f.isDirectory())
+      .map(f => relative(root, join(f.parentPath, f.name)).replaceAll("\\", "/"))
+      .filter(path => !localFiles.has(path));
+  });
+}
+
 if (import.meta.main) {
   const entries: Entry[] = JSON.parse(readFileSync("frontend/provenance/rome-sources.json", "utf8"));
-  const files = packages.flatMap(layer => {
-    const root = "frontend/" + layer + "/src/rome";
-    if (!existsSync(root)) return [];
-    return readdirSync(root, {recursive:true, withFileTypes:true}).filter(f => !f.isDirectory())
-      .map(f => (f.parentPath + "/" + f.name).replaceAll("\\", "/"));
-  });
-  verify(entries, files);
+  verify(entries, scanSources());
   const markdown = [
     "# Rome 迁入明细", "", "上游 " + pin, "",
     "| 来源 | 目标 | 改动 | 测试 | 许可 |", "|---|---|---|---|---|",

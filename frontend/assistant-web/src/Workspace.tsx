@@ -3,8 +3,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { HashRouter } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { SessionController } from "./assistant-api/session";
-import { AuthGate } from "./rome/AuthGate";
-import { FlowyShellLayout } from "./rome/FlowyShellLayout";
+import { AuthGate } from "./auth/AuthGate";
+import { FlowyShellLayout } from "./shell/FlowyShellLayout";
 import "./workspace.css";
 import "@flowy/design-system/markdown.css";
 

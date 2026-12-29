@@ -4,9 +4,9 @@ import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom"
 import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvider,
   type UiScalePreference } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
-import { FileContext } from "./OutputsPanel";
-import { FileView } from "./FileView";
-import { ProjectDashboard } from "./usage-dashboard/ProjectDashboard";
+import { FileContext } from "../files/OutputsPanel";
+import { FileView } from "../files/FileView";
+import { ProjectDashboard } from "../usage-dashboard/ProjectDashboard";
 import { Library } from "../library/Library";
 import { ProfileMenu } from "./ProfileMenu";
 import { FreeGrid } from "./FreeGrid";

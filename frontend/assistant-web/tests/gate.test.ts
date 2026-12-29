@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import "../src/i18n";
-import { AuthGate } from "../src/rome/AuthGate";
+import { AuthGate } from "../src/auth/AuthGate";
 import { SessionController } from "../src/assistant-api/session";
 
 function render(state:string, path:string) {
@@ -19,7 +19,7 @@ test("PV02 all deep links remain behind the identity gate",()=>{
   }
 });
 
-import { FlowyShellLayout } from "../src/rome/FlowyShellLayout";
+import { FlowyShellLayout } from "../src/shell/FlowyShellLayout";
 test("signed-in shell keeps personal usage separate from account and chat",()=>{
   const app = new SessionController({send:async()=>undefined,listen:async()=>()=>{}});
   app.view = {session:{state:"signedIn",epoch:"one",profile:{displayName:"Test A",plan:null}}};
@@ -35,7 +35,7 @@ test("scale preference permits only the literal designated key",()=>{
   checkSource("assistant-web","prefs.ts",'localStorage.setItem("flowy-ui-scale","large")');
 });
 
-import { ConciergeGroup } from "../src/rome/ConciergeGroup";
+import { ConciergeGroup } from "../src/chat/ConciergeGroup";
 test("PV07 formatted main responses are inert and preserve visible fault text",()=>{
   const html=renderToStaticMarkup(createElement(ConciergeGroup,{message:{
     messageId:"one",taskId:null,turnId:null,replyTo:null,origin:"main",createdAt:"2026-01-01T00:00:00Z",
@@ -48,7 +48,7 @@ test("PV07 formatted main responses are inert and preserve visible fault text",(
 });
 
 import {readFileSync} from "node:fs";
-import {FileContext,OutputsPanel} from "../src/rome/OutputsPanel";
+import {FileContext,OutputsPanel} from "../src/files/OutputsPanel";
 import {FileStore} from "../src/assistant-api/files";
 test("task forward retains source identity without repeating main's latest file or task action",()=>{
   const port={send:async()=>undefined,listen:async()=>()=>{}};

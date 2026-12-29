@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Popover, PopoverAnchor, PopoverContent } from "./popover.js";
+import { Popover, PopoverAnchor, PopoverContent } from "../components/popover.js";
 
 const ACTIONS_SELECTOR = '[data-streamdown="mermaid-block-actions"]';
 

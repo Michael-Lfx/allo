@@ -1,8 +1,8 @@
 import { useTranslation } from "react-i18next";
 import type { SessionController } from "../assistant-api/session";
-import { TaskList } from "./TaskList";
-import { Chat } from "./Chat";
-import { ToolWorkspace } from "./ToolWorkspace";
+import { TaskList } from "../tasks/TaskList";
+import { Chat } from "../chat/Chat";
+import { ToolWorkspace } from "../tasks/ToolWorkspace";
 
 export function FreeGrid({app}:{app:SessionController}) {
   const {t}=useTranslation();

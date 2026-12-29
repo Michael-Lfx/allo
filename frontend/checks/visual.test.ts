@@ -12,7 +12,7 @@ test("W09 production permits local fonts only", () => {
 test("W09 both palettes in both modes are local", () => {
   const css = readFileSync("frontend/design-system/src/styles.css","utf8");
   for (const family of ["Funnel Sans","Petrona","IBM Plex Mono"]) expect(css).toContain(family);
-  const palettes = readFileSync("frontend/design-system/src/rome/themes.css","utf8");
+  const palettes = readFileSync("frontend/design-system/src/theme/themes.css","utf8");
   for (const theme of ["ember","slate"]) for (const mode of ["", ".dark"])
     expect(palettes).toContain('[data-theme="' + theme + '"]' + mode + ' {');
   expect(css + palettes).not.toMatch(/https?:/);

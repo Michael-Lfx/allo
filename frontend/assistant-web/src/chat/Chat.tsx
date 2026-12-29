@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { SessionController } from "../assistant-api/session";
 import type { Transcript } from "../assistant-api/transcript";
 import { MessageList } from "./MessageList";
-import { TaskChatCard } from "./TaskChatCard";
+import { TaskChatCard } from "../tasks/TaskChatCard";
 import { ChatComposer } from "./ChatComposer";
 
 export function Chat({app,taskId=null}:{app:SessionController;taskId?:string|null}) {

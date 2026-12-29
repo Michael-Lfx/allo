@@ -3,9 +3,9 @@ import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Button} from "@flowy/design-system";
 import {LineChart,Line,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
-import type {SessionController} from "../../assistant-api/session";
-import {DetailContext,full,type Period} from "../../usage-dashboard/model";
-import {figures,localDay,series,shares} from "../../usage-dashboard/metrics";
+import type {SessionController} from "../assistant-api/session";
+import {DetailContext,full,type Period} from "./model";
+import {figures,localDay,series,shares} from "./metrics";
 import {UsageSummaryView} from "./UsageSummaryView";
 
 export function ProjectDashboard({app}:{app:SessionController}) {

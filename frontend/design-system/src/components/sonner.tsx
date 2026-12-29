@@ -7,7 +7,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { Toaster as Sonner, type ToasterProps as SonnerToasterProps } from "sonner";
-import "./style-modules.js";
+import "../theme/style-modules.js";
 import "sonner/dist/styles.css";
 import { cn } from "./cn.js";
 

@@ -3,12 +3,12 @@ import Detector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 import usage from "./usage-dashboard/en/usage.json";
 import zhUsage from "./usage-dashboard/zh-CN/usage.json";
-import common from "./rome/en/common.json";
-import settings from "./rome/en/settings.json";
-import auth from "./rome/en/auth.json";
-import zhCommon from "./rome/zh-CN/common.json";
-import zhSettings from "./rome/zh-CN/settings.json";
-import zhAuth from "./rome/zh-CN/auth.json";
+import common from "./locales/en/common.json";
+import settings from "./locales/en/settings.json";
+import auth from "./locales/en/auth.json";
+import zhCommon from "./locales/zh-CN/common.json";
+import zhSettings from "./locales/zh-CN/settings.json";
+import zhAuth from "./locales/zh-CN/auth.json";
 
 const detector = new Detector();
 detector.addDetector({

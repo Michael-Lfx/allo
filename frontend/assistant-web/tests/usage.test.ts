@@ -3,7 +3,7 @@ import {checkSource} from "../../checks/boundaries";
 test("Recharts stays in usage UI",()=>{
   for (const layer of ["desktop-bridge","design-system","assistant-web"] as const)
     expect(()=>checkSource(layer,"page.ts",'import "recharts"')).toThrow();
-  checkSource("assistant-web","rome/usage-dashboard/ProjectDashboard.tsx",'import "recharts"');
+  checkSource("assistant-web","usage-dashboard/ProjectDashboard.tsx",'import "recharts"');
 });
 
 import {figures,percent,localDay,series,shares} from "../src/usage-dashboard/metrics";

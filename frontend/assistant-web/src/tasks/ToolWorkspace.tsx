@@ -2,7 +2,7 @@ import { Button, ChevronLeft } from "@flowy/design-system";
 import { useTranslation } from "react-i18next";
 import type { SessionController } from "../assistant-api/session";
 import type { Task } from "../assistant-api/task";
-import { Chat } from "./Chat";
+import { Chat } from "../chat/Chat";
 
 export function ToolWorkspace({app,task,close}:{app:SessionController;task:Task;close:()=>void}) {
   const {t}=useTranslation();

@@ -11,7 +11,7 @@
 
 入口保持锁定。可切换中英文、Ember / Slate 和明暗模式，刷新后保留偏好。字体随包提供，中文字形使用系统回退。打开运行信息，按 Escape 关闭并恢复焦点。尚未接入登录、模型或业务命令。
 
-参见[执行计划](PLAN.md)。迁入 Rome 的源码统一放在各包 src/rome 下，在 [JSON 清单](provenance/rome-sources.json) 登记。仓根运行 `bun frontend/checks/provenance.ts --print > frontend/provenance/README.md` 更新明细，检查只读。字体另见[来源表](provenance/fonts.json)及 [NOTICE](../NOTICE)。
+参见[执行计划](PLAN.md)。应用按功能归档，组件库分为 components、theme 和 markdown。W09 独立扫描三个包的 src，排除逐项列出的自研文件和单独核验的字体。迁入 Rome 的源码按用途存放，在 [JSON 清单](provenance/rome-sources.json) 登记。仓根运行 `bun frontend/checks/provenance.ts --print > frontend/provenance/README.md` 更新明细，检查只读。字体另见[来源表](provenance/fonts.json)及 [NOTICE](../NOTICE)。
 
 ## 包与检查
 

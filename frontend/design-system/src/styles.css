@@ -1,6 +1,6 @@
 @import "tailwindcss" source(none);
-@import "./rome/styles.css";
-@import "./rome/themes.css";
+@import "./theme/styles.css";
+@import "./theme/themes.css";
 @plugin "@tailwindcss/typography";
 @font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/funnel-sans-latin-400-normal.woff2") format("woff2"); }
 @font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/funnel-sans-latin-500-normal.woff2") format("woff2"); }

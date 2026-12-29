@@ -18,14 +18,14 @@ test("W09 isolated UI imports", () => {
   }
 });
 test("W09 component styles use semantic tokens", () => {
-  const dir = "frontend/design-system/src/rome/";
-  const files = readdirSync(dir).filter(f => f.endsWith(".tsx"));
-  expect(files).toContain("button.tsx");
+  const dir = "frontend/design-system/src/";
+  const files = readdirSync(dir, {recursive:true, encoding:"utf8"}).filter(f => f.endsWith(".tsx"));
+  expect(files.map(f => f.replaceAll("\\","/"))).toContain("components/button.tsx");
   for (const file of files) checkTokens(readFileSync(dir + file,"utf8"));
 });
 
-import { shouldSubmitOnEnter } from "../design-system/src/rome/keyboard-submit";
-import { cn } from "../design-system/src/rome/cn";
+import { shouldSubmitOnEnter } from "../design-system/src/components/keyboard-submit";
+import { cn } from "../design-system/src/components/cn";
 
 test("IME and newline gestures never submit", () => {
   expect(shouldSubmitOnEnter({key:"Enter"})).toBe(true);

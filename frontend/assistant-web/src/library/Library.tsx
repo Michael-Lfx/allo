@@ -3,7 +3,7 @@ import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Button} from "@flowy/design-system";
 import type {SessionController} from "../assistant-api/session";
-import {FileChip} from "../rome/FileChip";
+import {FileChip} from "../files/FileChip";
 
 export function Library({app}:{app:SessionController}) {
   const files=app.files!;

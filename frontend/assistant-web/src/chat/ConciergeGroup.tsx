@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { OutputsPanel } from "./OutputsPanel";
+import { OutputsPanel } from "../files/OutputsPanel";
 import { Markdown } from "@flowy/design-system/markdown";
 import type { Message } from "../assistant-api/decode";
 

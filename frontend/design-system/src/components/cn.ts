@@ -1,6 +1,6 @@
 import { type ClassValue, clsx } from "clsx";
 import { extendTailwindMerge } from "tailwind-merge";
-import { TYPOGRAPHY_ROLES } from "./typography-roles.js";
+import { TYPOGRAPHY_ROLES } from "../theme/typography-roles.js";
 
 /**
  * tailwind-merge knows Tailwind's stock theme scales and nothing else. Register

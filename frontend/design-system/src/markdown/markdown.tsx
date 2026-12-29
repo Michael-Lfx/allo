@@ -19,7 +19,7 @@ import {
   type PluginConfig,
   type StreamdownProps,
 } from "streamdown";
-import { cn } from "./cn.js";
+import { cn } from "../components/cn.js";
 import {
   getMarkdownPlugins,
   requestMarkdownPlugins,
