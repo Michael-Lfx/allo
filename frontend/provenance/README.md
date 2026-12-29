@@ -100,3 +100,10 @@
 | packages/web/src/components/chat/entries/SettledCard.tsx | frontend/assistant-web/src/rome/SettledCard.tsx | Show intake without implying execution | frontend/assistant-web/tests/task.test.ts | MIT |
 | packages/web/src/pages/free/FreeGrid.tsx | frontend/assistant-web/src/rome/FreeGrid.tsx | Main plus one selected independent task | frontend/assistant-web/tests/task.test.ts | MIT |
 | packages/web/src/pages/free/ToolWorkspace.tsx | frontend/assistant-web/src/rome/ToolWorkspace.tsx | Responsive workspace by taskId | frontend/assistant-web/tests/task.test.ts | MIT |
+| packages/web/src/components/file-preview.tsx | frontend/assistant-web/src/rome/FilePreview.tsx | Dispatch passive text, markdown, delimited data and sandboxed HTML only. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/file-browser/FileView.tsx | frontend/assistant-web/src/rome/FileView.tsx | Remove path operations and editor. Show exact revision or scoped error. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/FileChip.tsx | frontend/assistant-web/src/rome/FileChip.tsx | Open controlled IDs only. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/composer/PendingUploadsList.tsx | frontend/assistant-web/src/rome/PendingUploadsList.tsx | Separate receive and parse status by upload ID. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/outputs/OutputsPanel.tsx | frontend/assistant-web/src/rome/OutputsPanel.tsx | Bind reports and latest actions to distinct public references. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/file-browser/DropOverlay.tsx | frontend/assistant-web/src/rome/DropOverlay.tsx | Display host selection hint without paths. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/hooks/use-file-drop-area.ts | frontend/assistant-web/src/rome/use-file-drop-area.ts | Route host drag events by composer without reading native paths. | frontend/assistant-web/tests/files.test.ts | MIT |

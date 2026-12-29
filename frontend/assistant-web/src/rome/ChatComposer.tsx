@@ -5,6 +5,9 @@ import type { SessionController } from "../assistant-api/session";
 import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
 import { ConciergeComposer } from "./ConciergeComposer";
+import { PendingUploadsList } from "./PendingUploadsList";
+import { DropOverlay } from "./DropOverlay";
+import { useFileDropArea } from "./use-file-drop-area";
 import { actions, bindTask } from "../assistant-api/task";
 
 export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transcript;queue:InputQueue}) {
@@ -14,21 +17,34 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
   const [text,setText]=useState(()=>app.drafts.get(taskId) ?? "");
   const task=app.view.snapshot?.tasks.find(row=>row.taskId===taskId);
   const busy=attempt?.status==="pending" || attempt?.status==="unknown";
+  const files=app.files!;
+  useSyncExternalStore(files.subscribe,()=>files.view);
+  useEffect(()=>{
+    if (taskId!==null) void app.loadFeatures(taskId);
+    return ()=>{if(files.dropTarget===taskId) files.dropTarget=undefined;};
+  },[app,files,taskId]);
+  const upload=app.features(taskId)?.upload.state==="available";
+  const uploadIds=files.pending(taskId).map(file=>file.uploadId);
+  const ready=files.ready(taskId,uploadIds) && (!uploadIds.length || upload);
+  const drop=useFileDropArea(files,taskId,!busy && upload);
   function edit(value:string) {
     app.drafts.set(taskId,value);
     setText(value);
   }
   useEffect(()=>{
     if (attempt?.status!=="accepted") return;
+    if (attempt.intent.uploadIds.length) files.detach(attempt.intent.uploadIds);
     if (app.drafts.get(taskId)===attempt.intent.text) {
       app.drafts.delete(taskId);
       setText("");
     }
     void chat.refresh();
-  },[attempt,app,taskId,chat]);
+  },[attempt,app,taskId,chat,files]);
   const disabled=taskId!==null ? !task || !actions(task).includes("message") || queue.answered(bindTask(task,"message"))
     : app.view.capabilities?.features.text.state!=="available";
-  return <div className="compose-area">
+  return <div className="compose-area" {...drop.handlers}>
+    {drop.over && <DropOverlay/>}
+    <PendingUploadsList files={files} target={taskId} busy={busy}/>
     {attempt && <div role="status">
       {t("submission." + attempt.status)}
       {attempt.error==="STALE_REVISION" && <span> · {t("staleRevision")}</span>}
@@ -37,10 +53,11 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
         {t("lookup")}
       </Button>}
     </div>}
-    {(!task || !disabled) && <ConciergeComposer text={text} busy={busy} disabled={disabled} edit={edit} send={()=>{
-      if (busy || disabled || !text.trim()) return;
-      void queue.submit(task ? bindTask(task,"message",text) :
-        {kind:"message",text,taskId:null,expectedRevision:null,uploadIds:[],waitId:null});
+    {(!task || !disabled) && <ConciergeComposer text={text} busy={busy} disabled={disabled || !ready}
+      attached={uploadIds.length>0} pick={upload && !busy ? source=>void files.pick(taskId,source):undefined} edit={edit} send={()=>{
+      if (busy || disabled || !ready || (!text.trim() && !uploadIds.length)) return;
+      void queue.submit(task ? {...bindTask(task,"message",text),uploadIds} :
+        {kind:"message",text,taskId:null,expectedRevision:null,uploadIds,waitId:null});
     }}/>}
   </div>;
 }

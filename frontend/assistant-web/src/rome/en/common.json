@@ -77,5 +77,32 @@
     "stop": "Stop",
     "approve": "Approve",
     "decline": "Decline"
+  },
+  "files": {
+    "attach": "Attach files",
+    "drop": "Drop files here",
+    "preview": "Read only",
+    "loading": "Opening…",
+    "image": "Image preview is unavailable",
+    "original": "Original file",
+    "latest": "View latest",
+    "check": "Check",
+    "cancel": "Cancel",
+    "close": "Close",
+    "receiving": "Receiving",
+    "accepted": "Ready to send",
+    "unknown": "Unconfirmed",
+    "failed": "Failed",
+    "parse": {
+      "pending": "Parsing pending",
+      "parsed": "Parsed",
+      "unsupported": "Cannot parse",
+      "failed": "Parsing failed"
+    },
+    "UNSUPPORTED": "Unsupported format",
+    "NOT_FOUND": "File not found",
+    "ASSET_CHANGED": "File version mismatch",
+    "PREVIEW_LIMIT": "Preview exceeds 2 MiB",
+    "UNAVAILABLE": "File unavailable"
   }
 }

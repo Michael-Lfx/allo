@@ -2,6 +2,7 @@ import { request, type Port } from "@flowy/desktop-bridge";
 import { QueryClient } from "@tanstack/react-query";
 import { currentReply, notification, success } from "./decode";
 import type { z } from "zod";
+import { FileStore } from "./files";
 import { InputQueue } from "./inputs";
 import { Transcript } from "./transcript";
 import { matchesTarget } from "./task";
@@ -29,7 +30,25 @@ export class SessionController {
   private high = -1n;
   private pending = new Map<string,bigint>();
   view:View = {};
+  files?:FileStore;
   inputs?:InputQueue;
+  private taskFeatures=new Map<string,Data<"pa_capabilities_get">["features"]>();
+  features(target:string|null) {
+    return target===null?this.view.capabilities?.features:this.taskFeatures.get(target);
+  }
+  async loadFeatures(taskId:string) {
+    const gen=this.generation;
+    if (this.view.session?.state!=="signedIn") return;
+    try {
+      const data=await this.read("pa_capabilities_get",{taskId});
+      if (!data || gen!==this.generation) return;
+      this.taskFeatures.set(taskId,data.features);
+    } catch {
+      if(gen!==this.generation) return;
+      this.taskFeatures.delete(taskId);
+    }
+    this.publish({...this.view});
+  }
   private chats = new Map<string|null,Transcript>();
   readonly drafts = new Map<string|null,string>();
   openChat(taskId:string|null) {
@@ -43,12 +62,16 @@ export class SessionController {
     return chat;
   }
   private confirm(session:Data<"pa_session_get">) {
-    if (session.state==="signedIn")
+    if (session.state==="signedIn") {
+      this.files=new FileStore(this.port,session.epoch,()=>void this.start());
       this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start(),intent=>{
+        if (intent.uploadIds.length && (this.features(intent.taskId)?.upload.state!=="available" ||
+            !this.files?.ready(intent.taskId,intent.uploadIds))) return false;
         if (intent.taskId===null) return this.view.capabilities?.features.text.state==="available";
         const task=this.view.snapshot?.tasks.find(row=>row.taskId===intent.taskId);
         return !!task && matchesTarget(task,intent);
       },()=>void this.refreshTasks());
+    }
     this.publish({session});
   }
   constructor(private readonly port:Port) {}
@@ -127,6 +150,9 @@ export class SessionController {
     this.publish(this.exiting ? {error:"logout"} : {});
   }
   private resetScope(epoch:string|null) {
+    this.files?.close();
+    this.files=undefined;
+    this.taskFeatures.clear();
     this.inputs?.close();
     this.inputs=undefined;
     for(const chat of this.chats.values()) chat.close();
@@ -182,15 +208,16 @@ export class SessionController {
   private async read<C extends keyof typeof success>(command:C, body:Record<string,unknown>): Promise<Data<C>|undefined> {
     const gen = this.generation;
     const {envelope,result} = request(this.port,command,this.epoch,body);
-    this.latest.set(command,envelope.requestId);
+    const key=JSON.stringify([command,body.taskId]);
+    this.latest.set(key,envelope.requestId);
     let raw;
     try { raw = await result; }
     catch {
-      if (gen !== this.generation || this.latest.get(command) !== envelope.requestId) return;
+      if (gen !== this.generation || this.latest.get(key) !== envelope.requestId) return;
       throw Error("Transport unavailable");
     }
-    if (gen !== this.generation || this.latest.get(command) !== envelope.requestId) return;
-    const reply = currentReply(command,raw,envelope,this.epoch,this.latest.get(command)!);
+    if (gen !== this.generation || this.latest.get(key) !== envelope.requestId) return;
+    const reply = currentReply(command,raw,envelope,this.epoch,this.latest.get(key)!);
     if (!reply) throw Error("Mismatched response");
     if (!reply.ok) {
       if (["AUTH_REQUIRED","STALE_EPOCH"].includes(reply.error.code) &&

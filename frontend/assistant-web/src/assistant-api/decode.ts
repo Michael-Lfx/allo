@@ -82,7 +82,25 @@ const message = z.object({
 });
 export type Message = z.output<typeof message>;
 export type Receipt = z.output<typeof receipt>;
+const upload=z.object({uploadId:z.uuidv7().lowercase(),name:id,
+  state:id.transform(s=>s==="receiving"||s==="accepted"||s==="cancelled"||s==="failed"?s:"unknown"),
+  parseState:z.enum(["pending","parsed","unsupported","failed"])});
+const selection=z.object({selectionId:id,name:id});
+export const selected=z.object({v:z.literal(1),epoch:id,selections:z.array(selection)});
+const libraryItem=z.discriminatedUnion("kind",[
+  z.object({kind:z.literal("upload"),messageId:id,ref:upload.refine(u=>u.state==="accepted")}),
+  z.object({kind:z.literal("output"),messageId:id,ref:asset}),
+]);
+const previewText=z.string().refine(text=>text.length<=2097152 && new TextEncoder().encode(text).length<=2097152);
+export type LibraryItem=z.output<typeof libraryItem>;
+export type Upload=z.output<typeof upload>;
+export type Asset=z.output<typeof asset>;
 export const success = {
+  pa_upload_select:z.object({selections:z.array(selection)}),
+  pa_upload_accept:upload,pa_upload_cancel:upload,pa_upload_get:upload,
+  pa_upload_open:z.object({ref:upload.refine(u=>u.state==="accepted"),text:previewText}),
+  pa_asset_open:z.object({ref:asset,text:previewText}),
+  pa_library_get:z.object({items:z.array(libraryItem),nextCursor:id.nullable()}),
   pa_input_get:receipt, pa_input_submit:receipt,
   pa_messages_get:z.object({items:z.array(message),nextCursor:id.nullable()}),
   pa_session_get: session, pa_login_begin: z.object({challengeId: id}),

@@ -766,5 +766,61 @@
     "changes": "Responsive workspace by taskId",
     "tests": "frontend/assistant-web/tests/task.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-preview.tsx",
+    "target": "frontend/assistant-web/src/rome/FilePreview.tsx",
+    "changes": "Dispatch passive text, markdown, delimited data and sandboxed HTML only.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/FileView.tsx",
+    "target": "frontend/assistant-web/src/rome/FileView.tsx",
+    "changes": "Remove path operations and editor. Show exact revision or scoped error.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/FileChip.tsx",
+    "target": "frontend/assistant-web/src/rome/FileChip.tsx",
+    "changes": "Open controlled IDs only.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/PendingUploadsList.tsx",
+    "target": "frontend/assistant-web/src/rome/PendingUploadsList.tsx",
+    "changes": "Separate receive and parse status by upload ID.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/OutputsPanel.tsx",
+    "target": "frontend/assistant-web/src/rome/OutputsPanel.tsx",
+    "changes": "Bind reports and latest actions to distinct public references.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/DropOverlay.tsx",
+    "target": "frontend/assistant-web/src/rome/DropOverlay.tsx",
+    "changes": "Display host selection hint without paths.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-file-drop-area.ts",
+    "target": "frontend/assistant-web/src/rome/use-file-drop-area.ts",
+    "changes": "Route host drag events by composer without reading native paths.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
   }
 ]

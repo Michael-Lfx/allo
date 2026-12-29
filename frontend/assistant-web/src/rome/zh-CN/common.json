@@ -77,5 +77,32 @@
     "stop": "停止",
     "approve": "批准",
     "decline": "拒绝"
+  },
+  "files": {
+    "attach": "添加附件",
+    "drop": "拖放文件到此处",
+    "preview": "只读预览",
+    "loading": "正在打开…",
+    "image": "暂不支持图片预览",
+    "original": "原始附件",
+    "latest": "查看最新",
+    "check": "查询",
+    "cancel": "取消",
+    "close": "关闭",
+    "receiving": "接收中",
+    "accepted": "待发送",
+    "unknown": "待确认",
+    "failed": "接收失败",
+    "parse": {
+      "pending": "等待解析",
+      "parsed": "已解析",
+      "unsupported": "不支持解析",
+      "failed": "解析失败"
+    },
+    "UNSUPPORTED": "不支持此格式",
+    "NOT_FOUND": "未找到文件",
+    "ASSET_CHANGED": "文件版本不一致",
+    "PREVIEW_LIMIT": "预览超过 2 MiB",
+    "UNAVAILABLE": "暂时无法读取文件"
   }
 }

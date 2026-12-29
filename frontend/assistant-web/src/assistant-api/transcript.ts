@@ -75,9 +75,9 @@ export class Transcript {
         if (older && reply.error.code==="CURSOR_EXPIRED") return this.refresh();
         throw Error("Messages unavailable");
       }
-      if (!("items" in reply.data) || reply.data.items.some(m=>m.taskId!==this.taskId))
-        throw Error("Wrong message target");
-      const page = [...reply.data.items].reverse();
+      if (!("items" in reply.data)) throw Error("Missing messages");
+      const page = reply.data.items.filter((m):m is Message=>"origin" in m && m.taskId===this.taskId).reverse();
+      if (page.length!==reply.data.items.length) throw Error("Wrong message target");
       const ordered = older ? [...page,...this.view.messages] : [...this.view.messages,...page];
       const unique = new Map(ordered.map(m=>[m.messageId,m]));
       const messages = [...unique.values()].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));

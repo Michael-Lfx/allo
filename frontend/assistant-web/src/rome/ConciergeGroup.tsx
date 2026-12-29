@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { OutputsPanel } from "./OutputsPanel";
 import { Markdown } from "@flowy/design-system/markdown";
 import type { Message } from "../assistant-api/decode";
 
@@ -8,5 +9,6 @@ export function ConciergeGroup({message}:{message:Message}) {
     <small>{t("origin."+message.origin)}</small>
     {message.origin==="user" ? <div className="message-body">{message.text}</div>
       : <Markdown complete controls={false}>{message.text}</Markdown>}
+    <OutputsPanel message={message}/>
   </div>;
 }

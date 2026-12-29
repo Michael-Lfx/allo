@@ -4,6 +4,8 @@ import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom"
 import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvider,
   type UiScalePreference } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
+import { FileContext } from "./OutputsPanel";
+import { FileView } from "./FileView";
 import { ProfileMenu } from "./ProfileMenu";
 import { FreeGrid } from "./FreeGrid";
 import { SettingsDialog } from "./SettingsDialog";
@@ -32,6 +34,17 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
     window.addEventListener("keydown",shortcut);
     return ()=>window.removeEventListener("keydown",shortcut);
   },[navigate]);
+  const files=app.files;
+  useEffect(()=>{
+    if (!files) return;
+    void files.listen(()=>{
+      const target=files.dropTarget;
+      if (target===undefined || !["","#/"].includes(location.hash) ||
+          document.querySelector('[role="dialog"]') || app.features(target)?.upload.state!=="available") return;
+      const status=app.inputs?.get(target)?.status;
+      if(status!=="pending" && status!=="unknown") return target;
+    }).catch(()=>{files.dropTarget=undefined;});
+  },[app,files]);
   if (!session?.profile) return null;
   return <TimestampProvider locale={i18n.resolvedLanguage}>
     <UiScaleProvider scale={scale}>
@@ -44,6 +57,8 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           <ProfileMenu name={session.profile.displayName}/>
         </nav>
         <main>
+          <FileContext.Provider value={app}>
+          {files && <FileView files={files}/>}
           <Routes>
             <Route path="/" element={<FreeGrid app={app}/>}/>
             <Route path="/usage" element={<article>
@@ -61,6 +76,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
             <Route path="/login" element={<Navigate to="/" replace/>}/>
             <Route path="*" element={<Navigate to="/" replace/>}/>
           </Routes>
+          </FileContext.Provider>
         </main>
       </div>
     </UiScaleProvider>

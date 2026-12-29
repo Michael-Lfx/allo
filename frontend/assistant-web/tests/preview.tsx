@@ -24,13 +24,23 @@ const port: Port = {
         if (body.code !== "000000") return {...header,ok:false,error:fixture("L4").error};
         signedIn=true; data=fixture("L2").data; break;
       case "pa_logout": signedIn=false; messages.length=0; pending.clear(); data=fixture("L3").data; break;
+      case "pa_upload_select": data=fixture("F1").data; break;
+      case "pa_upload_accept": case "pa_upload_get": case "pa_upload_cancel":
+        data={...fixture(name==="pa_upload_cancel"?"F4":name==="pa_upload_get"?"F3":"F2").data,uploadId:body.uploadId};break;
+      case "pa_upload_open": data={ref:{...fixture("F3").data,uploadId:body.uploadId},text:"**Original**"};break;
+      case "pa_asset_open": data={...fixture("D3").data,
+        text:'<script>parent.postMessage("bad","*")</script><img src="https://example.invalid/x"><p>Safe</p>'}; break;
       case "pa_messages_get": data={items:messages.filter(m=>m.taskId===body.taskId).reverse(),nextCursor:null}; break;
       case "pa_input_submit": {
         const messageId=crypto.randomUUID();
         messages.push({messageId,taskId:body.taskId,turnId:null,replyTo:null,origin:"user",
-          text:body.text,uploadIds:[],assets:[],createdAt:new Date().toISOString()});
+          text:body.text,uploadIds:body.uploadIds,assets:[],createdAt:new Date().toISOString()});
         data={inputId:body.inputId,messageId,intake:"accepted",turnId:null,disposition:null,links:[]};
         pending.set(body.inputId,data);
+        if(body.text==="[files]") messages.push({
+          messageId:"m-b2",taskId:null,turnId:null,replyTo:messageId,origin:"report",
+          uploadIds:[],assets:[fixture("D3").data?.ref],createdAt:new Date().toISOString(),text:"Report"
+        });
         if(body.text==="[markdown]") messages.push({
           messageId:crypto.randomUUID(),taskId:body.taskId,turnId:"md",replyTo:messageId,origin:"main",
           uploadIds:[],assets:[],createdAt:new Date().toISOString(),
@@ -42,7 +52,7 @@ const port: Port = {
       case "pa_input_get": data=pending.get(body.inputId); break;
       case "pa_session_get": data=signedIn?fixture("A1").data:fixture("L3").data; break;
       case "pa_usage_get": data=fixture("U1").data; break;
-      case "pa_capabilities_get": data={...fixture("M1").data,taskId:null}; break;
+      case "pa_capabilities_get": data={...fixture("M1").data,taskId:body.taskId}; break;
       case "pa_snapshot_get": data=fixture("H1").data; break;
       default: throw Error("Unexpected request");
     }

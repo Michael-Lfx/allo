@@ -135,3 +135,15 @@
   .free-grid[data-open=true] .chat-page { display:none; }
   .task-workspace { border:none; }
 }
+
+.compose-area {position:relative;}
+.drop-overlay {position:absolute;inset:0;background:var(--background);border:2px dashed var(--ring);pointer-events:none;z-index:1;display:grid;place-items:center;}
+.pending-files {max-height:9rem;overflow:auto;}
+.pending-files > div,.output-files {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem;font-size:.85rem;overflow-wrap:anywhere;}
+.output-files:not(:empty) {margin-block:.6rem;}
+.file-chip {max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere;}
+.preferences-dialog.file-view {width:min(52rem,94vw);max-width:94vw;overflow-wrap:anywhere;}
+.file-body {overflow:auto;max-height:60dvh;margin-block:1rem;}
+.file-body pre {white-space:pre-wrap;}
+.file-body td {border:1px solid var(--border);padding:.5rem;white-space:pre;}
+.file-body iframe {width:100%;height:55dvh;background:white;color-scheme:light;}
