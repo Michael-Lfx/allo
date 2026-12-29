@@ -8,7 +8,7 @@ test("B1.1 host-only change selects the Windows executable even outside crates/"
 
 test("root locks, renamed inputs, prompts and unclassified paths cannot skip Rust", () => {
   for (const files of [
-    ["Cargo.lock"], ["bun.lock"], ["crates/work/src/prompts/report.md"],
+    ["Cargo.lock"], ["crates/work/src/prompts/report.md"],
     ["desktop/src/main.rs", "docs/old.md"], ["unknown"], [],
   ]) {
     expect(plan(files, true)).toEqual(["workspace", "flowy-pa-desktop"]);
@@ -18,6 +18,29 @@ test("root locks, renamed inputs, prompts and unclassified paths cannot skip Rus
 
 test("a backend-only candidate needs no placeholder desktop crate", () => {
   expect(plan(["crates/flowy-pa-client/src/lib.rs"], false)).toEqual(["workspace"]);
+});
+
+test("a shared checkout builds web assets before verifying the host", () => {
+  for (const paths of [
+    ["crates/flowy-pa-client/src/ipc.rs"], ["frontend/desktop-bridge/src/index.ts"],
+    ["docs/contract-v1.examples.json"], ["bun.lock"], ["desktop/build.rs"], [],
+  ]) {
+    expect(plan(paths, true, true)).toEqual(["frontend", "workspace", "flowy-pa-desktop"]);
+  }
+  expect(plan(["frontend/assistant-web/src/shell.css"], false, true)).toEqual(["frontend", "workspace"]);
+  expect(plan(["docs/TDD.md"], true, true)).toEqual([]);
+  expect(plan(["bun.lock"], false, false)).toEqual(["frontend", "workspace"]);
+  expect(plan(["frontend/assistant-web/package.json", "old/site.txt"], true, false))
+    .toEqual(["frontend", "workspace", "flowy-pa-desktop"]);
+});
+
+test("a required frontend check cannot disappear from the final receipt", () => {
+  const sha = "b".repeat(40);
+  const required = ["frontend", "workspace"];
+  const verify = frontend => backend.assertComplete(required, sha, { outcome: "success", outputs: { sha, frontend } });
+  expect(() => verify(undefined)).toThrow();
+  expect(() => verify("a".repeat(40))).toThrow();
+  verify(sha);
 });
 
 function cargoTree(...args) {
@@ -69,9 +92,44 @@ test("host changes cannot pass without a successful build and matching upload", 
   backend.assertComplete(["workspace"], sha, { outcome: "success", outputs: { sha } });
 });
 
+test("a Windows host must identify its own embedded assets before upload", () => {
+  const host = { identifier: "com.flowy.pa", icon: true, frontend: false, entry: null, assets: {} };
+  backend.checkHost(host, null);
+  for (const report of [
+    { ...host, identifier: "com.flowy.desktop" },
+    { ...host, icon: false },
+    { ...host, frontend: true },
+    { ...host, frontend: "true" },
+    { ...host, entry: "<html></html>" },
+    { ...host, assets: { "assets/app.js": "unexpected" } },
+  ]) {
+    expect(() => backend.checkHost(report, null)).toThrow();
+  }
+  expect(() => backend.checkHost(host, { assets: {}, entry: "<html></html>" })).toThrow();
+});
+
 test("normal and build dependencies must not enable test-only features", () => {
   backend.checkProduction("flowy-http v0.1.0::\n");
   expect(() => backend.checkProduction("flowy-http v0.1.0::test-support (*)\n")).toThrow("test-support");
+});
+
+test("a previous web build cannot pass with the current product identifier", () => {
+  const entry = '<!doctype html><html><head><title>Flowy</title><script src="./assets/app.js"></script></head><body></body></html>';
+  const dist = { entry, assets: { "index.html": Bun.SHA256.hash(entry, "hex"), "assets/app.js": "1".repeat(64) } };
+  const report = html => ({
+    identifier: "com.flowy.pa", icon: true, frontend: true, entry: html,
+    assets: { ...dist.assets, "index.html": Bun.SHA256.hash(html, "hex") },
+  });
+  backend.checkHost(report(entry.replace("doctype", "DOCTYPE").replace("<script ", '<script nonce="local" ')), dist);
+  for (const stale of [
+    report(entry.replace("<!doctype html>", "")),
+    report(entry.replace("app.js", "old.js")),
+    report(entry.replace("Flowy", "Previous")),
+    { ...report(entry), assets: { ...dist.assets, "assets/app.js": "2".repeat(64) } },
+    { ...report(entry), assets: { "index.html": dist.assets["index.html"] } },
+    { ...report(entry), assets: { ...dist.assets, "assets/old.css": "3".repeat(64) } },
+    { ...report(entry), entry: null },
+  ]) expect(() => backend.checkHost(stale, dist)).toThrow();
 });
 
 test("the desktop package must belong to the root workspace at its own manifest", () => {

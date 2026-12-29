@@ -678,8 +678,8 @@
         "v": 1,
         "requestId": "r20",
         "epoch": "guest",
-        "ok": true,
-        "data": {
+        "ok": false,
+        "error": {
           "code": "INVALID_INPUT",
           "messageKey": "pa.error.invalid_input",
           "scope": "session",
@@ -996,8 +996,8 @@
         "v": 1,
         "requestId": "r30",
         "epoch": "e1",
-        "ok": true,
-        "data": {
+        "ok": false,
+        "error": {
           "code": "STALE_WAIT",
           "messageKey": "pa.error.stale_wait",
           "scope": "task",

@@ -53,24 +53,35 @@ pub fn parse_available_models(
 ) -> Result<AvailableModels, AuthError> {
     let raw: RawAvailableModels = serde_json::from_value(value.clone())
         .map_err(|_| AuthError::Server("model catalog decode failed".into()))?;
-    let mut seen = std::collections::HashSet::new();
-    let cloud = raw
-        .cloud
-        .into_iter()
-        .map(|raw| {
-            let mut model = raw.model;
-            if let Value::String(extra) = raw.extra {
-                if let Ok(value) = serde_json::from_str::<Value>(&extra) {
-                    apply_extra(&mut model, &value);
-                }
-            } else {
-                apply_extra(&mut model, &raw.extra);
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    let mut cloud = Vec::<CloudModel>::new();
+    for entry in raw.cloud {
+        let mut model = entry.model;
+        if model.id.trim().is_empty() {
+            continue;
+        }
+        if let Value::String(extra) = entry.extra {
+            if let Ok(value) = serde_json::from_str::<Value>(&extra) {
+                apply_extra(&mut model, &value);
             }
-            model
-        })
-        .filter(|model| !model.id.trim().is_empty())
-        .filter(|model| seen.insert(model.id.clone()))
-        .collect();
+        } else {
+            apply_extra(&mut model, &entry.extra);
+        }
+        if let Some(&index) = seen.get(&model.id) {
+            let first = &cloud[index];
+            if first.min_tier_level != model.min_tier_level
+                || first.endpoint != model.endpoint
+                || first.supports_vision != model.supports_vision
+            {
+                return Err(AuthError::Server(
+                    "conflicting model permissions".into(),
+                ));
+            }
+            continue;
+        }
+        seen.insert(model.id.clone(), cloud.len());
+        cloud.push(model);
+    }
     Ok(AvailableModels {
         cloud,
         effective_model_tier: raw.effective_model_tier,
@@ -182,6 +193,25 @@ mod tests {
         assert_eq!(catalog.cloud[0].context_window, 42);
         assert_eq!(catalog.cloud[0].max_tokens, 12);
         assert_eq!(catalog.cloud[0].credit_rate, 0.25);
+    }
+
+    #[test]
+    fn conflicting_permissions_cannot_hide_behind_a_duplicate_id() {
+        let model = json!({"id":"one","endpoint":"https://example.test","minTierLevel":1,"supportsVision":true});
+        for (key, changed) in [
+            ("minTierLevel", json!(2)),
+            ("endpoint", json!("https://example.invalid")),
+            ("extra", json!({"supports_vision":false})),
+        ] {
+            let mut duplicate = model.clone();
+            duplicate[key] = changed;
+            for pair in [json!([model, duplicate]), json!([duplicate, model])] {
+                assert!(
+                    parse_available_models(&json!({"cloud":pair})).is_err(),
+                    "{key}"
+                );
+            }
+        }
     }
 
     #[test]
