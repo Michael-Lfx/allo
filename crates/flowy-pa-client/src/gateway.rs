@@ -962,15 +962,17 @@ impl Gateway {
                 }
                 started = true;
                 if let Event::Done { message, .. } = &event {
-                    #[cfg(test)]
-                    if binding.request_limit.is_some() {
-                        acceptance::call_shape(&turn, context, message);
-                    }
                     let outcome = completed_outcome(
                         context,
                         message,
                         tokens.min(model.max_tokens),
                     );
+                    #[cfg(test)]
+                    let outcome = if binding.request_limit.is_some() {
+                        acceptance::call_shape(&turn, context, message, outcome)
+                    } else {
+                        outcome
+                    };
                     self.record(&turn, outcome);
                 }
                 let terminal = event.is_terminal();

@@ -105,7 +105,7 @@ fn task<'a>(view: &'a Snapshot, source: &str) -> Check<&'a Task> {
     Ok(task)
 }
 
-fn terminal(view: &Snapshot, source: &str) -> bool {
+pub(super) fn terminal(view: &Snapshot, source: &str) -> bool {
     view.messages.iter().any(|m| {
         m.id == source && matches!(m.status.as_str(), "done" | "interrupted")
     }) && view.tasks.iter().filter(|t| t.source == source).all(|t| {

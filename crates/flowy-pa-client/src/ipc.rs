@@ -504,7 +504,11 @@ impl Command {
                 }
                 gate.authorized(epoch)?;
                 let catalog = workspace.current_catalog(gate, epoch, token)?;
-                Ok(capability_view(task, catalog.as_ref()))
+                Ok(capability_view(
+                    task,
+                    catalog.as_ref(),
+                    workspace.web_search.is_some(),
+                ))
             }
             Self::Snapshot => {
                 if let Some(cursor) = body.get("cursor") {
@@ -518,16 +522,19 @@ impl Command {
     }
 }
 
-fn capability_view(task: &Value, catalog: Option<&AvailableModels>) -> Value {
+fn capability_view(
+    task: &Value,
+    catalog: Option<&AvailableModels>,
+    discovery: bool,
+) -> Value {
     let capabilities = catalog.map(gateway::capabilities);
-    // Each signed-in workspace installs the public URL reader. A live text
-    // route is also required. No discovery service is registered.
+    // Both tools require a text route. Discovery is separately registered.
     let fetch = capabilities.map(|(text, _)| text);
     json!({"taskId":task,"features":{
         "text":feature(capabilities.map(|(text,_)|text)),
         "vision":feature(capabilities.and_then(|(_,vision)|vision)),
         "upload":feature(Some(true)),"parseText":feature(Some(true)),
-        "search":feature(None),"fetch":feature(fetch)
+        "search":feature(if discovery{fetch}else{None}),"fetch":feature(fetch)
     }})
 }
 
@@ -585,7 +592,8 @@ mod tests {
         })).unwrap();
         let input = json!({"v":1,"requestId":uuid::Uuid::now_v7().to_string(),
             "epoch":uuid::Uuid::now_v7().to_string(),"body":{"taskId":"synthetic-task"}});
-        let view = capability_view(&input["body"]["taskId"], Some(&catalog));
+        let view =
+            capability_view(&input["body"]["taskId"], Some(&catalog), false);
         assert_eq!(view["features"]["text"]["state"], "available");
         assert_eq!(view["features"]["vision"]["state"], "denied");
         let response = Command::Capabilities.reply(&input, Ok(view));

@@ -38,7 +38,11 @@ impl WebTools {
                 }
                 // If a caller drops the future after dispatch, never submit it again.
                 *outcome = Some(Err("web result unconfirmed".into()));
-                let result = match tools.read(&request, &cancel).await {
+                let mut stage = super::Stage::Page;
+                let result = match tools
+                    .read_staged(&request, &cancel, &mut stage)
+                    .await
+                {
                     Ok(source) => Ok(
                         json!({"status":"ok","untrusted":true,"source":source})
                             .to_string(),
@@ -47,10 +51,10 @@ impl WebTools {
                     Err(WebError::Revoked | WebError::Forbidden) => {
                         Err("web access denied".into())
                     }
-                    Err(reason) => {
-                        Ok(json!({"status":"error","reason":reason})
-                            .to_string())
-                    }
+                    Err(reason) => Ok(
+                        json!({"status":"error","reason":reason,"stage":stage})
+                            .to_string(),
+                    ),
                 };
                 *outcome = Some(result.clone());
                 result

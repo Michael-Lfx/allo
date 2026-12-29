@@ -83,6 +83,7 @@ pub(crate) struct Workspace {
     pub(crate) files: Uploads,
     sources: sources::Sources,
     web_http: flowy_http::safe_http::SafeHttpClient,
+    pub(crate) web_search: Option<crate::web_tools::SearchService>,
     // Serialize acquisition of the sole owner. No account or picker I/O inside.
     owner: Mutex<CatalogOrder>,
     catalog:
@@ -95,12 +96,13 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn new(root: &Path) -> Self {
+        let web_http =
+            flowy_http::safe_http::SafeHttpClient::new(Default::default());
         Self {
             files: Uploads::new(root),
             sources: sources::Sources::default(),
-            web_http: flowy_http::safe_http::SafeHttpClient::new(
-                Default::default(),
-            ),
+            web_search: crate::web_tools::discovery(web_http.clone()),
+            web_http,
             owner: Mutex::default(),
             catalog: flowy_account::AuthClient::available_models,
         }

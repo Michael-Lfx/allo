@@ -48,7 +48,11 @@ pub(super) fn call_shape(
     turn: &str,
     context: &Context,
     message: &AssistantMessage,
-) {
+    mut outcome: Value,
+) -> Value {
+    if let Some(verified) = network::observe(turn, context) {
+        outcome["verifiedWeb"] = json!(verified);
+    }
     for item in &message.content {
         let rpi_ai::Content::ToolCall(call) = item else {
             continue;
@@ -71,6 +75,7 @@ pub(super) fn call_shape(
             "depth_valid":args.get("depth").is_none_or(|v|matches!(v.as_str(),Some("quick"|"standard"|"deep")))});
         println!("live_start_shape {shape}");
     }
+    outcome
 }
 
 fn leap_answer(text: &str) -> bool {
@@ -80,18 +85,27 @@ fn leap_answer(text: &str) -> bool {
         .filter(|c| !c.is_whitespace() && *c != '*')
         .collect();
     let sentence = compact.trim_end_matches(['。', '.', '!', '！']);
-    let sentence = match sentence.split_once(['，', ',']) {
-        Some((leap, common))
-            if leap.starts_with("闰年")
-                && matches!(
-                    common,
-                    "平年是28天" | "平年有28天" | "平年二月有28天"
-                ) =>
-        {
+    let sentence =
+        if let Some((leap, common)) = sentence.split_once(['，', ',']) {
+            let Some(rest) = common.strip_prefix("平年") else {
+                return false;
+            };
+            let days = ["的二月份", "二月份", "的二月", "二月", "2月"]
+                .into_iter()
+                .find_map(|month| rest.strip_prefix(month))
+                .unwrap_or(rest);
+            if !leap.starts_with("闰年")
+                || !matches!(
+                    days.strip_prefix(['有', '是', '为']).unwrap_or(days),
+                    "28天" | "二十八天"
+                )
+            {
+                return false;
+            }
             leap
-        }
-        _ => sentence,
-    };
+        } else {
+            sentence
+        };
     if matches!(sentence, "29" | "二十九") {
         return true;
     }
@@ -116,6 +130,8 @@ fn leap_answer_distinguishes_numbers_and_negation() {
     for valid in [
         "闰年二月有 29 天。",
         "闰年二月有 29 天，平年是 28 天。",
+        "闰年二月有29天，平年28天。",
+        "闰年二月有29天，平年的二月为28天。",
         "**二十九天**",
         "闰年 2 月是29天。",
         "29",
@@ -129,6 +145,8 @@ fn leap_answer_distinguishes_numbers_and_negation() {
         "29 还是 28？",
         "29个月",
         "闰年二月有 29 天，平年是 29 天。",
+        "闰年二月有 29 天，平年不是 28 天。",
+        "闰年二月有 29 天，平年 28 天吗？",
         "闰年二月有 28 天，平年是 29 天。",
         "闰年二月有 29 天，平年是 28 天，这不对。",
         "29天吗？",
@@ -140,7 +158,14 @@ fn leap_answer_distinguishes_numbers_and_negation() {
 }
 
 mod documents;
+mod network;
 mod statement;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account, one public topic and a paid inference window required"]
+async fn live_network() -> Check<()> {
+    network::verify().await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Read-only statement comparison on the approved test account"]
@@ -182,6 +207,7 @@ struct Window {
     epoch: Value,
     gateway: Gateway,
     workspace: PathBuf,
+    discovery: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 fn bounded(mut gateway: Gateway, limit: usize) -> Check<Gateway> {
@@ -244,13 +270,17 @@ impl Window {
         if scenario == "recheck" || limit == 0 {
             return Err("wrong verification mode");
         }
-        let (ipc, epoch) = Self::signed(scenario).await?;
+        let (mut ipc, epoch) = Self::signed(scenario).await?;
+        let discovery = (scenario == "network")
+            .then(|| network::track(&mut ipc))
+            .transpose()?;
         let gate = ipc.gate.clone();
         let id = epoch.as_str().ok_or("missing epoch")?.to_owned();
         // A previous commission with the same subject would make an
         // otherwise unambiguous revision ambiguous. Keep its evidence.
-        let trial = matches!(scenario, "pair" | "revision" | "brief")
-            .then(uuid::Uuid::now_v7);
+        let trial =
+            matches!(scenario, "pair" | "revision" | "brief" | "network")
+                .then(uuid::Uuid::now_v7);
         let mut workspace = gate.store.root().to_owned();
         if let Some(trial) = trial {
             workspace.push(trial.to_string());
@@ -290,6 +320,7 @@ impl Window {
             epoch,
             gateway,
             workspace,
+            discovery,
         })
     }
 

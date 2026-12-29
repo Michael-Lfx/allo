@@ -1,6 +1,6 @@
-//! One explicit public address, scoped to its accepted input and login.
+//! One explicit public address or topic, scoped to its accepted input and login.
 use super::*;
-use crate::web_tools::{WebAccess, WebTools, explicit_url};
+use crate::web_tools::{WebAccess, WebTools, explicit_url, topic};
 use flowy_pa_harness::{Receipt, WebResolver};
 use std::collections::HashMap;
 
@@ -74,18 +74,25 @@ impl Workspace {
         running: &Arc<Running>,
         input: Input,
     ) -> Result<Receipt, InputError> {
-        let address = match input.kind {
+        let public = match input.kind {
             InputKind::Message if input.wait_id.is_none() => {
-                explicit_url(&input.text)
+                explicit_url(&input.text).map(String::from).or_else(|| {
+                    if self.web_search.is_none() || !input.upload_ids.is_empty()
+                    {
+                        return None;
+                    }
+                    topic(&input.text).map(str::to_owned)
+                })
             }
             _ => None,
         };
-        let Some(url) = address else {
+        let Some(request) = public else {
             return self.files.submit(&running.harness, input, true);
         };
         let session = Arc::downgrade(gate);
         let current = Arc::downgrade(running);
         let generation = epoch.to_owned();
+        let search = self.web_search.is_some();
         let tools = WebTools::new(
             self.web_http.clone(),
             Arc::new(move || {
@@ -93,13 +100,13 @@ impl Workspace {
                 gate.authorized(&generation).ok()?;
                 current.upgrade()?.gateway.has_route().then_some(WebAccess {
                     fetch: true,
-                    search: false,
+                    search,
                 })
             }),
-            None,
+            self.web_search.clone(),
         );
         let key = input.input_id.clone();
-        let bound = tools.bind(key.clone(), None, url.into());
+        let bound = tools.bind(key.clone(), None, request);
         // Admission and publication are indivisible to the resolver. This
         // lock covers local work only and is never held during a web read.
         let mut entries =

@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+eventsource-stream = "0.2.3"
+futures-util.workspace = true
 sha2.workspace = true
 flowy-account.workspace = true
 flowy-http.workspace = true

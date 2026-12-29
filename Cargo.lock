@@ -1238,11 +1238,13 @@ dependencies = [
 name = "flowy-pa-client"
 version = "0.1.0"
 dependencies = [
+ "eventsource-stream",
  "flowy-account",
  "flowy-http",
  "flowy-morning-brief",
  "flowy-pa-harness",
  "flowy-platform",
+ "futures-util",
  "jiff",
  "reqwest 0.12.28",
  "rpi-agent",
