@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub(super) const MAX_BYTES: u64 = 100 * 1024 * 1024;
+pub(super) const EDIT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Asset {
@@ -110,7 +111,7 @@ fn create(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn valid_text(content: &str) -> bool {
+pub(super) fn valid_text(content: &str) -> bool {
     content.len() as u64 <= MAX_BYTES
         && !content.trim().is_empty()
         && !content.contains('\0')
@@ -230,6 +231,19 @@ pub fn show(
     name: &str,
 ) -> Result<Asset, String> {
     let text = read(root, task, rev, name)?;
+    snapshot(root, task, rev, name, &text)
+}
+
+pub(super) fn snapshot(
+    root: &Path,
+    task: &str,
+    rev: u64,
+    name: &str,
+    text: &str,
+) -> Result<Asset, String> {
+    if !valid_text(text) {
+        return Err("invalid text document".into());
+    }
     let asset = Asset {
         id: Uuid::now_v7().to_string(),
         task: task.to_owned(),

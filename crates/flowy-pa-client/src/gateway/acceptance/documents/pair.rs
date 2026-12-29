@@ -400,6 +400,29 @@ fn guide_matches(html: &str, preview: &str) -> bool {
 }
 
 #[test]
+fn third_day_dinner_needs_a_meal_cell_not_a_cost_heading() {
+    let dish = "盐田海鲜粥";
+    let check = |rows: &str| {
+        third_day_dinner(&format!("<h2>第3天</h2><table>{rows}</table>"), dish)
+    };
+    let heading = "<tr><th>交通</th><th>午餐</th><th>晚餐（盐田海鲜粥）</th><th>合计</th></tr>";
+    let meal = "<tr><td>18:00</td><td>晚餐：盐田海鲜粥</td></tr>";
+    assert!(check(&format!("{meal}{heading}")));
+    assert!(!check(heading));
+    assert!(!check(
+        "<tr><td>晚餐：炒饭</td><td>备注：盐田海鲜粥仅备选</td></tr>"
+    ));
+    assert!(!check("<tr><th>晚餐：盐田海鲜粥</th></tr>"));
+    assert!(!check(
+        "<tr><td>盐田海鲜粥</td><td>晚餐</td><td>炒饭</td></tr>"
+    ));
+    assert!(!check(
+        "<tr><th>午餐</th><th>晚餐</th></tr><tr><td>盐田海鲜粥</td><td>盐田海鲜粥</td></tr>"
+    ));
+    assert!(check("<tr><th>晚餐</th><td>盐田海鲜粥</td></tr>"));
+}
+
+#[test]
 fn third_day_dinner_cannot_be_displaced_by_an_extra_lunch_or_title() {
     const PAGE: &str = "<html><body><h2>第一天</h2>莲花山 椰子鸡<h2>第二天</h2>大芬 牛肉火锅<h2>第三天</h2>大梅沙<table><tr><td>午餐</td><td>蒸米粉</td></tr><tr><td>18:00</td><td>晚餐</td><td>盐田海鲜粥</td></tr></table></body></html>";
     let read = |html: &str| crate::client::static_html(html).unwrap();

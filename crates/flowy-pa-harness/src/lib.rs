@@ -99,7 +99,7 @@ impl Inner {
 
     fn document_reference(&self, asset: &Asset) -> Outcome<Option<String>> {
         let bytes = assets::open(&self.root, asset)?;
-        if bytes.len() > 64 * 1024 {
+        if bytes.len() > assets::EDIT_BYTES {
             return Ok(None);
         }
         String::from_utf8(bytes)

@@ -479,6 +479,60 @@ async fn conflicting_review_neither_releases_the_file_nor_asks_for_an_edit() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn single_document_opens_from_original_and_reopens() {
+    exercise_single(MD, |context| {
+        make_file(
+            last_tool(context).map(|r| r.tool_name.as_str()),
+            "fts5.md",
+            MD,
+        )
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
+{
+    let expected =
+        format!("{MD}\r\n插入一条 blue sky 后，MATCH 'sky' 命中 1 条。\r\n");
+    let draft = expected.replace("命中 1 条", "命中 0 条");
+    let check = expected.clone();
+    exercise_single(&expected, move |context| {
+        let Some(tool) = last_tool(context) else {
+            return make_file(None, "fts5.md", &draft);
+        };
+        let read =
+            |id| Content::tool_call(id, "read", json!({"name":"fts5.md"}));
+        match tool.tool_call_id.as_str() {
+            "write" => read("before"),
+            "before" => {
+                assert_eq!(Content::text_only(&tool.content, ""), draft);
+                if !context.tools.iter().any(|t| t.name == "edit") {
+                    return make_file(Some("write"), "fts5.md", &draft);
+                }
+                Content::tool_call(
+                    "fix",
+                    "edit",
+                    json!({"edits":[{
+                        "old_string":"命中 0 条", "new_string":"命中 1 条"
+                    }]}),
+                )
+            }
+            "fix" => read("after"),
+            "after" => {
+                assert_eq!(Content::text_only(&tool.content, ""), check);
+                make_file(Some("write"), "fts5.md", &check)
+            }
+            "show" => Content::text(WORK_REPLY),
+            other => panic!("unexpected work step {other}"),
+        }
+    })
+    .await;
+}
+
+async fn exercise_single(
+    expected: &str,
+    work: impl Fn(&Context) -> Content + Send + Sync + 'static,
+) {
     let (_dir, root, trace) = Trace::new("single-");
     let log = Arc::clone(&trace);
     let stream = stream_fn(move |model, context, options| {
@@ -503,7 +557,7 @@ async fn single_document_opens_from_original_and_reopens() {
                 other => panic!("unexpected main step {other:?}"),
             }
         } else {
-            make_file(last, "fts5.md", MD)
+            work(context)
         };
         respond(
             model,
@@ -526,7 +580,7 @@ async fn single_document_opens_from_original_and_reopens() {
     };
     assert_eq!(task.source, source);
     assert_eq!(task.title, TITLE);
-    let asset = trace.open(&h, &source, RESEARCH, "fts5.md", MD);
+    let asset = trace.open(&h, &source, RESEARCH, "fts5.md", expected);
     drop(h);
     let reopened = open(
         &root,
@@ -538,7 +592,7 @@ async fn single_document_opens_from_original_and_reopens() {
     assert_eq!(saved.tasks[0].id, task.id);
     assert_eq!(saved.tasks[0].revision, task.revision);
     assert_eq!(
-        trace.open(&reopened, &source, RESEARCH, "fts5.md", MD),
+        trace.open(&reopened, &source, RESEARCH, "fts5.md", expected),
         asset
     );
 }

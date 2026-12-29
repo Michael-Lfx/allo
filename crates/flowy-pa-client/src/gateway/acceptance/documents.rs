@@ -11,7 +11,6 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
     let doc = scraper::Html::parse_document(html);
     let sections =
         scraper::Selector::parse("h1,h2,h3,h4,caption,table,tr").unwrap();
-    let cells = scraper::Selector::parse("td,th").unwrap();
     let mut current = None;
     let mut dinner_col = None;
     let mut matched = false;
@@ -40,32 +39,54 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
             continue;
         }
         let fields: Vec<_> = node
-            .select(&cells)
-            .map(|td| td.text().collect::<String>())
+            .children()
+            .filter_map(scraper::ElementRef::wrap)
+            .filter(|cell| matches!(cell.value().name(), "td" | "th"))
+            .map(|cell| (cell.value().name(), cell.text().collect::<String>()))
             .collect();
-        if fields.iter().any(|item| item.trim() == "午餐")
-            && fields.iter().any(|item| item.trim() == "晚餐")
+        if fields.iter().any(|(_, item)| item.trim() == "午餐")
+            && fields.iter().any(|(_, item)| item.trim() == "晚餐")
         {
-            dinner_col = fields.iter().position(|item| item.trim() == "晚餐");
+            dinner_col =
+                fields.iter().position(|(_, item)| item.trim() == "晚餐");
             continue;
         }
-        if !text.contains(dish) {
+        if fields.iter().all(|(tag, _)| *tag == "th") {
+            dinner_col = None;
             continue;
         }
-        if current != Some(3) {
-            return false;
-        }
-        if let Some(i) = dinner_col {
-            if fields.get(i).is_none_or(|cell| !cell.contains(dish)) {
+        let dinner = |field: &str| {
+            ["晚餐", "晚饭", "晚膳"].iter().any(|m| field.contains(m))
+        };
+        for (i, (tag, field)) in fields.iter().enumerate() {
+            if !field.contains(dish) {
+                continue;
+            }
+            if current != Some(3) || *tag != "td" {
                 return false;
             }
-            matched = true;
-        } else {
-            if text.contains("午餐") || text.contains("午饭") {
+            if let Some(col) = dinner_col {
+                if col != i {
+                    return false;
+                }
+                matched = true;
+            } else if text.contains("午餐") || text.contains("午饭") {
+                return false;
+            } else if dinner(field)
+                || (i > 0
+                    && matches!(
+                        fields[i - 1]
+                            .1
+                            .trim()
+                            .trim_end_matches([':', '：'])
+                            .trim(),
+                        "晚餐" | "晚饭" | "晚膳"
+                    ))
+            {
+                matched = true;
+            } else if dinner(&text) {
                 return false;
             }
-            matched |=
-                ["晚餐", "晚饭", "晚膳"].iter().any(|m| text.contains(m));
         }
     }
     matched

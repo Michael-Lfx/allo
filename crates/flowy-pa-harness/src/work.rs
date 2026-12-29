@@ -6,9 +6,11 @@ use super::{
 };
 use rpi_agent::AgentTool;
 use serde_json::{Value, json};
+mod draft;
 mod turn;
 use crate::chat::turn::Landing;
-use std::sync::{Arc, Weak};
+use draft::FirstDraft;
+use std::sync::{Arc, Mutex, Weak};
 use tokio_util::sync::CancellationToken;
 use turn::WorkTurn;
 
@@ -377,6 +379,8 @@ fn tools(
     progress["properties"]["text"]["description"] = json!(format!(
         "What happened, in at most {MILESTONE_MAX_CHARS} characters. Keep any numbers, identifiers and links exact."
     ));
+    let first = (!has_previous && task.revision_base.is_none())
+        .then(|| Arc::new(Mutex::new(FirstDraft::default())));
     let specs = [
         (
             "request_input",
@@ -390,7 +394,11 @@ fn tools(
         ),
         (
             "edit",
-            "Create a new revision from the supplied private draft or last delivery. Provide edits together. Each old_string is a unique verbatim quote from that same base, with new_string as its replacement. Use replace_all=true for identical repeated references to the same fact. No overlaps or cascading changes. Limit 64 replacements. Use the returned path for core:show_file.",
+            if first.is_some() {
+                "Only after write confirms a single editable first draft. Correct factual inconsistencies once before staging it. Provide all edits together, with a unique verbatim old_string for each new_string. No overlaps or cascading changes. Keep the same path and the document within 64 KiB."
+            } else {
+                "Create a new revision from the supplied private draft or last delivery. Provide edits together. Each old_string is a unique verbatim quote from that same base, with new_string as its replacement. Use replace_all=true for identical repeated references to the same fact. No overlaps or cascading changes. Limit 64 replacements. Use the returned path for core:show_file."
+            },
             edit_schema(),
         ),
         (
@@ -417,25 +425,50 @@ fn tools(
     specs
         .into_iter()
         .chain(actions::tools(action))
-        .filter(|(name, _, _)| match *name {
-            "read_previous" => has_previous,
-            "edit" => has_previous || task.revision_base.is_some(),
-            _ => true,
-        })
+        .filter(|(name, _, _)| *name != "read_previous" || has_previous)
         .map(|(name, description, props)| {
             let inner = weak.clone();
             let key = task.id.clone();
             let rev = task.revision;
+            let first = first.clone();
             pi::tool(
                 name,
                 description,
                 props,
                 Arc::new(move |args| {
-                    execute(&live(&inner)?, &key, rev, name, &args)
+                    let mut draft = first
+                        .as_ref()
+                        .map(|state| state.lock())
+                        .transpose()
+                        .map_err(|_| "draft unavailable")?;
+                    execute(
+                        &live(&inner)?,
+                        &key,
+                        rev,
+                        name,
+                        &args,
+                        draft.as_deref_mut(),
+                    )
                 }),
             )
         })
         .collect()
+}
+
+fn current_work(db: &Store, key: &str, rev: u64) -> Outcome<Task> {
+    let task = db.task(key)?;
+    if task.id != key
+        || task.revision != rev
+        || task.received != rev
+        || task.status != "running"
+        || db
+            .active
+            .get(key)
+            .is_none_or(CancellationToken::is_cancelled)
+    {
+        return Err("this task turn is no longer current".into());
+    }
+    Ok(task)
 }
 
 // The work chat supplies its own identity. Re-read the current revision under
@@ -460,18 +493,7 @@ fn report_progress(
             "progress not sent, limit is {MILESTONE_MAX_CHARS} characters"
         ));
     }
-    let mut task = db.task(key)?;
-    if task.id != key
-        || task.revision != rev
-        || task.received != rev
-        || task.status != "running"
-        || db
-            .active
-            .get(key)
-            .is_none_or(CancellationToken::is_cancelled)
-    {
-        return Err("this task turn is no longer current".into());
-    }
+    let mut task = current_work(db, key, rev)?;
     task.progress = Some(format!("{kind}: {text}"));
     db.save(&task)?;
     Ok(json!({"reported":kind}).to_string())
@@ -488,6 +510,10 @@ pub(super) fn edit_schema() -> Value {
 // Resolve the entire batch against the same immutable bytes. Never match a
 // replacement in the result of a previous substitution, or normalize CRLF.
 fn replace_once(text: String, args: &Value) -> Outcome<String> {
+    replace_within(text, args, assets::MAX_BYTES)
+}
+
+fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Change<'a> {
@@ -550,7 +576,7 @@ fn replace_once(text: String, args: &Value) -> Outcome<String> {
         end = stop;
     }
     let size = (text.len() - removed) as u64 + added;
-    if removed == text.len() || size > assets::MAX_BYTES {
+    if removed == text.len() || size > limit {
         return Err("expected local edits within the document limit".into());
     }
     let mut result = String::with_capacity(size as usize);
@@ -567,14 +593,13 @@ fn replace_once(text: String, args: &Value) -> Outcome<String> {
     Ok(result)
 }
 
-fn create_document(
-    host: &Inner,
-    task: &Task,
-    name: &str,
-    content: &str,
-) -> Outcome<String> {
-    assets::write(&host.root, &task.id, task.revision, name, content)?;
-    Ok(json!({"path":name, "next":"The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."}).to_string())
+fn receipt(name: &str, editable: bool) -> Outcome<String> {
+    let next = if editable {
+        "Check your draft against the source and the data in your own examples, including claimed results and exceptions. If inconsistent, correct it once with edit. Then use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
+    } else {
+        "The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
+    };
+    Ok(json!({"path":name, "next":next}).to_string())
 }
 
 fn execute(
@@ -583,6 +608,7 @@ fn execute(
     rev: u64,
     tool: &str,
     args: &Value,
+    first: Option<&mut FirstDraft>,
 ) -> Outcome<String> {
     if tool == "progress_report" {
         let db = host.store()?;
@@ -596,23 +622,13 @@ fn execute(
             return Err("invalid question".into());
         }
         let mut db = host.store()?;
-        let mut task = db.task(key)?;
+        let mut task = current_work(&db, key, rev)?;
         let token = db.active.get(key).cloned().ok_or("no active task")?;
-        if task.revision != rev
-            || task.status != "running"
-            || task.received != rev
-            || token.is_cancelled()
-        {
-            return Err("this question is no longer current".into());
-        }
         db.ask(&mut task, prompt)?;
         token.cancel();
         return Ok(json!({"status":"waiting"}).to_string());
     }
-    let t = host.store()?.task(key)?;
-    if t.id != key || t.revision != rev || t.status != "running" {
-        return Err("this task turn is no longer current".into());
-    }
+    let t = current_work(&*host.store()?, key, rev)?;
     if tool == "read_previous" {
         let asset = host
             .store()?
@@ -622,35 +638,45 @@ fn execute(
     }
     match tool {
         "edit" => {
+            if let Some(draft) = first {
+                return receipt(&draft.correct(host, &t, args)?, false);
+            }
             let delivered = host.store()?.delivered(&t)?;
             let base = draft_for_edit(&t, delivered.as_ref())?
                 .or(delivered.as_ref())
                 .filter(|a| a.task == key && (1..rev).contains(&a.revision))
                 .ok_or("no earlier document for this task")?;
             let content = replace_once(host.document(base)?, args)?;
-            let current = host.store()?.task(key)?;
-            if current.revision != rev
-                || current.received != rev
-                || current.status != "running"
-                || !current.staged.is_empty()
+            let current = current_work(&*host.store()?, key, rev)?;
+            if !current.staged.is_empty()
                 || current.revision_base != t.revision_base
             {
                 return Err("this edit is no longer current".into());
             }
-            create_document(host, &t, &base.name, &content)
+            assets::write(&host.root, key, rev, &base.name, &content)?;
+            receipt(&base.name, false)
         }
-        "write" => create_document(
-            host,
-            &t,
-            param(args, "name")?,
-            param(args, "content")?,
-        ),
+        "write" => {
+            if first.as_deref().is_some_and(FirstDraft::corrected) {
+                return Err("the corrected draft is ready to stage".into());
+            }
+            let name = param(args, "name")?;
+            let content = param(args, "content")?;
+            assets::write(&host.root, key, rev, name, content)?;
+            receipt(
+                name,
+                first.is_some_and(|draft| draft.remember(&t, name, content)),
+            )
+        }
         "read" => {
             let name = param(args, "name")?;
             if !assets::exists(&host.root, key, rev, name)? {
                 return Ok(json!({"status":"error","error":"File does not exist in this revision. Follow this turn's editing instructions. Only read the exact name returned when the file was created in this revision."}).to_string());
             }
-            assets::read(&host.root, key, rev, name)
+            match first {
+                Some(draft) => draft.read(host, &t, name),
+                None => assets::read(&host.root, key, rev, name),
+            }
         }
         "list_actions" | "search_actions" | "read_action" => {
             // A rejected lookup has made no change. Let Pi correct the query.
@@ -678,12 +704,15 @@ fn execute(
                 if !assets::exists(&host.root, key, rev, path)? {
                     return Ok(json!({"status":"error","error":"File does not exist in this revision. Create it first, then show its returned path."}).to_string());
                 }
-                let a = assets::show(&host.root, key, rev, path)?;
+                let a = match first {
+                    Some(draft) => {
+                        let text = draft.read(host, &t, path)?;
+                        assets::snapshot(&host.root, key, rev, path, &text)?
+                    }
+                    None => assets::show(&host.root, key, rev, path)?,
+                };
                 let db = host.store()?;
-                let mut fresh = db.task(key)?;
-                if fresh.revision != rev || fresh.status != "running" {
-                    return Err("superseded snapshot".into());
-                }
+                let mut fresh = current_work(&db, key, rev)?;
                 fresh.staged.push(a.clone());
                 db.save(&fresh)?;
                 drop(db);
@@ -751,13 +780,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn edit_creates_only_the_new_revision_from_verified_document_bytes() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let _entered = rt.enter();
-        let root = tempfile::tempdir().unwrap();
+    fn isolated(root: &std::path::Path) -> crate::Harness {
         let model = rpi_ai::Model::new(
             "local",
             "local",
@@ -765,15 +788,136 @@ mod tests {
             "local",
             "",
         );
-        let harness = crate::Harness::open(
-            root.path(),
+        crate::Harness::open(
+            root,
             "test",
             model,
             Arc::new(|_, _, _| {
                 rpi_ai::event_stream::create_assistant_message_event_stream().1
             }),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_draft_correction_is_bound_to_one_unsealed_file_and_live_turn()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let harness = isolated(root.path());
+        let host = &harness.inner;
+        let name = "paper.md";
+        let text = "line\r\n9:00\r\n";
+        let edit =
+            json!({"edits":[{"old_string":"9:00","new_string":"10:00"}]});
+        let show =
+            json!({"action_name":"core:show_file","json_args":{"path":name}});
+        let write = json!({"name": name, "content":text});
+        let begin = || {
+            let mut task = Task::first("parent", "Note", "Make a note");
+            task.received = 1;
+            task.status = "running".into();
+            let mut db = host.store().unwrap();
+            db.save(&task).unwrap();
+            db.active.insert(task.id.clone(), CancellationToken::new());
+            task
+        };
+        let run =
+            |t: &Task, state: &mut FirstDraft, tool: &str, args: &Value| {
+                execute(host, &t.id, 1, tool, args, Some(state))
+            };
+        let a = begin();
+        let b = begin();
+        let mut draft = FirstDraft::default();
+        let mut other = FirstDraft::default();
+        assert!(run(&a, &mut draft, "edit", &edit).is_err());
+        run(&a, &mut draft, "write", &write).unwrap();
+        run(&b, &mut other, "write", &write).unwrap();
+        assert!(run(&b, &mut draft, "edit", &edit).is_err());
+        assert!(run(&a, &mut other, "edit", &edit).is_err());
+        run(&b, &mut other, "execute_action", &show).unwrap();
+        assert!(run(&b, &mut other, "edit", &edit).is_err());
+        let cancelled = begin();
+        let mut cancelled_draft = FirstDraft::default();
+        run(&cancelled, &mut cancelled_draft, "write", &write).unwrap();
+        run(&cancelled, &mut cancelled_draft, "edit", &edit).unwrap();
+        host.store().unwrap().active[&cancelled.id].cancel();
+        assert!(
+            run(&cancelled, &mut cancelled_draft, "execute_action", &show)
+                .is_err()
+        );
+        assert!(
+            host.store()
+                .unwrap()
+                .task(&cancelled.id)
+                .unwrap()
+                .staged
+                .is_empty()
+        );
+        assert_eq!(
+            host.document(
+                &host.store().unwrap().task(&b.id).unwrap().staged[0]
+            )
+            .unwrap(),
+            text
+        );
+        for new in ["x".repeat(assets::EDIT_BYTES), "nul\0".into()] {
+            let invalid =
+                json!({"edits":[{"old_string":"9:00","new_string":new}]});
+            assert!(run(&a, &mut draft, "edit", &invalid).is_err());
+        }
+        run(&a, &mut draft, "edit", &edit).unwrap();
+        assert_eq!(assets::read(&host.root, &a.id, 1, name).unwrap(), text);
+        let again =
+            json!({"edits":[{"old_string":"10:00","new_string":"11:00"}]});
+        assert!(run(&a, &mut draft, "edit", &again).is_err());
+        assert!(
+            run(
+                &a,
+                &mut draft,
+                "write",
+                &json!({"name":"extra.md","content":text})
+            )
+            .is_err()
+        );
+        assert!(!assets::exists(&host.root, &a.id, 1, "extra.md").unwrap());
+        let source = host.root.join("work").join(&a.id).join("1").join(name);
+        std::fs::write(source, "changed").unwrap();
+        assert!(run(&a, &mut draft, "read", &json!({"name":name})).is_err());
+        assert!(run(&a, &mut draft, "execute_action", &show).is_err());
+        assert!(host.store().unwrap().task(&a.id).unwrap().staged.is_empty());
+
+        for case in ["multiple", "cancelled", "amended"] {
+            let mut task = begin();
+            let mut state = FirstDraft::default();
+            run(&task, &mut state, "write", &write).unwrap();
+            match case {
+                "multiple" => {
+                    run(
+                        &task,
+                        &mut state,
+                        "write",
+                        &json!({"name":"extra.md","content":text}),
+                    )
+                    .unwrap();
+                }
+                "cancelled" => host.store().unwrap().active[&task.id].cancel(),
+                _ => {
+                    task.advance_revision();
+                    host.store().unwrap().save(&task).unwrap();
+                }
+            }
+            assert!(run(&task, &mut state, "edit", &edit).is_err(), "{case}");
+            assert_eq!(
+                assets::read(&host.root, &task.id, 1, name).unwrap(),
+                text
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_creates_only_the_new_revision_from_verified_document_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let harness = isolated(root.path());
         let host = &harness.inner;
         let mut t = Task::first("parent", "Notice", "Write a notice");
         for size in [65536, 65537] {
@@ -804,17 +948,21 @@ mod tests {
         t.status = "running".into();
         t.received = 2;
         host.store().unwrap().save(&t).unwrap();
+        host.store()
+            .unwrap()
+            .active
+            .insert(key.clone(), CancellationToken::new());
         let aborted = json!({"edits":[{"old_string":"东门","new_string":"西门"},{"old_string":"missing","new_string":"wrong"}]});
-        assert!(execute(host, &key, 2, "edit", &aborted).is_err());
+        assert!(execute(host, &key, 2, "edit", &aborted, None).is_err());
         assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
         let change =
             json!({"edits":[{"old_string":"东门","new_string":"西门"}]});
-        let result = execute(host, &key, 2, "edit", &change).unwrap();
+        let result = execute(host, &key, 2, "edit", &change, None).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&result).unwrap()["path"],
             name
         );
-        assert!(execute(host, &key, 2, "edit", &change).is_err());
+        assert!(execute(host, &key, 2, "edit", &change, None).is_err());
         assert_eq!(assets::read(&host.root, &key, 2, name).unwrap(), second);
         assert_eq!(
             assets::open(&host.root, &original).unwrap(),
@@ -829,12 +977,12 @@ mod tests {
             json!({"edits":[{"old_string":"9:00","new_string":"10:00"}]});
         t.revision_base.as_mut().unwrap().sha256.clear();
         host.store().unwrap().save(&t).unwrap();
-        assert!(execute(host, &key, 3, "edit", &change).is_err());
+        assert!(execute(host, &key, 3, "edit", &change, None).is_err());
         assert!(!assets::exists(&host.root, &key, 3, name).unwrap());
         t.revision_base = Some(private.clone());
         host.store().unwrap().save(&t).unwrap();
-        assert!(execute(host, &key, 2, "edit", &change).is_err());
-        execute(host, &key, 3, "edit", &change).unwrap();
+        assert!(execute(host, &key, 2, "edit", &change, None).is_err());
+        execute(host, &key, 3, "edit", &change, None).unwrap();
         assert_eq!(assets::read(&host.root, &key, 3, name).unwrap(), third);
         assert_eq!(
             assets::open(&host.root, &private).unwrap(),
@@ -925,10 +1073,13 @@ mod tests {
     fn milestone_tool_takes_no_target_and_is_available_without_prior_files() {
         let task = Task::first("first", "Draft", "Draft a note");
         let specs = tools(&Weak::new(), &task, false);
-        assert!(!specs.iter().any(|tool| matches!(
-            tool.schema().name.as_str(),
-            "read_previous" | "edit"
-        )));
+        assert!(
+            !specs
+                .iter()
+                .any(|tool| tool.schema().name == "read_previous")
+        );
+        assert!(specs.iter().any(|tool| tool.schema().name == "edit"
+            && tool.schema().description.contains("Only after write")));
         let progress = specs
             .iter()
             .find(|tool| tool.schema().name == "progress_report")

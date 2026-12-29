@@ -1,0 +1,91 @@
+use super::{Inner, Outcome, Task, Value, assets, replace_within};
+use sha2::{Digest, Sha256};
+
+/// One Work invocation owns this state. The immutable file on disk remains
+/// the source of truth until the corrected snapshot is sealed for review.
+#[derive(Default)]
+pub(super) struct FirstDraft {
+    file: Option<Written>,
+    ambiguous: bool,
+}
+
+struct Written {
+    task: String,
+    revision: u64,
+    name: String,
+    digest: [u8; 32],
+    correction: Option<String>,
+}
+
+impl FirstDraft {
+    pub fn corrected(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.correction.is_some())
+    }
+
+    pub fn remember(&mut self, t: &Task, name: &str, text: &str) -> bool {
+        if self.file.is_some() || text.len() > assets::EDIT_BYTES {
+            self.ambiguous = true;
+        }
+        if self.ambiguous {
+            return false;
+        }
+        self.file = Some(Written {
+            task: t.id.clone(),
+            revision: t.revision,
+            name: name.into(),
+            digest: Sha256::digest(text.as_bytes()).into(),
+            correction: None,
+        });
+        true
+    }
+
+    pub fn read(&self, host: &Inner, t: &Task, name: &str) -> Outcome<String> {
+        let raw = assets::read(&host.root, &t.id, t.revision, name)?;
+        let Some(file) = self.file.as_ref().filter(|f| f.name == name) else {
+            if self.corrected() {
+                return Err("use the exact path of the corrected draft".into());
+            }
+            return Ok(raw);
+        };
+        if file.task != t.id
+            || file.revision != t.revision
+            || file.digest != <[u8; 32]>::from(Sha256::digest(raw.as_bytes()))
+        {
+            return Err("draft changed since creation".into());
+        }
+        Ok(file.correction.clone().unwrap_or(raw))
+    }
+
+    pub fn correct(
+        &mut self,
+        host: &Inner,
+        t: &Task,
+        args: &Value,
+    ) -> Outcome<String> {
+        let name = &self
+            .file
+            .as_ref()
+            .filter(|f| !self.ambiguous && f.correction.is_none())
+            .ok_or("edit requires one uncorrected draft written in this turn")?
+            .name;
+        let content = replace_within(
+            self.read(host, t, name)?,
+            args,
+            assets::EDIT_BYTES as u64,
+        )?;
+        if !assets::valid_text(&content) {
+            return Err("invalid corrected document".into());
+        }
+        let db = host.store()?;
+        let current = super::current_work(&db, &t.id, t.revision)?;
+        if !current.staged.is_empty()
+            || current.revision_base.is_some()
+            || db.delivered(&current)?.is_some()
+        {
+            return Err("this edit is no longer current".into());
+        }
+        let file = self.file.as_mut().ok_or("missing draft")?;
+        file.correction = Some(content);
+        Ok(file.name.clone())
+    }
+}
