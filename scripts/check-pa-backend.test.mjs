@@ -8,7 +8,7 @@ test("B1.1 host-only change selects the Windows executable even outside crates/"
 
 test("root locks, renamed inputs, prompts and unclassified paths cannot skip Rust", () => {
   for (const files of [
-    ["Cargo.lock"], ["bun.lock"], ["crates/work/src/prompts/report.md"],
+    ["Cargo.lock"], ["crates/work/src/prompts/report.md"],
     ["desktop/src/main.rs", "docs/old.md"], ["unknown"], [],
   ]) {
     expect(plan(files, true)).toEqual(["workspace", "flowy-pa-desktop"]);
@@ -18,6 +18,29 @@ test("root locks, renamed inputs, prompts and unclassified paths cannot skip Rus
 
 test("a backend-only candidate needs no placeholder desktop crate", () => {
   expect(plan(["crates/flowy-pa-client/src/lib.rs"], false)).toEqual(["workspace"]);
+});
+
+test("a shared checkout builds web assets before verifying the host", () => {
+  for (const paths of [
+    ["crates/flowy-pa-client/src/ipc.rs"], ["frontend/desktop-bridge/src/index.ts"],
+    ["docs/contract-v1.examples.json"], ["bun.lock"], ["desktop/build.rs"], [],
+  ]) {
+    expect(plan(paths, true, true)).toEqual(["frontend", "workspace", "flowy-pa-desktop"]);
+  }
+  expect(plan(["frontend/assistant-web/src/shell.css"], false, true)).toEqual(["frontend", "workspace"]);
+  expect(plan(["docs/TDD.md"], true, true)).toEqual([]);
+  expect(plan(["bun.lock"], false, false)).toEqual(["frontend", "workspace"]);
+  expect(plan(["frontend/assistant-web/package.json", "old/site.txt"], true, false))
+    .toEqual(["frontend", "workspace", "flowy-pa-desktop"]);
+});
+
+test("a required frontend check cannot disappear from the final receipt", () => {
+  const sha = "b".repeat(40);
+  const required = ["frontend", "workspace"];
+  const verify = frontend => backend.assertComplete(required, sha, { outcome: "success", outputs: { sha, frontend } });
+  expect(() => verify(undefined)).toThrow();
+  expect(() => verify("a".repeat(40))).toThrow();
+  verify(sha);
 });
 
 function cargoTree(...args) {
@@ -67,6 +90,21 @@ test("host changes cannot pass without a successful build and matching upload", 
   expect(() => verify({ ...build, outputs: { ...build.outputs, sha: "b".repeat(40) } }, upload)).toThrow();
   expect(() => verify({ ...build, outputs: { sha } }, upload)).toThrow();
   backend.assertComplete(["workspace"], sha, { outcome: "success", outputs: { sha } });
+});
+
+test("a Windows host must identify its own embedded assets before upload", () => {
+  const host = { identifier: "com.flowy.pa", icon: true, frontend: true };
+  backend.checkHost(host, true);
+  backend.checkHost({ ...host, frontend: false }, false);
+  for (const report of [
+    { ...host, identifier: "com.flowy.desktop" },
+    { ...host, icon: false },
+    { ...host, frontend: false },
+    { ...host, frontend: "true" },
+  ]) {
+    expect(() => backend.checkHost(report, true)).toThrow();
+  }
+  expect(() => backend.checkHost(host, false)).toThrow();
 });
 
 test("normal and build dependencies must not enable test-only features", () => {

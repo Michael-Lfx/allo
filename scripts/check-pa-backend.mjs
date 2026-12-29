@@ -8,10 +8,14 @@ const capture = (cmd, ...args) => execFileSync(cmd, args, {
 });
 const git = (...args) => capture("git", ...args).trimEnd();
 
-export function plan(paths, hasHost) {
+export function plan(paths, hasHost, hasFrontend = false) {
   if (paths.length && paths.every(p => /^(docs\/.*\.md|[^/]+\.md)$/.test(p))) return [];
-  return hasHost || paths.some(p => p.startsWith("desktop/"))
-    ? ["workspace", desktop] : ["workspace"];
+  const required = ["workspace"];
+  if (hasFrontend || paths.some(p => /^(frontend\/|package\.json$|bun\.lock$)/.test(p))) {
+    required.unshift("frontend");
+  }
+  if (hasHost || paths.some(p => p.startsWith("desktop/"))) required.push(desktop);
+  return required;
 }
 
 export function changeSet(base, head) {
@@ -40,6 +44,9 @@ export function assertComplete(required, sha, checks, upload) {
   if (checks?.outcome !== "success" || checks.outputs.sha !== sha) {
     throw new Error("Backend checks missing, unsuccessful or from another revision");
   }
+  if (required.includes("frontend") && checks.outputs.frontend !== sha) {
+    throw new Error("Frontend checks missing or from another revision");
+  }
   if (required.includes(desktop) && (!checks.outputs.exe ||
     upload?.outcome !== "success" || !upload.outputs["artifact-id"])) {
     throw new Error("Required Windows executable was not built and uploaded");
@@ -54,6 +61,14 @@ function run(cmd, ...args) {
   if (result.status !== 0) throw new Error("Failed: " + cmd + " " + args[0]);
 }
 
+function verifyFrontend() {
+  for (const path of ["package.json", "bun.lock", "frontend/assistant-web/package.json"]) {
+    if (!existsSync(path)) throw new Error("Incomplete frontend workspace: " + path);
+  }
+  run(process.execPath, "run", "check:frontend");
+  if (!statSync("frontend/assistant-web/dist/index.html").size) throw new Error("Missing web build");
+}
+
 function verifyWorkspace() {
   run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
   run("cargo", "fmt", "--all", "--", "--check");
@@ -63,12 +78,24 @@ function verifyWorkspace() {
   }
 }
 
+export function checkHost(report, hasWebSource) {
+  if (report?.identifier !== "com.flowy.pa" || report.icon !== true ||
+    report.frontend !== hasWebSource) {
+    throw new Error("Desktop identity or embedded resources do not match this checkout");
+  }
+}
+
 function buildDesktop() {
   const messages = capture("cargo", "build", "--locked", "--release", "-p", desktop,
     "--bin", desktop, "--message-format=json-render-diagnostics");
   const artifact = messages.trim().split("\n").map(line => JSON.parse(line)).find(msg =>
     msg.reason === "compiler-artifact" && msg.target.name === desktop && msg.executable);
   if (!artifact || !statSync(artifact.executable).size) throw new Error("Missing desktop executable");
+  const report = JSON.parse(execFileSync(artifact.executable, ["--check-host"], {
+    encoding: "utf8", windowsHide: true, timeout: 15_000,
+  }));
+  checkHost(report, existsSync("frontend/assistant-web"));
+  console.log("Flowy desktop:", report.frontend ? "web assets embedded" : "host only; web UI unavailable");
   return artifact.executable;
 }
 
@@ -78,7 +105,8 @@ if (import.meta.main) {
     throw new Error("Check out the candidate before verifying its backend");
   }
   const { paths, reason } = changeSet(base, head);
-  const required = plan(paths, existsSync("desktop/Cargo.toml"));
+  const required = plan(paths, existsSync("desktop/Cargo.toml"),
+    ["frontend", "package.json", "bun.lock"].some(path => existsSync(path)));
   console.log("PA backend", head, reason, "required:", required);
   if (mode === "--summary") {
     assertComplete(required, head, JSON.parse(process.env.CHECKS), JSON.parse(process.env.UPLOAD));
@@ -98,13 +126,15 @@ if (import.meta.main) {
       if (required.includes(desktop) && !hasDesktop(workspace)) {
         throw new Error("Required desktop/Cargo.toml is missing from the root workspace");
       }
+      if (required.includes("frontend")) verifyFrontend();
       verifyWorkspace();
       if (required.includes(desktop)) exe = buildDesktop();
       else console.log("Desktop unavailable: backend libraries only");
     }
     const sha = git("rev-parse", "HEAD");
     if (process.env.GITHUB_OUTPUT) {
-      appendFileSync(process.env.GITHUB_OUTPUT, "sha=" + sha + "\n" + (exe ? "exe=" + exe + "\n" : ""));
+      const web = required.includes("frontend") ? "frontend=" + sha + "\n" : "";
+      appendFileSync(process.env.GITHUB_OUTPUT, "sha=" + sha + "\n" + web + (exe ? "exe=" + exe + "\n" : ""));
     }
     console.log("PA backend checks completed for", sha);
   }
