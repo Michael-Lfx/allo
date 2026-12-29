@@ -10,7 +10,7 @@ else
   "$repo_root/scripts/run-git-attribution-check.sh" pre-push "$@" </dev/null
 fi
 
-# Only Git checks exist on the document baseline. Product gates belong to P0.
+cd "$repo_root"
 printf '%s\n' "$stdin_refs" | while read -r local_ref local_oid remote_ref remote_oid; do
   case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
   case "$local_oid" in *[!0]*) ;; *) continue ;; esac
@@ -19,4 +19,5 @@ printf '%s\n' "$stdin_refs" | while read -r local_ref local_oid remote_ref remot
     *) base=$(git merge-base "$local_oid" refs/remotes/origin/main-latest) ;;
   esac
   git diff --check "$base" "$local_oid" --
+  bun scripts/check-pa-backend.mjs "$base" "$local_oid" </dev/null
 done

@@ -1,0 +1,31 @@
+[package]
+name = "flowy-pa-client"
+description = "Headless personal assistant client and account gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sha2.workspace = true
+flowy-account.workspace = true
+flowy-http.workspace = true
+flowy-pa-harness.workspace = true
+scraper = { version = "0.27.0", default-features = false }
+reqwest.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+rpi-ai.workspace = true
+rpi-agent.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "flowy-account"
+description = "Cloud email-OTP auth and session store for Flowy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-platform = { workspace = true }
+flowy-http = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+flowy-http = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "std::fs::DirBuilder::create", reason = "Use flowy_platform::fs::create_dir_with for Windows extended-length paths." },
+    { path = "rusqlite::Connection::open", reason = "Normalize Windows extended-length paths in the store gateway.", allow-invalid = true },
+    { path = "rusqlite::Connection::open_with_flags", reason = "Normalize Windows extended-length paths in the store gateway.", allow-invalid = true },
+]

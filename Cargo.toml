@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/Michael-Lfx/allo"
+
+[workspace.dependencies]
+flowy-platform = { path = "crates/flowy-platform" }
+flowy-http = { path = "crates/flowy-http" }
+flowy-account = { path = "crates/flowy-account" }
+flowy-pa-harness = { path = "crates/flowy-pa-harness" }
+async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip", "zlib", "brotli"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "socks", "stream"] }
+rpi-agent = "=0.36.1"
+rpi-ai = { version = "=0.36.1", default-features = false, features = ["providers"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+url = "2.5"
+uuid = { version = "1.29.2", features = ["v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[profile.dev]
+debug = 0

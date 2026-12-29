@@ -1,0 +1,26 @@
+name: PA backend
+on:
+  pull_request:
+    branches: [main-latest]
+  push:
+    branches: [main-latest]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+      - name: Verify checked-out candidate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA"

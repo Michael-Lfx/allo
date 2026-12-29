@@ -1,0 +1,277 @@
+#![cfg(test)]
+//! Controlled Pi replies only. Both revisions and the answer must come from
+//! real tool results, persisted chat associations and the public asset API.
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use flowy_pa_harness::{Asset, Harness, Snapshot};
+use rpi_agent::stream_fn;
+use rpi_ai::{
+    Api, AssistantMessage, AssistantMessageEvent, Content, Context, DoneReason,
+    Message, Model, UserContent,
+    event_stream::create_assistant_message_event_stream,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const FIRST: &str =
+    "把星岚读书会通知写成 Markdown，2月16日 14:00 在三楼西厅，带借书证。";
+const ASK: &str = "刚才那份通知里，地点写在哪里？";
+const EDIT: &str = "只把日期改成3月1日，其他内容保持原样。";
+const BODY: &str =
+    "# 星岚读书会\n日期：2月16日\n时间：14:00\n地点：三楼西厅\n请带借书证。\n";
+const REVISED: &str =
+    "# 星岚读书会\n日期：3月1日\n时间：14:00\n地点：三楼西厅\n请带借书证。\n";
+const NAME: &str = "通知.md";
+type Results = Mutex<Vec<(String, String)>>;
+
+fn next(ctx: &Context, results: &Results) -> Content {
+    let input = ctx
+        .messages
+        .iter()
+        .rev()
+        .find_map(|m| {
+            let Message::User(user) = m else { return None };
+            Some(match &user.content {
+                UserContent::Text(text) => text.clone(),
+                UserContent::Blocks(blocks) => Content::text_only(blocks, ""),
+            })
+        })
+        .unwrap();
+    let (last, raw) = match ctx.messages.last().unwrap() {
+        Message::User(_) => ("", String::new()),
+        Message::ToolResult(t) => {
+            assert!(!t.is_error, "tool failed: {t:?}");
+            let text = Content::text_only(&t.content, "");
+            results
+                .lock()
+                .unwrap()
+                .push((t.tool_name.clone(), text.clone()));
+            (t.tool_name.as_str(), text)
+        }
+        Message::Assistant(_) => panic!("unexpected assistant echo"),
+    };
+    let call = |name: &str, args| Content::tool_call(name, name, args);
+    let write = |text: &str| call("write", json!({"name":NAME,"content":text}));
+    let has = |tool: &str| ctx.tools.iter().any(|t| t.name == tool);
+    match last {
+        "" if has("chat_start") && input == FIRST => {
+            call("chat_start", json!({"title":"星岚读书会","brief":input}))
+        }
+        "" if has("chat_start") => call("chat_list", json!({})),
+        "chat_list" => {
+            let tasks: Vec<Value> = serde_json::from_str(&raw).unwrap();
+            let [task] = tasks.as_slice() else {
+                panic!("one goal")
+            };
+            match input.as_str() {
+                ASK => call("chat_read", json!({"task":task["id"]})),
+                EDIT => call(
+                    "chat_send",
+                    json!({"task":task["id"],"message":input}),
+                ),
+                _ => panic!("unexpected follow-up"),
+            }
+        }
+        "chat_read" => {
+            let result: Value = serde_json::from_str(&raw).unwrap();
+            let body = result["delivered"]["content"].as_str().unwrap();
+            let location =
+                body.lines().find_map(|s| s.strip_prefix("地点：")).unwrap();
+            call("say", json!({"text":location}))
+        }
+        "" if has("write") && input.contains(EDIT) => {
+            assert!(has("read_previous"));
+            call("read_previous", json!({}))
+        }
+        "" if has("write") => {
+            assert!(
+                !has("read_previous"),
+                "first draft has no earlier delivery"
+            );
+            write(BODY)
+        }
+        "read_previous" => write(&raw.replacen("2月16日", "3月1日", 1)),
+        "write" => call(
+            "execute_action",
+            json!({"action_name":"core:show_file","json_args":{"path":NAME}}),
+        ),
+        "execute_action" => Content::text("通知已整理。"),
+        "" if has("say") => {
+            call("say", json!({"text":"请查看通知。","complete":true}))
+        }
+        "say" | "chat_start" | "chat_send" => Content::text("已处理。"),
+        _ => panic!("unexpected step {last}"),
+    }
+}
+
+fn open(root: &Path, results: &Arc<Results>) -> Harness {
+    let mut model = Model::new(
+        "controlled",
+        "Controlled",
+        Api::Other("local".into()),
+        "local",
+        "",
+    );
+    model.context_window = 64_000;
+    model.max_tokens = 4096;
+    let log = Arc::clone(results);
+    let stream = stream_fn(move |model, ctx, _| {
+        let content = next(ctx, &log);
+        let reason = if matches!(content, Content::ToolCall(_)) {
+            DoneReason::ToolUse
+        } else {
+            DoneReason::Stop
+        };
+        let mut message = AssistantMessage::empty(
+            model.api.clone(),
+            model.provider.clone(),
+            model.id.clone(),
+            0,
+        );
+        message.stop_reason = reason.into();
+        message.content.push(content);
+        let (mut tx, stream) = create_assistant_message_event_stream();
+        tokio::spawn(async move {
+            tx.push(AssistantMessageEvent::Start {
+                partial: Arc::new(message.clone()),
+            })
+            .await;
+            tx.push(AssistantMessageEvent::Done { reason, message })
+                .await;
+        });
+        stream
+    });
+    Harness::open(root, "reopen", model, stream).unwrap()
+}
+
+async fn submit(h: &Harness, text: &str) -> (String, Snapshot) {
+    let id = h.submit(text).unwrap();
+    let saved = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let s = h.snapshot().unwrap();
+            if s.messages.iter().any(|m| m.reply_to.as_ref() == Some(&id))
+                && s.messages.iter().any(|m| m.id == id && m.status == "done")
+            {
+                return s;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(saved.tasks.len(), 1);
+    assert_eq!(saved.tasks[0].status, "done");
+    (id, saved)
+}
+
+fn check(
+    h: &Harness,
+    s: &Snapshot,
+    source: &str,
+    revision: u64,
+    body: &str,
+) -> Asset {
+    let mut files = s
+        .messages
+        .iter()
+        .filter(|m| m.reply_to.as_deref() == Some(source))
+        .flat_map(|m| &m.assets);
+    let a = files.next().expect("attachment to this request");
+    assert!(files.next().is_none());
+    assert_eq!(a.task, s.tasks[0].id);
+    assert_eq!(a.revision, revision);
+    assert_eq!(a.name, NAME);
+    assert_eq!(a.sha256, format!("{:x}", Sha256::digest(body.as_bytes())));
+    assert_eq!(h.open_asset(source, &a.id).unwrap(), body.as_bytes());
+    a.clone()
+}
+
+#[tokio::test]
+async fn ask_then_revise_one_field_on_the_same_task_across_reopen() {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("reopen-");
+    let dir = if let Some(path) = std::env::var_os("FLOWY_PA_EVIDENCE") {
+        flowy_platform::fs::create_dir_all(&path).unwrap();
+        builder.disable_cleanup(true).tempdir_in(path)
+    } else {
+        builder.tempdir()
+    }
+    .unwrap();
+    let root = dir.path();
+    eprintln!("Reopen evidence: {}", root.display());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let first = open(root, &log);
+    let (origin, saved) = submit(&first, FIRST).await;
+    let original = check(&first, &saved, &origin, 1, BODY);
+    let count = log.lock().unwrap().len();
+    drop(first);
+
+    let second = open(root, &log);
+    let (question, answered) = submit(&second, ASK).await;
+    assert_eq!(json!(answered.tasks), json!(saved.tasks));
+    let answer = answered
+        .messages
+        .iter()
+        .find(|m| m.reply_to.as_ref() == Some(&question))
+        .unwrap();
+    assert_eq!(answer.text, "三楼西厅");
+    assert_eq!(answer.assets.len(), 0);
+    {
+        let history = log.lock().unwrap();
+        let actions: Vec<_> = history[count..]
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(actions, ["chat_list", "chat_read", "say"]);
+        let raw = &history
+            .iter()
+            .find(|(name, _)| name == "chat_read")
+            .unwrap()
+            .1;
+        let result: Value = serde_json::from_str(raw).unwrap();
+        drop(history);
+        assert_eq!(result["delivered"]["asset"], json!(original));
+        assert_eq!(result["delivered"]["content"], BODY);
+    }
+    let (amendment, updated) = submit(&second, EDIT).await;
+    let revised = check(&second, &updated, &amendment, 2, REVISED);
+    assert_ne!(original.id, revised.id);
+    assert_eq!(original.task, revised.task);
+    drop(second);
+
+    let third = open(root, &log);
+    let latest = third.snapshot().unwrap();
+    assert_eq!(json!(latest), json!(updated));
+    let task = &latest.tasks[0];
+    assert_eq!(task.source, origin);
+    assert_eq!(task.revision, 2);
+    assert_eq!(task.requests.len(), 2);
+    assert_eq!(task.requests[0].parent, origin);
+    assert_eq!(task.requests[0].brief, FIRST);
+    assert_eq!(task.requests[1].parent, amendment);
+    assert_eq!(task.requests[1].brief, EDIT);
+    assert_eq!(check(&third, &latest, &origin, 1, BODY), original);
+    assert_eq!(check(&third, &latest, &amendment, 2, REVISED), revised);
+    assert!(third.open_asset(&origin, &revised.id).is_err());
+    assert!(third.open_asset(&amendment, &original.id).is_err());
+    let tools = log.lock().unwrap().clone();
+    let evidence = json!({"first":saved,"answer":answered,"reopened":latest,"tool_results":tools});
+    flowy_platform::fs::write(root.join("reopen.json"), evidence.to_string())
+        .unwrap();
+    for tool in ["chat_start", "chat_read", "chat_send", "read_previous"] {
+        assert_eq!(
+            tools.iter().filter(|(name, _)| name == tool).count(),
+            1,
+            "{tool}"
+        );
+    }
+    assert!(
+        tools
+            .iter()
+            .any(|(name, raw)| name == "read_previous" && raw == BODY)
+    );
+}
