@@ -696,7 +696,7 @@ async fn a_decided_report_has_no_further_model_request() {
                 socket,
                 "answer",
                 "say",
-                json!({"text":"needs input","complete":false}),
+                json!({"text":"needs input","complete":false,"gap":"confirmation","language":"en"}),
             );
         } else {
             respond(socket, 200, DONE);
@@ -719,7 +719,7 @@ async fn a_decided_report_has_no_further_model_request() {
             .messages
             .iter()
             .filter(|m| m.reply_to.as_ref() == Some(&input)
-                && m.text == "needs input")
+                && m.text == "Please clarify the request. No file was delivered and no revision was requested in this review.")
             .count(),
         1
     );

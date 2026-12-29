@@ -242,19 +242,29 @@ fn respond(
     gate: Option<Arc<Pause>>,
     signal: tokio_util::sync::CancellationToken,
 ) -> AssistantMessageEventStream {
+    respond_batch(model, vec![content], trace, gate, signal)
+}
+
+fn respond_batch(
+    model: &Model,
+    content: Vec<Content>,
+    trace: Arc<Trace>,
+    gate: Option<Arc<Pause>>,
+    signal: tokio_util::sync::CancellationToken,
+) -> AssistantMessageEventStream {
     let mut message = AssistantMessage::empty(
         model.api.clone(),
         model.provider.clone(),
         model.id.clone(),
         0,
     );
-    let reason = if matches!(content, Content::ToolCall(_)) {
+    let reason = if content.iter().any(|c| matches!(c, Content::ToolCall(_))) {
         DoneReason::ToolUse
     } else {
         DoneReason::Stop
     };
     message.stop_reason = reason.into();
-    message.content.push(content);
+    message.content = content;
     let (mut producer, stream) = create_assistant_message_event_stream();
     tokio::spawn(async move {
         if let Some(gate) = &gate {
@@ -322,6 +332,149 @@ fn report_response(
         Some("say") => Content::text("已报告。"),
         _ => panic!("unexpected report step {last:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sibling_tasks_cannot_use_each_others_requirement_in_a_gap_notice() {
+    let (_dir, root, trace) = Trace::new("sibling-");
+    let log = trace.clone();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let input = prompt(ctx);
+        let last = last_tool(ctx).map(|r| r.tool_name.as_str());
+        let content = if input.starts_with("<task_events>") {
+            vec![Content::tool_call(
+                "notice",
+                "say",
+                json!({"complete":false,"gap":"missing","text":"旅行路线"}),
+            )]
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            match last {
+                None => vec![
+                    Content::tool_call(
+                        "a",
+                        "chat_start",
+                        json!({"title":"预算表","brief":"整理预算表"}),
+                    ),
+                    Content::tool_call(
+                        "b",
+                        "chat_start",
+                        json!({"title":"旅行方案","brief":"整理旅行路线"}),
+                    ),
+                ],
+                Some("chat_start") => vec![Content::tool_call(
+                    "ack",
+                    "say",
+                    json!({"text":"已记录两项。"}),
+                )],
+                Some("say") => vec![Content::text("done")],
+                _ => panic!("unexpected main tool"),
+            }
+        } else {
+            vec![make_file(last, "draft.md", "草稿")]
+        };
+        respond_batch(model, content, log.clone(), None, opts.signal.clone())
+    });
+    let h = open(&root, stream);
+    let id = trace.submit(&h, "请整理预算表，另外整理旅行路线。");
+    let end = trace
+        .wait(&h, "both reviews", |s| {
+            s.tasks.iter().filter(|t| t.status == "incomplete").count() == 2
+        })
+        .await;
+    let reports = end
+        .messages
+        .iter()
+        .filter(|m| m.origin == "report" && m.reply_to.as_ref() == Some(&id))
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|m| m.task_id.is_none() && m.assets.is_empty())
+    );
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|m| m.text.contains("旅行路线"))
+            .count(),
+        1
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|m| m.text.contains("预算表") && !m.text.contains("旅行路线"))
+    );
+    assert!(reports.iter().any(|m|m.text.contains("旅行方案") && m.text.contains("旅行路线")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conflicting_review_neither_releases_the_file_nor_asks_for_an_edit() {
+    let (_dir, root, trace) = Trace::new("conflicting-");
+    let log = trace.clone();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let input = prompt(ctx);
+        let last = last_tool(ctx).map(|r| r.tool_name.as_str());
+        let content = if input.starts_with("<task_events>") {
+            let deliver = report_response(ctx, &input, last);
+            let event: Value = serde_json::from_str(
+                input
+                    .trim_start_matches("<task_events>")
+                    .trim_end_matches("</task_events>"),
+            )
+            .unwrap();
+            vec![
+                deliver,
+                Content::tool_call(
+                    "repair",
+                    "chat_send",
+                    json!({"task":event["task"],"message":"还有错误，暂不交付。"}),
+                ),
+            ]
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            vec![match last {
+                None => Content::tool_call(
+                    "create",
+                    "chat_start",
+                    json!({"title":TITLE,"brief":RESEARCH}),
+                ),
+                Some("chat_start") => {
+                    Content::tool_call("ack", "say", json!({"text":"已记录。"}))
+                }
+                Some("say") => Content::text("done"),
+                _ => panic!("unexpected main tool"),
+            }]
+        } else {
+            vec![make_file(last, "fts5.md", MD)]
+        };
+        respond_batch(model, content, log.clone(), None, opts.signal.clone())
+    });
+    let h = open(&root, stream);
+    let id = trace.submit(&h, RESEARCH);
+    let end = trace
+        .wait(&h, "inconsistent review", |s| {
+            s.tasks.iter().any(|t| {
+                t.revision > 1
+                    || matches!(
+                        t.status.as_str(),
+                        "done" | "interrupted" | "unreported" | "incomplete"
+                    )
+            })
+        })
+        .await;
+    let [task] = end.tasks.as_slice() else {
+        panic!("expected one task")
+    };
+    assert_eq!(task.source, id);
+    assert_eq!(task.revision, 1);
+    assert!(task.feedback.is_empty());
+    assert_eq!(task.status, "interrupted");
+    assert!(
+        end.messages
+            .iter()
+            .all(|m| m.assets.is_empty() && m.text != PUBLIC_REPLY)
+    );
+    assert_eq!(task.staged.len(), 1);
+    assert!(h.open_asset(&id, &task.staged[0].id).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1231,6 +1384,8 @@ async fn review_gap(exhaust: bool) {
     let log = trace.clone();
     let first_review = Arc::new(Pause::default());
     let probe = first_review.clone();
+    let decisions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let available = decisions.clone();
     let stream = stream_fn(move |model, ctx, opts| {
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx).map(|r| r.tool_name.as_str());
@@ -1246,11 +1401,17 @@ async fn review_gap(exhaust: bool) {
                     .trim(),
             )
             .unwrap();
+            if last.is_none() {
+                available.lock().unwrap().push((
+                    ctx.tools.iter().any(|t| t.name == "say"),
+                    ctx.tools.iter().any(|t| t.name == "chat_send"),
+                ));
+            }
             match last {
                 None if event["corrections"] == 2 => Content::tool_call(
                     "partial",
                     "say",
-                    json!({"text":GAP,"complete":false}),
+                    json!({"text":"每日行程","gap":"missing","complete":false}),
                 ),
                 Some("say") if event["corrections"] == 2 => {
                     Content::text("已说明缺项。")
@@ -1308,13 +1469,17 @@ async fn review_gap(exhaust: bool) {
     }
     if exhaust {
         let end = trace
-            .wait(&h, "bounded corrections", |s| has_reply(s, &id, GAP))
+            .wait(&h, "bounded corrections", |s| has_reply(s, &id, "还有要求未满足（“每日行程”），尚未交付。本次没有发起返工。"))
             .await;
         let [task] = end.tasks.as_slice() else {
             panic!("one task")
         };
         assert_eq!(task.source, id);
         assert_eq!(task.status, "incomplete");
+        assert_eq!(
+            decisions.lock().unwrap().as_slice(),
+            &[(true, true), (true, true), (true, false)]
+        );
         assert_eq!(
             (
                 task.received,

@@ -8,6 +8,7 @@ use std::sync::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 const MAIN: &str = include_str!("prompts/concierge.md");
+const MAX_CORRECTIONS: usize = 2;
 
 const REMINDER: &str = "<reminder>Your last turn ended with text outside say, so the guardian never saw it. If that text was meant for the guardian, send it now with say. If it was a note to yourself, end this turn by writing only done.</reminder>";
 
@@ -824,19 +825,31 @@ async fn report(
     );
     let prompt = format!("<task_events>\n{facts}\n</task_events>");
     let mut tools = Vec::new();
-    let verdict = json!({"type":"object","properties":{"text":{"type":"string"},"complete":{"type":"boolean"}},"required":["text","complete"],"additionalProperties":false});
+    let verdict = json!({
+        "type":"object",
+        "properties":{
+            "text":{"type":"string","description":"For complete=true, the public answer. Otherwise a short exact quote of the unmet requirement in the latest user message, or an empty string."},
+            "complete":{"type":"boolean"},
+            "gap":{"type":"string","enum":["missing","conflict","confirmation","unverified"]},
+            "language":{"type":"string","enum":["zh","en"]}
+        },
+        "required":["text","complete"],"additionalProperties":false
+    });
     for (name, description, fields) in [
         (
             "say",
-            "Send the guardian one message. This is the only way the guardian hears you: text you write outside this tool is private. Set complete=true only for a complete result. Set complete=false for a gap, without attaching the draft.",
+            "This is the only way the guardian hears you. End this review with one user-facing message. complete=true publishes the finished file. complete=false stops here, with no file, no correction request and no work continuing. For a fix the task can make, choose chat_send instead if available.",
             verdict.clone(),
         ),
         (
             "chat_send",
-            "Send missing work back to this task",
+            "Return this result to its author for a specific repair. Give the task ID and a private correction. This ends the review without messaging the guardian. Use this tool alone.",
             schema(&["task", "message"]),
         ),
     ] {
+        if name == "chat_send" && task.feedback.len() >= MAX_CORRECTIONS {
+            continue;
+        }
         let weak = inner.clone();
         let id = key.to_owned();
         let decided = decided.clone();
@@ -872,6 +885,76 @@ async fn report(
     .await
 }
 
+// The model can identify a gap. Only the committed action tells the user
+// whether a correction was requested or a delivery occurred.
+fn gap_notice(
+    args: &Value,
+    user: &str,
+    task: &Task,
+    linked: &[Task],
+) -> String {
+    let english = args["language"] == "en";
+    let quote = args["text"].as_str().filter(|text| {
+        let refers = |t: &Task| {
+            t.requests
+                .iter()
+                .any(|r| r.parent == task.target() && r.brief.contains(*text))
+        };
+        (2..=40).contains(&text.chars().count())
+            && !text.trim().is_empty()
+            && text.chars().all(|c| c.is_alphanumeric() || c == ' ')
+            && user.contains(text)
+            && refers(task)
+            && !linked
+                .iter()
+                .any(|other| other.id != task.id && refers(other))
+    });
+    let gap = args["gap"].as_str();
+    let reason = match (english, gap) {
+        (false, Some("missing")) => "还有要求未满足",
+        (false, Some("conflict")) => "结果中仍有矛盾",
+        (false, Some("confirmation")) => "需要你进一步确认要求",
+        (false, Some("unverified")) => "结果仍有待核实",
+        (false, _) => "这份结果未通过复核",
+        (true, Some("missing")) => "A requirement remains unmet",
+        (true, Some("conflict")) => {
+            "The result contains conflicting information"
+        }
+        (true, Some("confirmation")) => "Please clarify the request",
+        (true, Some("unverified")) => "The result needs verification",
+        (true, _) => "The result did not pass review",
+    };
+    let detail = quote
+        .map(|q| {
+            if english {
+                format!(" (“{q}”)")
+            } else {
+                format!("（“{q}”）")
+            }
+        })
+        .unwrap_or_default();
+    // A main-chat reply stays in main chat. Identify multiple commissions
+    // by their existing public titles without exposing a private draft.
+    let label = if linked.len() > 1 {
+        let title: String = task
+            .title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        format!("「{title}」 ")
+    } else {
+        String::new()
+    };
+    if english {
+        format!(
+            "{label}{reason}{detail}. No file was delivered and no revision was requested in this review."
+        )
+    } else {
+        format!("{label}{reason}{detail}，尚未交付。本次没有发起返工。")
+    }
+}
+
 fn finish_report(
     host: &Arc<Inner>,
     key: &str,
@@ -890,7 +973,9 @@ fn finish_report(
         return Err("report superseded".into());
     }
     if action == "chat_send" {
-        if param(args, "task")? != key || current.feedback.len() >= 2 {
+        if param(args, "task")? != key
+            || current.feedback.len() >= MAX_CORRECTIONS
+        {
             return Err("cannot send back this result".into());
         }
         current.progress = None;
@@ -903,16 +988,20 @@ fn finish_report(
         drop(db);
         return Ok(Some(()));
     }
-    let text = param(args, "text")?;
     let complete = args.get("complete").and_then(Value::as_bool);
     if complete != Some(true) {
         current.status = "incomplete".into();
-        let mut msg = Message::reply(current.target(), text, vec![]);
+        let source =
+            db.message(current.target())?.ok_or("missing task input")?;
+        let linked = db.linked(current.target())?;
+        let notice = gap_notice(args, &source.text, &current, &linked);
+        let mut msg = Message::reply(current.target(), &notice, vec![]);
         msg.origin = "report".into();
-        msg.task_id = db.message(current.target())?.and_then(|m| m.task_id);
+        msg.task_id = source.task_id;
         db.deliver(&current, &msg)?;
         return Ok(Some(()));
     }
+    let text = param(args, "text")?;
     let [copy] = current.staged.as_slice() else {
         return Err(
             "a single unambiguous file is required for this delivery".into()
