@@ -30,11 +30,17 @@ pub enum Update {
 }
 
 /// The window never waits for the model, SQLite or the file system.
-#[derive(Debug)]
 pub struct Client {
     send: Sender<Input>,
     incoming: Receiver<Update>,
     closed: Arc<AtomicBool>,
+    current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
 }
 
 impl Drop for Client {
@@ -51,15 +57,21 @@ impl Client {
     /// Reuse the original key on transport retry, never on a new commission.
     pub fn submit_once(&self, key: uuid::Uuid, text: String) -> bool {
         !self.closed.load(Ordering::Acquire)
+            && (self.current)()
             && self.send.send(Input::Text(key, text)).is_ok()
     }
     pub fn open(&self, parent: String, asset: String) -> bool {
         !self.closed.load(Ordering::Acquire)
+            && (self.current)()
             && self.send.send(Input::Open(parent, asset)).is_ok()
     }
     pub fn poll(&self) -> Option<Update> {
         if self.closed.load(Ordering::Acquire) {
             return None;
+        }
+        if !(self.current)() {
+            self.closed.store(true, Ordering::Release);
+            return Some(Update::Closed);
         }
         match self.incoming.try_recv() {
             Ok(Update::Closed) | Err(TryRecvError::Disconnected) => {
@@ -89,9 +101,13 @@ pub fn account_client(
             account.stream(),
         )?
     };
-    Ok(attach(harness, handle, move || {
-        account.check_owner().is_ok()
-    }))
+    let binding = account.clone();
+    Ok(attach_checked(
+        harness,
+        handle,
+        move || !binding.is_revoked(),
+        move || account.check_owner().is_ok(),
+    ))
 }
 
 #[cfg(test)]
@@ -99,11 +115,23 @@ fn client(harness: Harness, handle: Handle) -> Client {
     attach(harness, handle, || true)
 }
 
+#[cfg(test)]
 fn attach(
     harness: Harness,
     handle: Handle,
-    current: impl Fn() -> bool + Send + 'static,
+    current: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Client {
+    attach_checked(harness, handle, current, || true)
+}
+
+fn attach_checked(
+    harness: Harness,
+    handle: Handle,
+    current: impl Fn() -> bool + Send + Sync + 'static,
+    check_owner: impl Fn() -> bool + Send + 'static,
+) -> Client {
+    let current = Arc::new(current);
+    let guard = current.clone();
     let (send, rx) = mpsc::channel();
     let (tx, incoming) = mpsc::channel();
     let closed = Arc::new(AtomicBool::new(false));
@@ -118,7 +146,8 @@ fn attach(
         let current = || {
             !lifetime.is_closed()
                 && !detached.load(Ordering::Acquire)
-                && current()
+                && guard()
+                && check_owner()
         };
         let mut cursor = None;
         let mut checked = std::time::Instant::now();
@@ -177,6 +206,7 @@ fn attach(
         send,
         incoming,
         closed,
+        current,
     }
 }
 
@@ -202,7 +232,7 @@ fn read(h: &Harness, parent: &str, key: &str) -> Result<Update, String> {
 
 // Only inert text from the selected snapshot reaches the caller. There is no webview,
 // URL loading, CSS execution or navigation.
-fn static_html(html: &str) -> Result<String, String> {
+pub(crate) fn static_html(html: &str) -> Result<String, String> {
     let doc = scraper::Html::parse_document(html);
     let mut out = String::new();
     for node in doc.tree.nodes() {
@@ -244,6 +274,72 @@ fn static_html(html: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn revoked_view_discards_already_queued_snapshots_and_previews() {
+        use super::{Harness, Update};
+        use flowy_account::SessionStore;
+        let (root, _endpoint, account, _) =
+            crate::gateway::routing_tests::local_gateway();
+        let store = SessionStore::new(root.path().to_owned());
+        let initial = store.load().unwrap();
+        let (model, stream) = crate::fixture::sample();
+        let h = Harness::open(root.path(), "local-workspace", model, stream)
+            .unwrap();
+        let parent = h.submit("SQLite").unwrap();
+        let asset =
+            tokio::time::timeout(super::Duration::from_secs(5), async {
+                loop {
+                    if let Some(asset) = h
+                        .snapshot()
+                        .unwrap()
+                        .messages
+                        .into_iter()
+                        .flat_map(|message| message.assets)
+                        .next()
+                    {
+                        break asset.id;
+                    }
+                    tokio::time::sleep(super::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        let (seen, checked) = super::mpsc::channel();
+        let consumer = std::thread::current().id();
+        let binding = account.clone();
+        let client = super::attach(h, super::Handle::current(), move || {
+            if std::thread::current().id() != consumer {
+                let _ = seen.send(());
+            }
+            !binding.is_revoked()
+        });
+        assert!(client.open(parent, asset));
+        assert!(client.open("missing".into(), "missing".into()));
+        // The next idle authorization check follows both queued previews.
+        for _ in 0..6 {
+            checked.recv_timeout(super::Duration::from_secs(3)).unwrap();
+        }
+        store.clear().unwrap();
+        assert!(account.check_owner().is_err());
+        store.save(&initial).unwrap();
+        assert_eq!(store.load(), Some(initial));
+        assert!(account.check_owner().is_err());
+        let mut stale = 0;
+        while let Some(update) = client.poll() {
+            match update {
+                Update::Snapshot(_) => println!("exposed=Snapshot"),
+                Update::File { .. } => println!("exposed=File"),
+                Update::FileError(_) => println!("exposed=FileError"),
+                Update::Submitted(_) => println!("exposed=Submitted"),
+                Update::Closed => continue,
+            }
+            stale += 1;
+        }
+        println!("\nsameRootStaleEvents={stale}");
+        assert_eq!(stale, 0);
+        assert_eq!(account.requests(), 0);
+    }
+
     #[test]
     fn runtime_can_exit_before_the_last_view_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
@@ -283,6 +379,7 @@ mod tests {
             send,
             incoming,
             closed: std::sync::Arc::default(),
+            current: std::sync::Arc::new(|| true),
         };
         assert!(!client.submit("keep draft".into()));
         assert!(!client.open("parent".into(), "file".into()));

@@ -4,11 +4,15 @@ mod actions;
 mod assets;
 mod chat;
 mod concierge;
+mod intake;
 mod pi;
 mod work;
 
 pub use assets::Asset;
 pub use chat::{Message, Request, Snapshot, Task};
+pub use intake::{
+    Input, InputError, InputKind, InputLink, Receipt, UploadBinding,
+};
 pub use pi::MAX_REQUESTS;
 
 use rpi_agent::StreamFn;
@@ -37,6 +41,7 @@ struct Inner {
     root: PathBuf,
     db: Mutex<chat::Store>,
     incoming: mpsc::UnboundedSender<concierge::Turn>,
+    runtime: tokio::runtime::Handle,
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
@@ -90,7 +95,21 @@ impl Inner {
     }
 }
 
+fn workspace(root: &Path, owner: &str) -> Outcome<PathBuf> {
+    use sha2::{Digest, Sha256};
+    if owner.trim().is_empty() || !root.is_absolute() {
+        return Err("an account and absolute data root are required".into());
+    }
+    Ok(root.join(format!("{:x}", Sha256::digest(owner.as_bytes()))))
+}
+
 impl Harness {
+    /// Inspect a closed workspace without opening a model or running recovery.
+    /// When already open, read through the owning instance instead.
+    pub fn read_snapshot(root: &Path, owner: &str) -> Outcome<Snapshot> {
+        chat::Store::read_snapshot(&workspace(root, owner)?)
+    }
+
     /// Open one account's local history on an active Tokio runtime. The host
     /// drops this handle when the account or its grant is no longer valid.
     pub fn open(
@@ -99,12 +118,9 @@ impl Harness {
         model: Model,
         stream: StreamFn,
     ) -> Outcome<Self> {
-        use sha2::{Digest, Sha256};
-        tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
-        if owner.trim().is_empty() || !root.is_absolute() {
-            return Err("an account and absolute data root are required".into());
-        }
-        let root = root.join(format!("{:x}", Sha256::digest(owner.as_bytes())));
+        let runtime =
+            tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
+        let root = workspace(root, owner)?;
         let db = Mutex::new(chat::Store::open(&root)?);
         let (incoming, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
@@ -113,6 +129,7 @@ impl Harness {
             model,
             stream,
             incoming,
+            runtime,
             cancel: CancellationToken::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),
@@ -129,26 +146,24 @@ impl Harness {
     /// Reuse the caller's message ID after an uncertain acknowledgement.
     /// This confirms durable intake only. A retry never resumes a task.
     pub fn submit_once(&self, key: &str, text: &str) -> Outcome<String> {
-        if text.trim().is_empty() {
-            return Err("empty message".into());
-        }
-        if !uuid::Uuid::try_parse(key)
-            .is_ok_and(|v| v.get_version_num() == 7 && v.to_string() == key)
-        {
-            return Err("invalid message id".into());
-        }
-        let store = self.inner.store()?;
-        if store.accepted(key, text)? {
-            return Ok(key.to_owned());
-        }
-        let msg = Message::input(key, text);
-        store.add(&msg)?;
-        self.inner
-            .incoming
-            .send(concierge::Turn::User(msg))
-            .map_err(|_| "main chat unavailable".to_owned())?;
-        drop(store);
-        Ok(key.to_owned())
+        self.input_submit(Input {
+            input_id: key.to_owned(),
+            task_id: None,
+            expected_revision: None,
+            kind: InputKind::Message,
+            text: text.to_owned(),
+            upload_ids: vec![],
+            wait_id: None,
+        })
+        .map(|receipt| receipt.input_id)
+        .map_err(|error| match error {
+            InputError::Conflict => "message id already in use".to_owned(),
+            InputError::InvalidInput if text.trim().is_empty() => {
+                "empty message".to_owned()
+            }
+            InputError::InvalidInput => "invalid message id".to_owned(),
+            _ => error.code().to_owned(),
+        })
     }
 
     pub fn snapshot(&self) -> Outcome<Snapshot> {

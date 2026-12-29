@@ -13,19 +13,22 @@ sha2.workspace = true
 flowy-account.workspace = true
 flowy-http.workspace = true
 flowy-pa-harness.workspace = true
+flowy-platform.workspace = true
 scraper = { version = "0.27.0", default-features = false }
 reqwest.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+time = { version = "0.3.55", features = ["parsing", "formatting"] }
 uuid.workspace = true
 rpi-ai.workspace = true
 rpi-agent.workspace = true
 
 [dev-dependencies]
+flowy-http = { workspace = true, features = ["test-support"] }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [lints]
 workspace = true

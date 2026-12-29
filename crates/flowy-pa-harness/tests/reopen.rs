@@ -254,6 +254,12 @@ async fn ask_then_revise_one_field_on_the_same_task_across_reopen() {
     assert_eq!(task.requests[0].brief, FIRST);
     assert_eq!(task.requests[1].parent, amendment);
     assert_eq!(task.requests[1].brief, EDIT);
+    let receipt = third.input_get(&amendment).unwrap();
+    assert_eq!(receipt.links.len(), 1);
+    assert_eq!(receipt.links[0].task_id, task.id);
+    assert_eq!(receipt.links[0].revision, "2");
+    assert_eq!(receipt.links[0].received, "2");
+    assert!(third.input_get(&question).unwrap().links.is_empty());
     assert_eq!(check(&third, &latest, &origin, 1, BODY), original);
     assert_eq!(check(&third, &latest, &amendment, 2, REVISED), revised);
     assert!(third.open_asset(&origin, &revised.id).is_err());
@@ -274,4 +280,74 @@ async fn ask_then_revise_one_field_on_the_same_task_across_reopen() {
             .iter()
             .any(|(name, raw)| name == "read_previous" && raw == BODY)
     );
+}
+
+#[tokio::test]
+async fn sidebar_revision_is_accepted_once_at_the_stated_version() {
+    use flowy_pa_harness::{Input, InputError};
+    let dir = tempfile::tempdir().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let h = open(dir.path(), &log);
+    let (original, v1) = submit(&h, FIRST).await;
+    let a = check(&h, &v1, &original, 1, BODY);
+    let id = uuid::Uuid::now_v7().to_string();
+    let input: Input = serde_json::from_value(json!({
+        "inputId":id, "taskId":a.task, "expectedRevision":"1",
+        "kind":"message", "text":EDIT, "uploadIds":[], "waitId":null
+    }))
+    .unwrap();
+    let receipt = h.input_submit(input.clone()).unwrap();
+    assert_eq!(receipt.intake, "accepted");
+    assert_eq!(receipt.disposition, Some("queued"));
+    assert_eq!(receipt.links.len(), 1);
+    assert_eq!(receipt.links[0].task_id, a.task);
+    assert_eq!(receipt.links[0].revision, "2");
+    assert_eq!(receipt.links[0].received, "1");
+    assert_eq!(h.input_get(&id).unwrap(), receipt);
+    assert_eq!(h.input_submit(input.clone()).unwrap(), receipt);
+    let mut stale = input.clone();
+    stale.input_id = uuid::Uuid::now_v7().to_string();
+    assert_eq!(
+        h.input_submit(stale.clone()),
+        Err(InputError::StaleRevision(2))
+    );
+    assert_eq!(h.input_get(&stale.input_id).unwrap().intake, "unknown");
+    let after = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let s = h.snapshot().unwrap();
+            if s.tasks[0].status == "done" {
+                return s;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(after.tasks.len(), 1);
+    assert_eq!(after.tasks[0].source, original);
+    assert_eq!(after.tasks[0].requests.len(), 2);
+    assert_eq!(after.messages.iter().filter(|m| m.id == id).count(), 1);
+    assert!(
+        after
+            .messages
+            .iter()
+            .any(|m| m.id == id && json!(m)["task_id"] == a.task)
+    );
+    let b = check(&h, &after, &id, 2, REVISED);
+    assert_eq!(a.task, b.task);
+    assert_eq!(h.open_asset(&original, &a.id).unwrap(), BODY.as_bytes());
+    assert!(
+        !log.lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "chat_send")
+    );
+    drop(h);
+    let h = open(dir.path(), &log);
+    let lookup = h.input_get(&id).unwrap();
+    assert_eq!(lookup.links[0].received, "2");
+    assert_eq!(lookup.links[0].revision, "2");
+    assert_eq!(h.input_get(&original).unwrap().links[0].revision, "1");
+    assert_eq!(h.input_submit(input).unwrap(), lookup);
+    assert_eq!(json!(h.snapshot().unwrap()), json!(after));
 }

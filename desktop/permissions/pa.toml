@@ -1,0 +1,12 @@
+[[permission]]
+identifier = "pa-ipc"
+description = "Allow the local Flowy window to use the account and workspace commands."
+commands.allow = [
+    "pa_session_get",
+    "pa_login_begin",
+    "pa_login_finish",
+    "pa_logout",
+    "pa_capabilities_get",
+    "pa_usage_get",
+    "pa_snapshot_get",
+]

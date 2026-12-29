@@ -907,3 +907,43 @@ async fn message_id_is_never_a_task_id_and_only_a_corrected_send_can_start_revis
     only_file(&h, &state, &turn, REVISED);
     assert_eq!(script.writes.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn late_main_interpretation_keeps_intake_order_with_direct_edits() {
+    use flowy_pa_harness::Input;
+    let dir = isolated();
+    let script = Arc::new(Script::default());
+    let h = open(dir.path(), &script);
+    let start = h.submit(START).unwrap();
+    reached(&script.reviewing).await;
+    let before = h.snapshot().unwrap();
+    let task = &before.tasks[0];
+    let earlier = h.submit(REVISE).unwrap();
+    let later = uuid::Uuid::now_v7().to_string();
+    let input: Input = serde_json::from_value(json!({
+        "inputId":later,"taskId":task.id,"expectedRevision":"1",
+        "kind":"message","text":NOTE,"uploadIds":[],"waitId":null
+    }))
+    .unwrap();
+    h.input_submit(input).unwrap();
+    script.release_review[0].notify_one();
+    let s = settled(&h, &earlier).await;
+    let reqs = &s.tasks[0].requests;
+    assert_eq!(
+        reqs.iter().map(|r| &r.parent).collect::<Vec<_>>(),
+        [&start, &earlier, &later]
+    );
+    assert_eq!(s.tasks[0].revision, 3);
+    let finished = tokio::time::timeout(LIMIT, async {
+        loop {
+            let snapshot = h.snapshot().unwrap();
+            if snapshot.tasks[0].status == "done" {
+                break snapshot;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(only_file(&h, &finished, &later, REVISED).revision, 3);
+}

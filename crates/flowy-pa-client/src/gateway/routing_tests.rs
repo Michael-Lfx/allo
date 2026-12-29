@@ -114,6 +114,107 @@ fn read_attempt(socket: &std::net::TcpStream) -> (String, String) {
     (turn.unwrap(), value["model"].as_str().unwrap().to_owned())
 }
 
+pub(crate) fn local_gateway()
+-> (tempfile::TempDir, TcpListener, Gateway, Vec<Model>) {
+    let root = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(root.path().to_owned());
+    let session = Session {
+        user_id: Some(1),
+        access_token: "fixture".into(),
+        display_name: String::new(),
+        email: String::new(),
+    };
+    store.save(&session).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut models = permitted_routes(&catalog(), &IDS, 0).unwrap();
+    for route in &mut models {
+        route.base_url.clone_from(&endpoint);
+    }
+    let gateway = Gateway(Arc::new(Binding {
+        auth: AuthClient::new(flowy_account::Config::default()),
+        store,
+        owner: owner_key(1),
+        had_local_id: true,
+        login: Sha256::digest(&session.access_token).into(),
+        session_id: uuid::Uuid::now_v7().to_string(),
+        closed: AtomicBool::new(false),
+        http: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .unwrap(),
+        model: models[0].clone(),
+        priority: &IDS,
+        required_level: 1,
+        routes: Mutex::default(),
+        probe_limit: None,
+        turns: Mutex::default(),
+        streams: Arc::default(),
+    }));
+    (root, listener, gateway, models)
+}
+
+#[tokio::test]
+async fn downgrade_blocks_an_actual_stream_even_when_ids_remain() {
+    let (_root, listener, gateway, models) = local_gateway();
+    let endpoint = models[0].base_url.clone();
+    let mut granted = catalog();
+    granted.effective_model_tier = 1;
+    gateway.refresh_catalog(&granted);
+    assert!(gateway.has_route());
+    gateway.refresh_catalog(&catalog());
+    // Any route erroneously retained by a refresh must still point only to loopback.
+    for model in gateway.0.routes.lock().unwrap().iter_mut() {
+        model.base_url.clone_from(&endpoint);
+    }
+    listener.set_nonblocking(true).unwrap();
+    let mut denied = (gateway.stream())(
+        &gateway.model(),
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "test".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions::default(),
+    );
+    let event =
+        tokio::time::timeout(Duration::from_millis(500), denied.next()).await;
+    let outbounds = match listener.accept() {
+        Ok((socket, _)) => {
+            socket.set_nonblocking(false).unwrap();
+            read_attempt(&socket);
+            1
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => 0,
+        Err(err) => panic!("loopback error: {err}"),
+    };
+    println!("downgradeOutbounds={outbounds}");
+    assert_eq!(outbounds, 0, "same model ID, lost tier");
+    assert_eq!(gateway.requests(), 0);
+    assert!(matches!(event, Ok(Some(Event::Error { .. }))));
+    assert!(!gateway.has_route());
+    let mut one = granted.clone();
+    one.cloud.retain(|m| m.id == ROUTE);
+    gateway.refresh_catalog(&one);
+    assert_eq!(gateway.0.routes.lock().unwrap()[0].id, ROUTE);
+    gateway.refresh_catalog(&AvailableModels::default());
+    assert!(!gateway.has_route());
+    gateway.refresh_catalog(&granted);
+    assert_eq!(gateway.0.routes.lock().unwrap()[0].id, IDS[0]);
+}
+
+#[test]
+fn lost_session_closes_all_routes_across_clones() {
+    let (_root, _listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    let retained = gateway.clone();
+    assert!(retained.has_route());
+    gateway.0.store.clear().unwrap();
+    assert!(gateway.check_owner().is_err());
+    assert!(!retained.has_route());
+}
+
 // Real Pi adapter, loopback HTTP only. The credentials and all server data are synthetic.
 #[tokio::test]
 async fn gateway_retries_only_a_rejected_inference_before_start() {
@@ -122,11 +223,33 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
     for (statuses, body, success) in [
         (&[200][..], ok, true),
         (&[503, 200], ok, true),
+        (&[503], "catalog lost", false),
+        (&[503], "tier lost", false),
+        (&[503], "others locked", false),
+        (&[503], "unknown effect", false),
         (&[502, 503, 200], ok, true),
         (&[503, 502, 503], "", false),
         (&[401], "", false),
         (&[403], "", false),
-        (&[429], "", false),
+        (&[429], "quota", false),
+        (
+            &[429],
+            r#"{"error":{"code":"model_unavailable","message":"insufficient balance"}}"#,
+            false,
+        ),
+        (
+            &[429],
+            r#"{"error":{"code":"model_unavailable","code":"model_overloaded"}}"#,
+            false,
+        ),
+        (&[408], "", false),
+        (&[504], "", false),
+        (&[402], "", false),
+        (
+            &[429],
+            r#"{"error":{"code":"model_unavailable","type":"insufficient_quota"}}"#,
+            false,
+        ),
         (&[200], broken, false),
         (
             &[200],
@@ -134,51 +257,9 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             false,
         ),
     ] {
-        let root = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(root.path().to_owned());
-        let session = Session {
-            user_id: Some(1),
-            access_token: "fixture".into(),
-            display_name: String::new(),
-            email: String::new(),
-        };
-        store.save(&session).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-        let mut models = permitted_routes(&catalog(), &IDS, 0).unwrap();
-        for route in &mut models {
-            route.base_url.clone_from(&endpoint);
-        }
-        let gateway = Gateway(Arc::new(Binding {
-            auth: AuthClient::new(flowy_account::Config::default()),
-            store,
-            owner: owner_key(1),
-            had_local_id: true,
-            login: Sha256::digest(&session.access_token).into(),
-            session_id: uuid::Uuid::now_v7().to_string(),
-            closed: AtomicBool::new(false),
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()
-                .unwrap(),
-            model: models[0].clone(),
-            priority: &IDS,
-            routes: Mutex::default(),
-            probe_limit: None,
-            turns: Mutex::default(),
-            streams: Arc::default(),
-        }));
-        let mut one = catalog();
-        one.cloud.retain(|m| m.id == ROUTE);
-        gateway.refresh_catalog(&one);
-        assert_eq!(gateway.0.routes.lock().unwrap()[0].id, ROUTE);
-        gateway.refresh_catalog(&AvailableModels::default());
-        assert!(!gateway.has_route());
-        gateway.refresh_catalog(&catalog());
-        assert_eq!(gateway.0.routes.lock().unwrap()[0].id, IDS[0]);
+        let (_root, listener, gateway, models) = local_gateway();
         *gateway.0.routes.lock().unwrap() = models;
+        let account = gateway.clone();
         let server = tokio::task::spawn_blocking(move || {
             listener.set_nonblocking(true).unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -198,9 +279,28 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
                 };
                 socket.set_nonblocking(false).unwrap();
                 requests.push(read_attempt(&socket));
-                let reply = if status == 429 {
-                    "quota"
-                } else if status == 200 {
+                if statuses == [503] {
+                    let mut latest = catalog();
+                    match body {
+                        "catalog lost" => latest.cloud.clear(),
+                        "tier lost" => (),
+                        "others locked" => {
+                            latest.effective_model_tier = 1;
+                            latest.cloud[1].min_tier_level = 2;
+                            latest.cloud[2].min_tier_level = 2;
+                        }
+                        "unknown effect" => break, // accepted bytes, no HTTP response
+                        _ => unreachable!(),
+                    }
+                    account.refresh_catalog(&latest);
+                    for route in account.0.routes.lock().unwrap().iter_mut() {
+                        route.base_url = format!(
+                            "http://{}/v1",
+                            listener.local_addr().unwrap()
+                        );
+                    }
+                }
+                let reply = if status == 429 || status == 200 {
                     body
                 } else {
                     r#"{"error":{"code":"model_unavailable"}}"#
@@ -231,6 +331,16 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
                     break;
                 }
                 Event::Error { error, .. } => {
+                    if statuses == [429] && body.contains("insufficient_quota")
+                    {
+                        println!(
+                            "conflicting429Attempts={}",
+                            gateway.requests()
+                        );
+                    }
+                    if statuses == [503] && body != "unknown effect" {
+                        assert_eq!(error.error_message.as_deref(), Some("503"));
+                    }
                     assert_eq!(error.model, IDS[statuses.len() - 1]);
                     break;
                 }
@@ -261,4 +371,76 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             assert!(attempt.outcome.is_some());
         }
     }
+}
+
+#[test]
+fn projection_honors_the_first_authorized_route_without_guessing_vision() {
+    let mut entries = catalog();
+    assert_eq!(capabilities(&entries), (true, None));
+    entries.cloud[0].supports_vision = Some(false);
+    entries.cloud[1].supports_vision = Some(true);
+    assert_eq!(capabilities(&entries), (true, Some(false)));
+    entries.cloud[0].min_tier_level = 1;
+    assert_eq!(capabilities(&entries), (true, Some(true)));
+    entries.cloud.clear();
+    assert_eq!(capabilities(&entries), (false, None));
+}
+
+#[tokio::test]
+async fn revocation_invalidates_existing_streams_even_after_reauthorization() {
+    let (_root, listener, gateway, models) = local_gateway();
+    let stream = gateway.stream();
+    let retained = gateway.clone();
+    gateway.revoke();
+    assert!(retained.is_revoked());
+    assert!(retained.check_owner().is_err());
+    let mut fresh = catalog();
+    fresh.effective_model_tier = 1;
+    retained.refresh_catalog(&fresh);
+    *gateway.0.routes.lock().unwrap() = models;
+    assert!(!retained.has_route());
+    let mut events = stream(
+        &gateway.model(),
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "test".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions::default(),
+    );
+    assert!(matches!(events.next().await, Some(Event::Error { .. })));
+    assert_eq!(gateway.requests(), 0);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn unconfirmed_vision_does_not_send_images_to_a_text_route() {
+    let (_root, listener, gateway, models) = local_gateway();
+    listener.set_nonblocking(true).unwrap();
+    *gateway.0.routes.lock().unwrap() = models;
+    let message = serde_json::from_value(json!({
+        "role":"user","timestamp":0,
+        "content":[{"type":"image","mimeType":"image/png","data":"AA=="}]
+    }))
+    .unwrap();
+    let mut events = (gateway.stream())(
+        &gateway.model(),
+        &Context::new(vec![message]),
+        &SimpleStreamOptions::default(),
+    );
+    let event =
+        tokio::time::timeout(Duration::from_secs(2), events.next()).await;
+    assert_eq!(
+        gateway.requests(),
+        0,
+        "image requires a confirmed vision route"
+    );
+    assert!(matches!(event, Ok(Some(Event::Error { .. }))));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ flowy-platform = { path = "crates/flowy-platform" }
 flowy-http = { path = "crates/flowy-http" }
 flowy-account = { path = "crates/flowy-account" }
 flowy-pa-harness = { path = "crates/flowy-pa-harness" }
+flowy-pa-client = { path = "crates/flowy-pa-client" }
 async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip", "zlib", "brotli"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "socks", "stream"] }

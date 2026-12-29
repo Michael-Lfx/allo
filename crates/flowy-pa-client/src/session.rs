@@ -1,0 +1,291 @@
+use crate::ipc::Failure;
+use flowy_account::{
+    AuthClient, AuthError, EMAIL_OTP_LENGTH, Session, SessionStore,
+    normalize_email,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
+use tokio::{sync::broadcast, time::Instant};
+use uuid::Uuid;
+
+struct Challenge {
+    id: String,
+    email: String,
+    reference: String,
+    issued: Instant,
+}
+
+struct State {
+    epoch: String,
+    requests: HashSet<String>,
+    active: Option<Session>,
+    challenge: Option<Challenge>,
+    checking: bool,
+    pending_cleanup: bool,
+}
+
+impl State {
+    fn view(&self, status: &str) -> Value {
+        let profile = self.active.as_ref().map(
+            |session| json!({"displayName":session.display_name,"plan":null}),
+        );
+        json!({"epoch":self.epoch,"state":status,"profile":profile})
+    }
+
+    fn signed_out(&self) -> Result<(), Failure> {
+        if self.active.is_some() {
+            return Err(Failure::Forbidden);
+        }
+        if self.pending_cleanup {
+            return Err(Failure::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct SessionGate {
+    pub(crate) store: SessionStore,
+    pub(crate) auth: AuthClient,
+    pub(crate) events: broadcast::Sender<Value>,
+    state: Mutex<State>,
+    // Only identity exchanges serialize. Logout can invalidate a blocked exchange.
+    exchange: Mutex<()>,
+}
+
+impl SessionGate {
+    pub(crate) fn new(root: PathBuf, auth: AuthClient) -> Self {
+        Self {
+            store: SessionStore::for_config(root, auth.config()),
+            auth,
+            events: broadcast::channel(32).0,
+            state: Mutex::new(State {
+                epoch: Uuid::now_v7().to_string(),
+                requests: HashSet::new(),
+                active: None,
+                challenge: None,
+                checking: false,
+                pending_cleanup: false,
+            }),
+            exchange: Mutex::new(()),
+        }
+    }
+
+    fn lock(
+        &self,
+        epoch: Option<&str>,
+    ) -> Result<MutexGuard<'_, State>, Failure> {
+        let guard = self.state.lock().map_err(|_| Failure::Unavailable)?;
+        if epoch.is_some_and(|e| e != guard.epoch) {
+            return Err(Failure::StaleEpoch);
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn register(&self, request: &str) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "window unavailable".to_owned())?;
+        if !state.requests.insert(request.to_owned()) {
+            return Err("duplicate request id".to_owned());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn window_closed(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.epoch = Uuid::now_v7().to_string();
+            state.requests.clear();
+            state.challenge = None;
+            state.checking = false;
+        }
+    }
+
+    fn replace(&self, state: &mut State, active: Option<Session>) {
+        let previous =
+            std::mem::replace(&mut state.epoch, Uuid::now_v7().to_string());
+        state.active = active;
+        state.challenge = None;
+        state.checking = false;
+        let _=self.events.send(json!({
+            "v":1,"epoch":previous,"seq":"0","kind":"session","taskId":null,"turnId":null
+        }));
+    }
+
+    pub(crate) fn confirm(
+        &self,
+        epoch: Option<&str>,
+    ) -> Result<Value, Failure> {
+        let _exchange =
+            self.exchange.lock().map_err(|_| Failure::Unavailable)?;
+        let (generation, cached) = {
+            let mut state = self.lock(epoch)?;
+            if state.pending_cleanup {
+                return Ok(state.view("signedOut"));
+            }
+            let Some(cached) = self.store.load() else {
+                if state.active.is_some() {
+                    self.replace(&mut state, None);
+                    return Ok(state.view("reauthRequired"));
+                }
+                return Ok(state.view("signedOut"));
+            };
+            state.checking = true;
+            (state.epoch.clone(), cached)
+        };
+        let result = self.auth.confirm_session(
+            cached.access_token.clone(),
+            &cached.email,
+            cached.user_id,
+        );
+        let mut state = self.lock(Some(&generation))?;
+        state.checking = false;
+        if self.store.load().as_ref() != Some(&cached) {
+            self.replace(&mut state, None);
+            return Ok(state.view("reauthRequired"));
+        }
+        match result {
+            Ok(session) => {
+                if state.active.as_ref().is_some_and(|last| {
+                    last.access_token == session.access_token
+                        && last.user_id == session.user_id
+                }) {
+                    state.active = Some(session);
+                } else {
+                    self.replace(&mut state, Some(session));
+                }
+                Ok(state.view("signedIn"))
+            }
+            Err(error) => {
+                if state.active.is_some() {
+                    self.replace(&mut state, None);
+                }
+                Ok(state.view(
+                    if matches!(
+                        error,
+                        AuthError::AuthRequired | AuthError::SessionExpired
+                    ) {
+                        "reauthRequired"
+                    } else {
+                        "unverified"
+                    },
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn begin(
+        &self,
+        epoch: &str,
+        email: &str,
+    ) -> Result<Value, Failure> {
+        let _exchange =
+            self.exchange.lock().map_err(|_| Failure::Unavailable)?;
+        let email = normalize_email(email);
+        {
+            let mut state = self.lock(Some(epoch))?;
+            state.signed_out()?;
+            state.challenge = None;
+        }
+        let result = self.auth.send_email_code(&email);
+        let mut state = self.lock(Some(epoch))?;
+        let reference = result.map_err(login_failure)?;
+        if reference.trim().is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        let id = Uuid::now_v7().to_string();
+        state.challenge = Some(Challenge {
+            id: id.clone(),
+            email,
+            reference,
+            issued: Instant::now(),
+        });
+        Ok(json!({"challengeId":id}))
+    }
+
+    pub(crate) fn finish(
+        &self,
+        epoch: &str,
+        id: &str,
+        code: &str,
+    ) -> Result<Value, Failure> {
+        let _exchange =
+            self.exchange.lock().map_err(|_| Failure::Unavailable)?;
+        let challenge = {
+            let mut state = self.lock(Some(epoch))?;
+            state.signed_out()?;
+            if code.len() != EMAIL_OTP_LENGTH
+                || !code.bytes().all(|c| c.is_ascii_digit())
+            {
+                return Err(Failure::InvalidInput);
+            }
+            state
+                .challenge
+                .take_if(|challenge| challenge.id == id)
+                .filter(|challenge| {
+                    challenge.issued.elapsed() < Duration::from_secs(300)
+                })
+                .ok_or(Failure::InvalidInput)?
+        };
+        let token = self.auth.login_by_email(
+            &challenge.email,
+            code,
+            &challenge.reference,
+        );
+        drop(self.lock(Some(epoch))?);
+        let session = self.auth.confirm_session(
+            token.map_err(login_failure)?,
+            &challenge.email,
+            None,
+        );
+        let mut state = self.lock(Some(epoch))?;
+        let session = session.map_err(login_failure)?;
+        self.store
+            .save(&session)
+            .map_err(|_| Failure::Unavailable)?;
+        self.replace(&mut state, Some(session));
+        Ok(state.view("signedIn"))
+    }
+
+    pub(crate) fn logout(&self, epoch: &str) -> Result<Value, Failure> {
+        let mut state = self.lock(Some(epoch))?;
+        self.replace(&mut state, None);
+        state.pending_cleanup = self.store.clear().is_err();
+        if state.pending_cleanup {
+            return Err(Failure::Unavailable);
+        }
+        Ok(state.view("signedOut"))
+    }
+
+    pub(crate) fn authorized(&self, epoch: &str) -> Result<Session, Failure> {
+        let mut state = self.lock(Some(epoch))?;
+        if state.checking {
+            return Err(Failure::AuthRequired);
+        }
+        let active = state.active.as_ref().ok_or(Failure::AuthRequired)?;
+        if !self.store.load().is_some_and(|stored| {
+            stored.access_token == active.access_token
+                && stored.user_id.is_none_or(|id| Some(id) == active.user_id)
+        }) {
+            self.replace(&mut state, None);
+            return Err(Failure::AuthRequired);
+        }
+        Ok(active.clone())
+    }
+}
+
+fn login_failure(error: AuthError) -> Failure {
+    match error {
+        AuthError::InvalidEmail
+        | AuthError::InvalidCode
+        | AuthError::OtpRequired
+        | AuthError::SessionExpired => Failure::InvalidInput,
+        AuthError::AuthRequired => Failure::AuthRequired,
+        _ => Failure::Unavailable,
+    }
+}

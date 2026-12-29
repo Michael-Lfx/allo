@@ -48,7 +48,7 @@ pub struct CreditConsumptionPoint {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub bucket: String,
     #[serde(default)]
-    pub consumed: i64,
+    pub consumed: Option<i64>,
 }
 
 /// Time-series credit consumption statistics from `GET /credits/consumptionStats`.
@@ -62,7 +62,7 @@ pub struct CreditConsumptionStats {
     #[serde(default)]
     pub end_time: Option<String>,
     #[serde(default)]
-    pub total: i64,
+    pub total: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub list: Vec<CreditConsumptionPoint>,
 }
@@ -333,13 +333,13 @@ pub struct ModelCallItem {
     #[serde(default, alias = "channelModelId")]
     pub channel_model_id: i64,
     #[serde(default, alias = "promptTokens")]
-    pub prompt_tokens: i64,
+    pub prompt_tokens: Option<i64>,
     #[serde(default, alias = "completionTokens")]
-    pub completion_tokens: i64,
+    pub completion_tokens: Option<i64>,
     #[serde(default, alias = "cacheTokens")]
-    pub cache_tokens: i64,
+    pub cache_tokens: Option<i64>,
     #[serde(default, alias = "creditConsumed")]
-    pub credit_consumed: i64,
+    pub credit_consumed: Option<i64>,
     #[serde(default, alias = "createdAt")]
     pub created_at: Option<String>,
 }
@@ -348,7 +348,7 @@ pub struct ModelCallItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ModelCallsPage {
     #[serde(default)]
-    pub total: i64,
+    pub total: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub list: Vec<ModelCallItem>,
 }
@@ -364,13 +364,13 @@ pub struct TurnCreditUsageCall {
     #[serde(default)]
     pub channel_model_id: i64,
     #[serde(default)]
-    pub prompt_tokens: i64,
+    pub prompt_tokens: Option<i64>,
     #[serde(default)]
-    pub completion_tokens: i64,
+    pub completion_tokens: Option<i64>,
     #[serde(default)]
-    pub cache_tokens: i64,
+    pub cache_tokens: Option<i64>,
     #[serde(default)]
-    pub credit_consumed: i64,
+    pub credit_consumed: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub call_status: String,
     #[serde(default)]
@@ -386,9 +386,9 @@ pub struct TurnCreditUsage {
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
-    pub call_count: usize,
+    pub call_count: Option<usize>,
     #[serde(default)]
-    pub credits_consumed: i64,
+    pub credits_consumed: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub calls: Vec<TurnCreditUsageCall>,
 }
@@ -609,6 +609,42 @@ mod tests {
     }
 
     #[test]
+    fn missing_totals_and_receipt_columns_do_not_prove_zero() {
+        let stats: CreditConsumptionStats =
+            envelope(json!({"list":[{}]})).into_data().unwrap();
+        let known: CreditConsumptionStats =
+            envelope(json!({"total":0,"list":[{"consumed":0}]}))
+                .into_data()
+                .unwrap();
+        assert_ne!(stats.total, known.total);
+        assert_ne!(stats.list[0].consumed, known.list[0].consumed);
+        let empty: ModelCallsPage = envelope(json!({})).into_data().unwrap();
+        let page: ModelCallsPage =
+            envelope(json!({"total":0, "list":[]})).into_data().unwrap();
+        assert_ne!(empty.total, page.total);
+        let turn: TurnCreditUsage =
+            envelope(json!({"calls":[{}]})).into_data().unwrap();
+        let reported: TurnCreditUsage = envelope(json!({"callCount":0,"creditsConsumed":0,"calls":[{
+            "promptTokens":0,"completionTokens":0,"cacheTokens":0,"creditConsumed":0
+        }]})).into_data().unwrap();
+        assert_ne!(turn.call_count, reported.call_count);
+        assert_ne!(turn.credits_consumed, reported.credits_consumed);
+        assert_ne!(
+            turn.calls[0].prompt_tokens,
+            reported.calls[0].prompt_tokens
+        );
+        assert_ne!(
+            turn.calls[0].completion_tokens,
+            reported.calls[0].completion_tokens
+        );
+        assert_ne!(turn.calls[0].cache_tokens, reported.calls[0].cache_tokens);
+        assert_ne!(
+            turn.calls[0].credit_consumed,
+            reported.calls[0].credit_consumed
+        );
+    }
+
+    #[test]
     fn deserializes_consumption_stats_full_and_sparse() {
         let full: CreditConsumptionStats = envelope(json!({
             "dim": "day",
@@ -623,10 +659,10 @@ mod tests {
         .into_data()
         .expect("decode full consumptionStats");
         assert_eq!(full.dim, "day");
-        assert_eq!(full.total, 120);
+        assert_eq!(full.total, Some(120));
         assert_eq!(full.list.len(), 2);
         assert_eq!(full.list[1].bucket, "2026-03-10");
-        assert_eq!(full.list[1].consumed, 120);
+        assert_eq!(full.list[1].consumed, Some(120));
 
         let sparse: CreditConsumptionStats = envelope(json!({
             "list": null
@@ -634,7 +670,7 @@ mod tests {
         .into_data()
         .expect("decode sparse consumptionStats");
         assert_eq!(sparse.list.len(), 0);
-        assert_eq!(sparse.total, 0);
+        assert_eq!(sparse.total, None);
         assert!(sparse.start_time.is_none());
     }
 
@@ -814,6 +850,38 @@ mod tests {
     }
 
     #[test]
+    fn omitted_model_call_counts_are_distinct_from_explicit_zero() {
+        let decode = |columns: serde_json::Value| -> ModelCallItem {
+            envelope(columns).into_data().unwrap()
+        };
+        let omitted = decode(
+            json!({"chatId":1, "promptTokens":100, "completionTokens":7}),
+        );
+        let zero = decode(
+            json!({"chatId":1, "promptTokens":100, "completionTokens":7, "cacheTokens":0}),
+        );
+        assert_ne!(
+            omitted.cache_tokens, zero.cache_tokens,
+            "cacheTokens is unknown if omitted"
+        );
+        assert_eq!(
+            decode(json!({"cache_tokens":0})).cache_tokens,
+            zero.cache_tokens
+        );
+        assert_eq!(
+            decode(json!({"cache_tokens":null})).cache_tokens,
+            omitted.cache_tokens
+        );
+        let empty = decode(json!({}));
+        let explicit = decode(
+            json!({"prompt_tokens":0, "completion_tokens":0, "credit_consumed":0}),
+        );
+        assert_ne!(empty.prompt_tokens, explicit.prompt_tokens);
+        assert_ne!(empty.completion_tokens, explicit.completion_tokens);
+        assert_ne!(empty.credit_consumed, explicit.credit_consumed);
+    }
+
+    #[test]
     fn deserializes_ledger_model_calls_and_usage_by_turn() {
         let ledger: CreditLedgerPage = envelope(json!({
             "balance": 10200,
@@ -850,10 +918,10 @@ mod tests {
         }))
         .into_data()
         .expect("decode model calls");
-        assert_eq!(calls.total, 1);
+        assert_eq!(calls.total, Some(1));
         assert_eq!(calls.list[0].chat_id, 123);
         assert_eq!(calls.list[0].model_name, "qwen-long");
-        assert_eq!(calls.list[0].credit_consumed, 300);
+        assert_eq!(calls.list[0].credit_consumed, Some(300));
 
         let turn: TurnCreditUsage = envelope(json!({
             "turnId": "550e8400-e29b-41d4-a716-446655440000",
@@ -876,8 +944,8 @@ mod tests {
         .expect("decode usageByTurn");
         assert_eq!(turn.turn_id, "550e8400-e29b-41d4-a716-446655440000");
         assert_eq!(turn.session_id.as_deref(), Some("sess_xxx"));
-        assert_eq!(turn.call_count, 2);
-        assert_eq!(turn.credits_consumed, 450);
+        assert_eq!(turn.call_count, Some(2));
+        assert_eq!(turn.credits_consumed, Some(450));
         assert_eq!(turn.calls.len(), 1);
         assert_eq!(turn.calls[0].call_status, "SUCCESS");
 
@@ -886,7 +954,7 @@ mod tests {
         }))
         .into_data()
         .expect("decode sparse usageByTurn");
-        assert_eq!(sparse_turn.call_count, 0);
+        assert_eq!(sparse_turn.call_count, None);
         assert_eq!(sparse_turn.calls.len(), 0);
     }
 
