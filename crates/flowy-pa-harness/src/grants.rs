@@ -1,0 +1,234 @@
+//! Trusted bindings installed by the client for this workspace lifetime only.
+use super::{Harness, Outcome};
+use super::{Inner, InputError, Task, Waiting, concierge::param};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Deserialize,
+    serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Depth {
+    Quick,
+    #[default]
+    Standard,
+    Deep,
+}
+
+pub type WorkResolver = Arc<
+    dyn Fn(&str, u64, Depth) -> Outcome<(rpi_ai::Model, rpi_agent::StreamFn)>
+        + Send
+        + Sync,
+>;
+
+/// One authorized operation. The client checks current authorization before
+/// sending and again before returning evidence, including cancellation.
+pub type WebRead = Arc<
+    dyn Fn(CancellationToken) -> BoxFuture<'static, Outcome<String>>
+        + Send
+        + Sync,
+>;
+pub type WebResolver =
+    Arc<dyn Fn(&str, Option<(&str, u64)>) -> Option<WebRead> + Send + Sync>;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Operation {
+    pub task_id: String,
+    pub revision: u64,
+    pub wait_id: String,
+    pub target: String,
+    pub content: String,
+    pub fee: String,
+}
+
+pub type ActionExecutor = Arc<dyn Fn(&Operation) -> Outcome<()> + Send + Sync>;
+
+/// The client must validate scope and budget again at execution, use wait_id
+/// as the operation key, and never replay an uncertain result.
+pub struct ApprovedAction {
+    pub name: String,
+    pub scope: String,
+    pub authorize: Arc<dyn Fn(&Operation) -> bool + Send + Sync>,
+    pub execute: ActionExecutor,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Pending {
+    name: String,
+    scope: String,
+    request: Operation,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending").finish_non_exhaustive()
+    }
+}
+
+impl Pending {
+    fn matches(&self, task: &Task, grant: &ApprovedAction) -> bool {
+        self.scope == grant.scope
+            && self.name == grant.name
+            && self.request.task_id == task.id
+            && self.request.revision == task.revision
+    }
+
+    pub(super) fn approve(
+        &self,
+        host: &Inner,
+        task: &Task,
+        id: &str,
+    ) -> Result<(), InputError> {
+        let grant = host.action.get().ok_or(InputError::Unavailable)?;
+        if self.request.wait_id != id
+            || !self.matches(task, grant)
+            || !(grant.authorize)(&self.request)
+        {
+            return Err(InputError::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn propose(
+    host: &Inner,
+    key: &str,
+    rev: u64,
+    args: &serde_json::Value,
+) -> Outcome<String> {
+    let grant = host.action.get().ok_or("unknown action")?;
+    let data = &args["json_args"];
+    if param(args, "action_name")? != grant.name
+        || data.as_object().is_none_or(|o| o.len() != 3)
+        || args.as_object().is_none_or(|o| o.len() != 2)
+    {
+        return Err("invalid action".into());
+    }
+    let request = Operation {
+        task_id: key.to_owned(),
+        revision: rev,
+        wait_id: super::id(),
+        target: param(data, "target")?.into(),
+        content: param(data, "content")?.into(),
+        fee: param(data, "fee")?.into(),
+    };
+    if request.target.len() > 512
+        || request.content.len() > 4096
+        || request.fee.len() > 128
+        || !(grant.authorize)(&request)
+    {
+        return Err("action unavailable".into());
+    }
+    let db = host.store()?;
+    let mut task = db.task(key)?;
+    let token = db.active.get(key).ok_or("no active task")?;
+    if task.status != "running"
+        || task.received != rev
+        || task.revision != rev
+        || !task.staged.is_empty()
+        || token.is_cancelled()
+    {
+        return Err("inactive action".into());
+    }
+    let prompt = format!(
+        "{}\n目标 {}\n内容 {}\n费用 {}",
+        grant.name, data["target"], data["content"], data["fee"]
+    );
+    task.waiting = Some(Waiting {
+        wait_id: request.wait_id.clone(),
+        kind: "approval".into(),
+        prompt,
+    });
+    task.private_action = Some(Pending {
+        name: grant.name.clone(),
+        scope: grant.scope.clone(),
+        request,
+    });
+    task.status = "waiting".into();
+    db.save(&task)?;
+    token.cancel();
+    Ok(serde_json::json!({"status":"waiting"}).to_string())
+}
+
+pub(super) fn execute(
+    host: &Inner,
+    task: &Task,
+    token: &CancellationToken,
+) -> Outcome<()> {
+    let pending = task.private_action.as_ref().ok_or("missing action")?;
+    let grant = host.action.get().ok_or("action unavailable")?;
+    if !pending.matches(task, grant) || !(grant.authorize)(&pending.request) {
+        return Err("action unavailable".into());
+    }
+    let db = host.store()?;
+    let mut current = db.task(&task.id)?;
+    if current.revision != task.revision
+        || current.status != "queued"
+        || current.private_action != task.private_action
+        || current.waiting.is_some()
+        || token.is_cancelled()
+    {
+        return Ok(());
+    }
+    // Reserve the operation before crossing the effect boundary. A crash
+    // here has the same recovery rule as a missing reply: never send again.
+    current.status = "unknown".into();
+    current.received = current.revision;
+    db.save(&current)?;
+    drop(db);
+    if token.is_cancelled() || !(grant.authorize)(&pending.request) {
+        return Ok(());
+    }
+    let result = (grant.execute)(&pending.request);
+    let db = host.store()?;
+    let mut current = db.task(&task.id)?;
+    if result.is_ok()
+        && !token.is_cancelled()
+        && current.status == "unknown"
+        && current.revision == task.revision
+        && current.private_action == task.private_action
+    {
+        current.status = "done".into();
+        current.private_action = None;
+        db.save(&current)?;
+    }
+    Ok(())
+}
+
+impl Harness {
+    pub fn register_work_resolver(&self, resolve: WorkResolver) -> Outcome<()> {
+        self.inner
+            .resolve_work
+            .set(resolve)
+            .map_err(|_| "work resolver already installed".into())
+    }
+
+    pub fn register_web(&self, resolve: WebResolver) -> Outcome<()> {
+        self.inner
+            .web
+            .set(resolve)
+            .map_err(|_| "web resolver already installed".into())
+    }
+
+    pub fn register_action(&self, grant: ApprovedAction) -> Outcome<()> {
+        if grant.name.trim().is_empty()
+            || grant.name.starts_with("core:")
+            || grant.scope.trim().is_empty()
+        {
+            return Err("invalid action binding".into());
+        }
+        self.inner
+            .action
+            .set(grant)
+            .map_err(|_| "action already installed".into())
+    }
+}

@@ -1,0 +1,82 @@
+//! Private, local provenance. A reservation alone does not prove a charge.
+use super::{Harness, Outcome, live};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptRef {
+    pub owner: String,
+    pub turn_id: String,
+    pub inference: String,
+    pub session: String,
+    pub route: String,
+    pub reserved_at_ms: u64,
+}
+
+impl std::fmt::Debug for AttemptRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttemptRef").finish_non_exhaustive()
+    }
+}
+
+pub type AttemptRecorder = Arc<dyn Fn(AttemptRef) -> Outcome<()> + Send + Sync>;
+pub type AttemptLookup =
+    Arc<dyn Fn(&str, &str) -> Outcome<Vec<AttemptRef>> + Send + Sync>;
+
+pub(super) fn task_key(session: &str) -> Outcome<(&str, u64)> {
+    let (id, version) = session
+        .strip_prefix("work/")
+        .or_else(|| session.strip_prefix("report/"))
+        .and_then(|s| s.split_once('/'))
+        .ok_or("unknown attempt source")?;
+    let revision = version.parse::<u64>().map_err(|_| "invalid revision")?;
+    if revision == 0
+        || version != revision.to_string()
+        || !uuid::Uuid::try_parse(id)
+            .is_ok_and(|u| u.get_version_num() == 7 && u.to_string() == id)
+    {
+        return Err("invalid work identity".into());
+    }
+    Ok((id, revision))
+}
+
+impl Harness {
+    /// The authorized gateway records its opaque owner and per-send identity.
+    /// A gateway holding the callback must not keep a closed workspace alive.
+    pub fn attempt_recorder(&self) -> AttemptRecorder {
+        let weak = Arc::downgrade(&self.inner);
+        Arc::new(move |attempt| {
+            if [
+                &attempt.owner,
+                &attempt.turn_id,
+                &attempt.inference,
+                &attempt.route,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
+                || attempt.reserved_at_ms == 0
+            {
+                return Err("incomplete attempt".into());
+            }
+            let input = match attempt.session.strip_prefix("chat/") {
+                Some(id) if !id.contains('/') => id,
+                None if attempt.session.contains('/') => {
+                    attempt.session.as_str()
+                }
+                _ => return Err("unknown attempt source".into()),
+            };
+            live(&weak)?.store()?.record_attempt(input, &attempt)
+        })
+    }
+
+    /// The caller supplies the current authorized owner, never a page value.
+    pub fn attempt_lookup(&self) -> AttemptLookup {
+        let weak = Arc::downgrade(&self.inner);
+        Arc::new(move |owner, input| {
+            if owner.trim().is_empty() || input.trim().is_empty() {
+                return Err("missing attempt identity".into());
+            }
+            live(&weak)?.store()?.attempts(owner, input)
+        })
+    }
+}

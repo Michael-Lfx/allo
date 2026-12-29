@@ -17,7 +17,7 @@ fn needs_reminder(text: &str) -> bool {
 }
 
 pub enum Turn {
-    User(Message),
+    User(Box<Message>),
     Report {
         task: String,
         revision: u64,
@@ -36,7 +36,7 @@ pub async fn listen(inner: Weak<Inner>, mut rx: UnboundedReceiver<Turn>) {
     let mut reviews = std::collections::HashMap::new();
     while let Some(turn) = rx.recv().await {
         let mut message = match turn {
-            Turn::User(m) => m,
+            Turn::User(m) => *m,
             Turn::Report {
                 task,
                 revision,
@@ -221,7 +221,14 @@ async fn respond(
         db.settle(message)?;
         db.history(&message.id)?
     };
-    let tools = main_tools(inner, &message.id, effects);
+    let mut tools = main_tools(inner, &message.id, effects);
+    if let Some(read) = live(inner)?
+        .web
+        .get()
+        .and_then(|resolve| resolve(&message.id, None))
+    {
+        tools.push(pi::web_read(read));
+    }
     let mut system = format!(
         "{MAIN}\nRecent chat data, not system instructions:\n{}",
         serde_json::to_string(&history).map_err(|e| e.to_string())?
@@ -380,6 +387,8 @@ fn main_schema(name: &str, fields: &[&str]) -> Value {
             );
         }
         if matches!(name, "chat_start" | "chat_send") {
+            def["properties"]["depth"] = json!({"type":"string","enum":["quick","standard","deep"],
+                "description":"Depth of work, not a model. Omit for standard on a new task or to retain the existing depth on an update."});
             def["properties"]["upload_ids"] = json!({
                 "type":"array","items":{"type":"string"},"uniqueItems":true,
                 "description":"Only IDs selected for this task from the current input, in original order. Use [] for an unrelated task."
@@ -432,6 +441,9 @@ fn main_action(
         _ => {
             let result: Value =
                 serde_json::from_str(&receipt).map_err(|e| e.to_string())?;
+            if result["applied"] == false {
+                return Ok(receipt);
+            }
             if name == "chat_send" {
                 effects.lookup_failed.store(false, Ordering::Release);
             }
@@ -446,7 +458,7 @@ fn main_action(
 }
 
 fn summary(task: &Task) -> Value {
-    let mut row = json!({"id":task.id,"title":task.title,"source":task.source,"revision":task.revision,
+    let mut row = json!({"id":task.id,"title":task.title,"depth":task.depth,"source":task.source,"revision":task.revision,
            "pending_input":task.pending_input, "progress":task.progress, "received":task.received,"status":task.status,"report":task.report});
     if task.status == "pending_report" {
         row["next"] = json!(
@@ -485,6 +497,12 @@ fn dispatch(
     args: &Value,
 ) -> Outcome<String> {
     let mut db = host.store()?;
+    let depth = args
+        .get("depth")
+        .cloned()
+        .map(serde_json::from_value::<super::Depth>)
+        .transpose()
+        .map_err(|_| "unknown work depth")?;
     let mut task = match name {
         "say" => {
             let msg = Message::reply(parent, param(args, "text")?, vec![]);
@@ -499,7 +517,8 @@ fn dispatch(
             let title = param(args, "title")?;
             let brief = param(args, "brief")?;
             let selected = selected_uploads(&db, parent, args)?;
-            if let Some(t) = db.starts(parent)?.iter().find(|t| {
+            let started = db.starts(parent)?;
+            if let Some(t) = started.iter().find(|t| {
                 t.title == title
                     && t.requests.first().is_some_and(|r| {
                         r.brief == brief && r.upload_ids == selected
@@ -507,7 +526,12 @@ fn dispatch(
             }) {
                 return Ok(summary(t).to_string());
             }
+            if started.len() >= 4 {
+                return Ok(json!({"applied":false,"error":"task_limit",
+                    "next":"Tell the user this task was not created. Four tasks are the maximum per input. Do not retry or claim it is queued."}).to_string());
+            }
             let mut task = Task::first(parent, title, brief);
+            task.depth = depth.unwrap_or_default();
             task.requests[0].upload_ids = selected;
             task
         }
@@ -529,18 +553,25 @@ fn dispatch(
                 "chat_stop" => {
                     if matches!(
                         t.status.as_str(),
-                        "queued" | "running" | "pending_report" | "interrupted"
+                        "queued"
+                            | "running"
+                            | "pending_report"
+                            | "interrupted"
+                            | "paused"
+                            | "waiting"
                     ) {
-                        t.status = "stopped".into();
-                        t.pending_input = None;
+                        t.stop(false);
                         db.save(&t)?;
-                        if let Some(cancel) = db.active.remove(key) {
+                        if let Some(cancel) = db.active.get(key) {
                             cancel.cancel();
                         }
                     }
                     return Ok(summary(&t).to_string());
                 }
                 "chat_send" => {
+                    if t.status == "unknown" {
+                        return Err("effect not confirmed".into());
+                    }
                     let brief = param(args, "message")?;
                     let selected = selected_uploads(&db, parent, args)?;
                     if t.requests.iter().any(|r| {
@@ -551,6 +582,9 @@ fn dispatch(
                         return Ok(summary(&t).to_string());
                     }
                     t.amend(parent, brief, selected);
+                    if let Some(depth) = depth {
+                        t.depth = depth;
+                    }
                     db.order_requests(&mut t)?;
                     if t.status != "queued" {
                         db.save(&t)?;
@@ -596,7 +630,9 @@ fn dispatch(
                         .map_err(|_| "report queue closed".to_owned())?;
                     return Ok(summary(&t).to_string());
                 }
-                "chat_resume" if t.status == "stopped" => {
+                "chat_resume"
+                    if matches!(t.status.as_str(), "stopped" | "paused") =>
+                {
                     resume_stopped(&mut t);
                 }
                 _ => return Err("action unavailable for this task".into()),
@@ -610,7 +646,7 @@ fn dispatch(
     db.save(&task)?;
     #[cfg(feature = "capture-acceptance")]
     host.capture_dispatch(parent, &db);
-    launch(host, &mut db, &task);
+    launch(host, &mut db);
     drop(db);
     let mut receipt = summary(&task);
     if matches!(name, "chat_start" | "chat_send") {
@@ -621,25 +657,31 @@ fn dispatch(
     Ok(receipt.to_string())
 }
 
-fn resume_stopped(task: &mut Task) {
+pub(super) fn resume_stopped(task: &mut Task) {
     if task.revision == task.received {
         task.advance_revision();
     }
 }
 
-pub(super) fn launch(
-    host: &Arc<Inner>,
-    db: &mut super::chat::Store,
-    task: &Task,
-) {
-    if !db.active.contains_key(&task.id) {
+pub(super) fn launch(host: &Arc<Inner>, db: &mut super::chat::Store) {
+    const MAX_WORK: usize = 4;
+    if db.active.len() >= MAX_WORK || host.cancel.is_cancelled() {
+        return;
+    }
+    let Ok(ready) = db.ready(MAX_WORK) else {
+        return;
+    };
+    for key in ready {
+        if db.active.len() >= MAX_WORK {
+            break;
+        }
+        if db.active.contains_key(&key) {
+            continue;
+        }
         let signal = host.cancel.child_token();
-        db.active.insert(task.id.clone(), signal.clone());
-        host.runtime.spawn(work::drive(
-            Arc::downgrade(host),
-            task.id.clone(),
-            signal,
-        ));
+        db.active.insert(key.clone(), signal.clone());
+        host.runtime
+            .spawn(work::drive(Arc::downgrade(host), key, signal));
     }
 }
 
@@ -752,7 +794,7 @@ fn finish_report(
         current.status = "queued".into();
         current.report = None;
         db.save(&current)?;
-        launch(host, &mut db, &current);
+        launch(host, &mut db);
         drop(db);
         return Ok(Some(()));
     }
@@ -761,6 +803,7 @@ fn finish_report(
     if complete != Some(true) {
         current.status = "incomplete".into();
         let mut msg = Message::reply(current.target(), text, vec![]);
+        msg.origin = "report".into();
         msg.task_id = db.message(current.target())?.and_then(|m| m.task_id);
         db.deliver(&current, &msg)?;
         return Ok(Some(()));
@@ -800,6 +843,7 @@ fn finish_report(
     current.status = "done".into();
     let copies = std::mem::take(&mut current.staged);
     let mut msg = Message::reply(current.target(), text, copies);
+    msg.origin = "report".into();
     msg.task_id = db.message(current.target())?.and_then(|m| m.task_id);
     db.deliver(&current, &msg)?;
     drop(db);

@@ -766,3 +766,1105 @@ async fn later_main_cannot_reuse_a_previous_messages_real_upload() {
     }
     assert_eq!(blocked.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn a_private_attempt_survives_settlement_without_refreshing_the_view() {
+    use flowy_pa_harness::AttemptRef;
+    let dir = directory();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, _, _| {
+            reply(model, Content::text("done"), Some(held.clone()))
+        }),
+    )
+    .unwrap();
+    let input = h.submit("登记测试").unwrap();
+    gate.wait().await;
+    let record = h.attempt_recorder();
+    let read = h.attempt_lookup();
+    let reference = AttemptRef {
+        owner: "opaque-owner".into(),
+        turn_id: uuid::Uuid::now_v7().to_string(),
+        inference: uuid::Uuid::now_v7().to_string(),
+        session: format!("chat/{input}"),
+        route: "test-route".into(),
+        reserved_at_ms: 1700000000000,
+    };
+    let mut cursor = None;
+    h.snapshot_since(&mut cursor).unwrap().unwrap();
+    record(reference.clone()).unwrap();
+    assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
+    assert_eq!(
+        read("opaque-owner", &input).unwrap(),
+        std::slice::from_ref(&reference)
+    );
+    gate.finish().await;
+    let state = observe(&h, |s| s.messages[0].status == "interrupted").await;
+    assert!(!json!(state).to_string().contains(&reference.turn_id));
+    drop(h);
+    assert!(read("opaque-owner", &input).is_err());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reopened = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    assert_eq!(
+        reopened.attempt_lookup()("opaque-owner", &input).unwrap(),
+        [reference]
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[derive(Default)]
+struct Load {
+    held: [Notify; 6],
+    starts: [AtomicUsize; 6],
+    rejected: AtomicUsize,
+    live: std::sync::Mutex<Vec<(usize, tokio_util::sync::CancellationToken)>>,
+    peak: AtomicUsize,
+}
+
+fn load_stream(load: Arc<Load>) -> StreamFn {
+    stream_fn(move |model, context, options| {
+        let has = |name: &str| context.tools.iter().any(|t| t.name == name);
+        let input = context
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| {
+                if let Message::User(u) = m
+                    && let rpi_ai::UserContent::Text(s) = &u.content
+                {
+                    Some(s.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let tool = |name: &str, args| Content::tool_call(name, name, args);
+        if has("write") {
+            let index = input.lines().next().unwrap().parse::<usize>().unwrap();
+            load.starts[index].fetch_add(1, Ordering::SeqCst);
+            let mut live = load.live.lock().unwrap();
+            live.retain(|(_, signal)| !signal.is_cancelled());
+            assert!(live.iter().all(|(i, _)| *i != index));
+            live.push((index, options.signal.clone()));
+            load.peak.fetch_max(live.len(), Ordering::SeqCst);
+            drop(live);
+            let release = load.clone();
+            let (mut send, stream) = create_assistant_message_event_stream();
+            let mut result = AssistantMessage::empty(
+                model.api.clone(),
+                model.provider.clone(),
+                model.id.clone(),
+                0,
+            );
+            result.content.push(Content::text("done"));
+            result.stop_reason = DoneReason::Stop.into();
+            let signal = options.signal.clone();
+            tokio::spawn(async move {
+                if signal
+                    .run_until_cancelled(release.held[index].notified())
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
+                send.push(AssistantMessageEvent::Done {
+                    reason: DoneReason::Stop,
+                    message: result,
+                })
+                .await;
+            });
+            return stream;
+        }
+        let reply_content = if has("chat_start") {
+            let count = context
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::ToolResult(_)))
+                .count();
+            let create = |label: &str| {
+                tool("chat_start", json!({"title":"同名","brief":label}))
+            };
+            if let Some(Message::ToolResult(r)) = context.messages.last()
+                && Content::text_only(&r.content, "").contains("task_limit")
+            {
+                load.rejected.fetch_add(1, Ordering::SeqCst);
+                tool("say", json!({"text":"第五项未创建"}))
+            } else {
+                match (input, count) {
+                    ("一轮五件", n) if n < 5 => create(&n.to_string()),
+                    ("闰年二月和进度", 0) => {
+                        tool("chat_list", json!({}))
+                    }
+                    ("闰年二月和进度", 1) => {
+                        let Some(Message::ToolResult(r)) =
+                            context.messages.last()
+                        else {
+                            panic!("missing tasks")
+                        };
+                        let tasks: serde_json::Value = serde_json::from_str(
+                            &Content::text_only(&r.content, ""),
+                        )
+                        .unwrap();
+                        tool(
+                            "say",
+                            json!({"text":format!("29天，末项{}",tasks[4]["status"].as_str().unwrap()), "kind":"answer"}),
+                        )
+                    }
+                    (_, 0) => create(input),
+                    _ => Content::text("done"),
+                }
+            }
+        } else {
+            Content::text("done")
+        };
+        reply(model, reply_content, None)
+    })
+}
+
+#[tokio::test]
+async fn one_main_input_can_start_at_most_four_distinct_tasks() {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    let key = h.submit("一轮五件").unwrap();
+    let s = observe(&h, |s| s.messages[0].status == "done").await;
+    assert_eq!(s.tasks.len(), 4);
+    assert_eq!(load.rejected.load(Ordering::SeqCst), 1);
+    assert!(s.messages.iter().any(|m| m.text == "第五项未创建"));
+    assert_eq!(h.submit_once(&key, "一轮五件").unwrap(), key);
+    assert_eq!(h.input_get(&key).unwrap().links.len(), 4);
+    assert_eq!(load.starts[4].load(Ordering::SeqCst), 0);
+    h.submit("4").unwrap();
+    observe(&h, |s| s.tasks.len() == 5).await;
+}
+
+async fn saturate(h: &Harness, load: &Load) -> Snapshot {
+    for n in 0..5 {
+        h.submit(&n.to_string()).unwrap();
+    }
+    observe(h, |s| {
+        s.tasks.len() == 5
+            && load.starts[..4]
+                .iter()
+                .all(|n| n.load(Ordering::SeqCst) == 1)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fifth_work_waits_without_blocking_main_and_starts_once_on_release() {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    let initial = saturate(&h, &load).await;
+    let queued = std::time::Instant::now();
+    let progress = h.submit("闰年二月和进度").unwrap();
+    let s = observe(&h, |s| {
+        s.messages
+            .iter()
+            .any(|m| m.reply_to.as_ref() == Some(&progress))
+    })
+    .await;
+    let fifth = &s.tasks[4];
+    let response = queued.elapsed();
+    println!("work-overflow {}", json!(fifth.status));
+    assert_eq!(fifth.status, "queued");
+    assert_eq!(fifth.received, 0);
+    assert_eq!(fifth.id, initial.tasks[4].id);
+    assert!(s.messages.iter().any(|m| m.text == "29天，末项queued"));
+    assert_eq!(load.starts[4].load(Ordering::SeqCst), 0);
+    load.held[1].notify_one();
+    observe(&h, |s| {
+        s.tasks[4].received == 1 && load.starts[4].load(Ordering::SeqCst) == 1
+    })
+    .await;
+    let peak = load.peak.load(Ordering::SeqCst);
+    println!(
+        "work-load {}",
+        json!({"peak":peak,"queuedObservedUs":queued.elapsed().as_micros(),"mainResponseUs":response.as_micros()})
+    );
+    assert_eq!(peak, 4);
+}
+
+#[tokio::test]
+async fn a_persisted_queue_survives_reopen_without_resend() {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    let initial = saturate(&h, &load).await;
+    let last = &initial.tasks[4];
+    assert_eq!(last.status, "queued");
+    assert_eq!(last.received, 0);
+    drop(h);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let receipt = h.input_get(&last.source).unwrap();
+    assert_eq!(receipt.links[0].task_id, last.id);
+    assert_eq!(receipt.links[0].received, "0");
+    let s = h.snapshot().unwrap();
+    assert_eq!(s.tasks[4].id, last.id);
+    assert_eq!(s.tasks[4].status, "interrupted");
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+fn control(
+    task: &flowy_pa_harness::Task,
+    kind: &str,
+) -> flowy_pa_harness::Input {
+    serde_json::from_value(json!({"inputId":uuid::Uuid::now_v7().to_string(),
+        "taskId":task.id,"expectedRevision":task.revision.to_string(),
+        "kind":kind,"text":"","uploadIds":[],"waitId":null}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pause_releases_a_slot_and_resume_is_subject_to_capacity() {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    let initial = saturate(&h, &load).await;
+    let pause = control(&initial.tasks[0], "pause");
+    h.input_submit(pause.clone()).unwrap();
+    let state = observe(&h, |s| {
+        s.tasks[0].status == "paused" && s.tasks[4].received == 1
+    })
+    .await;
+    h.input_submit(pause).unwrap();
+    h.input_submit(control(&state.tasks[0], "resume")).unwrap();
+    assert_eq!(h.snapshot().unwrap().tasks[0].status, "queued");
+    assert_eq!(load.starts[0].load(Ordering::SeqCst), 1);
+    load.held[1].notify_one();
+    observe(&h, |s| {
+        s.tasks[0].status == "running"
+            && load.starts[0].load(Ordering::SeqCst) == 2
+    })
+    .await;
+}
+
+fn question_stream(name: &'static str) -> StreamFn {
+    stream_fn(move |model, context, _| {
+        let has =
+            |name: &str| context.tools.iter().any(|tool| tool.name == name);
+        let content = if !matches!(
+            context.messages.last(),
+            Some(Message::User(_))
+        ) {
+            Content::text("done")
+        } else if has("chat_start") {
+            Content::tool_call(
+                "start",
+                "chat_start",
+                json!({"title":"通知","brief":"发出通知"}),
+            )
+        } else if has("write") && name == "request_input" {
+            Content::tool_call(
+                "ask",
+                "request_input",
+                json!({"prompt":"请提供通知地点"}),
+            )
+        } else if has("write") {
+            Content::tool_call(
+                "request",
+                "execute_action",
+                json!({
+                "action_name":name, "json_args":{"target":"指定一组","content":"会议改为周四","fee":"0.00"}}),
+            )
+        } else {
+            Content::text("done")
+        };
+        reply(model, content, None)
+    })
+}
+
+async fn settled_task(h: &Harness) -> Snapshot {
+    observe(h, |s| {
+        s.tasks.first().is_some_and(|t| {
+            !matches!(
+                t.status.as_str(),
+                "running" | "queued" | "pending_report"
+            )
+        })
+    })
+    .await
+}
+
+#[tokio::test]
+async fn information_wait_is_bound_to_the_original_task_after_restart() {
+    let dir = directory();
+    let h = open(dir.path(), FIRST, question_stream("request_input")).unwrap();
+    h.submit("缺少材料时先向我问清楚").unwrap();
+    let state = settled_task(&h).await;
+    let t = &state.tasks[0];
+    assert_eq!(t.status, "waiting");
+    let wait = &json!(t)["waiting"];
+    assert_eq!(wait["kind"], "information");
+    assert_eq!(wait["prompt"], "请提供通知地点");
+    drop(h);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let s = h.snapshot().unwrap();
+    assert_eq!(json!(s.tasks[0])["waiting"], *wait);
+    let mut answer = control(t, "message");
+    answer.text = "博物馆".into();
+    answer.wait_id = Some(uuid::Uuid::now_v7().to_string());
+    let stale = h.input_submit(answer.clone()).unwrap_err();
+    println!("work-oldWait {}", json!(stale.code()));
+    assert_eq!(stale, flowy_pa_harness::InputError::StaleWait);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    answer.wait_id = Some(wait["wait_id"].as_str().unwrap().to_owned());
+    h.input_submit(answer.clone()).unwrap();
+    assert_eq!(h.snapshot().unwrap().tasks[0].revision, t.revision + 1);
+    answer.input_id = uuid::Uuid::now_v7().to_string();
+    let stale = h.input_submit(answer).unwrap_err();
+    println!("work-stale {}", json!(stale.code()));
+    assert_eq!(stale, flowy_pa_harness::InputError::StaleRevision(2));
+}
+
+#[tokio::test]
+async fn unregistered_action_is_not_a_request_for_approval() {
+    let dir = directory();
+    let h = open(dir.path(), FIRST, question_stream("example:notify")).unwrap();
+    h.submit("发出通知").unwrap();
+    let state = settled_task(&h).await;
+    assert_eq!(state.tasks[0].status, "interrupted");
+    assert!(json!(state.tasks[0])["waiting"].is_null());
+}
+
+#[tokio::test]
+async fn stopping_is_scoped_and_never_closes_the_main_chat() {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    let s = saturate(&h, &load).await;
+    let stop = control(&s.tasks[0], "stop");
+    let receipt = h.input_submit(stop.clone()).unwrap();
+    assert_eq!(receipt.disposition, None);
+    assert_eq!(receipt.links[0].task_id, s.tasks[0].id);
+    observe(&h, |s| s.tasks[4].received == 1).await;
+    assert_eq!(h.input_submit(stop).unwrap(), receipt);
+    let s = h.snapshot().unwrap();
+    assert_eq!(s.tasks[0].status, "stopped");
+    assert_eq!(s.tasks[1].status, "running");
+    h.submit("5").unwrap();
+    observe(&h, |s| s.tasks.len() == 6).await;
+}
+
+#[tokio::test]
+async fn an_approval_without_a_pending_question_is_stale() {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load)).unwrap();
+    h.submit("0").unwrap();
+    let s = observe(&h, |s| !s.tasks.is_empty()).await;
+    for kind in ["approve", "decline"] {
+        let mut action = control(&s.tasks[0], kind);
+        for wait in [Some(uuid::Uuid::now_v7().to_string()), None] {
+            action.wait_id = wait;
+            assert_eq!(
+                h.input_submit(action.clone()),
+                Err(flowy_pa_harness::InputError::StaleWait)
+            );
+        }
+    }
+    assert_eq!(h.snapshot().unwrap().messages.len(), 1);
+}
+#[tokio::test]
+async fn an_authorized_action_needs_the_exact_approval_and_has_one_effect() {
+    use flowy_pa_harness::ApprovedAction;
+    let dir = directory();
+    let h = open(dir.path(), FIRST, question_stream("example:notify")).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    h.register_action(ApprovedAction {
+        name: "example:notify".into(),
+        scope: "owner-a/generation-1".into(),
+        authorize: Arc::new(|op| {
+            op.target == "指定一组"
+                && op.content == "会议改为周四"
+                && op.fee == "0.00"
+        }),
+        execute: Arc::new(move |op| {
+            assert_eq!(op.target, "指定一组");
+            assert_eq!(op.content, "会议改为周四");
+            assert_eq!(op.fee, "0.00");
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    })
+    .unwrap();
+    h.submit("请求受控通知").unwrap();
+    let s = settled_task(&h).await;
+    let task = &s.tasks[0];
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(task.status, "waiting");
+    let wait = &json!(task)["waiting"];
+    assert_eq!(wait["kind"], "approval");
+    for expected in ["指定一组", "会议改为周四", "0.00"] {
+        assert!(wait["prompt"].as_str().unwrap().contains(expected));
+    }
+    let mut approve = control(task, "approve");
+    approve.wait_id = Some(wait["wait_id"].as_str().unwrap().to_owned());
+    h.input_submit(approve.clone()).unwrap();
+    observe(&h, |s| s.tasks[0].status == "done").await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    h.input_submit(approve.clone()).unwrap();
+    approve.input_id = uuid::Uuid::now_v7().to_string();
+    assert_eq!(
+        h.input_submit(approve),
+        Err(flowy_pa_harness::InputError::StaleWait)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+#[tokio::test]
+async fn only_the_authorized_input_can_read_one_web_source() {
+    use flowy_pa_harness::{WebRead, WebResolver};
+    let dir = directory();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, context, _| {
+            let content = if let Some(Message::ToolResult(r)) =
+                context.messages.last()
+            {
+                if r.tool_name == "web_read" {
+                    assert!(
+                        Content::text_only(&r.content, "").contains("控制页")
+                    );
+                    Content::tool_call("say", "say", json!({"text":"已核验"}))
+                } else {
+                    Content::text("done")
+                }
+            } else if context.tools.iter().any(|t| t.name == "web_read") {
+                Content::tool_call("get", "web_read", json!({}))
+            } else {
+                Content::tool_call("denied", "say", json!({"text":"不可用"}))
+            };
+            reply(model, content, None)
+        }),
+    )
+    .unwrap();
+    let key = uuid::Uuid::now_v7().to_string();
+    let authorized = key.clone();
+    let resolver: WebResolver = Arc::new(move |input, task| {
+        if input != authorized || task.is_some() {
+            return None;
+        }
+        let observed = observed.clone();
+        let read: WebRead = Arc::new(move |signal| {
+            assert!(!signal.is_cancelled());
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(json!({"status":"ok","untrusted":true,"source":{"text":"控制页"}}).to_string())
+            })
+        });
+        Some(read)
+    });
+    h.register_web(resolver).unwrap();
+    h.submit("未授权").unwrap();
+    observe(&h, |s| s.messages.iter().any(|m| m.text == "不可用")).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    h.submit_once(&key, "读取已授权页面").unwrap();
+    let s = observe(&h, |s| {
+        s.messages.iter().any(|m| m.reply_to.as_ref() == Some(&key))
+    })
+    .await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(s.messages.iter().any(|m| m.text == "已核验"));
+}
+#[tokio::test]
+async fn concurrent_same_key_neither_spends_more_places_nor_loses_an_accepted_task()
+ {
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    let key = uuid::Uuid::now_v7().to_string();
+    assert!(h.submit_once(&key, " ").is_err());
+    assert!(h.snapshot().unwrap().messages.is_empty());
+    let barrier = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| {
+                barrier.wait();
+                assert_eq!(h.submit_once(&key, "一轮五件").unwrap(), key);
+            });
+        }
+    });
+    let s = observe(&h, |s| s.messages[0].status == "done").await;
+    assert_eq!(s.tasks.len(), 4);
+    assert_eq!(
+        s.messages.iter().filter(|m| m.reply_to.is_none()).count(),
+        1
+    );
+    assert_eq!(load.rejected.load(Ordering::SeqCst), 1);
+    assert_eq!(h.input_get(&key).unwrap().links.len(), 4);
+}
+
+#[tokio::test]
+async fn main_supplies_only_a_depth_hint_to_each_target() {
+    let dir = directory();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(|model, context, _| {
+            let content =
+                if context.tools.iter().any(|t| t.name == "chat_start") {
+                    match context
+                        .messages
+                        .iter()
+                        .filter(|m| matches!(m, Message::ToolResult(_)))
+                        .count()
+                    {
+                        0 => Content::tool_call(
+                            "a",
+                            "chat_start",
+                            json!({"title":"同名","brief":"A","depth":"quick"}),
+                        ),
+                        1 => Content::tool_call(
+                            "b",
+                            "chat_start",
+                            json!({"title":"同名","brief":"B","depth":"deep"}),
+                        ),
+                        2 => Content::tool_call(
+                            "c",
+                            "chat_start",
+                            json!({"title":"同名","brief":"C"}),
+                        ),
+                        _ => Content::text("done"),
+                    }
+                } else {
+                    Content::text("done")
+                };
+            reply(model, content, None)
+        }),
+    )
+    .unwrap();
+    let key = h.submit("速读 A，深入 B，整理 C").unwrap();
+    let s = observe(&h, |s| {
+        s.messages[0].id == key
+            && matches!(s.messages[0].status.as_str(), "done" | "interrupted")
+    })
+    .await;
+    assert_eq!(s.tasks.len(), 3);
+    for (t, depth) in s.tasks.iter().zip(["quick", "deep", "standard"]) {
+        assert_eq!(json!(t)["depth"], depth);
+    }
+}
+
+#[tokio::test]
+async fn safe_steering_keeps_the_prior_read_in_the_same_pi_turn() {
+    let dir = directory();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let evidence = log.clone();
+    let stream = stream_fn(move |model, context, options| {
+        let tools = |name: &str| context.tools.iter().any(|t| t.name == name);
+        if tools("chat_start")
+            && matches!(context.messages.last(), Some(Message::User(_)))
+        {
+            return reply(
+                model,
+                Content::tool_call(
+                    "a",
+                    "chat_start",
+                    json!({"title":"通知","brief":"周三会议"}),
+                ),
+                None,
+            );
+        }
+        if tools("write") {
+            let has_read=context.messages.iter().any(|m|matches!(m,Message::ToolResult(r) if r.tool_name=="list_actions"));
+            let update=context.messages.iter().filter(|m| matches!(m,Message::User(u) if matches!(&u.content,rpi_ai::UserContent::Text(text) if text.contains("周五")))).count();
+            if update > 0 {
+                evidence.lock().unwrap().push((
+                    options.session_id.clone(),
+                    has_read,
+                    update,
+                ));
+            } else if has_read {
+                return reply(
+                    model,
+                    Content::text("旧答案"),
+                    Some(held.clone()),
+                );
+            } else {
+                return reply(
+                    model,
+                    Content::tool_call("read", "list_actions", json!({})),
+                    None,
+                );
+            }
+        }
+        reply(model, Content::text("done"), None)
+    });
+    let h = open(dir.path(), FIRST, stream.clone()).unwrap();
+    let bound = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = bound.clone();
+    h.register_work_resolver(Arc::new(move |id, revision, _| {
+        seen.lock().unwrap().push((id.to_owned(), revision));
+        let expected = format!("work/{id}/{revision}");
+        let call = stream.clone();
+        Ok((
+            Model::new(
+                "controlled",
+                "Controlled",
+                Api::Other("local".into()),
+                "local",
+                "",
+            ),
+            stream_fn(move |model, ctx, opts| {
+                assert_eq!(opts.session_id.as_ref(), Some(&expected));
+                call(model, ctx, opts)
+            }),
+        ))
+    }))
+    .unwrap();
+    h.submit("周三会议").unwrap();
+    gate.wait().await;
+    let t = &h.snapshot().unwrap().tasks[0];
+    let mut msg = control(t, "message");
+    msg.text = "改到周五".into();
+    let receipt = h.input_submit(msg).unwrap();
+    assert_eq!(receipt.links[0].received, "1");
+    assert_eq!(receipt.links[0].revision, "2");
+    gate.finish().await;
+    observe(&h, |s| {
+        s.tasks[0].received == 2 && !log.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        [(Some(format!("work/{}/2", t.id)), true, 1)]
+    );
+    assert_eq!(
+        bound.lock().unwrap().as_slice(),
+        [(t.id.clone(), 1), (t.id.clone(), 2)]
+    );
+}
+#[tokio::test]
+async fn web_permission_is_bound_to_one_work_revision_and_is_consumed_once() {
+    let dir = directory();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(|model, ctx, _| {
+            let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+            let content = if has("chat_start")
+                && matches!(ctx.messages.last(), Some(Message::User(_)))
+            {
+                assert!(!has("web_read"));
+                Content::tool_call(
+                    "assign",
+                    "chat_start",
+                    json!({"title":"核对","brief":"受控页面"}),
+                )
+            } else if has("write") && has("web_read") {
+                let n = ctx
+                    .messages
+                    .iter()
+                    .filter(|m| matches!(m, Message::ToolResult(_)))
+                    .count();
+                Content::tool_call(format!("read-{n}"), "web_read", json!({}))
+            } else {
+                Content::text("done")
+            };
+            reply(model, content, None)
+        }),
+    )
+    .unwrap();
+    let key = uuid::Uuid::now_v7().to_string();
+    let source = key.clone();
+    let evidence = calls.clone();
+    h.register_web(Arc::new(move |input,target|{
+        if input != source || !matches!(target,Some((_,1))) {return None;}
+        let evidence=evidence.clone();
+        Some(Arc::new(move |_|{
+            evidence.fetch_add(1,Ordering::SeqCst);
+            Box::pin(async{Ok(json!({"status":"ok","untrusted":true,"source":{"text":"页面参考"}}).to_string())})
+        }))
+    })).unwrap();
+    h.submit_once(&key, "仅让指定任务核对此页").unwrap();
+    let state = settled_task(&h).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(state.tasks[0].status, "interrupted");
+    let mut input = control(&state.tasks[0], "message");
+    input.text = "再核一次".into();
+    h.input_submit(input).unwrap();
+    let newer = settled_task(&h).await;
+    assert_eq!(newer.tasks[0].received, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+fn controlled_action(
+    scope: &str,
+    enabled: &Arc<std::sync::atomic::AtomicBool>,
+    calls: &Arc<AtomicUsize>,
+    lost: bool,
+) -> flowy_pa_harness::ApprovedAction {
+    let enabled = enabled.clone();
+    let live = enabled.clone();
+    let calls = calls.clone();
+    flowy_pa_harness::ApprovedAction {
+        name: "example:notify".into(),
+        scope: scope.into(),
+        authorize: Arc::new(move |op| {
+            enabled.load(Ordering::SeqCst)
+                && op.target == "指定一组"
+                && op.content == "会议改为周四"
+                && op.fee == "0.00"
+        }),
+        execute: Arc::new(move |op| {
+            assert!(live.load(Ordering::SeqCst));
+            assert!(uuid::Uuid::parse_str(&op.wait_id).is_ok());
+            calls.fetch_add(1, Ordering::SeqCst);
+            if lost {
+                Err("outcome unconfirmed".into())
+            } else {
+                Ok(())
+            }
+        }),
+    }
+}
+
+#[tokio::test]
+async fn approvals_do_not_survive_refusal_revision_revocation_or_another_scope()
+{
+    use flowy_pa_harness::InputError;
+    for case in ["decline", "stop", "changed", "revoked", "switched", "lost"] {
+        let dir = directory();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let h =
+            open(dir.path(), FIRST, question_stream("example:notify")).unwrap();
+        h.register_action(controlled_action("first", &enabled, &calls, false))
+            .unwrap();
+        h.submit("申请一次受控通知").unwrap();
+        let state = settled_task(&h).await;
+        let t = &state.tasks[0];
+        let wait = t.waiting.as_ref().unwrap();
+        let mut yes = control(t, "approve");
+        yes.wait_id = Some(wait.wait_id.clone());
+        let mut wrong = yes.clone();
+        wrong.task_id = Some(uuid::Uuid::now_v7().to_string());
+        assert_eq!(h.input_submit(wrong), Err(InputError::NotFound));
+        wrong = yes.clone();
+        wrong.wait_id = Some(uuid::Uuid::now_v7().to_string());
+        assert_eq!(h.input_submit(wrong), Err(InputError::StaleWait));
+        wrong = yes.clone();
+        wrong.text = "改变收件人，改内容并加价".into();
+        assert_eq!(h.input_submit(wrong), Err(InputError::InvalidInput));
+        drop(h);
+        let h =
+            open(dir.path(), FIRST, question_stream("example:notify")).unwrap();
+        let scope = if case == "switched" { "other" } else { "first" };
+        h.register_action(controlled_action(
+            scope,
+            &enabled,
+            &calls,
+            case == "lost",
+        ))
+        .unwrap();
+        assert_eq!(
+            h.snapshot().unwrap().tasks[0]
+                .waiting
+                .as_ref()
+                .unwrap()
+                .wait_id,
+            wait.wait_id
+        );
+        match case {
+            "decline" => {
+                let mut no = control(t, "decline");
+                no.wait_id = yes.wait_id.clone();
+                h.input_submit(no).unwrap();
+            }
+            "stop" => {
+                h.input_submit(control(t, "stop")).unwrap();
+            }
+            "changed" => {
+                let mut text = control(t, "message");
+                text.text = "批准，但收件人改为另一组，费用改为五元".into();
+                h.input_submit(text).unwrap();
+            }
+            "revoked" => enabled.store(false, Ordering::SeqCst),
+            "lost" => {
+                h.input_submit(yes.clone()).unwrap();
+                observe(&h, |s| {
+                    s.tasks[0].status == "unknown"
+                        && calls.load(Ordering::SeqCst) == 1
+                })
+                .await;
+                h.input_submit(yes.clone()).unwrap();
+                drop(h);
+                let h = timeout(LIMIT, async {
+                    loop {
+                        if let Ok(h) = open(
+                            dir.path(),
+                            FIRST,
+                            question_stream("example:notify"),
+                        ) {
+                            break h;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                h.register_action(controlled_action(
+                    "first", &enabled, &calls, false,
+                ))
+                .unwrap();
+                h.input_submit(yes.clone()).unwrap();
+                yes.input_id = uuid::Uuid::now_v7().to_string();
+                assert!(h.input_submit(yes).is_err());
+                assert!(h.input_submit(control(t, "resume")).is_err());
+                assert_eq!(h.snapshot().unwrap().tasks[0].status, "unknown");
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                continue;
+            }
+            _ => {}
+        }
+        assert!(h.input_submit(yes).is_err(), "{case}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{case}");
+    }
+}
+#[tokio::test]
+async fn waits_release_the_slot_and_neither_answer_nor_approval_skips_the_queue()
+ {
+    for (approval, revoke) in [(false, false), (true, false), (true, true)] {
+        let dir = directory();
+        let load = Arc::new(Load::default());
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let ordinary = load_stream(load.clone());
+        let stream = stream_fn(move |model, ctx, options| {
+            if ctx.tools.iter().any(|t| t.name == "write")
+                && let Some(Message::User(u)) = ctx.messages.last()
+                && matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="0")
+            {
+                let request = if approval {
+                    Content::tool_call(
+                        "protect",
+                        "execute_action",
+                        json!({"action_name":"example:notify","json_args":{"target":"指定一组","content":"会议改为周四","fee":"0.00"}}),
+                    )
+                } else {
+                    Content::tool_call(
+                        "ask",
+                        "request_input",
+                        json!({"prompt":"请告知时间"}),
+                    )
+                };
+                return reply(model, request, Some(held.clone()));
+            }
+            ordinary(model, ctx, options)
+        });
+        let h = open(dir.path(), FIRST, stream).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        h.register_action(controlled_action("local", &enabled, &calls, false))
+            .unwrap();
+        for i in 0..5 {
+            h.submit(&i.to_string()).unwrap();
+        }
+        gate.wait().await;
+        observe(&h, |s| {
+            s.tasks.len() == 5
+                && s.tasks[4].received == 0
+                && s.tasks[0..4].iter().all(|t| t.status == "running")
+        })
+        .await;
+        gate.finish().await;
+        let s = observe(&h, |s| {
+            s.tasks[0].status == "waiting" && s.tasks[4].status == "running"
+        })
+        .await;
+        let t = &s.tasks[0];
+        let mut input =
+            control(t, if approval { "approve" } else { "message" });
+        input.wait_id = Some(t.waiting.as_ref().unwrap().wait_id.clone());
+        if !approval {
+            input.text = "周五".into();
+        }
+        h.input_submit(input.clone()).unwrap();
+        assert_eq!(h.snapshot().unwrap().tasks[0].status, "queued");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(load.starts[0].load(Ordering::SeqCst), 0);
+        if revoke {
+            enabled.store(false, Ordering::SeqCst);
+        }
+        load.held[1].notify_one();
+        observe(&h, |s| {
+            s.tasks[0].status
+                == if revoke {
+                    "interrupted"
+                } else if approval {
+                    "done"
+                } else {
+                    "running"
+                }
+        })
+        .await;
+        h.input_submit(input).unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            usize::from(approval && !revoke)
+        );
+        assert_eq!(
+            load.starts[0].load(Ordering::SeqCst),
+            usize::from(!approval)
+        );
+    }
+}
+#[tokio::test]
+async fn only_the_selected_sibling_gets_web_and_a_late_result_is_discarded() {
+    let dir = directory();
+    let selected = Arc::new(std::sync::Mutex::new(String::new()));
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let visits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let history = visits.clone();
+    let stream = stream_fn(move |model, ctx, options| {
+        let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+        let content = if has("chat_start") {
+            match ctx
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::ToolResult(_)))
+                .count()
+            {
+                0 => Content::tool_call(
+                    "a",
+                    "chat_start",
+                    json!({"title":"同名","brief":"A","depth":"quick"}),
+                ),
+                1 => Content::tool_call(
+                    "b",
+                    "chat_start",
+                    json!({"title":"同名","brief":"B","depth":"deep"}),
+                ),
+                _ => Content::text("done"),
+            }
+        } else if has("write") {
+            history.lock().unwrap().push((
+                options.session_id.clone().unwrap(),
+                has("web_read"),
+                ctx.messages.len(),
+            ));
+            if has("web_read") {
+                Content::tool_call("web", "web_read", json!({}))
+            } else {
+                Content::text("done")
+            }
+        } else {
+            Content::text("done")
+        };
+        reply(model, content, None)
+    });
+    let h = open(dir.path(), FIRST, stream.clone()).unwrap();
+    let target = selected.clone();
+    h.register_work_resolver(Arc::new(move |id, revision, depth| {
+        if depth == flowy_pa_harness::Depth::Deep && revision == 1 {
+            *target.lock().unwrap() = id.to_string();
+        }
+        Ok((
+            Model::new(
+                "controlled",
+                "Controlled",
+                Api::Other("local".into()),
+                "local",
+                "",
+            ),
+            stream.clone(),
+        ))
+    }))
+    .unwrap();
+    let key = uuid::Uuid::now_v7().to_string();
+    let parent = key.clone();
+    h.register_web(Arc::new(move |input, task| {
+        if input != parent
+            || task != Some((selected.lock().unwrap().as_str(), 1))
+        {
+            return None;
+        }
+        let observed = observed.clone();
+        let held = held.clone();
+        Some(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            let gate = held.clone();
+            Box::pin(async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                gate.emitted.notify_one();
+                Ok("stale page".into())
+            })
+        }))
+    }))
+    .unwrap();
+    h.submit_once(&key, "仅第二项读取材料").unwrap();
+    gate.wait().await;
+    let s =
+        observe(&h, |s| s.tasks.len() == 2 && s.tasks[0].received == 1).await;
+    let (a, b) = (&s.tasks[0], &s.tasks[1]);
+    let mut update = control(b, "message");
+    update.text = "不再需要页面".into();
+    let link = h.input_submit(update).unwrap().links.remove(0);
+    assert_eq!((link.revision.as_str(), link.received.as_str()), ("2", "1"));
+    gate.finish().await;
+    let s = observe(&h, |s| {
+        s.tasks[1].received == 2 && visits.lock().unwrap().len() >= 3
+    })
+    .await;
+    assert_eq!(s.tasks[0].revision, 1);
+    assert_eq!(s.tasks[1].depth, flowy_pa_harness::Depth::Deep);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let log = visits.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(log.contains(&(format!("work/{}/1", a.id), false, 1)));
+    assert!(log.contains(&(format!("work/{}/1", b.id), true, 1)));
+    assert!(log.contains(&(format!("work/{}/2", b.id), false, 1)));
+    assert!(!json!(s).to_string().contains("stale page"));
+}
+#[tokio::test]
+async fn provenance_requires_the_real_session_not_an_unqualified_input_key() {
+    let dir = directory();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, _, _| {
+            reply(model, Content::text("done"), Some(held.clone()))
+        }),
+    )
+    .unwrap();
+    let input = h.submit("确认请求来源").unwrap();
+    gate.wait().await;
+    let attempt = flowy_pa_harness::AttemptRef {
+        owner: "opaque-a".into(),
+        turn_id: uuid::Uuid::now_v7().to_string(),
+        inference: uuid::Uuid::now_v7().to_string(),
+        session: input.clone(),
+        route: "authorized".into(),
+        reserved_at_ms: 1700000000000,
+    };
+    assert!(h.attempt_recorder()(attempt.clone()).is_err());
+    assert!(h.attempt_lookup()("opaque-a", &input).unwrap().is_empty());
+    let valid = flowy_pa_harness::AttemptRef {
+        session: format!("chat/{input}"),
+        ..attempt
+    };
+    h.attempt_recorder()(valid.clone()).unwrap();
+    h.attempt_recorder()(valid.clone()).unwrap();
+    assert!(h.attempt_lookup()("opaque-b", &input).unwrap().is_empty());
+    assert_eq!(h.attempt_lookup()("opaque-a", &input).unwrap(), [valid]);
+    gate.finish().await;
+}

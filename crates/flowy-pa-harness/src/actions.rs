@@ -1,5 +1,4 @@
-//! Action discovery for the local document workspace. The catalog and the
-//! executor expose the same single action. No account or other device is implied.
+//! Discovery and schemas for the local file action and any installed grant.
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 
@@ -13,10 +12,10 @@ const DESCRIPTION: &str = "Copy an existing local file into chat. It does not cr
 const PATH: &str =
     "Exact filename returned by write or edit in this task's working folder.";
 
-pub fn tools() -> [(&'static str, &'static str, Value); 4] {
+pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
     let mut args = schema(&["path"]);
     args["properties"]["path"]["description"] = json!(PATH);
-    [
+    let mut specs = [
         (
             "list_actions",
             "List the actions available to this agent.",
@@ -43,10 +42,17 @@ pub fn tools() -> [(&'static str, &'static str, Value); 4] {
                 "required":["action_name","json_args"],"additionalProperties":false
             }),
         ),
-    ]
+    ];
+    if let Some(name) = action {
+        specs[3].1 = "Stage a local file with core:show_file, or propose the named protected action. Only the user can approve it. Supply exact target, content and fee.";
+        specs[3].2["properties"]["action_name"]["enum"] = json!([SHOW, name]);
+        specs[3].2["properties"]["json_args"] =
+            json!({"oneOf":[args,schema(&["target","content","fee"])]});
+    }
+    specs
 }
 
-fn matches(query: &str) -> Outcome<bool> {
+fn matches_text(query: &str, text: &str) -> Outcome<bool> {
     let query = query.trim();
     let (pattern, flags) = query
         .strip_prefix('/')
@@ -62,11 +68,46 @@ fn matches(query: &str) -> Outcome<bool> {
         .size_limit(256 * 1024)
         .build()
         .map_err(|_| "Invalid or unsupported search pattern".to_owned())?;
-    Ok(regex
-        .is_match(&format!("{SHOW} {DESCRIPTION} write path string {PATH}")))
+    Ok(regex.is_match(text))
 }
 
-pub fn discover(name: &str, args: &Value) -> Outcome<Value> {
+pub fn discover_bound(
+    name: &str,
+    args: &Value,
+    installed: Option<&str>,
+) -> Outcome<Value> {
+    if let Some(action) = installed {
+        let summary = json!({"name":action,"requiresApproval":true,"sideEffects":"write","cancellable":false,
+            "signature":"(target: string, content: string, fee: string)"});
+        if name == "read_action" && param(args, "action_name")? == action {
+            return Ok(summary);
+        }
+        if matches!(name, "list_actions" | "search_actions") {
+            let mut found = discover(name, args)?;
+            if (name == "list_actions"
+                || matches_text(
+                    param(args, "query")?,
+                    &format!("{action} target content fee"),
+                )?)
+                && let Some(results) = found.as_array_mut()
+                && results.len() < args["limit"].as_u64().unwrap_or(25) as usize
+            {
+                results.push(summary);
+            }
+            return Ok(found);
+        }
+    }
+    discover(name, args)
+}
+
+fn matches(query: &str) -> Outcome<bool> {
+    matches_text(
+        query,
+        &format!("{SHOW} {DESCRIPTION} write path string {PATH}"),
+    )
+}
+
+fn discover(name: &str, args: &Value) -> Outcome<Value> {
     let summary = json!({
         "name":SHOW,"description":DESCRIPTION,"signature":"(path: string)",
         "sideEffects":"write","requiresApproval":false,"cancellable":false
