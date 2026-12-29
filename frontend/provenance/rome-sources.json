@@ -6,5 +6,517 @@
     "changes": "Extract Ember and Slate as static light/dark CSS",
     "tests": "frontend/checks/visual.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/alert.tsx",
+    "target": "frontend/design-system/src/rome/alert.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/avatar.tsx",
+    "target": "frontend/design-system/src/rome/avatar.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/badge.tsx",
+    "target": "frontend/design-system/src/rome/badge.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/breadcrumb.tsx",
+    "target": "frontend/design-system/src/rome/breadcrumb.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/button-group.tsx",
+    "target": "frontend/design-system/src/rome/button-group.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/button.tsx",
+    "target": "frontend/design-system/src/rome/button.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/card.tsx",
+    "target": "frontend/design-system/src/rome/card.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/checkbox.tsx",
+    "target": "frontend/design-system/src/rome/checkbox.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/cn.ts",
+    "target": "frontend/design-system/src/rome/cn.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/command.tsx",
+    "target": "frontend/design-system/src/rome/command.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/context-menu.tsx",
+    "target": "frontend/design-system/src/rome/context-menu.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/control-size.ts",
+    "target": "frontend/design-system/src/rome/control-size.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/dialog.tsx",
+    "target": "frontend/design-system/src/rome/dialog.tsx",
+    "changes": "Document portal without shadow hook and semantic ring color",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/dropdown-menu.tsx",
+    "target": "frontend/design-system/src/rome/dropdown-menu.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/empty-state.tsx",
+    "target": "frontend/design-system/src/rome/empty-state.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/field.tsx",
+    "target": "frontend/design-system/src/rome/field.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/filter-chip-group.tsx",
+    "target": "frontend/design-system/src/rome/filter-chip-group.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/hover-card.tsx",
+    "target": "frontend/design-system/src/rome/hover-card.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/icon-button.tsx",
+    "target": "frontend/design-system/src/rome/icon-button.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/index.ts",
+    "target": "frontend/design-system/src/rome/index.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/input-otp.tsx",
+    "target": "frontend/design-system/src/rome/input-otp.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/input.tsx",
+    "target": "frontend/design-system/src/rome/input.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/keyboard-submit.ts",
+    "target": "frontend/design-system/src/rome/keyboard-submit.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/layout-form.tsx",
+    "target": "frontend/design-system/src/rome/layout-form.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/layout-list.tsx",
+    "target": "frontend/design-system/src/rome/layout-list.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/list-row.tsx",
+    "target": "frontend/design-system/src/rome/list-row.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/page.tsx",
+    "target": "frontend/design-system/src/rome/page.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/popover.tsx",
+    "target": "frontend/design-system/src/rome/popover.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/portal-container.ts",
+    "target": "frontend/design-system/src/rome/portal-container.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/portal.tsx",
+    "target": "frontend/design-system/src/rome/portal.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/progressive-blur.tsx",
+    "target": "frontend/design-system/src/rome/progressive-blur.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/radio-group.tsx",
+    "target": "frontend/design-system/src/rome/radio-group.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/scroll-area.tsx",
+    "target": "frontend/design-system/src/rome/scroll-area.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/scroll-edges.tsx",
+    "target": "frontend/design-system/src/rome/scroll-edges.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/segmented-control.tsx",
+    "target": "frontend/design-system/src/rome/segmented-control.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/select.tsx",
+    "target": "frontend/design-system/src/rome/select.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/separator.tsx",
+    "target": "frontend/design-system/src/rome/separator.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/sheet.tsx",
+    "target": "frontend/design-system/src/rome/sheet.tsx",
+    "changes": "Document portal without shadow hook and semantic ring color",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/skeleton.tsx",
+    "target": "frontend/design-system/src/rome/skeleton.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/sonner.tsx",
+    "target": "frontend/design-system/src/rome/sonner.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/spinner.tsx",
+    "target": "frontend/design-system/src/rome/spinner.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/style-modules.ts",
+    "target": "frontend/design-system/src/rome/style-modules.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/styles.css",
+    "target": "frontend/design-system/src/rome/styles.css",
+    "changes": "Scope Tailwind sources to migrated modules",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/switch.tsx",
+    "target": "frontend/design-system/src/rome/switch.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/table.tsx",
+    "target": "frontend/design-system/src/rome/table.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/tabs.tsx",
+    "target": "frontend/design-system/src/rome/tabs.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/textarea.tsx",
+    "target": "frontend/design-system/src/rome/textarea.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/timestamp.tsx",
+    "target": "frontend/design-system/src/rome/timestamp.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/toggle.tsx",
+    "target": "frontend/design-system/src/rome/toggle.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/token-contract.ts",
+    "target": "frontend/design-system/src/rome/token-contract.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/toolbar.tsx",
+    "target": "frontend/design-system/src/rome/toolbar.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/tooltip.tsx",
+    "target": "frontend/design-system/src/rome/tooltip.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/typography-roles.ts",
+    "target": "frontend/design-system/src/rome/typography-roles.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/ui-scale.tsx",
+    "target": "frontend/design-system/src/rome/ui-scale.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/form-row-skeleton.tsx",
+    "target": "frontend/design-system/src/rome/form-row-skeleton.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/inline-skeleton.tsx",
+    "target": "frontend/design-system/src/rome/inline-skeleton.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/reveal-toggle.tsx",
+    "target": "frontend/design-system/src/rome/reveal-toggle.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-confirm-dialog.tsx",
+    "target": "frontend/design-system/src/rome/confirm-dialog.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-input-dialog.tsx",
+    "target": "frontend/design-system/src/rome/input-dialog.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/data-table.tsx",
+    "target": "frontend/design-system/src/rome/data-table.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/kbd.tsx",
+    "target": "frontend/design-system/src/rome/kbd.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/mobile-backdrop.tsx",
+    "target": "frontend/design-system/src/rome/mobile-backdrop.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/stepper.tsx",
+    "target": "frontend/design-system/src/rome/stepper.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/tile.tsx",
+    "target": "frontend/design-system/src/rome/tile.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
   }
 ]

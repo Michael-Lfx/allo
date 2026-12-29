@@ -5,3 +5,67 @@
 | 来源 | 目标 | 改动 | 测试 | 许可 |
 |---|---|---|---|---|
 | packages/web/src/lib/themes.ts | frontend/design-system/src/rome/themes.css | Extract Ember and Slate as static light/dark CSS | frontend/checks/visual.test.ts | MIT |
+| packages/ui/src/alert.tsx | frontend/design-system/src/rome/alert.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/avatar.tsx | frontend/design-system/src/rome/avatar.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/badge.tsx | frontend/design-system/src/rome/badge.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/breadcrumb.tsx | frontend/design-system/src/rome/breadcrumb.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/button-group.tsx | frontend/design-system/src/rome/button-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/button.tsx | frontend/design-system/src/rome/button.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/card.tsx | frontend/design-system/src/rome/card.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/checkbox.tsx | frontend/design-system/src/rome/checkbox.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/cn.ts | frontend/design-system/src/rome/cn.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/command.tsx | frontend/design-system/src/rome/command.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/context-menu.tsx | frontend/design-system/src/rome/context-menu.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/control-size.ts | frontend/design-system/src/rome/control-size.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/dialog.tsx | frontend/design-system/src/rome/dialog.tsx | Document portal without shadow hook and semantic ring color | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/dropdown-menu.tsx | frontend/design-system/src/rome/dropdown-menu.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/empty-state.tsx | frontend/design-system/src/rome/empty-state.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/field.tsx | frontend/design-system/src/rome/field.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/filter-chip-group.tsx | frontend/design-system/src/rome/filter-chip-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/hover-card.tsx | frontend/design-system/src/rome/hover-card.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/icon-button.tsx | frontend/design-system/src/rome/icon-button.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/index.ts | frontend/design-system/src/rome/index.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/input-otp.tsx | frontend/design-system/src/rome/input-otp.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/input.tsx | frontend/design-system/src/rome/input.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/keyboard-submit.ts | frontend/design-system/src/rome/keyboard-submit.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/layout-form.tsx | frontend/design-system/src/rome/layout-form.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/layout-list.tsx | frontend/design-system/src/rome/layout-list.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/list-row.tsx | frontend/design-system/src/rome/list-row.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/page.tsx | frontend/design-system/src/rome/page.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/popover.tsx | frontend/design-system/src/rome/popover.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/portal-container.ts | frontend/design-system/src/rome/portal-container.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/portal.tsx | frontend/design-system/src/rome/portal.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/progressive-blur.tsx | frontend/design-system/src/rome/progressive-blur.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/radio-group.tsx | frontend/design-system/src/rome/radio-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/scroll-area.tsx | frontend/design-system/src/rome/scroll-area.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/scroll-edges.tsx | frontend/design-system/src/rome/scroll-edges.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/segmented-control.tsx | frontend/design-system/src/rome/segmented-control.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/select.tsx | frontend/design-system/src/rome/select.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/separator.tsx | frontend/design-system/src/rome/separator.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/sheet.tsx | frontend/design-system/src/rome/sheet.tsx | Document portal without shadow hook and semantic ring color | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/skeleton.tsx | frontend/design-system/src/rome/skeleton.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/sonner.tsx | frontend/design-system/src/rome/sonner.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/spinner.tsx | frontend/design-system/src/rome/spinner.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/style-modules.ts | frontend/design-system/src/rome/style-modules.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/styles.css | frontend/design-system/src/rome/styles.css | Scope Tailwind sources to migrated modules | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/switch.tsx | frontend/design-system/src/rome/switch.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/table.tsx | frontend/design-system/src/rome/table.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/tabs.tsx | frontend/design-system/src/rome/tabs.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/textarea.tsx | frontend/design-system/src/rome/textarea.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/timestamp.tsx | frontend/design-system/src/rome/timestamp.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/toggle.tsx | frontend/design-system/src/rome/toggle.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/token-contract.ts | frontend/design-system/src/rome/token-contract.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/toolbar.tsx | frontend/design-system/src/rome/toolbar.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/tooltip.tsx | frontend/design-system/src/rome/tooltip.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/typography-roles.ts | frontend/design-system/src/rome/typography-roles.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/ui-scale.tsx | frontend/design-system/src/rome/ui-scale.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/form-row-skeleton.tsx | frontend/design-system/src/rome/form-row-skeleton.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/inline-skeleton.tsx | frontend/design-system/src/rome/inline-skeleton.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/reveal-toggle.tsx | frontend/design-system/src/rome/reveal-toggle.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/rome-confirm-dialog.tsx | frontend/design-system/src/rome/confirm-dialog.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/rome-input-dialog.tsx | frontend/design-system/src/rome/input-dialog.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/data-table.tsx | frontend/design-system/src/rome/data-table.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/kbd.tsx | frontend/design-system/src/rome/kbd.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/mobile-backdrop.tsx | frontend/design-system/src/rome/mobile-backdrop.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/stepper.tsx | frontend/design-system/src/rome/stepper.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/tile.tsx | frontend/design-system/src/rome/tile.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |

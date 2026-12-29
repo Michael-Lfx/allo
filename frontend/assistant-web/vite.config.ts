@@ -1,4 +1,5 @@
 import react from "@vitejs/plugin-react";
+import tailwind from "@tailwindcss/postcss";
 import { readFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import { productionBoundary } from "../checks/production";
@@ -25,6 +26,7 @@ function themeBoot(): Plugin {
 
 export default defineConfig({
   plugins: [react(), themeBoot(), productionBoundary()],
+  css: { postcss: { plugins: [tailwind()] } },
   base: "./",
   publicDir: false,
   envDir: false,

@@ -10,7 +10,7 @@
 | T1B-1 | 00A 只读共同样本，先拒绝 L4/H2 成功信封，再测下表、错序和类型破坏 | 离线 TS 消费端，不连接宿主 |
 | T1A-1 | W09 锁定 7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b，实际来源 JSON 双向核对目录，生成 Markdown，校验只读 | 仅独立视觉准备 |
 | T1A-2 | Ember、Slate 各含明暗，本地三字体和完整许可，Tailwind v4、语义色、外部同步启动脚本，禁止远程加载 | 每项 B1 先验反例 |
-| T1A-3 | 按消费者迁入 UI 核心 55 文件和 5 项本地扩展，5 项通用展示按需迁入。另 6 个 Markdown 文件归 T3，暂缓 calendar 与 shadow-scroll | 组件交互、IME、焦点和卸载 |
+| T1A-3 | 按消费者迁入 UI 核心 54 文件和 5 项本地扩展，5 项通用展示按需迁入。另 6 个 Markdown 脚本及 markdown.css 共 7 个文件归 T3，暂缓 calendar 与 shadow-scroll | 组件交互、IME、焦点和卸载 |
 | T1A-4 | i18next 中英键、占位符和 PV04 检查，按入口迁入 common、auth、settings | 禁上游服务、翻译轮询和 CDN |
 | T1B-2 | 00A 会签后以 Rust 真实输出复跑 TS，bridge 负责具名传输、监听释放，assistant-api 负责解码。测试注入不得进入产物 | #878 连接、PA、桌面及非作者确认，缺项暂停接线 |
 | T2 | 登录门、壳层、设置、账号权益、能力、月余额与空快照。核 PV02–04、W01/02/06，余额零、未知、目录未到分列 | 03 依赖 00A。P0 另验 Windows 候选 |

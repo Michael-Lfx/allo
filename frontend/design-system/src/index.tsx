@@ -1,6 +1,8 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { ReactNode } from "react";
 export { Moon, Sun } from "lucide-react";
+import { Button } from "./rome/button";
+export { Button };
 
 type InfoDialogProps = {
   title: string;
@@ -12,14 +14,14 @@ type InfoDialogProps = {
 export function InfoDialog({ title, description, closeLabel, children }: InfoDialogProps) {
   return (
     <Dialog.Root>
-      <Dialog.Trigger className="flowy-button">{title}</Dialog.Trigger>
+      <Dialog.Trigger asChild><Button variant="outline">{title}</Button></Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="flowy-overlay" />
         <Dialog.Content className="flowy-dialog">
           <Dialog.Title>{title}</Dialog.Title>
           <Dialog.Description>{description}</Dialog.Description>
           {children}
-          <Dialog.Close className="flowy-button">{closeLabel}</Dialog.Close>
+          <Dialog.Close asChild><Button className="mt-6 ml-auto flex">{closeLabel}</Button></Dialog.Close>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

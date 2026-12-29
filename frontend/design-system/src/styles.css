@@ -1,4 +1,7 @@
+@import "tailwindcss" source(none);
+@import "./rome/styles.css";
 @import "./rome/themes.css";
+@plugin "@tailwindcss/typography";
 @font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/funnel-sans-latin-400-normal.woff2") format("woff2"); }
 @font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/funnel-sans-latin-500-normal.woff2") format("woff2"); }
 @font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("./fonts/funnel-sans-latin-600-normal.woff2") format("woff2"); }
@@ -20,15 +23,6 @@
 body { margin: 0; color: var(--flowy-ink); background: var(--flowy-background); }
 button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 3px solid var(--flowy-accent); outline-offset: 3px; }
-.flowy-button {
-  padding: .55rem 1.25rem;
-  border: 1px solid var(--flowy-line);
-  border-radius: 999px;
-  background: var(--flowy-surface);
-  font-size: .9rem;
-  font-weight: 500;
-}
-.flowy-button:hover { border-color: var(--flowy-accent); }
 .flowy-overlay { position: fixed; inset: 0; background: var(--flowy-dim); }
 .flowy-dialog {
   position: fixed;
@@ -44,4 +38,3 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .flowy-dialog h2 { margin: 0; font-size: 1.2rem; }
 .flowy-dialog p { color: var(--flowy-muted); }
-.flowy-dialog .flowy-button { display: block; margin: 1.5rem 0 0 auto; }
