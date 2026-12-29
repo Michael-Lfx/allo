@@ -16,8 +16,13 @@ printf '%s\n' "$stdin_refs" | while read -r local_ref local_oid remote_ref remot
   case "$local_oid" in *[!0]*) ;; *) continue ;; esac
   case "$remote_oid" in
     *[!0]*) base="$remote_oid" ;;
-    *) base=$(git merge-base "$local_oid" refs/remotes/origin/main-latest) ;;
+    *) base=$(git merge-base "$local_oid" refs/remotes/origin/main-latest || :) ;;
   esac
-  git diff --check "$base" "$local_oid" --
+  if git rev-parse --verify --quiet "${base}^{commit}" >/dev/null; then
+    git diff --check "$base" "$local_oid" --
+  else
+    echo "PA backend: no baseline, checking the entire candidate"
+    git diff --check "$(git hash-object -t tree --stdin </dev/null)" "$local_oid" --
+  fi
   bun scripts/check-pa-backend.mjs "$base" "$local_oid" </dev/null
 done

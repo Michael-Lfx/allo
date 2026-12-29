@@ -11,6 +11,7 @@ jobs:
     runs-on: windows-latest
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
+      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,6 +22,19 @@ jobs:
           bun-version: 1.3.14
       - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
       - name: Verify checked-out candidate
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        id: verify
         run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA"
+      - name: Upload Windows executable
+        id: upload
+        if: steps.verify.outputs.exe != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowy-pa-desktop-${{ github.sha }}
+          path: ${{ steps.verify.outputs.exe }}
+          if-no-files-found: error
+      - name: Require every planned check and artifact
+        if: always()
+        env:
+          CHECKS: ${{ toJSON(steps.verify) }}
+          UPLOAD: ${{ toJSON(steps.upload) }}
+        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA" --summary

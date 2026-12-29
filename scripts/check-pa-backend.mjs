@@ -1,42 +1,111 @@
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+
+const desktop = "flowy-pa-desktop";
+const capture = (cmd, ...args) => execFileSync(cmd, args, {
+  encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 32 * 1024 * 1024,
+});
+const git = (...args) => capture("git", ...args).trimEnd();
 
 export function plan(paths, hasHost) {
   if (paths.length && paths.every(p => /^(docs\/.*\.md|[^/]+\.md)$/.test(p))) return [];
   return hasHost || paths.some(p => p.startsWith("desktop/"))
-    ? ["workspace", "flowy-pa-desktop"] : ["workspace"];
+    ? ["workspace", desktop] : ["workspace"];
+}
+
+export function changeSet(base, head) {
+  if (!base || spawnSync("git", ["rev-parse", "--verify", "--quiet", "--end-of-options",
+    base + "^{commit}"]).status !== 0) {
+    return { paths: [], reason: "baseline unavailable, check all" };
+  }
+  // Disable rename detection so both the removed and added paths reach the planner.
+  const paths = git("diff", "--no-renames", "--name-only", "-z", base, head, "--")
+    .split("\0").filter(Boolean);
+  return { paths, reason: paths.length ? "changed paths: " + paths.length : "unchanged tree, check all" };
+}
+
+export function hasDesktop(workspace) {
+  return workspace.packages.some(pkg =>
+    workspace.workspace_members.includes(pkg.id) && pkg.name === desktop &&
+    resolve(pkg.manifest_path) === resolve(workspace.workspace_root, "desktop/Cargo.toml"));
+}
+
+export function checkProduction(tree) {
+  const forbidden = tree.match(/^flowy-http .*::.*\btest-support\b|^flowy-pa-harness .*::.*\bcapture-acceptance\b|^(?:gpui\S*|flowy-ui|nomifun-app) /m);
+  if (forbidden) throw new Error("Forbidden production dependency: " + forbidden[0]);
+}
+
+export function assertComplete(required, sha, checks, upload) {
+  if (checks?.outcome !== "success" || checks.outputs.sha !== sha) {
+    throw new Error("Backend checks missing, unsuccessful or from another revision");
+  }
+  if (required.includes(desktop) && (!checks.outputs.exe ||
+    upload?.outcome !== "success" || !upload.outputs["artifact-id"])) {
+    throw new Error("Required Windows executable was not built and uploaded");
+  }
+}
+
+function run(cmd, ...args) {
+  console.log("+", cmd, ...args);
+  const result = spawnSync(cmd, args, { stdio: "inherit" });
+  console.log(cmd, args[0], "exit", result.status, result.signal ?? "");
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error("Failed: " + cmd + " " + args[0]);
+}
+
+function verifyWorkspace() {
+  run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
+  run("cargo", "fmt", "--all", "--", "--check");
+  for (const cmd of ["check", "test", "clippy"]) {
+    run("cargo", cmd, "--workspace", "--locked", "--all-targets",
+      ...(cmd === "clippy" ? ["--", "-D", "warnings"] : []));
+  }
+}
+
+function buildDesktop() {
+  const messages = capture("cargo", "build", "--locked", "--release", "-p", desktop,
+    "--bin", desktop, "--message-format=json-render-diagnostics");
+  const artifact = messages.trim().split("\n").map(line => JSON.parse(line)).find(msg =>
+    msg.reason === "compiler-artifact" && msg.target.name === desktop && msg.executable);
+  if (!artifact || !statSync(artifact.executable).size) throw new Error("Missing desktop executable");
+  return artifact.executable;
 }
 
 if (import.meta.main) {
-  const [base, head] = process.argv.slice(2);
-  if (!base || !head) throw new Error("Expected base and head revisions");
-  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trimEnd();
-  const changed = git("diff", "--no-renames", "--name-only", "-z", base, head, "--")
-    .split("\0").filter(Boolean);
-  const tasks = plan(changed, existsSync("desktop/Cargo.toml"));
-  console.log("PA backend", head, "changed paths:", changed.length, "required:", tasks);
-  if (!tasks.length) {
-    console.log("PA backend: documentation only");
+  const [base, head, mode] = process.argv.slice(2);
+  if (!head || git("rev-parse", "HEAD") !== git("rev-parse", "--verify", head + "^{commit}")) {
+    throw new Error("Check out the candidate before verifying its backend");
+  }
+  const { paths, reason } = changeSet(base, head);
+  const required = plan(paths, existsSync("desktop/Cargo.toml"));
+  console.log("PA backend", head, reason, "required:", required);
+  if (mode === "--summary") {
+    assertComplete(required, head, JSON.parse(process.env.CHECKS), JSON.parse(process.env.UPLOAD));
   } else {
-    if (git("rev-parse", "HEAD") !== git("rev-parse", head)) {
-      throw new Error("Check out the candidate before verifying its backend");
+    let exe;
+    if (!required.length) {
+      console.log("PA backend: documentation only");
+    } else {
+      if (git("status", "--porcelain", "--untracked-files=normal")) {
+        throw new Error("Backend checks require a clean candidate");
+      }
+      if (git("ls-files", "--", "Cargo.lock", "*/Cargo.lock") !== "Cargo.lock") {
+        throw new Error("Expected a single tracked root Cargo.lock");
+      }
+      const workspace = JSON.parse(capture("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"));
+      console.log("Workspace:", workspace.packages.map(pkg => pkg.name));
+      if (required.includes(desktop) && !hasDesktop(workspace)) {
+        throw new Error("Required desktop/Cargo.toml is missing from the root workspace");
+      }
+      verifyWorkspace();
+      if (required.includes(desktop)) exe = buildDesktop();
+      else console.log("Desktop unavailable: backend libraries only");
     }
-    if (git("status", "--porcelain", "--untracked-files=normal")) {
-      throw new Error("Backend checks require a clean candidate");
+    const sha = git("rev-parse", "HEAD");
+    if (process.env.GITHUB_OUTPUT) {
+      appendFileSync(process.env.GITHUB_OUTPUT, "sha=" + sha + "\n" + (exe ? "exe=" + exe + "\n" : ""));
     }
-    const run = (cmd, ...args) => {
-      console.log("+", cmd, ...args);
-      execFileSync(cmd, args, { stdio: "inherit" });
-    };
-    run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
-    run("cargo", "fmt", "--all", "--", "--check");
-    for (const cmd of ["check", "test", "clippy"]) {
-      run("cargo", cmd, "--workspace", "--locked", "--all-targets",
-        ...(cmd === "clippy" ? ["--", "-D", "warnings"] : []));
-    }
-    if (tasks.includes("flowy-pa-desktop")) {
-      run("cargo", "build", "--locked", "--release", "--manifest-path", "desktop/Cargo.toml", "--bin", "flowy-pa-desktop");
-    }
-    console.log("PA backend checks completed for", head);
+    console.log("PA backend checks completed for", sha);
   }
 }
