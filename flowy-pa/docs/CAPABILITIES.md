@@ -136,6 +136,8 @@ Rome 的[仓库清单](https://github.com/rome-os/rome/blob/d3451761b94131da2c5c
 
 ### 6.2 IPC 与 RPC 的分工
 
+首版接线以 [IPC 契约](IPC-CONTRACT.md)为准。内置与跨进程调用见 [RPC 契约](RPC-CONTRACT.md)。下表的未来方案不作为首版依赖。
+
 | 调用 | 首版或未来 | 具体约束 |
 |---|---|---|
 | React ↔ Tauri | 首版 | 业务模块给出类型与操作，公共桥接负责传输。Rust 核对身份和实际授权。借助请求结果和可重新取得的公开视图恢复页面 |

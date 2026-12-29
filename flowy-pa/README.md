@@ -4,6 +4,10 @@
 
 **先读 [AGENTS.md](AGENTS.md)，按 [任务书](docs/WORK-ORDERS.md) 认领，再从 [TDD 矩阵](docs/TDD.md) 选择第一个失败用例。** 每项指定实现者与另一位验收人。任务号用于分工，允许多人分席，一次合入可包含多个相关任务。
 
+## 两人接线入口
+
+先读 [桌面 IPC v1](docs/IPC-CONTRACT.md)、[应用 RPC 边界](docs/RPC-CONTRACT.md)，用 [00A 与 P1 样本](docs/contract-v1.examples.json)分别准备生产者和消费者验证。下表的职责由两人兼任。后端负责 Rust、Tauri、Cargo 锁、共享 CI 和桌面装配。前端负责 React、Bun 工作区与锁、desktop-bridge、assistant-api 和解码测试。接口文档每次由一方编辑，另一方确认。交叉复核不能由作者给自己的改动签收，跨端整体验收另由未参与实现的审查者复验。
+
 ## 第一批怎么分
 
 | 顺序 | 认领人 | 先交什么 | 依赖与复验 |

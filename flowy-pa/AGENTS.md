@@ -2,6 +2,10 @@
 
 作用域为仓库根下的 `flowy-pa/`。先读[分工入口](README.md)、[任务书](docs/WORK-ORDERS.md)与[验收矩阵](docs/TDD.md)对应章节。根目录的安全、数据保护、人工署名与审批要求仍有效。本目录的产品目标分支为 `main-latest`。未分配任务或文件写集重叠时先协调，不自行迁移其它业务。
 
+## 动接口前
+
+[桌面 IPC](docs/IPC-CONTRACT.md) 和 [应用 RPC](docs/RPC-CONTRACT.md) 是 v1 协作约定。先查[共同样本](docs/contract-v1.examples.json)及对应验收组。改动须同步两端，不单独改名或另开同义入口。样本供测试，不能装入生产应用或充作运行结果。
+
 ## 先确定代码归属
 
 | 拟建位置 | 唯一职责 | 不得承担 |

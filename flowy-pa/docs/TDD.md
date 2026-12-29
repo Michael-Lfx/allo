@@ -2,6 +2,8 @@
 
 本轮没有运行以下产品检查。按用例分别记录候选 SHA、工作区、EXE 摘要、步骤、事件、结果、实物、首败及重跑，隐藏凭据与个人资料。
 
+**跨端验收入口。** [IPC v1](IPC-CONTRACT.md) 与 [应用 RPC](RPC-CONTRACT.md) 说明观察点。[契约样本](contract-v1.examples.json)只作测试输入。样本的 L/A/M/E/U 对应 PV01–04，B/H 对应 IN01、TC01–03，F/D 对应 AT、LIB01 与 B2 的身份子项。每组按本文原始预期独立判定，未新增通过分。
+
 ## B1. 分支与构建先行
 
 P0 先核实 main-latest 的目标分支、保护和 CI。将新检查加入本地入口和目标分支工作流，沿用原产品线必要回归，禁止替换原 GPUI 检查。按新增、修改、删除、改名前后路径识别 flowy-pa 下的 desktop、crates、frontend、flowy_apps、脚本与锁，覆盖根 package.json、bun.lock、Cargo 配置和工作流本身。只改文档应能解释跳过原因。路径未知、基线不可查、根共享变更走全部影响集，计划器失败不能标通过。必需检查持续触发，作业内决定范围并汇总。通过 manifest_path 识别宿主，不能假定包都在 crates 下。

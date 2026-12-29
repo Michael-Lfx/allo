@@ -1,0 +1,1057 @@
+{
+  "purpose": "00A 与 P1 合成契约示例，非产品回执。A、M、U、E 分别独立。B1–5 接 D1–5，B6 是分叉。文件片段仅验身份与解码，不是 B2 成品。 L 是独立登录场景，F 是附件受理场景，H 是任务等待场景。请求仅供离线序列化，不连接任何真实服务。",
+  "cases": [
+    {
+      "caseId": "A1",
+      "command": "pa_session_get",
+      "request": {
+        "v": 1,
+        "requestId": "r1",
+        "epoch": null,
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r1",
+        "epoch": null,
+        "ok": true,
+        "data": {
+          "epoch": "e1",
+          "state": "signedIn",
+          "profile": {
+            "displayName": "示例用户",
+            "plan": null
+          }
+        }
+      },
+      "expect": "仅该次会话确认可解除初始遮蔽"
+    },
+    {
+      "caseId": "A2",
+      "command": "pa_session_get",
+      "request": {
+        "v": 1,
+        "requestId": "r2",
+        "epoch": "e1",
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r2",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "epoch": "e2",
+          "state": "reauthRequired",
+          "profile": null
+        }
+      },
+      "expect": "失效锁定，禁止展示上一代际业务数据"
+    },
+    {
+      "caseId": "M1",
+      "command": "pa_capabilities_get",
+      "request": {
+        "v": 1,
+        "requestId": "r3",
+        "epoch": "e1",
+        "body": {
+          "taskId": "task-b"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r3",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "taskId": "task-b",
+          "features": {
+            "text": {
+              "state": "available",
+              "reasonKey": null
+            },
+            "upload": {
+              "state": "available",
+              "reasonKey": null
+            },
+            "parseText": {
+              "state": "available",
+              "reasonKey": null
+            },
+            "vision": {
+              "state": "denied",
+              "reasonKey": "pa.feature.denied"
+            },
+            "search": {
+              "state": "unknown",
+              "reasonKey": "pa.feature.checking"
+            },
+            "fetch": {
+              "state": "unknown",
+              "reasonKey": "pa.feature.checking"
+            }
+          }
+        }
+      },
+      "expect": "图片理解被拒，普通文字仍可用。不得更改 A 的能力"
+    },
+    {
+      "caseId": "U1",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "r4",
+        "epoch": "e1",
+        "body": {
+          "period": "month"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r4",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "month",
+          "timeZone": null,
+          "asOf": null,
+          "balance": {
+            "state": "complete",
+            "value": "0"
+          },
+          "spent": {
+            "state": "unknown",
+            "value": null
+          },
+          "inputTokens": {
+            "state": "complete",
+            "value": "9007199254740993"
+          },
+          "outputTokens": {
+            "state": "complete",
+            "value": "7"
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          }
+        }
+      },
+      "expect": "余额为零，消耗未知。总 Token 为 9007199254741000，缓存命中率未知。此为解码边界样本"
+    },
+    {
+      "caseId": "E1",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "r5",
+        "epoch": "e1",
+        "body": {
+          "period": "month"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r5",
+        "epoch": "e1",
+        "ok": false,
+        "error": {
+          "code": "STALE_EPOCH",
+          "messageKey": "pa.error.stale_epoch",
+          "scope": "session",
+          "inputId": null,
+          "taskId": null,
+          "revision": null,
+          "intake": "notApplicable",
+          "action": "refresh"
+        }
+      },
+      "expect": "当前已切换到 e2，拒收这条 e1 迟到包，不改变新会话"
+    },
+    {
+      "caseId": "B1",
+      "command": "pa_input_submit",
+      "request": {
+        "v": 1,
+        "requestId": "r6",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000001",
+          "taskId": "task-b",
+          "expectedRevision": "1",
+          "kind": "message",
+          "text": "只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。",
+          "uploadIds": [],
+          "waitId": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r6",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "inputId": "01949000-0000-7000-8000-000000000001",
+          "intake": "accepted",
+          "messageId": "m-b2",
+          "turnId": null,
+          "disposition": "queued",
+          "links": [
+            {
+              "taskId": "task-b",
+              "revision": "2",
+              "received": "1"
+            }
+          ]
+        }
+      },
+      "expect": "侧栏修改 B。模拟丢弃此响应。不得显示 Work 已实收"
+    },
+    {
+      "caseId": "B2",
+      "command": "pa_input_get",
+      "request": {
+        "v": 1,
+        "requestId": "r7",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000001"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r7",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "inputId": "01949000-0000-7000-8000-000000000001",
+          "intake": "accepted",
+          "messageId": "m-b2",
+          "turnId": null,
+          "disposition": "queued",
+          "links": [
+            {
+              "taskId": "task-b",
+              "revision": "2",
+              "received": "1"
+            }
+          ]
+        }
+      },
+      "expect": "只按原键核对受理。不得二次派工"
+    },
+    {
+      "caseId": "B3",
+      "command": "pa_input_submit",
+      "request": {
+        "v": 1,
+        "requestId": "r8",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000001",
+          "taskId": "task-a",
+          "expectedRevision": "1",
+          "kind": "message",
+          "text": "只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。",
+          "uploadIds": [],
+          "waitId": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r8",
+        "epoch": "e1",
+        "ok": false,
+        "error": {
+          "code": "INPUT_CONFLICT",
+          "messageKey": "pa.error.input_conflict",
+          "scope": "input",
+          "inputId": "01949000-0000-7000-8000-000000000001",
+          "taskId": null,
+          "revision": null,
+          "intake": "accepted",
+          "action": "lookup"
+        }
+      },
+      "expect": "同键换任务拒绝，accepted 只指原输入，不能把 A 报为已接收"
+    },
+    {
+      "caseId": "B4",
+      "command": "pa_input_get",
+      "request": {
+        "v": 1,
+        "requestId": "r9",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000001"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r9",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "inputId": "01949000-0000-7000-8000-000000000001",
+          "intake": "accepted",
+          "messageId": "m-b2",
+          "turnId": "turn-b2",
+          "disposition": "started",
+          "links": [
+            {
+              "taskId": "task-b",
+              "revision": "2",
+              "received": "2"
+            }
+          ]
+        }
+      },
+      "expect": "Work 实收新版仍不代表交付"
+    },
+    {
+      "caseId": "B5",
+      "command": "pa_input_submit",
+      "request": {
+        "v": 1,
+        "requestId": "r10",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000002",
+          "taskId": "task-b",
+          "expectedRevision": "1",
+          "kind": "message",
+          "text": "只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。",
+          "uploadIds": [],
+          "waitId": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r10",
+        "epoch": "e1",
+        "ok": false,
+        "error": {
+          "code": "STALE_REVISION",
+          "messageKey": "pa.error.stale_revision",
+          "scope": "task",
+          "inputId": "01949000-0000-7000-8000-000000000002",
+          "taskId": "task-b",
+          "revision": "2",
+          "intake": "notAccepted",
+          "action": "refresh"
+        }
+      },
+      "expect": "新键但预期仍是 v1，保留草稿，当前版本为 2"
+    },
+    {
+      "caseId": "B6",
+      "command": "pa_input_submit",
+      "request": {
+        "v": 1,
+        "requestId": "r11",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000003",
+          "taskId": "task-b",
+          "expectedRevision": "2",
+          "kind": "message",
+          "text": "只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。",
+          "uploadIds": [],
+          "waitId": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r11",
+        "epoch": "e1",
+        "ok": false,
+        "error": {
+          "code": "UNCONFIRMED",
+          "messageKey": "pa.error.unconfirmed",
+          "scope": "input",
+          "inputId": "01949000-0000-7000-8000-000000000003",
+          "taskId": "task-b",
+          "revision": "2",
+          "intake": "unknown",
+          "action": "lookup"
+        }
+      },
+      "expect": "独立故障分支。无法确认写入，按原键查，不发新键"
+    },
+    {
+      "caseId": "D1",
+      "command": "pa_snapshot_get",
+      "request": {
+        "v": 1,
+        "requestId": "r12",
+        "epoch": "e1",
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r12",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "seq": "10",
+          "mainChatId": "main",
+          "tasks": [
+            {
+              "taskId": "task-a",
+              "sourceId": "m-a1",
+              "title": "文档",
+              "revision": "1",
+              "received": "1",
+              "state": "finished",
+              "progress": null,
+              "waiting": null,
+              "latest": {
+                "parentId": "m-a1",
+                "assetId": "asset-a1",
+                "taskId": "task-a",
+                "revision": "1",
+                "name": "sqlite.md",
+                "mediaType": "text/markdown",
+                "sha256": "48f8faa06141b455d7e4855047d7e8009e7d9b8cdc5a7a7a60f665cbdad36b15"
+              }
+            },
+            {
+              "taskId": "task-b",
+              "sourceId": "m-b1",
+              "title": "文档",
+              "revision": "2",
+              "received": "2",
+              "state": "running",
+              "progress": null,
+              "waiting": null,
+              "latest": null
+            }
+          ],
+          "nextCursor": null
+        }
+      },
+      "expect": "同名任务中 A 已交，B 在途，不能把历史 B v1 当作最新版"
+    },
+    {
+      "caseId": "D2",
+      "command": "pa_snapshot_get",
+      "request": {
+        "v": 1,
+        "requestId": "r13",
+        "epoch": "e1",
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r13",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "seq": "11",
+          "mainChatId": "main",
+          "tasks": [
+            {
+              "taskId": "task-a",
+              "sourceId": "m-a1",
+              "title": "文档",
+              "revision": "1",
+              "received": "1",
+              "state": "finished",
+              "progress": null,
+              "waiting": null,
+              "latest": {
+                "parentId": "m-a1",
+                "assetId": "asset-a1",
+                "taskId": "task-a",
+                "revision": "1",
+                "name": "sqlite.md",
+                "mediaType": "text/markdown",
+                "sha256": "48f8faa06141b455d7e4855047d7e8009e7d9b8cdc5a7a7a60f665cbdad36b15"
+              }
+            },
+            {
+              "taskId": "task-b",
+              "sourceId": "m-b1",
+              "title": "文档",
+              "revision": "2",
+              "received": "2",
+              "state": "finished",
+              "progress": null,
+              "waiting": null,
+              "latest": {
+                "parentId": "m-b2",
+                "assetId": "asset-b2",
+                "taskId": "task-b",
+                "revision": "2",
+                "name": "shenzhen.html",
+                "mediaType": "text/html",
+                "sha256": "2edfa6f0d80637670d1e006eb6d0833b9fec0bc1ced14c435b7748e63db2d1c0"
+              }
+            }
+          ],
+          "nextCursor": null
+        }
+      },
+      "expect": "模拟末事件丢失后只读补齐。原委托最新与改稿均打开 m-b2，历史仍指 m-b1"
+    },
+    {
+      "caseId": "D3",
+      "command": "pa_asset_open",
+      "request": {
+        "v": 1,
+        "requestId": "r14",
+        "epoch": "e1",
+        "body": {
+          "parentId": "m-b2",
+          "assetId": "asset-b2"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r14",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "ref": {
+            "parentId": "m-b2",
+            "assetId": "asset-b2",
+            "taskId": "task-b",
+            "revision": "2",
+            "name": "shenzhen.html",
+            "mediaType": "text/html",
+            "sha256": "2edfa6f0d80637670d1e006eb6d0833b9fec0bc1ced14c435b7748e63db2d1c0"
+          },
+          "text": "第三天：盐田海鲜粥"
+        }
+      },
+      "expect": "只在受限阅读器显示修订正文"
+    },
+    {
+      "caseId": "D4",
+      "command": "pa_asset_open",
+      "request": {
+        "v": 1,
+        "requestId": "r15",
+        "epoch": "e1",
+        "body": {
+          "parentId": "m-b1",
+          "assetId": "asset-b1"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r15",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "ref": {
+            "parentId": "m-b1",
+            "assetId": "asset-b1",
+            "taskId": "task-b",
+            "revision": "1",
+            "name": "shenzhen.html",
+            "mediaType": "text/html",
+            "sha256": "01a1049aa1a8730686515716890494ce0e53fabacbb3f60802be7fec319330f7"
+          },
+          "text": "第三天：原计划"
+        }
+      },
+      "expect": "历史仍能读回 v1"
+    },
+    {
+      "caseId": "D5",
+      "command": "pa_asset_open",
+      "request": {
+        "v": 1,
+        "requestId": "r16",
+        "epoch": "e1",
+        "body": {
+          "parentId": "m-b1",
+          "assetId": "asset-b2"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r16",
+        "epoch": "e1",
+        "ok": false,
+        "error": {
+          "code": "NOT_FOUND",
+          "messageKey": "pa.error.not_found",
+          "scope": "asset",
+          "inputId": null,
+          "taskId": null,
+          "revision": null,
+          "intake": "notApplicable",
+          "action": "refresh"
+        }
+      },
+      "expect": "错误父项不退到最新文件"
+    },
+    {
+      "caseId": "L1",
+      "command": "pa_login_begin",
+      "request": {
+        "v": 1,
+        "requestId": "r17",
+        "epoch": "guest",
+        "body": {
+          "email": "demo@example.invalid"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r17",
+        "epoch": "guest",
+        "ok": true,
+        "data": {
+          "challengeId": "challenge-1"
+        }
+      },
+      "expect": "示例输入仅用于序列化，不得实际调用邮件入口"
+    },
+    {
+      "caseId": "L2",
+      "command": "pa_login_finish",
+      "request": {
+        "v": 1,
+        "requestId": "r18",
+        "epoch": "guest",
+        "body": {
+          "challengeId": "challenge-1",
+          "code": "<synthetic-otp>"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r18",
+        "epoch": "guest",
+        "ok": true,
+        "data": {
+          "epoch": "e1",
+          "state": "signedIn",
+          "profile": {
+            "displayName": "示例用户",
+            "plan": null
+          }
+        }
+      },
+      "expect": "code 为占位符，不是有效验证码。成功后使用 data.epoch，旧会话结果失效"
+    },
+    {
+      "caseId": "L3",
+      "command": "pa_logout",
+      "request": {
+        "v": 1,
+        "requestId": "r19",
+        "epoch": "e1",
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r19",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "epoch": "guest2",
+          "state": "signedOut",
+          "profile": null
+        }
+      },
+      "expect": "完成登出后数据已遮蔽，重新登录另建代际"
+    },
+    {
+      "caseId": "L4",
+      "command": "pa_login_finish",
+      "request": {
+        "v": 1,
+        "requestId": "r20",
+        "epoch": "guest",
+        "body": {
+          "challengeId": "expired",
+          "code": "<synthetic-otp>"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r20",
+        "epoch": "guest",
+        "ok": true,
+        "data": {
+          "code": "INVALID_INPUT",
+          "messageKey": "pa.error.invalid_input",
+          "scope": "session",
+          "inputId": null,
+          "taskId": null,
+          "revision": null,
+          "intake": "notApplicable",
+          "action": "edit"
+        }
+      },
+      "expect": "已过期挑战不开放资料"
+    },
+    {
+      "caseId": "F1",
+      "command": "pa_upload_select",
+      "request": {
+        "v": 1,
+        "requestId": "r21",
+        "epoch": "e1",
+        "body": {
+          "source": "picker"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r21",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "selections": [
+            {
+              "selectionId": "pick-1",
+              "name": "资料.md"
+            },
+            {
+              "selectionId": "pick-2",
+              "name": "资料.md"
+            }
+          ]
+        }
+      },
+      "expect": "同名不同材料，由选择引用区分"
+    },
+    {
+      "caseId": "F2",
+      "command": "pa_upload_accept",
+      "request": {
+        "v": 1,
+        "requestId": "r22",
+        "epoch": "e1",
+        "body": {
+          "selectionId": "pick-1",
+          "uploadId": "01949000-0000-7000-8000-000000000011"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r22",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "uploadId": "01949000-0000-7000-8000-000000000011",
+          "name": "资料.md",
+          "state": "accepted",
+          "parseState": "pending"
+        }
+      },
+      "expect": "进入编辑草稿，尚未关联任何消息"
+    },
+    {
+      "caseId": "F3",
+      "command": "pa_upload_get",
+      "request": {
+        "v": 1,
+        "requestId": "r23",
+        "epoch": "e1",
+        "body": {
+          "uploadId": "01949000-0000-7000-8000-000000000011"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r23",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "uploadId": "01949000-0000-7000-8000-000000000011",
+          "name": "资料.md",
+          "state": "accepted",
+          "parseState": "parsed"
+        }
+      },
+      "expect": "已解析仍不等于模型读过"
+    },
+    {
+      "caseId": "F4",
+      "command": "pa_upload_cancel",
+      "request": {
+        "v": 1,
+        "requestId": "r24",
+        "epoch": "e1",
+        "body": {
+          "uploadId": "01949000-0000-7000-8000-000000000012"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r24",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "uploadId": "01949000-0000-7000-8000-000000000012",
+          "name": "资料.md",
+          "state": "cancelled",
+          "parseState": "pending"
+        }
+      },
+      "expect": "第二份材料在接收中取消，迟到结果不得显示。起点为已经开始接收的 pick-2"
+    },
+    {
+      "caseId": "F5",
+      "command": "pa_input_submit",
+      "request": {
+        "v": 1,
+        "requestId": "r25",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000021",
+          "taskId": null,
+          "expectedRevision": null,
+          "kind": "message",
+          "text": "请概括附件",
+          "uploadIds": [
+            "01949000-0000-7000-8000-000000000011"
+          ],
+          "waitId": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r25",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "inputId": "01949000-0000-7000-8000-000000000021",
+          "intake": "accepted",
+          "messageId": "m-01",
+          "turnId": null,
+          "disposition": "queued",
+          "links": []
+        }
+      },
+      "expect": "原主聊已受理，可入库，尚无任务关联"
+    },
+    {
+      "caseId": "F6",
+      "command": "pa_messages_get",
+      "request": {
+        "v": 1,
+        "requestId": "r26",
+        "epoch": "e1",
+        "body": {
+          "taskId": null,
+          "cursor": null
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r26",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "items": [
+            {
+              "messageId": "m-01",
+              "taskId": null,
+              "turnId": null,
+              "replyTo": null,
+              "origin": "user",
+              "text": "请概括附件",
+              "uploadIds": [
+                "01949000-0000-7000-8000-000000000011"
+              ],
+              "assets": [],
+              "createdAt": "2026-01-01T08:30:00+08:00"
+            }
+          ],
+          "nextCursor": "page-older"
+        }
+      },
+      "expect": "分页查原消息，翻页重查不重新执行"
+    },
+    {
+      "caseId": "F7",
+      "command": "pa_library_get",
+      "request": {
+        "v": 1,
+        "requestId": "r27",
+        "epoch": "e1",
+        "body": {
+          "cursor": null,
+          "query": "资料.md"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r27",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "items": [
+            {
+              "kind": "upload",
+              "messageId": "m-01",
+              "ref": {
+                "uploadId": "01949000-0000-7000-8000-000000000011",
+                "name": "资料.md",
+                "state": "accepted",
+                "parseState": "parsed"
+              }
+            }
+          ],
+          "nextCursor": null
+        }
+      },
+      "expect": "只返回已绑定原消息的第一件"
+    },
+    {
+      "caseId": "F8",
+      "command": "pa_upload_open",
+      "request": {
+        "v": 1,
+        "requestId": "r28",
+        "epoch": "e1",
+        "body": {
+          "messageId": "m-01",
+          "uploadId": "01949000-0000-7000-8000-000000000011"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r28",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "ref": {
+            "uploadId": "01949000-0000-7000-8000-000000000011",
+            "name": "资料.md",
+            "state": "accepted",
+            "parseState": "parsed"
+          },
+          "text": "示例资料"
+        }
+      },
+      "expect": "原消息上传可读，零推理"
+    },
+    {
+      "caseId": "H1",
+      "command": "pa_snapshot_get",
+      "request": {
+        "v": 1,
+        "requestId": "r29",
+        "epoch": "e1",
+        "body": {}
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r29",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "seq": "20",
+          "mainChatId": "main",
+          "tasks": [
+            {
+              "taskId": "task-b",
+              "sourceId": "m-b1",
+              "title": "深圳攻略",
+              "revision": "1",
+              "received": "1",
+              "state": "waiting",
+              "progress": null,
+              "waiting": {
+                "waitId": "q1",
+                "kind": "information",
+                "prompt": "第三天有哪些饮食偏好？"
+              },
+              "latest": null
+            }
+          ],
+          "nextCursor": null
+        }
+      },
+      "expect": "独立等待场景，重启后仍能看到原问题"
+    },
+    {
+      "caseId": "H2",
+      "command": "pa_input_submit",
+      "request": {
+        "v": 1,
+        "requestId": "r30",
+        "epoch": "e1",
+        "body": {
+          "inputId": "01949000-0000-7000-8000-000000000031",
+          "taskId": "task-b",
+          "expectedRevision": "1",
+          "kind": "message",
+          "text": "海鲜粥",
+          "uploadIds": [],
+          "waitId": "old-question"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "r30",
+        "epoch": "e1",
+        "ok": true,
+        "data": {
+          "code": "STALE_WAIT",
+          "messageKey": "pa.error.stale_wait",
+          "scope": "task",
+          "inputId": "01949000-0000-7000-8000-000000000031",
+          "taskId": "task-b",
+          "revision": "1",
+          "intake": "notAccepted",
+          "action": "refresh"
+        }
+      },
+      "expect": "旧答复不替代新问题"
+    }
+  ],
+  "events": [
+    {
+      "name": "pa-changed",
+      "payload": {
+        "v": 1,
+        "epoch": "e1",
+        "seq": "11",
+        "kind": "asset",
+        "taskId": "task-b",
+        "turnId": "turn-b2"
+      }
+    },
+    {
+      "name": "pa-text",
+      "payload": {
+        "v": 1,
+        "epoch": "e1",
+        "taskId": "task-b",
+        "turnId": "turn-b2",
+        "messageId": "reply-b2",
+        "part": "1",
+        "text": "正在整理第三天的安排"
+      }
+    },
+    {
+      "name": "pa-selected",
+      "payload": {
+        "v": 1,
+        "epoch": "e1",
+        "selections": [
+          {
+            "selectionId": "pick-1",
+            "name": "资料.md"
+          }
+        ]
+      }
+    }
+  ],
+  "sourceUtf8": {
+    "asset-a1": "# SQLite FTS5\n",
+    "asset-b1": "<p>第三天：原计划</p>",
+    "asset-b2": "<p>第三天：盐田海鲜粥</p>"
+  }
+}
