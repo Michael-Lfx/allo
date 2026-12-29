@@ -21,13 +21,32 @@ use rpi_ai::{
     event_stream::create_assistant_message_event_stream_with_cancellation,
     model::{OpenaiCompletionsCompat, OpenaiThinkingFormat},
     providers::openai_completions::OpenAiCompletionsProvider,
-    types::Api,
+    types::{Api, InputModality},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 // Probes stay pinned, even if the desktop can use other models.
 const ROUTE: &str = "AIPC-qwen3.8-flash";
+pub const CLOUD_ROUTES: [&str; 3] =
+    ["AIPC-deepseek-v4.1-flash", ROUTE, "AIPC-deepseek-v4-flash"];
+
+/// The first permitted text route determines the current input capabilities.
+pub fn capabilities(catalog: &AvailableModels) -> (bool, Option<bool>) {
+    let Some(routes) = permitted_routes(catalog, &CLOUD_ROUTES, 0).ok() else {
+        return (false, None);
+    };
+    let Some(first) = routes.first() else {
+        return (false, None);
+    };
+    let vision = catalog
+        .cloud
+        .iter()
+        .find(|m| m.id == first.id)
+        .and_then(|m| m.supports_vision);
+    (true, vision)
+}
+
 // Only Qwen has a verified provider-side spelling in usageByTurn.
 fn matches_receipt(route: &str, model: &str) -> bool {
     model == route || (route == ROUTE && model == "qwen3.8-flash")
@@ -92,6 +111,7 @@ struct Binding {
     http: reqwest::Client,
     model: Model,
     priority: &'static [&'static str],
+    required_level: u8,
     routes: Mutex<Vec<Model>>,
     probe_limit: Option<usize>,
     turns: Mutex<Turns>,
@@ -210,6 +230,9 @@ fn entitled_model(
         "flowy",
         endpoint.as_str(),
     );
+    if entry.supports_vision == Some(true) {
+        model.input.push(InputModality::Image);
+    }
     model.context_window = entry.context_window;
     model.max_tokens = match entry.max_tokens {
         0 => OUTPUT_LIMIT,
@@ -267,17 +290,36 @@ fn unavailable_before_start(detail: &str) -> bool {
     ) {
         return false;
     }
-    serde_json::from_str::<Value>(body).is_ok_and(|error| {
-        matches!(
-            error["error"]["code"].as_str(),
-            Some(
-                "model_not_found"
-                    | "model_unavailable"
-                    | "model_overloaded"
-                    | "no_available_channel"
-            )
-        )
-    })
+    // Only an unambiguous model rejection permits another billable request.
+    // Extra signals or duplicate keys may contradict the stated code.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Rejection<'a> {
+        #[serde(borrow)]
+        error: ModelError<'a>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ModelError<'a> {
+        code: &'a str,
+        #[serde(rename = "type")]
+        kind: Option<&'a str>,
+        message: Option<&'a str>,
+    }
+    let Ok(Rejection { error }) = serde_json::from_str(body) else {
+        return false;
+    };
+    matches!(
+        error.code,
+        "model_not_found"
+            | "model_unavailable"
+            | "model_overloaded"
+            | "no_available_channel"
+    ) && error.kind.is_none_or(|kind| kind == error.code)
+        && error.message.is_none_or(|msg| {
+            msg == error.code
+                || msg.eq_ignore_ascii_case(&error.code.replace('_', " "))
+        })
 }
 
 // Pi shares its run token across tool steps and cancels it on exit.
@@ -448,6 +490,7 @@ impl Gateway {
             http,
             model,
             priority: routes,
+            required_level,
             routes: Mutex::new(eligible),
             probe_limit,
             turns: Mutex::default(),
@@ -460,9 +503,13 @@ impl Gateway {
     /// The host fences catalog updates by account and generation. Keep
     /// Pi's logical binding stable while the permitted physical models change.
     pub fn refresh_catalog(&self, catalog: &AvailableModels) {
-        if self.0.probe_limit.is_none() {
-            let routes = permitted_routes(catalog, self.0.priority, 0)
-                .unwrap_or_default();
+        if self.0.probe_limit.is_none() && !self.is_revoked() {
+            let routes = permitted_routes(
+                catalog,
+                self.0.priority,
+                self.0.required_level,
+            )
+            .unwrap_or_default();
             *self
                 .0
                 .routes
@@ -471,8 +518,17 @@ impl Gateway {
         }
     }
 
+    pub fn revoke(&self) {
+        self.0.closed.store(true, Ordering::Release);
+    }
+
+    pub fn is_revoked(&self) -> bool {
+        self.0.closed.load(Ordering::Acquire)
+    }
+
     pub fn has_route(&self) -> bool {
-        self.0.routes.lock().is_ok_and(|routes| !routes.is_empty())
+        !self.is_revoked()
+            && self.0.routes.lock().is_ok_and(|routes| !routes.is_empty())
     }
 
     pub fn owner(&self) -> &str {
@@ -511,7 +567,7 @@ impl Gateway {
 
     fn session(&self) -> Result<Session, &'static str> {
         let binding = &self.0;
-        if binding.closed.load(Ordering::Acquire) {
+        if self.is_revoked() {
             return Err(SESSION_CHANGED);
         }
         if let Some(session) = binding.store.load()
@@ -520,10 +576,11 @@ impl Gateway {
             })
             && <[u8; 32]>::from(Sha256::digest(&session.access_token))
                 == binding.login
+            && !self.is_revoked()
         {
             return Ok(session);
         }
-        binding.closed.store(true, Ordering::Release);
+        self.revoke();
         Err(SESSION_CHANGED)
     }
 
@@ -610,6 +667,22 @@ impl Gateway {
                     .map(|r| r.rejected)
             })
             .unwrap_or(0);
+        let needs_vision = context.messages.iter().any(|message| {
+            let blocks = match message {
+                rpi_ai::Message::User(user) => match &user.content {
+                    rpi_ai::UserContent::Text(_) => return false,
+                    rpi_ai::UserContent::Blocks(blocks) => blocks,
+                },
+                rpi_ai::Message::ToolResult(tool) => &tool.content,
+                rpi_ai::Message::Assistant(assistant) => &assistant.content,
+            };
+            blocks
+                .iter()
+                .any(|block| matches!(block, rpi_ai::Content::Image(_)))
+        });
+        let eligible = |model: &Model| {
+            !needs_vision || model.input.contains(&InputModality::Image)
+        };
         let inference = uuid::Uuid::now_v7().to_string();
         'routes: for (index, &id) in binding.priority.iter().enumerate() {
             if rejected & (1 << index) != 0 {
@@ -617,7 +690,7 @@ impl Gateway {
             }
             let session = self.current_session().await?;
             let signal = tx.cancellation_token();
-            if signal.is_cancelled() || binding.closed.load(Ordering::Acquire) {
+            if signal.is_cancelled() || self.is_revoked() {
                 return Err("request cancelled");
             }
             let Some(model) = binding
@@ -625,7 +698,7 @@ impl Gateway {
                 .lock()
                 .map_err(|_| "routes unavailable")?
                 .iter()
-                .find(|m| m.id == id)
+                .find(|m| m.id == id && eligible(m))
                 .cloned()
             else {
                 continue;
@@ -647,9 +720,22 @@ impl Gateway {
                     let detail =
                         error.error_message.as_deref().unwrap_or_default();
                     let retry = !started
-                        && index + 1 < binding.priority.len()
                         && *reason == ErrorReason::Error
-                        && unavailable_before_start(detail);
+                        && unavailable_before_start(detail)
+                        && !self.is_revoked()
+                        && binding.routes.lock().is_ok_and(|routes| {
+                            binding
+                                .priority
+                                .iter()
+                                .enumerate()
+                                .skip(index + 1)
+                                .any(|(next, id)| {
+                                    rejected & (1 << next) == 0
+                                        && routes.iter().any(|route| {
+                                            route.id == *id && eligible(route)
+                                        })
+                                })
+                        });
                     let class = failure_class(detail);
                     self.record(
                         &turn,
@@ -950,23 +1036,24 @@ fn reconcile(
     let [call] = usage.calls.as_slice() else {
         return None;
     };
+    let [credits, prompt, completion] = [
+        call.credit_consumed?,
+        call.prompt_tokens?,
+        call.completion_tokens?,
+    ];
     (usage.turn_id == id
-        && usage.call_count == 1
+        && usage.call_count == Some(1)
         && matches_receipt(route, &call.model_name)
         && call.call_status.eq_ignore_ascii_case("success")
-        && call.prompt_tokens > 0
-        && call.completion_tokens > 0
-        && call.credit_consumed > 0
-        && call.credit_consumed == usage.credits_consumed)
-        .then_some([
-            call.credit_consumed,
-            call.prompt_tokens,
-            call.completion_tokens,
-        ])
+        && prompt > 0
+        && completion > 0
+        && credits > 0
+        && credits == usage.credits_consumed?)
+        .then_some([credits, prompt, completion])
 }
 
 #[cfg(test)]
-mod routing_tests;
+pub(crate) mod routing_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1188,13 +1275,13 @@ mod tests {
     fn receipt_must_prove_one_matching_successful_call_and_charge() {
         let mut row = TurnCreditUsage {
             turn_id: "a".into(),
-            call_count: 1,
-            credits_consumed: 4,
+            call_count: Some(1),
+            credits_consumed: Some(4),
             calls: vec![TurnCreditUsageCall {
                 model_name: ROUTE.into(),
-                prompt_tokens: 20,
-                completion_tokens: 10,
-                credit_consumed: 4,
+                prompt_tokens: Some(20),
+                completion_tokens: Some(10),
+                credit_consumed: Some(4),
                 call_status: "SUCCESS".into(),
                 ..TurnCreditUsageCall::default()
             }],
@@ -1207,22 +1294,22 @@ mod tests {
         assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls[0].call_status = "SUCCESS".into();
         assert_eq!(reconcile("b", &row, ROUTE), None);
-        row.call_count = 2;
+        row.call_count = Some(2);
         assert_eq!(reconcile("a", &row, ROUTE), None);
-        row.call_count = 1;
+        row.call_count = Some(1);
         row.calls.push(row.calls[0].clone());
         assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls.pop();
         row.calls[0].call_status = "pending".into();
         assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls[0].call_status = "success".into();
-        row.credits_consumed = 0;
+        row.credits_consumed = Some(0);
         assert_eq!(reconcile("a", &row, ROUTE), None);
-        // Both amounts default to zero when missing in the account DTO.
-        row.calls[0].credit_consumed = 0;
+        // An explicit zero is not proof of a positive settled charge.
+        row.calls[0].credit_consumed = Some(0);
         assert_eq!(reconcile("a", &row, ROUTE), None);
-        row.credits_consumed = 4;
-        row.calls[0].credit_consumed = 4;
+        row.credits_consumed = Some(4);
+        row.calls[0].credit_consumed = Some(4);
         row.calls[0].model_name = "deepseek-v4.1-flash".into();
         assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls[0].model_name = "another model".into();

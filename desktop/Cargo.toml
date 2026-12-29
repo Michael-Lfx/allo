@@ -1,0 +1,28 @@
+[package]
+name = "flowy-pa-desktop"
+description = "Flowy desktop host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+flowy-pa-client.workspace = true
+flowy-platform.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tauri = { version = "=2.13.1", features = ["custom-protocol", "tray-icon"] }
+tauri-plugin-single-instance = "=2.5.5"
+tokio.workspace = true
+
+[dev-dependencies]
+tauri = { version = "=2.13.1", features = ["test"] }
+tempfile = "3"
+
+[lints]
+workspace = true

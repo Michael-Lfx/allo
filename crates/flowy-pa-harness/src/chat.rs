@@ -1,6 +1,6 @@
-use super::{Asset, Outcome, id};
+use super::{Asset, Input, InputError, InputKind, Outcome, UploadBinding, id};
 use flowy_platform::{fs, persistence::ensure_no_symlink_components};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 use tokio_util::sync::CancellationToken;
@@ -12,16 +12,42 @@ pub struct Message {
     pub text: String,
     pub assets: Vec<Asset>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
+    #[serde(default)]
+    pub kind: InputKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_sha256: Vec<String>,
 }
 
 impl Message {
-    pub(super) fn input(key: &str, text: &str) -> Self {
+    pub(super) fn input(input: Input, uploads: &[UploadBinding]) -> Self {
         Self {
-            id: key.to_owned(),
+            id: input.input_id,
             reply_to: None,
-            text: text.to_owned(),
+            text: input.text,
             assets: vec![],
-            status: "queued".into(),
+            status: if input.task_id.is_some() {
+                "linked"
+            } else {
+                "queued"
+            }
+            .into(),
+            task_id: input.task_id,
+            expected_revision: input.expected_revision,
+            kind: input.kind,
+            wait_id: input.wait_id,
+            upload_ids: input.upload_ids,
+            upload_names: uploads.iter().map(|u| u.name.clone()).collect(),
+            upload_sha256: uploads.iter().map(|u| u.sha256.clone()).collect(),
         }
     }
 
@@ -32,6 +58,13 @@ impl Message {
             text: text.into(),
             assets,
             status: "sent".into(),
+            task_id: None,
+            expected_revision: None,
+            kind: InputKind::Message,
+            wait_id: None,
+            upload_ids: vec![],
+            upload_names: vec![],
+            upload_sha256: vec![],
         }
     }
 }
@@ -65,6 +98,10 @@ pub struct Task {
 pub struct Request {
     pub parent: String,
     pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_ids: Vec<String>,
 }
 
 impl Task {
@@ -82,11 +119,34 @@ impl Task {
             requests: vec![Request {
                 parent: parent.to_owned(),
                 brief: brief.to_owned(),
+                revision: Some(1),
+                upload_ids: vec![],
             }],
             status: "queued".into(),
             report: None,
             staged: vec![],
             revision_base: None,
+        }
+    }
+    pub(super) fn amend(
+        &mut self,
+        parent: &str,
+        brief: &str,
+        upload_ids: Vec<String>,
+    ) {
+        self.advance_revision();
+        self.requests.push(Request {
+            parent: parent.into(),
+            brief: brief.into(),
+            revision: Some(self.revision),
+            upload_ids,
+        });
+        self.feedback.clear();
+        self.progress = None;
+        self.pending_input = None;
+        self.report = None;
+        if !matches!(self.status.as_str(), "stopped" | "paused") {
+            self.status = "queued".into();
         }
     }
     pub(super) fn advance_revision(&mut self) {
@@ -125,8 +185,14 @@ pub struct Store {
     clippy::disallowed_methods,
     reason = "This is the path gateway. SQLite receives an extended-length Windows path."
 )]
-fn open_database(path: &Path) -> rusqlite::Result<Connection> {
-    Connection::open(flowy_platform::persistence::windows_extended_path(path))
+fn open_database(
+    path: &Path,
+    flags: OpenFlags,
+) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
+        flowy_platform::persistence::windows_extended_path(path),
+        flags,
+    )
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -134,6 +200,31 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl Store {
+    pub(super) fn read_snapshot(root: &Path) -> Outcome<Snapshot> {
+        let db_path = root.join("chats.sqlite3");
+        let lock_path = root.join("owner.lock");
+        ensure_no_symlink_components(&db_path).map_err(err)?;
+        ensure_no_symlink_components(&lock_path).map_err(err)?;
+        if !fs::exists(&db_path).map_err(err)?
+            && !fs::exists(&lock_path).map_err(err)?
+        {
+            return Ok(Snapshot {
+                messages: Vec::new(),
+                tasks: Vec::new(),
+            });
+        }
+        let lock = fs::open_regular_reader(&lock_path).map_err(err)?;
+        lock.try_lock().map_err(err)?;
+        let db = open_database(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(err)?;
+        Self {
+            db,
+            active: HashMap::new(),
+            _lock: lock,
+        }
+        .snapshot()
+    }
+
     pub(super) fn open(root: &Path) -> Outcome<Self> {
         let db_path = root.join("chats.sqlite3");
         let lock_path = root.join("owner.lock");
@@ -150,7 +241,7 @@ impl Store {
         )
         .map_err(err)?;
         lock.try_lock().map_err(err)?;
-        let db = open_database(&db_path).map_err(err)?;
+        let db = open_database(&db_path, OpenFlags::default()).map_err(err)?;
         db.execute_batch("PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS chat_message(id TEXT PRIMARY KEY,parent TEXT,body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS parent_message ON chat_message(parent);
@@ -169,25 +260,142 @@ impl Store {
         })
     }
 
-    pub(super) fn accepted(&self, id: &str, text: &str) -> Outcome<bool> {
-        let matches = self.db.query_row(
-            "SELECT parent IS NULL AND json_extract(body,'$.text')=?1 FROM chat_message WHERE id=?2
-             UNION ALL SELECT 0 FROM task_chat WHERE id=?2 ORDER BY 1 LIMIT 1",
-            params![text, id], |row| row.get::<_, bool>(0),
-        ).optional().map_err(err)?;
-        match matches {
-            Some(false) => Err("message id already in use".into()),
-            _ => Ok(matches.is_some()),
-        }
+    pub(super) fn message(&self, id: &str) -> Outcome<Option<Message>> {
+        let raw = self
+            .db
+            .query_row(
+                "SELECT body FROM chat_message WHERE id=?",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(err)?;
+        raw.map(|s| serde_json::from_str(&s).map_err(err))
+            .transpose()
+    }
+
+    pub(super) fn has_task(&self, id: &str) -> Outcome<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_chat WHERE id=?)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(err)
     }
     pub(super) fn add(&self, msg: &Message) -> Outcome<()> {
         insert(&self.db, msg)
     }
+    pub(super) fn accept(
+        &mut self,
+        msg: &Message,
+        uploads: &[UploadBinding],
+        task: Option<&Task>,
+    ) -> Result<(), InputError> {
+        let mut body =
+            serde_json::to_value(msg).map_err(|_| InputError::InvalidInput)?;
+        let tx = self.db.transaction().map_err(|_| InputError::Unconfirmed)?;
+        if !uploads.is_empty() {
+            let claimed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_message AS m, json_each(m.body,'$.upload_ids') AS u
+                 WHERE m.parent IS NULL AND u.value IN (SELECT value FROM json_each(?)))",
+                [body["upload_ids"].to_string()], |r|r.get(0),
+            ).map_err(|_| InputError::Unconfirmed)?;
+            if claimed {
+                return Err(InputError::InvalidInput);
+            }
+            // Only this private record retains the authorized excerpts. Message
+            // deserialization deliberately ignores them on all public reads.
+            body["private_uploads"] = serde_json::to_value(
+                uploads.iter().map(|u| &u.text).collect::<Vec<_>>(),
+            )
+            .map_err(|_| InputError::InvalidInput)?;
+        }
+        tx.execute(
+            "INSERT INTO chat_message(id,parent,body) VALUES(?,NULL,?)",
+            params![msg.id, body.to_string()],
+        )
+        .map_err(|_| InputError::Unconfirmed)?;
+        if let Some(t) = task {
+            persist(&tx, t).map_err(|_| InputError::Unconfirmed)?;
+        }
+        tx.commit().map_err(|_| InputError::Unconfirmed)
+    }
+
+    // Main can finish parsing an older input after a sidebar edit was
+    // accepted. Keep each immutable revision but present inputs in user order.
+    pub(super) fn order_requests(&self, task: &mut Task) -> Outcome<()> {
+        let parents =
+            task.requests.iter().map(|r| &r.parent).collect::<Vec<_>>();
+        let mut stmt = self.db.prepare(
+            "SELECT id,rowid FROM chat_message WHERE parent IS NULL AND id IN
+                (SELECT value FROM json_each(?))").map_err(err)?;
+        let order = stmt
+            .query_map([serde_json::to_string(&parents).map_err(err)?], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(err)?
+            .collect::<Result<HashMap<_, _>, _>>()
+            .map_err(err)?;
+        if parents.iter().any(|id| !order.contains_key(*id)) {
+            return Err("missing task input".into());
+        }
+        task.requests.sort_by_key(|r| order[&r.parent]);
+        Ok(())
+    }
+
+    pub(super) fn references(
+        &self,
+        task: &Task,
+    ) -> Outcome<Vec<serde_json::Value>> {
+        use serde_json::json;
+        let mut data = Vec::new();
+        let mut budget: usize = 64 * 1024;
+        for req in task.requests.iter().filter(|r| !r.upload_ids.is_empty()) {
+            let raw: String = self.db.query_row(
+                "SELECT body FROM chat_message WHERE id=? AND parent IS NULL",
+                [&req.parent], |r|r.get(0)).map_err(err)?;
+            #[derive(Deserialize)]
+            struct Material {
+                upload_ids: Vec<String>,
+                upload_names: Vec<String>,
+                private_uploads: Vec<String>,
+                task_id: Option<String>,
+            }
+            let source: Material = serde_json::from_str(&raw)
+                .map_err(|_| "invalid upload record")?;
+            if source.task_id.as_ref().is_some_and(|id| id != &task.id) {
+                return Err("upload belongs to another task".into());
+            }
+            for id in &req.upload_ids {
+                let i = source
+                    .upload_ids
+                    .iter()
+                    .position(|u| u == id)
+                    .ok_or("unbound upload")?;
+                let name =
+                    source.upload_names.get(i).ok_or("missing upload name")?;
+                let text = source
+                    .private_uploads
+                    .get(i)
+                    .ok_or("missing upload data")?;
+                let item = if text.is_empty() || text.len() > budget {
+                    json!({"upload_id":id,"name":name,"unread":true})
+                } else {
+                    budget -= text.len();
+                    json!({"upload_id":id,"name":name,"text":text})
+                };
+                data.push(item);
+            }
+        }
+        Ok(data)
+    }
+
     pub(super) fn settle(&self, msg: &Message) -> Outcome<()> {
         self.db
             .execute(
-                "UPDATE chat_message SET body=? WHERE id=?",
-                params![serde_json::to_string(msg).map_err(err)?, msg.id],
+                "UPDATE chat_message SET body=json_set(body,'$.status',?) WHERE id=?",
+                params![msg.status, msg.id],
             )
             .map_err(err)?;
         Ok(())
@@ -199,11 +407,13 @@ impl Store {
     ) -> Outcome<Vec<Message>> {
         rows(&self.db,
             "SELECT body FROM chat_message WHERE rowid > (SELECT rowid FROM chat_message WHERE id=?)
+             AND json_extract(body,'$.task_id') IS NULL
              AND json_extract(body,'$.status') NOT IN ('queued','running') ORDER BY rowid",
             [source])
     }
     pub(super) fn queued_input(&self) -> Outcome<bool> {
-        self.db.query_row("SELECT coalesce((SELECT json_extract(body,'$.status') FROM chat_message WHERE parent IS NULL ORDER BY rowid DESC LIMIT 1),'')='queued'",[],|r|r.get(0)).map_err(err)
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM chat_message WHERE parent IS NULL
+            AND json_extract(body,'$.task_id') IS NULL AND json_extract(body,'$.status')='queued')",[],|r|r.get(0)).map_err(err)
     }
 
     pub(super) fn tasks(&self) -> Outcome<Vec<Task>> {
@@ -214,6 +424,16 @@ impl Store {
     }
     pub(super) fn starts(&self, key: &str) -> Outcome<Vec<Task>> {
         rows(&self.db, "SELECT body FROM task_chat WHERE source=?", [key])
+    }
+
+    pub(super) fn linked(&self, parent: &str) -> Outcome<Vec<Task>> {
+        rows(
+            &self.db,
+            "SELECT body FROM task_chat WHERE source=?1 OR EXISTS (
+            SELECT 1 FROM json_each(task_chat.body,'$.requests') AS r
+            WHERE json_extract(r.value,'$.parent')=?1) ORDER BY rowid",
+            [parent],
+        )
     }
     pub(super) fn save(&self, task: &Task) -> Outcome<()> {
         persist(&self.db, task)
@@ -246,7 +466,8 @@ impl Store {
     pub(super) fn history(&self, source: &str) -> Outcome<Vec<Message>> {
         let mut messages: Vec<Message> = rows(
             &self.db,
-            "SELECT body FROM chat_message WHERE rowid < (SELECT rowid FROM chat_message WHERE id=?) ORDER BY rowid DESC LIMIT 24",
+            "SELECT body FROM chat_message WHERE rowid < (SELECT rowid FROM chat_message WHERE id=?)
+             AND json_extract(body,'$.task_id') IS NULL ORDER BY rowid DESC LIMIT 24",
             [source],
         )?;
         messages.reverse();

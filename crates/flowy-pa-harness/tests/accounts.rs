@@ -439,3 +439,330 @@ async fn pending_report_reopens_only_on_request_without_a_second_writer() {
         "会议通知".as_bytes()
     );
 }
+
+#[tokio::test]
+async fn only_the_selected_copy_reaches_each_work_chat() {
+    use flowy_pa_harness::{Input, UploadBinding};
+    use sha2::{Digest, Sha256};
+    let dir = directory();
+    let docs = ["高山编号561", "海湾编号782"].map(|text| UploadBinding {
+        name: "计划.md".to_owned(),
+        text: text.to_owned(),
+        upload_id: uuid::Uuid::now_v7().to_string(),
+        sha256: format!("{:x}", Sha256::digest(text)),
+    });
+    let order = "各用指定资料写一份计划";
+    let input: Input = serde_json::from_value(json!({
+        "inputId":uuid::Uuid::now_v7().to_string(),"taskId":null,
+        "expectedRevision":null,"text":order,"kind":"message",
+        "uploadIds":[docs[0].upload_id,docs[1].upload_id],"waitId":null
+    }))
+    .unwrap();
+    let ids = input.upload_ids.clone();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let out = Arc::clone(&seen);
+    let stream = stream_fn(move |model, context, _| {
+        let has = |name: &str| context.tools.iter().any(|t| t.name == name);
+        let content = if has("chat_start") {
+            let system = context.system_prompt.as_deref().unwrap();
+            assert!(ids.iter().all(|id| system.contains(id)));
+            assert!(
+                !system.contains("高山编号561")
+                    && !system.contains("海湾编号782")
+            );
+            let n = context
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::ToolResult(_)))
+                .count();
+            if n < 2 {
+                let label = ["目标甲", "目标乙"][n];
+                Content::tool_call(
+                    format!("start-{n}"),
+                    "chat_start",
+                    json!({"title":label,"brief":label,"upload_ids":[ids[n]]}),
+                )
+            } else {
+                Content::text("done")
+            }
+        } else {
+            if has("write") {
+                let data = context
+                    .messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        Message::User(u) => Some(match &u.content {
+                            rpi_ai::UserContent::Text(t) => t.clone(),
+                            rpi_ai::UserContent::Blocks(b) => {
+                                Content::text_only(b, "")
+                            }
+                        }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                out.lock().unwrap().push(data);
+            }
+            Content::text("done")
+        };
+        reply(model, content, None)
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    h.input_submit_with_uploads(input, &docs).unwrap();
+    let snapshot = observe(&h, |s| {
+        matches!(s.messages[0].status.as_str(), "interrupted" | "done")
+            && (s.tasks.len() != 2 || seen.lock().unwrap().len() == 2)
+    })
+    .await;
+    assert_eq!(snapshot.tasks.len(), 2);
+    let records = seen.lock().unwrap();
+    for (n, label) in ["目标甲", "目标乙"].iter().enumerate() {
+        let data = records.iter().find(|line| line.contains(label)).unwrap();
+        assert!(data.contains(&docs[n].text));
+        assert!(!data.contains(&docs[1 - n].text));
+        assert!(!json!(snapshot).to_string().contains(&docs[n].text));
+    }
+}
+
+#[tokio::test]
+async fn a_different_inputs_upload_cannot_be_assigned_to_work() {
+    let dir = directory();
+    let forged = uuid::Uuid::now_v7().to_string();
+    let stream = stream_fn(move |model, _, _| {
+        reply(
+            model,
+            Content::tool_call(
+                "start",
+                "chat_start",
+                json!({"title":"选择计划","brief":"选取甲","upload_ids":[forged]}),
+            ),
+            None,
+        )
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    h.submit("整理计划").unwrap();
+    let state = observe(&h, |s| s.messages[0].status == "interrupted").await;
+    assert!(state.tasks.is_empty());
+}
+
+#[tokio::test]
+async fn meal_edits_use_intake_order_without_losing_the_other_day_or_task() {
+    const A: &str = "A 的研究说明";
+    const B: &str = "B 的深圳行程";
+    const EARLY: &str = "第二天增加博物馆，第三天晚餐改吃海鲜粥";
+    const LATE: &str = "第三天晚餐改吃火锅";
+    const V1: &str = "第一天公园，第二天海边，第三天晚餐米饭";
+    let stream = stream_fn(|model, context, _| {
+        let has = |name: &str| context.tools.iter().any(|t| t.name == name);
+        let user = context
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| {
+                if let Message::User(u) = m
+                    && let rpi_ai::UserContent::Text(s) = &u.content
+                {
+                    Some(s.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let tool = |name: &str, args| Content::tool_call(name, name, args);
+        let content = match context.messages.last().unwrap() {
+            Message::User(_) if has("chat_start") => match user {
+                A | B => tool("chat_start", json!({"title":user,"brief":user})),
+                EARLY => tool("chat_list", json!({})),
+                _ => panic!("sidebar must not reach Main"),
+            },
+            Message::ToolResult(r) if r.tool_name == "chat_list" => {
+                let tasks: Vec<serde_json::Value> =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                let b = tasks.iter().find(|t| t["title"] == B).unwrap();
+                tool("chat_send", json!({"task":b["id"],"message":user}))
+            }
+            Message::User(_) if has("write") => {
+                let mut body = if user == A { A } else { V1 }.to_owned();
+                for requirement in user.lines() {
+                    if requirement == EARLY {
+                        body = body.replace("海边", "海边与博物馆");
+                        body.truncate(body.find("晚餐").unwrap());
+                        body.push_str("晚餐海鲜粥");
+                    } else if requirement == LATE {
+                        body.truncate(body.find("晚餐").unwrap());
+                        body.push_str("晚餐火锅");
+                    }
+                }
+                tool("write", json!({"name":"计划.md","content":body}))
+            }
+            Message::ToolResult(r) if r.tool_name == "write" => tool(
+                "execute_action",
+                json!({"action_name":"core:show_file","json_args":{"path":"计划.md"}}),
+            ),
+            Message::User(_) if has("say") => {
+                tool("say", json!({"text":"已完成","complete":true}))
+            }
+            _ => Content::text("done"),
+        };
+        reply(model, content, None)
+    });
+    for (main_first, wait_for_main, expected) in [
+        (
+            true,
+            false,
+            "第一天公园，第二天海边与博物馆，第三天晚餐火锅",
+        ),
+        (true, true, "第一天公园，第二天海边与博物馆，第三天晚餐火锅"),
+        (
+            false,
+            false,
+            "第一天公园，第二天海边与博物馆，第三天晚餐海鲜粥",
+        ),
+    ] {
+        let dir = directory();
+        let h = open(dir.path(), FIRST, stream.clone()).unwrap();
+        let a = h.submit(A).unwrap();
+        let b = h.submit(B).unwrap();
+        let first = observe(&h, |s| {
+            s.tasks.len() == 2 && s.tasks.iter().all(|t| t.status == "done")
+        })
+        .await;
+        let task = &first.tasks[1];
+        let old = first
+            .messages
+            .iter()
+            .find(|m| m.reply_to.as_ref() == Some(&b))
+            .unwrap();
+        let v1 = &old.assets[0].id;
+        assert_eq!(h.open_asset(&b, v1).unwrap(), V1.as_bytes());
+        let main = if main_first {
+            Some(h.submit(EARLY).unwrap())
+        } else {
+            None
+        };
+        if wait_for_main {
+            observe(&h, |s| {
+                s.tasks[1].revision == 2 && s.tasks[1].status == "done"
+            })
+            .await;
+        }
+        let side_id = uuid::Uuid::now_v7().to_string();
+        h.input_submit(serde_json::from_value(json!({
+            "inputId":side_id,"taskId":task.id,"expectedRevision":if wait_for_main {"2"} else {"1"},
+            "kind":"message","text":LATE,"uploadIds":[],"waitId":null
+        })).unwrap()).unwrap();
+        let main_id = main.unwrap_or_else(|| h.submit(EARLY).unwrap());
+        let last = if main_first { &side_id } else { &main_id };
+        let result = observe(&h, |s| {
+            s.tasks[1].revision == 3 && s.tasks[1].status == "done"
+        })
+        .await;
+        assert_eq!(result.tasks.len(), 2);
+        assert_eq!(json!(result.tasks[0]), json!(first.tasks[0]));
+        assert_eq!(result.tasks[0].source, a);
+        assert_eq!(result.tasks[1].source, b);
+        assert_eq!(result.tasks[1].received, 3);
+        assert_eq!(h.open_asset(&b, v1).unwrap(), V1.as_bytes());
+        let replies = result
+            .messages
+            .iter()
+            .filter(|m| {
+                m.assets
+                    .iter()
+                    .any(|f| f.task == task.id && f.revision == 3)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].reply_to.as_ref(), Some(last));
+        assert_eq!(
+            h.open_asset(last, &replies[0].assets[0].id).unwrap(),
+            expected.as_bytes()
+        );
+    }
+}
+
+#[tokio::test]
+async fn later_main_cannot_reuse_a_previous_messages_real_upload() {
+    use flowy_pa_harness::UploadBinding;
+    use sha2::{Digest, Sha256};
+    let dir = directory();
+    let private = "光帆编号19";
+    let upload = UploadBinding {
+        upload_id: uuid::Uuid::now_v7().to_string(),
+        sha256: format!("{:x}", Sha256::digest(private)),
+        name: "计划.md".into(),
+        text: private.into(),
+    };
+    let previous = upload.upload_id.clone();
+    let task = Arc::new(std::sync::OnceLock::<String>::new());
+    let target = task.clone();
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let calls = blocked.clone();
+    let stream = stream_fn(move |model, context, _| {
+        let main = context.tools.iter().any(|tool| tool.name == "chat_start");
+        let content = match context.messages.last().unwrap() {
+            Message::User(u) if main => {
+                let rpi_ai::UserContent::Text(text) = &u.content else {
+                    panic!("text required")
+                };
+                assert!(
+                    !context
+                        .system_prompt
+                        .as_deref()
+                        .unwrap()
+                        .contains(private)
+                );
+                if text == "记录甲" {
+                    Content::tool_call(
+                        "new",
+                        "chat_start",
+                        json!({"title":"甲","brief":"记录甲","upload_ids":[previous]}),
+                    )
+                } else {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if text == "整理乙" {
+                        Content::tool_call(
+                            "other",
+                            "chat_start",
+                            json!({"title":"乙","brief":"整理乙","upload_ids":[previous]}),
+                        )
+                    } else {
+                        Content::tool_call(
+                            "edit",
+                            "chat_send",
+                            json!({"task":target.get().unwrap(),"message":"改稿","upload_ids":[previous]}),
+                        )
+                    }
+                }
+            }
+            _ => Content::text("done"),
+        };
+        reply(model, content, None)
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    let input = serde_json::from_value(json!({
+        "inputId":uuid::Uuid::now_v7().to_string(),"taskId":null,"expectedRevision":null,
+        "kind":"message","text":"记录甲","uploadIds":[upload.upload_id],"waitId":null
+    })).unwrap();
+    h.input_submit_with_uploads(input, &[upload]).unwrap();
+    let first =
+        observe(&h, |s| s.messages[0].status == "done" && s.tasks.len() == 1)
+            .await;
+    task.set(first.tasks[0].id.clone()).unwrap();
+    for text in ["整理乙", "改稿"] {
+        let key = h.submit(text).unwrap();
+        let s = observe(&h, |s| {
+            s.messages.iter().any(|m| {
+                m.id == key
+                    && matches!(m.status.as_str(), "interrupted" | "done")
+            })
+        })
+        .await;
+        assert_eq!(s.tasks.len(), 1);
+        assert_eq!(s.tasks[0].revision, 1);
+        assert_eq!(s.tasks[0].requests.len(), 1);
+        assert!(h.input_get(&key).unwrap().links.is_empty());
+    }
+    assert_eq!(blocked.load(Ordering::SeqCst), 2);
+}
