@@ -42,3 +42,9 @@
 未发纯文本草稿与未决请求分开。先与 #878 确认冷启恢复 inputId 的来源，未定不新增存储或命令。未知效果仅 pa_input_get 查原键。禁写重试并测双击、重挂、断网恢复和暂停队列。T6 补在途低频只读对账、丢末帧、重启与双任务隔离。
 
 每次按 [TEAM](../docs/TEAM.md) 记录候选、首败、同输入复跑、实物、未证项及回退点。运行 bun run check:frontend、署名测试和暂存差异检查。前端离线通过、跨端联调、独立复验分别记录，作者不自签。
+
+## 独立生产预览复验
+
+先运行 `bun run check:frontend`，再运行 `bun run build:workspace-preview`。后者使用同一 Vite 构建和 B1 产物检查，在 `.scratch/workspace-preview` 单独输出可挂载模块，不替换桌面 dist。矩阵用 Node 和外部 Playwright Core，环境变量 B1_PLAYWRIGHT 指向模块，B1_HEADLESS 指向 Chromium 可执行文件。执行 `bun run test:matrix`，截图在 `.scratch/visual` 新时间目录。只用浏览器进程提供合成端口，产物不含样本。
+
+矩阵核查 5 个页面、两套主题、明暗、中英文、360/767/768/1280 像素，核对字体实载、溢出、弹窗释放和零外网。用量只读已约定的本月个人汇总。其他周期、分桶、来源和本机任务为显示层注入反例，不定义新 IPC，不表示已有 U0/U1 流水。跨进程恢复仍需宿主原键。任务 32 未启动前保持应用目录不变。

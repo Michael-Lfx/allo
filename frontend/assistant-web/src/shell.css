@@ -1,4 +1,4 @@
-main { min-height: 100dvh; display: grid; place-items: center; padding: 4rem 1rem; }
+.locked-shell { min-height: 100dvh; display: grid; place-items: center; padding: 4rem 1rem; }
 .language {
   position: absolute;
   top: 1rem;
@@ -10,10 +10,10 @@ main { min-height: 100dvh; display: grid; place-items: center; padding: 4rem 1re
   font-size: .875rem;
 }
 .language:hover { color: var(--flowy-ink); }
-section { text-align: center; }
-section svg { color: var(--flowy-accent); }
-h1 { margin: .5rem 0 0; font-size: 2.25rem; font-weight: 600; letter-spacing: -.04em; }
-section p { margin: .25rem 0 2rem; color: var(--flowy-muted); }
+.locked-shell section { text-align: center; }
+.locked-shell section svg { color: var(--flowy-accent); }
+.locked-shell h1 { margin: .5rem 0 0; font-size: 2.25rem; font-weight: 600; letter-spacing: -.04em; }
+.locked-shell section p { margin: .25rem 0 2rem; color: var(--flowy-muted); }
 dl { display: flex; justify-content: space-between; border-top: 1px solid var(--flowy-line); padding-top: 1rem; }
 dd { margin: 0; font-weight: 600; }
 

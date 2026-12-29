@@ -36,6 +36,7 @@ export class SessionController {
   private high = -1n;
   private pending = new Map<string,bigint>();
   view:View = {};
+  targetTask?:string;
   anchor?:string;
   files?:FileStore;
   inputs?:InputQueue;
@@ -74,7 +75,8 @@ export class SessionController {
       this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start(),intent=>{
         if (intent.uploadIds.length && (this.features(intent.taskId)?.upload.state!=="available" ||
             !this.files?.ready(intent.taskId,intent.uploadIds))) return false;
-        if (intent.taskId===null) return this.view.capabilities?.features.text.state==="available";
+        if (intent.kind==="message" && this.features(intent.taskId)?.text.state!=="available") return false;
+        if (intent.taskId===null) return true;
         const task=this.view.snapshot?.tasks.find(row=>row.taskId===intent.taskId);
         return !!task && matchesTarget(task,intent);
       },()=>void this.refreshTasks(),intent=>{
@@ -167,6 +169,7 @@ export class SessionController {
     this.publish(this.exiting ? {error:"logout"} : {});
   }
   private resetScope(epoch:string|null) {
+    this.targetTask=undefined;
     this.anchor=undefined;
     this.files?.close();
     this.files=undefined;
@@ -200,7 +203,10 @@ export class SessionController {
         }
         if (marker <= this.high || this.view.session?.state !== "signedIn") return;
         this.high = marker;
-        for (const chat of this.chats.values()) void chat.refresh();
+        for (const chat of this.chats.values()) {
+          void chat.refresh();
+          if (chat.taskId!==null) void this.loadFeatures(chat.taskId);
+        }
         void this.hydrate();
       });
   }
@@ -258,6 +264,31 @@ export class SessionController {
     }
     return reply.data as Data<C>;
   }
+  private async snapshotPages(restart=true):Promise<Data<"pa_snapshot_get">|undefined> {
+    const gen=this.generation;
+    const first=await this.read("pa_snapshot_get",{});
+    if (!first || gen!==this.generation) return;
+    const tasks=[...first.tasks];
+    const cursors=new Set<string>();
+    let cursor=first.nextCursor;
+    try {
+      while (cursor) {
+        if (cursors.has(cursor) || cursors.size>=100) throw Error("Invalid snapshot cursor");
+        cursors.add(cursor);
+        const page=await this.read("pa_snapshot_get",{cursor});
+        if (!page || gen!==this.generation) return;
+        if (page.seq!==first.seq || page.mainChatId!==first.mainChatId) throw Error("CURSOR_EXPIRED");
+        tasks.push(...page.tasks);
+        cursor=page.nextCursor;
+      }
+      if (new Set(tasks.map(t=>t.taskId)).size!==tasks.length) throw Error("Duplicate task");
+      return {...first,tasks,nextCursor:null};
+    } catch(error) {
+      if (gen!==this.generation) return;
+      if (restart && error instanceof Error && error.message==="CURSOR_EXPIRED") return this.snapshotPages(false);
+      throw error;
+    }
+  }
   private async hydrate() {
     if (this.view.session?.state!=="signedIn") return;
     const gen = this.generation;
@@ -271,7 +302,7 @@ export class SessionController {
     }
     const self = this;
     await Promise.all([
-      task("snapshot",this.read("pa_snapshot_get",{}),snapshot => {
+      task("snapshot",this.snapshotPages(),snapshot => {
         if (BigInt(snapshot.seq) < this.high) return;
         this.high = BigInt(snapshot.seq);
         this.publish({...this.view,snapshot});
@@ -300,7 +331,7 @@ export class SessionController {
     if (this.view.session?.state!=="signedIn") return;
     const gen = this.generation;
     try {
-      const snapshot = await this.read("pa_snapshot_get",{});
+      const snapshot = await this.snapshotPages();
       if (!snapshot || gen!==this.generation || BigInt(snapshot.seq)<this.high) return;
       this.high=BigInt(snapshot.seq);
       this.publish({...this.view,snapshot});

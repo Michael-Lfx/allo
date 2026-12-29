@@ -44,6 +44,7 @@ export function SettingsDialog({app,scale,onScale}:{app:SessionController; scale
         <option value="large">{t("large")}</option>
       </select>
     </label>
+    <Button variant="outline" onClick={()=>navigate("/usage")}>{t("usage:title")}</Button>
     <p>{t("shortcut")}</p>
     <footer>
       <Button variant="outline" onClick={()=>void app.logout()}><LogOut/>{t("logout")}</Button>

@@ -1,6 +1,8 @@
 import i18n from "i18next";
 import Detector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
+import usage from "./usage-dashboard/en/usage.json";
+import zhUsage from "./usage-dashboard/zh-CN/usage.json";
 import common from "./rome/en/common.json";
 import settings from "./rome/en/settings.json";
 import auth from "./rome/en/auth.json";
@@ -22,8 +24,8 @@ detector.addDetector({
 
 void i18n.use(detector).use(initReactI18next).init({
   resources: {
-    en: { common, settings, auth },
-    "zh-CN": { common: zhCommon, settings: zhSettings, auth: zhAuth },
+    en: { common, settings, auth, usage },
+    "zh-CN": { common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
   },
   detection: {
     order: ["preference", "navigator"], caches: [],

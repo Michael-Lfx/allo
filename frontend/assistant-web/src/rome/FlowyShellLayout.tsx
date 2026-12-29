@@ -6,6 +6,7 @@ import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvide
 import type { SessionController } from "../assistant-api/session";
 import { FileContext } from "./OutputsPanel";
 import { FileView } from "./FileView";
+import { ProjectDashboard } from "./usage-dashboard/ProjectDashboard";
 import { Library } from "../library/Library";
 import { ProfileMenu } from "./ProfileMenu";
 import { FreeGrid } from "./FreeGrid";
@@ -24,7 +25,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
   const navigate = useNavigate();
   const [scale,setScale] = useState(initialScale);
   const read = () => app.view;
-  const {session,usage} = useSyncExternalStore(app.subscribe,read,read);
+  const {session} = useSyncExternalStore(app.subscribe,read,read);
   useEffect(()=>{
     function shortcut(event:KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key===",") {
@@ -62,13 +63,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           {files && <FileView files={files}/>}
           <Routes>
             <Route path="/" element={<FreeGrid app={app}/>}/>
-            <Route path="/usage" element={<article>
-              <h1>{t("usage")}</h1>
-              <p>{t("balance")}</p>
-              <output>{usage?.balance.value ?? "—"}</output>
-              {usage?.balance.state==="partial" && <p>{t("partial")}</p>}
-              <p>{usage?.asOf ?? "—"}</p>
-            </article>}/>
+            <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
             <Route path="/settings" element={<SettingsDialog app={app} scale={scale} onScale={value=>{
               setScale(value);
               try { localStorage.setItem("flowy-ui-scale",value); } catch { /* ephemeral */ }

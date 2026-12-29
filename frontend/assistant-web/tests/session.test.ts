@@ -244,3 +244,46 @@ test("lost last event reconciles running work once, terminal tasks stop polling"
   expect(calls).not.toContain("pa_input_submit");
   app.stop();
 });
+
+test("snapshot pagination follows one seq, resets expired cursors and never mixes versions",async()=>{
+  const {app,port}=harness();
+  const base=port.send;
+  const seen:unknown[]=[];
+  port.send=async(command,request)=>{
+    if(command!=="pa_snapshot_get") return base(command,request);
+    seen.push(request.body.cursor);
+    const page=data(seen.length===1?"D1":"D2");
+    const {v,epoch,requestId}=request;
+    if(seen.length===2) return {v,epoch,requestId,ok:false,error:{
+      code:"CURSOR_EXPIRED",messageKey:"pa.error.cursor_expired",scope:"task",inputId:null,
+      taskId:null,revision:null,intake:"notApplicable",action:"refresh"}};
+    const index=request.body.cursor?1:0;
+    return {v,epoch,requestId,ok:true,data:{...page,tasks:[page.tasks[index]],nextCursor:index?null:"tail"}};
+  };
+  await app.start();
+  expect(seen).toEqual([undefined,"tail",undefined,"tail"]);
+  expect(app.view.snapshot).toEqual(data("D2"));
+  app.stop();
+});
+test("snapshot pagination stops on repeated cursor",async()=>{
+  const {app,calls,replies}=harness();
+  replies.pa_snapshot_get=()=>({...snapshot,nextCursor:"loop"});
+  await app.start();
+  expect(calls.filter(c=>c==="pa_snapshot_get")).toHaveLength(2);
+  expect(app.view.snapshot).toBeUndefined();
+  app.stop();
+});
+
+test("unconfirmed task text cannot borrow main capability",async()=>{
+  const {app,calls,replies}=harness();
+  replies.pa_snapshot_get=()=>data("H1");
+  await app.start();
+  const message={taskId:"task-b",expectedRevision:"1",waitId:"q1",kind:"message" as const,text:"answer",uploadIds:[]};
+  await app.inputs!.submit(message);
+  expect(calls).not.toContain("pa_input_submit");
+  replies.pa_capabilities_get=()=>data("M1");
+  await app.loadFeatures("task-b");
+  await app.inputs!.submit(message);
+  expect(calls.filter(c=>c==="pa_input_submit")).toHaveLength(1);
+  app.stop();
+});

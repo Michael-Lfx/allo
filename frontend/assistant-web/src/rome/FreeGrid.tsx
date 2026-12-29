@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SessionController } from "../assistant-api/session";
 import { TaskList } from "./TaskList";
@@ -7,7 +7,8 @@ import { ToolWorkspace } from "./ToolWorkspace";
 
 export function FreeGrid({app}:{app:SessionController}) {
   const {t}=useTranslation();
-  const [selected,select]=useState<string|null>(null);
+  const [selected,select]=useState<string|null>(app.targetTask??null);
+  useEffect(()=>{app.targetTask=undefined;},[app]);
   const {snapshot,capabilities}=app.view;
   const task=snapshot?.tasks.find(item=>item.taskId===selected);
   const text=capabilities?.features.text.state;

@@ -37,8 +37,8 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
     if (attempt.intent.kind==="message") setText(app.drafts.get(taskId)??"");
     void chat.refresh();
   },[attempt,app,taskId,chat,files]);
-  const disabled=taskId!==null ? !task || !actions(task).includes("message") || queue.answered(bindTask(task,"message"))
-    : app.view.capabilities?.features.text.state!=="available";
+  const hidden=taskId!==null && (!task || !actions(task).includes("message") || queue.answered(bindTask(task,"message")));
+  const disabled=hidden || app.features(taskId)?.text.state!=="available";
   return <div className="compose-area" {...drop.handlers}>
     {drop.over && <DropOverlay/>}
     <PendingUploadsList files={files} target={taskId} busy={busy}/>
@@ -55,7 +55,7 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
         {t("lookup")}
       </Button>}
     </div>}
-    {(!task || !disabled) && <ConciergeComposer text={text} busy={busy} disabled={disabled || !ready}
+    {!hidden && <ConciergeComposer text={text} busy={busy} disabled={disabled || !ready}
       attached={uploadIds.length>0} pick={upload && !busy ? source=>void files.pick(taskId,source):undefined} edit={edit} send={()=>{
       if (busy || disabled || !ready || (!text.trim() && !uploadIds.length)) return;
       void queue.submit(task ? {...bindTask(task,"message",text),uploadIds} :

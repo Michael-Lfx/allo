@@ -24,9 +24,20 @@ function themeBoot(): Plugin {
   };
 }
 
+// Keep the same local WOFF2 requirement for KaTeX as for application typography.
+const katexFonts={
+  postcssPlugin:"flowy-katex-fonts",
+  Once(root:{walkDecls:(name:string,visit:(declaration:{value:string})=>void)=>void}) {
+    root.walkDecls("src",decl=>{
+      const first=decl.value.split(",")[0];
+      if (/KaTeX_[^)]*\.woff2["']?\)\s*format\(["']woff2["']\)/.test(first)) decl.value=first;
+    });
+  },
+};
+
 export default defineConfig({
   plugins: [react(), themeBoot(), productionBoundary()],
-  css: { postcss: { plugins: [tailwind()] } },
+  css: { postcss: { plugins: [katexFonts,tailwind()] } },
   base: "./",
   worker: { format: "es" },
   publicDir: false,

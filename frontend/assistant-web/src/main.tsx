@@ -32,7 +32,7 @@ function App() {
   useEffect(() => { document.documentElement.lang = language; }, [language]);
 
   return (
-    <main>
+    <main className="locked-shell">
       <div className="preferences">
         <button aria-label={t("shell.palette")} onClick={() => changeTheme(theme === "ember" ? "slate" : "ember", dark)}>
           {theme === "ember" ? "Ember" : "Slate"}

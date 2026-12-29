@@ -3,6 +3,7 @@ import type { Port } from "@flowy/desktop-bridge";
 import "@flowy/design-system/styles.css";
 import "../src/i18n";
 import { SessionController } from "../src/assistant-api/session";
+import { DetailContext, type Details } from "../src/usage-dashboard/model";
 import { Workspace } from "../src/Workspace";
 import examples from "../../../docs/contract-v1.examples.json";
 
@@ -57,7 +58,7 @@ const port: Port = {
       }
       case "pa_input_get": data=pending.get(body.inputId); break;
       case "pa_session_get": data=signedIn?fixture("A1").data:fixture("L3").data; break;
-      case "pa_usage_get": data=fixture("U1").data; break;
+      case "pa_usage_get": data={...fixture("U1").data,...totals,timeZone:"Asia/Shanghai",asOf:"2026-02-14T03:00:00Z"}; break;
       case "pa_capabilities_get": data={...fixture("M1").data,taskId:body.taskId}; break;
       case "pa_snapshot_get": data=fixture("H1").data; break;
       default: throw Error("Unexpected request");
@@ -65,4 +66,18 @@ const port: Port = {
     return {...header,ok:true,data};
   },
 };
-createRoot(document.getElementById("root")!).render(<Workspace app={new SessionController(port)}/>);
+const exact=(value:string)=>({state:"complete" as const,value});
+const totals={inputTokens:exact("400"),outputTokens:exact("50"),cachedTokens:exact("140"),spent:exact("20")};
+function period(monthly:boolean):Details {
+  const keys=Array.from({length:monthly?6:14},(_,i)=>monthly?"2025-"+(7+i).toString().padStart(2,"0"):
+    "2026-02-"+(i+1).toString().padStart(2,"0"));
+  const points=(values:number[])=>Object.fromEntries(keys.map((key,i)=>[key,values[i]===-1?null:String(values[i])]));
+  return {totals,keys,complete:!monthly,
+    spent:points([1,2,0,1,3,-1,2,0,1,2,1,2,3,2]),
+    tokens:points([10,20,0,20,70,-1,50,0,20,50,20,50,80,60]),
+    sources:[{...totals,source:"cloud"}],tasks:[{taskId:"task-b",spent:"20"}]};
+}
+createRoot(document.getElementById("root")!).render(
+  <DetailContext.Provider value={{epoch:"e1",periods:{month:period(false),days14:period(false),all:period(true)}}}>
+    <Workspace app={new SessionController(port)}/>
+  </DetailContext.Provider>);

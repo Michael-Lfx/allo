@@ -49,6 +49,8 @@ const allowed: Record<Layer, string[]> = {
 export const testOnly = /(?:^|\/)(?:__tests__|tests?|__fixtures__|fixtures?|mocks?|dev|contract-v1\.examples)(?:[./]|$)|\.(?:test|spec|stories|verify)\./i;
 
 function checkImport(layer: Layer, file: string, spec: string) {
+  if (spec==="recharts" && layer==="assistant-web" &&
+      (file==="package.json" || file.replaceAll("\\","/")==="rome/usage-dashboard/ProjectDashboard.tsx")) return;
   if (spec==="parse5" && layer==="assistant-web" &&
       (file==="package.json" || file.replaceAll("\\","/")==="reader/static.ts")) return;
   if (spec.startsWith("@tauri-apps/") && layer !== "desktop-bridge") {

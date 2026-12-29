@@ -846,5 +846,21 @@
     "changes": "Refresh only the failed read in this conversation.",
     "tests": "frontend/assistant-web/tests/input.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
+    "target": "frontend/assistant-web/src/rome/usage-dashboard/ProjectDashboard.tsx",
+    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only.",
+    "tests": "frontend/assistant-web/tests/usage.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/UsageSummaryView.tsx",
+    "target": "frontend/assistant-web/src/rome/usage-dashboard/UsageSummaryView.tsx",
+    "changes": "Use personal balance and non-overlapping prompt and cached token metrics.",
+    "tests": "frontend/assistant-web/tests/usage.test.ts",
+    "license": "MIT"
   }
 ]
