@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import { request, type Command, type Port } from "../../desktop-bridge/src/protocol";
+import { checkSource } from "../../checks/boundaries";
+
+test("IPC rejects unknown commands and unconfirmed epochs before sending", async () => {
+  const calls: string[] = [];
+  const port: Port = {send: async c => calls.push(c), listen: async () => () => {}};
+  expect(() => request(port,"rpc_call" as Command,"e",{})).toThrow();
+  expect(() => request(port,"pa_usage_get",null,{period:"month"})).toThrow();
+  const a = request(port,"pa_session_get",null,{});
+  const b = request(port,"pa_session_get",null,{});
+  expect(a.envelope.requestId).not.toBe(b.envelope.requestId);
+  expect(calls).toEqual(["pa_session_get","pa_session_get"]);
+});
+
+test("B1 routing and query caches belong to the shell only", () => {
+  for (const dep of ["react-router-dom","@tanstack/react-query"]) {
+    const code = 'import "' + dep + '"';
+    for (const layer of ["desktop-bridge","design-system"] as const)
+      expect(() => checkSource(layer,"page.ts",code)).toThrow();
+    checkSource("assistant-web","app.ts",code);
+  }
+});
+
+import { SessionController } from "../src/assistant-api/session";
+import { readFileSync } from "node:fs";
+
+const cases = JSON.parse(readFileSync("docs/contract-v1.examples.json","utf8")).cases;
+const data = (id:string) => structuredClone(cases.find((c:{caseId:string}) => c.caseId === id).response.data);
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const guest = {state:"signedOut",epoch:"guest",profile:null};
+const snapshot = {seq:"1",tasks:[],mainChatId:"main",nextCursor:null};
+function harness() {
+  const calls:string[] = [];
+  const listeners = new Set<(p:unknown)=>void>();
+  const replies: Record<string,()=>unknown> = {
+    pa_session_get: () => data("A1"),
+    pa_login_begin: () => data("L1"),
+    pa_login_finish: () => data("L2"),
+    pa_logout: () => data("L3"),
+    pa_snapshot_get: () => snapshot,
+    pa_capabilities_get: () => ({...data("M1"),taskId:null}),
+    pa_usage_get: () => data("U1"),
+  };
+  const port:Port = {
+    async listen(topic,receive) {
+      calls.push(topic);
+      listeners.add(receive);
+      return () => listeners.delete(receive);
+    },
+    async send(name,{v,requestId,epoch}) {
+      calls.push(name);
+      const payload = await replies[name]();
+      if (payload && typeof payload === "object" && "code" in payload)
+        return {v,requestId,epoch,ok:false,error:payload};
+      return {v,requestId,epoch,ok:true,data:payload};
+    },
+  };
+  function event(kind:string, seq="2", epoch="e1") {
+    for(const receive of [...listeners]) receive({v:1,epoch,seq,kind,taskId:null,turnId:null});
+  }
+  return {app:new SessionController(port), port,calls,listeners,replies,event};
+}
+test("subscribe before reading and release even when registration finishes after unmount", async () => {
+  const {app,calls,listeners} = harness();
+  const start = app.start();
+  app.stop();
+  await start;
+  expect(calls).toEqual(["pa-changed"]);
+  expect(listeners.size).toBe(0);
+});
+test("PV03 confirm then hydrate the empty workspace and personal projections", async () => {
+  const {app,calls} = harness();
+  await app.start();
+  expect(calls.slice(0,2)).toEqual(["pa-changed","pa_session_get"]);
+  expect(app.view.session?.state).toBe("signedIn");
+  expect(app.view.snapshot).toEqual(snapshot);
+  expect(app.view.usage?.balance.value).toBe("0");
+  expect(app.view.capabilities?.features.text.state).toBe("available");
+  app.stop();
+});
+
+const stale = {code:"STALE_EPOCH",messageKey:"pa.error.stale_epoch",scope:"session",
+  inputId:null,taskId:null,revision:null,intake:"notApplicable",action:"refresh"};
+test("PV02 old usage errors cannot invalidate a new session, even at a smaller seq",async()=>{
+  const {app,replies,event,listeners} = harness();
+  let pending!: (v:unknown)=>void;
+  replies.pa_usage_get = () => new Promise(resolve=>pending=resolve);
+  const start = app.start();
+  await tick();
+  app.cache.setQueryData(["old"],"private");
+  replies.pa_session_get = () => ({...data("A1"),epoch:"e2"});
+  replies.pa_usage_get = () => data("U1");
+  event("session","0");
+  expect(app.view.session).toBeUndefined();
+  expect(app.cache.getQueryData(["old"])).toBeUndefined();
+  await tick();
+  pending(stale);
+  await start;
+  expect(app.view.session?.epoch).toBe("e2");
+  expect(listeners.size).toBe(1);
+  app.stop();
+});
+test("PV03 usage failure preserves identity, tasks and text",async()=>{
+  const {app,replies} = harness();
+  replies.pa_usage_get = () => {throw Error("offline")};
+  await app.start();
+  expect(app.view.usage).toBeUndefined();
+  expect(app.view.snapshot).toEqual(snapshot);
+  expect(app.view.capabilities?.features.text.state).toBe("available");
+  app.stop();
+});
+test("a newer change wins over pending snapshot and stale notifications do nothing",async()=>{
+  const {app,replies,event,calls} = harness();
+  let pending!: (v:unknown)=>void;
+  replies.pa_snapshot_get = () => new Promise(resolve=>pending=resolve);
+  const start = app.start();
+  await tick();
+  replies.pa_snapshot_get = () => ({...snapshot,seq:"9007199254740993"});
+  event("workspace","9007199254740993");
+  await tick();
+  pending(snapshot);
+  await start;
+  expect(app.view.snapshot?.seq).toBe("9007199254740993");
+  const count = calls.length;
+  event("workspace","9007199254740992");
+  event("session","9007199254740994","old");
+  await tick();
+  expect(calls.length).toBe(count);
+  app.stop();
+});
+
+test("L1–L3 serialize identity changes, hide data on exit and never store the code",async()=>{
+  const {app,replies,calls} = harness();
+  replies.pa_session_get = () => guest;
+  await app.start();
+  expect(calls).toEqual(["pa-changed","pa_session_get"]);
+  await Promise.all([app.begin("user@example.invalid"),app.begin("user@example.invalid")]);
+  expect(calls.filter(n=>n==="pa_login_begin")).toHaveLength(1);
+  expect(app.view.challengeId).toBe("challenge-1");
+  await Promise.all([app.finish("000000"),app.finish("000000")]);
+  expect(calls.filter(n=>n==="pa_login_finish")).toHaveLength(1);
+  expect(JSON.stringify(app.view)).not.toContain("000000");
+  expect(app.view.session?.epoch).toBe("e1");
+  const leave = app.logout();
+  expect(app.view.session).toBeUndefined();
+  expect(app.view.usage).toBeUndefined();
+  await leave;
+  expect(app.view.session?.state).toBe("signedOut");
+  app.stop();
+});
+test("L4 never opens a workspace or retries the write",async()=>{
+  const {app,replies,calls} = harness();
+  replies.pa_session_get = () => guest;
+  replies.pa_login_finish = () => ({...stale,code:"INVALID_INPUT",action:"edit"});
+  await app.start();
+  await app.begin("user@example.invalid");
+  await app.finish("000000");
+  expect(app.view.error).toBe("invalid");
+  expect(app.view.session?.state).toBe("signedOut");
+  expect(calls).toEqual(["pa-changed","pa_session_get","pa_login_begin","pa_login_finish"]);
+  app.stop();
+});
+test("failed logout remains locked across foreground events until explicit retry",async()=>{
+  const {app,replies,calls,event} = harness();
+  await app.start();
+  replies.pa_logout = () => {throw Error("offline")};
+  await app.logout();
+  event("session");
+  await app.start();
+  expect(app.view.session).toBeUndefined();
+  expect(app.view.error).toBe("logout");
+  expect(calls.filter(n=>n==="pa_logout")).toHaveLength(1);
+  replies.pa_logout = () => data("L3");
+  await app.logout();
+  expect(app.view.session?.state).toBe("signedOut");
+  app.stop();
+});

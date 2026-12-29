@@ -53,10 +53,25 @@ export function totalTokens({inputTokens, outputTokens}: z.output<typeof usage>)
   return String(BigInt(inputTokens.value) + BigInt(outputTokens.value));
 }
 
-const success = {
+const asset = z.object({
+  parentId:id, assetId:id, taskId:id, revision:decimal, name:id, mediaType:id,
+  sha256:z.string().regex(/^[a-f0-9]{64}$/),
+});
+const task = z.object({
+  taskId:id, sourceId:id, title:z.string(), revision:decimal, received:decimal,
+  state:id.transform(s => ["queued","running","waiting","paused","stopped","failed","finished"].includes(s) ? s : "unknown"),
+  progress:z.string().nullable(),
+  waiting:z.object({waitId:id,kind:z.enum(["information","approval"]),prompt:z.string()}).nullable(),
+  latest:asset.nullable(),
+});
+const workspace = z.object({seq:decimal,mainChatId:id,tasks:z.array(task),nextCursor:id.nullable()});
+export const notification = z.object({
+  v:z.literal(1),epoch:id,seq:decimal,kind:id,taskId:id.nullable(),turnId:id.nullable(),
+});
+export const success = {
   pa_session_get: session, pa_login_begin: z.object({challengeId: id}),
   pa_login_finish: session, pa_logout: session, pa_capabilities_get: capabilities,
-  pa_usage_get: usage,
+  pa_usage_get: usage, pa_snapshot_get: workspace,
 };
 
 // H2 exercises only the rejection envelope. Receipt is outside the P0 decoder.

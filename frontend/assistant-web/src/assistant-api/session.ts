@@ -1,0 +1,197 @@
+import { request, type Port } from "@flowy/desktop-bridge";
+import { QueryClient } from "@tanstack/react-query";
+import { currentReply, notification, success } from "./decode";
+import type { z } from "zod";
+
+type Data<C extends keyof typeof success> = z.output<typeof success[C]>;
+type View = {
+  session?: Data<"pa_session_get">;
+  snapshot?: Data<"pa_snapshot_get">;
+  usage?: Data<"pa_usage_get">;
+  capabilities?: Data<"pa_capabilities_get">;
+  error?: string;
+  busy?: boolean;
+  challengeId?: string;
+};
+export class SessionController {
+  readonly cache = new QueryClient({defaultOptions:{
+    queries:{retry:false, refetchOnWindowFocus:false, refetchOnReconnect:false},
+    mutations:{retry:false,networkMode:"always"},
+  }});
+  private generation = 0;
+  private epoch:string|null = null;
+  private release?: () => void;
+  private listeners = new Set<() => void>();
+  private latest = new Map<string,string>();
+  private high = -1n;
+  private pending = new Map<string,bigint>();
+  view:View = {};
+  constructor(private readonly port:Port) {}
+  private exiting = false;
+  private get mayLogin() {
+    return !this.view.busy && !this.exiting &&
+      ["signedOut","reauthRequired"].includes(this.view.session?.state ?? "");
+  }
+  async begin(email:string) {
+    if (!this.mayLogin || !email.trim()) return;
+    const gen = this.generation;
+    this.publish({session:this.view.session,busy:true});
+    try {
+      const challenge = await this.read("pa_login_begin",{email:email.trim()});
+      if (challenge && gen === this.generation)
+        this.publish({session:this.view.session,challengeId:challenge.challengeId});
+    } catch {
+      if (gen === this.generation) this.publish({session:this.view.session,error:"unavailable"});
+    }
+  }
+  resetChallenge() {
+    if (this.mayLogin) this.publish({session:this.view.session});
+  }
+  async finish(code:string) {
+    const {challengeId} = this.view;
+    if (!this.mayLogin || !challengeId || !code) return;
+    const gen = this.generation;
+    this.publish({...this.view,busy:true,error:undefined});
+    try {
+      const session = await this.read("pa_login_finish",{challengeId,code});
+      if (gen !== this.generation || !session) return;
+      this.resetScope(session.epoch);
+      this.publish({session});
+      if (session.state === "signedIn") await this.hydrate();
+    } catch (e) {
+      if (gen === this.generation) this.publish({session:this.view.session,
+        error:e instanceof Error && e.message === "INVALID_INPUT" ? "invalid" : "unavailable"});
+    }
+  }
+  async logout() {
+    if (!this.epoch || this.view.busy || (!this.exiting && this.view.session?.state !== "signedIn")) return;
+    this.exiting = true;
+    const gen = ++this.generation;
+    this.release?.();
+    this.release = undefined;
+    this.resetScope(this.epoch);
+    this.publish({busy:true});
+    try {
+      const session = await this.read("pa_logout",{});
+      if (gen !== this.generation) return;
+      if (session?.state !== "signedOut") throw Error("Exit not confirmed");
+      this.exiting = false;
+      this.resetScope(session.epoch);
+      const release = await this.watch(gen);
+      if (gen !== this.generation) return release();
+      this.release = release;
+      this.publish({session});
+    } catch {
+      if (gen === this.generation) this.publish({error:this.exiting ? "logout" : "unavailable"});
+    }
+  }
+
+  subscribe = (notify:()=>void) => {
+    this.listeners.add(notify);
+    return () => { this.listeners.delete(notify); };
+  };
+  private publish(view:View) {
+    this.view = view;
+    for (const notify of this.listeners) notify();
+  }
+  stop() {
+    ++this.generation;
+    this.release?.();
+    this.release = undefined;
+    this.resetScope(this.exiting ? this.epoch : null);
+    this.publish(this.exiting ? {error:"logout"} : {});
+  }
+  private resetScope(epoch:string|null) {
+    this.cache.clear();
+    this.latest.clear();
+    this.high = -1n;
+    this.pending.clear();
+    this.epoch = epoch;
+  }
+  private watch(gen:number) {
+      return this.port.listen("pa-changed", raw => {
+        if (this.generation !== gen) return;
+        const parsed = notification.safeParse(raw);
+        if (!parsed.success) return;
+        const {epoch,seq,kind} = parsed.data;
+        if (this.epoch && epoch !== this.epoch) return;
+        if (kind === "session") {
+          void this.start();
+          return;
+        }
+        const marker = BigInt(seq);
+        if (!this.epoch) {
+          if (marker > (this.pending.get(epoch) ?? -1n)) this.pending.set(epoch,marker);
+          return;
+        }
+        if (marker <= this.high || this.view.session?.state !== "signedIn") return;
+        this.high = marker;
+        void this.hydrate();
+      });
+  }
+  async start() {
+    if (this.exiting) return;
+    this.stop();
+    const gen = this.generation;
+    try {
+      const release = await this.watch(gen);
+      if (gen !== this.generation) return release();
+      this.release = release;
+      const session = await this.read("pa_session_get",{});
+      if (!session || gen !== this.generation) return;
+      this.epoch = session.epoch;
+      this.high = this.pending.get(session.epoch) ?? -1n;
+      this.pending.clear();
+      this.publish({session});
+      if (session.state === "signedIn") await this.hydrate();
+    } catch {
+      if (gen === this.generation) this.publish({error:"unavailable"});
+    }
+  }
+  private async read<C extends keyof typeof success>(command:C, body:Record<string,unknown>): Promise<Data<C>|undefined> {
+    const gen = this.generation;
+    const {envelope,result} = request(this.port,command,this.epoch,body);
+    this.latest.set(command,envelope.requestId);
+    let raw;
+    try { raw = await result; }
+    catch {
+      if (gen !== this.generation || this.latest.get(command) !== envelope.requestId) return;
+      throw Error("Transport unavailable");
+    }
+    if (gen !== this.generation || this.latest.get(command) !== envelope.requestId) return;
+    const reply = currentReply(command,raw,envelope,this.epoch,this.latest.get(command)!);
+    if (!reply) throw Error("Mismatched response");
+    if (!reply.ok) {
+      if (["AUTH_REQUIRED","STALE_EPOCH"].includes(reply.error.code) &&
+          command !== "pa_session_get" && command !== "pa_logout") {
+        void this.start();
+        return;
+      }
+      throw Error(reply.error.code);
+    }
+    return reply.data as Data<C>;
+  }
+  private async hydrate() {
+    const gen = this.generation;
+    async function task<T>(key:keyof View, input:Promise<T|undefined>, apply:(v:T)=>void) {
+      try {
+        const value = await input;
+        if (value && gen === self.generation) apply(value);
+      } catch {
+        if (gen === self.generation) self.publish({...self.view,[key]:undefined});
+      }
+    }
+    const self = this;
+    await Promise.all([
+      task("snapshot",this.read("pa_snapshot_get",{}),snapshot => {
+        if (BigInt(snapshot.seq) < this.high) return;
+        this.high = BigInt(snapshot.seq);
+        this.publish({...this.view,snapshot});
+      }),
+      task("usage",this.read("pa_usage_get",{period:"month"}),usage =>
+        this.publish({...this.view,usage})),
+      task("capabilities",this.read("pa_capabilities_get",{taskId:null}),capabilities =>
+        this.publish({...this.view,capabilities})),
+    ]);
+  }
+}
