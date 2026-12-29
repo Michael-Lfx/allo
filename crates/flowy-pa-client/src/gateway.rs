@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -12,6 +12,9 @@ use std::{
 use flowy_account::{
     AuthClient, AuthError, AvailableModels, DEFAULT_APP, DEFAULT_BASE_URL,
     DEFAULT_CHANNEL, Session, SessionStore, TurnCreditUsage,
+};
+use flowy_pa_harness::{
+    AttemptLookup, AttemptRecorder, AttemptRef, Harness, WorkResolver,
 };
 use rpi_agent::StreamFn;
 use rpi_ai::{
@@ -116,6 +119,7 @@ struct Binding {
     probe_limit: Option<usize>,
     turns: Mutex<Turns>,
     streams: Arc<ActiveStreams>,
+    attempts: OnceLock<(AttemptRecorder, AttemptLookup)>,
 }
 
 #[derive(Default)]
@@ -411,7 +415,54 @@ fn usage_snapshot(mut usage: Value, observed: usize, total: usize) -> Value {
     usage
 }
 
+struct RoutePolicy {
+    routes: &'static [&'static str],
+    required_level: u8,
+    probe_limit: Option<usize>,
+}
+
 impl Gateway {
+    fn check_service(auth: &AuthClient) -> Result<(), String> {
+        let config = auth.config();
+        if config.effective_base_url() != DEFAULT_BASE_URL
+            || config.app != DEFAULT_APP
+            || config.channel != DEFAULT_CHANNEL
+        {
+            return Err("default Flowy account service required".into());
+        }
+        Ok(())
+    }
+
+    /// Bind the session and catalog already confirmed by the account gate.
+    /// This never fetches credentials or refreshes the catalog implicitly.
+    pub(crate) fn for_session(
+        auth: &AuthClient,
+        auth_root: &Path,
+        session: &Session,
+        catalog: &AvailableModels,
+    ) -> Result<Self, String> {
+        Self::check_service(auth)?;
+        let id = session
+            .user_id
+            .filter(|id| *id > 0)
+            .ok_or(SESSION_CHANGED)?;
+        if !auth_root.is_absolute() {
+            return Err(SESSION_CHANGED.into());
+        }
+        Self::assemble(
+            auth.clone(),
+            SessionStore::new(auth_root.to_owned()),
+            session,
+            owner_key(id),
+            catalog,
+            RoutePolicy {
+                routes: &CLOUD_ROUTES,
+                required_level: 0,
+                probe_limit: None,
+            },
+        )
+    }
+
     /// Blocking probe with a shared, non-renewable request budget.
     pub fn connect(auth_root: &Path, limit: usize) -> Result<Self, String> {
         if !(1..=REQUEST_LIMIT).contains(&limit) {
@@ -445,13 +496,7 @@ impl Gateway {
             return Err("invalid account root or request limit".into());
         }
         let auth = AuthClient::from_env();
-        let config = auth.config();
-        if config.effective_base_url() != DEFAULT_BASE_URL
-            || config.app != DEFAULT_APP
-            || config.channel != DEFAULT_CHANNEL
-        {
-            return Err("default Flowy account service required".into());
-        }
+        Self::check_service(&auth)?;
         let store = SessionStore::new(auth_root.to_owned());
         let session = store.load().ok_or("signed-in session not loaded")?;
         if let (Some(expected), Some(local)) = (expected_uid, session.user_id)
@@ -469,7 +514,33 @@ impl Gateway {
         let catalog = auth
             .available_models(&session.access_token)
             .map_err(|_| "account model catalog unavailable")?;
-        let eligible = permitted_routes(&catalog, routes, required_level)?;
+        Self::assemble(
+            auth,
+            store,
+            &session,
+            owner,
+            &catalog,
+            RoutePolicy {
+                routes,
+                required_level,
+                probe_limit,
+            },
+        )
+    }
+
+    fn assemble(
+        auth: AuthClient,
+        store: SessionStore,
+        session: &Session,
+        owner: String,
+        catalog: &AvailableModels,
+        RoutePolicy {
+            routes,
+            required_level,
+            probe_limit,
+        }: RoutePolicy,
+    ) -> Result<Self, String> {
+        let eligible = permitted_routes(catalog, routes, required_level)?;
         let model =
             eligible.first().cloned().ok_or("no enabled cloud route")?;
         let http = flowy_http::configure_async(reqwest::Client::builder())
@@ -495,6 +566,7 @@ impl Gateway {
             probe_limit,
             turns: Mutex::default(),
             streams: Arc::default(),
+            attempts: OnceLock::new(),
         }));
         gateway.check_owner()?;
         Ok(gateway)
@@ -516,6 +588,48 @@ impl Gateway {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = routes;
         }
+    }
+
+    pub(crate) fn attach_attempts(
+        &self,
+        harness: &Harness,
+    ) -> Result<(), String> {
+        self.check_owner()?;
+        self.0
+            .attempts
+            .set((harness.attempt_recorder(), harness.attempt_lookup()))
+            .map_err(|_| "account already bound to a workspace".into())
+    }
+
+    fn recorded_attempts(
+        &self,
+        input_id: &str,
+    ) -> Result<Vec<AttemptRef>, String> {
+        self.check_owner()?;
+        let (_, lookup) =
+            self.0.attempts.get().ok_or("workspace unavailable")?;
+        let attempts = lookup(self.owner(), input_id)?;
+        self.check_owner()?;
+        let expected = if input_id.contains('/') {
+            input_id.to_string()
+        } else {
+            format!("chat/{input_id}")
+        };
+        if attempts
+            .iter()
+            .any(|row| row.owner != self.owner() || row.session != expected)
+        {
+            return Err("attempt origin mismatch".into());
+        }
+        Ok(attempts)
+    }
+
+    /// Counts local reservations only. They do not prove remote execution or cost.
+    pub fn reserved_attempts_for_input(
+        &self,
+        input_id: &str,
+    ) -> Result<usize, String> {
+        self.recorded_attempts(input_id).map(|rows| rows.len())
     }
 
     pub fn revoke(&self) {
@@ -596,6 +710,36 @@ impl Gateway {
     }
 
     pub fn stream(&self) -> StreamFn {
+        self.bound_stream(self.model(), None)
+    }
+
+    /// Each Work revision has its own stream and Pi budget. Depth shapes
+    /// the Work instructions, never the account tier or catalog priority.
+    pub(crate) fn work_resolver(&self) -> WorkResolver {
+        let gateway = self.clone();
+        Arc::new(move |task, revision, _depth| {
+            if task.is_empty()
+                || task.contains('/')
+                || revision == 0
+                || gateway.is_revoked()
+            {
+                return Err("invalid or unavailable work".into());
+            }
+            let model = gateway
+                .0
+                .routes
+                .lock()
+                .map_err(|_| "routes unavailable")?
+                .first()
+                .cloned()
+                .ok_or("no enabled cloud route")?;
+            let target = format!("work/{task}/{revision}");
+            let stream = gateway.bound_stream(model.clone(), Some(target));
+            Ok((model, stream))
+        })
+    }
+
+    fn bound_stream(&self, model: Model, target: Option<String>) -> StreamFn {
         let gateway = self.clone();
         Arc::new(move |requested, context, options| {
             // Register before spawn so even an unpolled task counts.
@@ -605,7 +749,16 @@ impl Gateway {
                     &options.signal,
                 );
             let gateway = gateway.clone();
-            let matched = requested == &gateway.0.model;
+            let matched = requested == &model
+                && match target.as_deref() {
+                    Some(target) => {
+                        options.session_id.as_deref() == Some(target)
+                    }
+                    None => options
+                        .session_id
+                        .as_deref()
+                        .is_none_or(|id| !id.starts_with("work/")),
+                };
             let context = context.clone();
             let ceiling =
                 if context.tools.iter().any(|tool| tool.name == "write") {
@@ -618,9 +771,9 @@ impl Gateway {
                 .clone()
                 .map(|id| (id, options.signal.clone()));
             let tokens = options.max_tokens.unwrap_or(ceiling).min(ceiling);
+            let mut actual = model.id.clone();
             tokio::spawn(async move {
                 let _active = active;
-                let mut actual = gateway.0.model.id.clone();
                 let result = if matched {
                     gateway
                         .forward(&context, tokens, &mut tx, &mut actual, run)
@@ -710,6 +863,36 @@ impl Gateway {
                 run.as_ref().map(|(name, token)| (name.as_str(), token)),
                 &inference,
             )?;
+            if let Some((record, _)) = binding.attempts.get()
+                && let Some((run_id, _)) = &run
+                && (run_id.starts_with("chat/")
+                    || run_id.starts_with("work/")
+                    || run_id.starts_with("report/"))
+            {
+                // A missing local mapping leaves this attempt unattributed.
+                // It must not cause a model replay or prevent useful work.
+                let _ = record(AttemptRef {
+                    owner: binding.owner.clone(),
+                    session: run_id.clone(),
+                    turn_id: turn.clone(),
+                    inference: inference.clone(),
+                    route: model.id.clone(),
+                    reserved_at_ms: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|time| u64::try_from(time.as_millis()).ok())
+                        .unwrap_or_default(),
+                });
+            }
+            if self.is_revoked()
+                || signal.is_cancelled()
+                || !binding
+                    .routes
+                    .lock()
+                    .is_ok_and(|routes| routes.contains(&model))
+            {
+                return Err("request cancelled");
+            }
             actual.clone_from(&model.id);
             let mut events = self
                 .start_request(context, tokens, &model, signal, session, &turn)
@@ -832,6 +1015,18 @@ impl Gateway {
         if !valid_receipt_list(ids) {
             return Err("invalid receipt list".into());
         }
+        // Check the entire batch before issuing a single billing request.
+        // A caller-supplied turn id is not evidence of current account ownership.
+        {
+            let attempts =
+                self.0.turns.lock().map_err(|_| "attempts unavailable")?;
+            if ids
+                .iter()
+                .any(|id| !attempts.recent.iter().any(|turn| turn.id == *id))
+            {
+                return Err("unknown account attempt".into());
+            }
+        }
         let pinned = self
             .0
             .probe_limit
@@ -851,9 +1046,8 @@ impl Gateway {
                     Some(item.inference.clone()),
                 ))
             });
-            let (actual, outcome, inference) = record.unwrap_or_else(|| {
-                (pinned.unwrap_or("unknown").to_owned(), None, None)
-            });
+            let (actual, outcome, inference) =
+                record.ok_or("attempt no longer available")?;
             let route = actual.as_str();
             match &model {
                 Some(first) if first != route => {
@@ -877,9 +1071,7 @@ impl Gateway {
                     continue;
                 }
             };
-            let amounts = (route != "unknown")
-                .then(|| reconcile(id, &usage, route))
-                .flatten();
+            let amounts = reconcile(id, &usage, route);
             if let Some(values) = amounts {
                 for (sum, value) in total.iter_mut().zip(values) {
                     *sum += i128::from(value);
@@ -1052,8 +1244,13 @@ fn reconcile(
         .then_some([credits, prompt, completion])
 }
 
+mod billing;
+#[cfg(test)]
+mod billing_tests;
 #[cfg(test)]
 pub(crate) mod routing_tests;
+#[cfg(test)]
+mod work_tests;
 
 #[cfg(test)]
 mod tests {

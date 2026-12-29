@@ -2,14 +2,20 @@
 
 mod actions;
 mod assets;
+mod attempts;
 mod chat;
 mod concierge;
+mod grants;
 mod intake;
 mod pi;
 mod work;
 
 pub use assets::Asset;
-pub use chat::{Message, Request, Snapshot, Task};
+pub use attempts::{AttemptLookup, AttemptRecorder, AttemptRef};
+pub use chat::{Message, Request, Snapshot, Task, Waiting};
+pub use grants::{
+    ApprovedAction, Depth, Operation, WebRead, WebResolver, WorkResolver,
+};
 pub use intake::{
     Input, InputError, InputKind, InputLink, Receipt, UploadBinding,
 };
@@ -45,6 +51,9 @@ struct Inner {
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
+    action: std::sync::OnceLock<ApprovedAction>,
+    web: std::sync::OnceLock<WebResolver>,
+    resolve_work: std::sync::OnceLock<WorkResolver>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
 }
@@ -110,6 +119,19 @@ impl Harness {
         chat::Store::read_snapshot(&workspace(root, owner)?)
     }
 
+    pub fn read_closed_document(
+        root: &Path,
+        owner: &str,
+        message_id: &str,
+        asset_id: &str,
+    ) -> Outcome<(String, Vec<u8>)> {
+        let root = workspace(root, owner)?;
+        let db = chat::Store::read_only(&root)?.ok_or("no such workspace")?;
+        let asset = db.asset(message_id, asset_id)?;
+        let bytes = assets::open(&root, &asset)?;
+        Ok((asset.name, bytes))
+    }
+
     /// Open one account's local history on an active Tokio runtime. The host
     /// drops this handle when the account or its grant is no longer valid.
     pub fn open(
@@ -131,6 +153,9 @@ impl Harness {
             incoming,
             runtime,
             cancel: CancellationToken::new(),
+            action: std::sync::OnceLock::new(),
+            web: std::sync::OnceLock::new(),
+            resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),
         });

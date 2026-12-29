@@ -125,8 +125,26 @@ impl Receipt {
     }
 
     fn lookup(db: &Store, msg: &Message) -> Result<Self, InputError> {
+        let tasks =
+            if let (Some(id), Some(_)) = (&msg.task_id, msg.control_revision) {
+                vec![db.task(id).map_err(|_| InputError::Unconfirmed)?]
+            } else {
+                db.linked(&msg.id).map_err(|_| InputError::Unconfirmed)?
+            };
+        Self::from_tasks(msg, &tasks)
+    }
+
+    fn from_tasks(msg: &Message, tasks: &[Task]) -> Result<Self, InputError> {
         let mut receipt = Self::new(&msg.id, Some(msg));
-        for task in db.linked(&msg.id).map_err(|_| InputError::Unconfirmed)? {
+        if let (Some(id), Some(rev)) = (&msg.task_id, msg.control_revision) {
+            let task = tasks
+                .iter()
+                .find(|t| &t.id == id)
+                .ok_or(InputError::Unconfirmed)?;
+            receipt.link(task, rev, msg.kind == InputKind::Resume);
+            return Ok(receipt);
+        }
+        for task in tasks {
             let revision = task
                 .requests
                 .iter()
@@ -135,7 +153,7 @@ impl Receipt {
                 .max()
                 .or_else(|| (task.source == msg.id).then_some(1));
             if let Some(rev) = revision {
-                receipt.link(&task, rev, msg.task_id.is_some());
+                receipt.link(task, rev, msg.task_id.is_some());
             }
         }
         Ok(receipt)
@@ -209,6 +227,34 @@ impl Input {
     }
 }
 
+impl super::Snapshot {
+    pub fn input_get(&self, key: &str) -> Result<Receipt, InputError> {
+        validate_key(key)?;
+        match self
+            .messages
+            .iter()
+            .find(|m| m.id == key && m.reply_to.is_none())
+        {
+            Some(saved) => Receipt::from_tasks(saved, &self.tasks),
+            None => Ok(Receipt::new(key, None)),
+        }
+    }
+    pub fn replay(&self, input: &Input) -> Result<Option<Receipt>, InputError> {
+        validate_key(&input.input_id)?;
+        let Some(saved) = self.messages.iter().find(|m| m.id == input.input_id)
+        else {
+            return Ok(None);
+        };
+        if saved.reply_to.is_some() {
+            return Err(InputError::InvalidInput);
+        }
+        if !input.matches(saved, &[]) {
+            return Err(InputError::Conflict);
+        }
+        Receipt::from_tasks(saved, &self.tasks).map(Some)
+    }
+}
+
 impl Harness {
     /// Look up a committed input without enqueuing it. Absence is inconclusive.
     pub fn input_get(&self, key: &str) -> Result<Receipt, InputError> {
@@ -247,7 +293,9 @@ impl Harness {
             return Err(InputError::InvalidInput);
         }
         input.validate(uploads)?;
-        let msg = Message::input(input, uploads);
+        let approval =
+            (input.kind == InputKind::Approve).then(|| input.clone());
+        let mut msg = Message::input(input, uploads);
         let mut receipt = Receipt::new(&msg.id, Some(&msg));
         if let (Some(target), Some(expected)) =
             (&msg.task_id, &msg.expected_revision)
@@ -268,23 +316,139 @@ impl Harness {
             if task.revision != revision {
                 return Err(InputError::StaleRevision(task.revision));
             }
-            if msg.wait_id.is_some() {
-                return Err(InputError::StaleWait);
+            if let Some(wait_id) = &msg.wait_id {
+                let kind = match msg.kind {
+                    InputKind::Message => "information",
+                    InputKind::Approve | InputKind::Decline => "approval",
+                    _ => return Err(InputError::StaleWait),
+                };
+                if task.status != "waiting"
+                    || task
+                        .waiting
+                        .as_ref()
+                        .is_none_or(|w| w.kind != kind || &w.wait_id != wait_id)
+                {
+                    return Err(InputError::StaleWait);
+                }
+            }
+            if msg.kind != InputKind::Message
+                && (!msg.text.is_empty() || !uploads.is_empty())
+            {
+                return Err(InputError::InvalidInput);
+            }
+            match msg.kind {
+                InputKind::Message => {
+                    if task.status == "unknown" {
+                        return Err(InputError::Unavailable);
+                    }
+                    if msg.wait_id.is_some() {
+                        task.waiting = None;
+                        task.status = "queued".into();
+                    }
+                    task.amend(&msg.id, &msg.text, msg.upload_ids.clone());
+                }
+                InputKind::Pause
+                    if matches!(
+                        task.status.as_str(),
+                        "queued" | "running" | "pending_report"
+                    ) =>
+                {
+                    task.stop(true)
+                }
+                InputKind::Stop
+                    if matches!(
+                        task.status.as_str(),
+                        "queued"
+                            | "running"
+                            | "paused"
+                            | "waiting"
+                            | "pending_report"
+                            | "interrupted"
+                    ) =>
+                {
+                    task.stop(false)
+                }
+                InputKind::Resume
+                    if matches!(task.status.as_str(), "stopped" | "paused") =>
+                {
+                    concierge::resume_stopped(&mut task);
+                    task.status = "queued".into();
+                }
+                InputKind::Approve | InputKind::Decline => {
+                    let id =
+                        msg.wait_id.as_deref().ok_or(InputError::StaleWait)?;
+                    if let Some(approval) = &approval {
+                        // The client may need its own lock. Recheck the exact
+                        // operation and original input after releasing ours.
+                        drop(db);
+                        let allowed = task
+                            .private_action
+                            .as_ref()
+                            .ok_or(InputError::StaleWait)?
+                            .approve(&self.inner, &task, id);
+                        db = self
+                            .inner
+                            .store()
+                            .map_err(|_| InputError::Unconfirmed)?;
+                        if let Some(saved) = db
+                            .message(&msg.id)
+                            .map_err(|_| InputError::Unconfirmed)?
+                        {
+                            if !approval.matches(&saved, uploads) {
+                                return Err(InputError::Conflict);
+                            }
+                            return Receipt::lookup(&db, &saved);
+                        }
+                        let latest = db
+                            .task(target)
+                            .map_err(|_| InputError::Unconfirmed)?;
+                        if latest.revision != revision {
+                            return Err(InputError::StaleRevision(
+                                latest.revision,
+                            ));
+                        }
+                        if latest.status != "waiting"
+                            || latest.private_action != task.private_action
+                            || latest.waiting.as_ref().is_none_or(|w| {
+                                w.kind != "approval" || w.wait_id != id
+                            })
+                        {
+                            return Err(InputError::StaleWait);
+                        }
+                        allowed?;
+                        task = latest;
+                        task.waiting = None;
+                        task.status = "queued".into();
+                    } else {
+                        task.stop(false);
+                    }
+                }
+                _ => return Err(InputError::Unsupported),
             }
             if msg.kind != InputKind::Message {
-                return Err(InputError::Unsupported);
+                msg.control_revision = Some(task.revision);
             }
-            task.amend(&msg.id, &msg.text, msg.upload_ids.clone());
             db.accept(&msg, uploads, Some(&task))?;
-            receipt.link(&task, task.revision, true);
+            receipt.link(
+                &task,
+                task.revision,
+                matches!(msg.kind, InputKind::Resume | InputKind::Message),
+            );
+            if matches!(msg.kind, InputKind::Pause | InputKind::Stop)
+                && let Some(token) = db.active.get(target)
+            {
+                token.cancel();
+            }
             if task.status == "queued" {
-                concierge::launch(&self.inner, &mut db, &task);
+                concierge::launch(&self.inner, &mut db);
             }
             return Ok(receipt);
         }
         db.accept(&msg, uploads, None)?;
-        if let Err(SendError(concierge::Turn::User(mut input))) =
-            self.inner.incoming.send(concierge::Turn::User(msg))
+        if let Err(SendError(concierge::Turn::User(mut input))) = self
+            .inner
+            .incoming
+            .send(concierge::Turn::User(Box::new(msg)))
         {
             // Intake already committed. Losing the inbox cannot undo it.
             input.status = "interrupted".into();

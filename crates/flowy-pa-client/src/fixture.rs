@@ -7,11 +7,18 @@ use rpi_ai::{
 use serde_json::json;
 use std::sync::Arc;
 pub fn sample() -> (Model, StreamFn) {
+    controlled(None, None)
+}
+
+pub fn controlled(
+    hold: Option<Arc<tokio::sync::Notify>>,
+    upload: Option<String>,
+) -> (Model, StreamFn) {
     let mut model =
         Model::new("test", "test", Api::Other("local".into()), "local", "");
     model.context_window = 64000;
     model.max_tokens = 4096;
-    let stream = stream_fn(|m, c, _| {
+    let stream = stream_fn(move |m, c, _| {
         let user = c
             .messages
             .iter()
@@ -37,7 +44,27 @@ pub fn sample() -> (Model, StreamFn) {
         } else {
             ("SQLite", "fts5.md", "# SQLite 正文")
         };
-        let action = if user.starts_with("<task_events>") {
+        let wait_question = user.contains("受控询问")
+            && c.tools.iter().any(|t| t.name == "write");
+        let revision = user.contains("受控改稿")
+            && c.tools.iter().any(|t| t.name == "write");
+        let pause = if revision && last.is_none() {
+            hold.clone()
+        } else {
+            None
+        };
+        let body = if revision {
+            "# 修改后的 SQLite 正文"
+        } else {
+            body
+        };
+        let action = if wait_question && last.is_none() {
+            Content::tool_call(
+                "question",
+                "request_input",
+                json!({"prompt":"请提供通知地点"}),
+            )
+        } else if user.starts_with("<task_events>") {
             if last.is_none() {
                 Content::tool_call(
                     "attach",
@@ -52,7 +79,13 @@ pub fn sample() -> (Model, StreamFn) {
                 None => Content::tool_call(
                     "new",
                     "chat_start",
-                    json!({"title":title,"brief":user}),
+                    if user == "SQLite A"
+                        && let Some(id) = &upload
+                    {
+                        json!({"title":title,"brief":user,"upload_ids":[id]})
+                    } else {
+                        json!({"title":title,"brief":user})
+                    },
                 ),
                 Some("chat_start") => Content::tool_call(
                     "accepted",
@@ -91,6 +124,9 @@ pub fn sample() -> (Model, StreamFn) {
         msg.content.push(action);
         let (mut tx, stream) = create_assistant_message_event_stream();
         tokio::spawn(async move {
+            if let Some(hold) = pause {
+                hold.notified().await;
+            }
             tx.push(AssistantMessageEvent::Start {
                 partial: Arc::new(msg.clone()),
             })

@@ -5,6 +5,8 @@ pub mod ipc;
 mod session;
 pub mod uploads;
 pub mod usage;
+pub mod web_tools;
+mod workspace;
 pub use client::{Client, Update, account_client};
 #[cfg(test)]
 mod fixture;

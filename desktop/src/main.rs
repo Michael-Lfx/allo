@@ -21,6 +21,9 @@ use tauri::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
+#[cfg(windows)]
+mod files;
+
 const MAIN: &str = "main";
 const TRAY: &str = "flowy";
 
@@ -28,6 +31,8 @@ struct Host {
     ipc: PaIpc,
     webview_dir: PathBuf,
     opening: Mutex<()>,
+    #[cfg(windows)]
+    dialog: Mutex<()>,
     _owner: File,
 }
 
@@ -50,13 +55,34 @@ impl Host {
             ipc: PaIpc::new(root),
             webview_dir,
             opening: Mutex::new(()),
+            #[cfg(windows)]
+            dialog: Mutex::new(()),
             _owner: owner,
         })
     }
 }
 
+#[tauri::command]
+async fn pa_upload_select<R: Runtime>(
+    host: State<'_, Host>,
+    window: WebviewWindow<R>,
+    request: Value,
+) -> Result<Value, String> {
+    #[cfg(windows)]
+    let choose = {
+        let epoch = request["epoch"].as_str().map(str::to_owned);
+        move |source: &str| files::select(&window, epoch.as_deref(), source)
+    };
+    #[cfg(not(windows))]
+    let choose = move |_: &str| {
+        let _ = &window;
+        Err("native selection unavailable")
+    };
+    host.ipc.pa_upload_select(request, choose).await
+}
+
 macro_rules! register {
-    ($($name:ident),+ $(,)?) => {
+    ($select:ident; $($name:ident),+ $(,)?) => {
         $(
             #[tauri::command]
             async fn $name(
@@ -67,13 +93,16 @@ macro_rules! register {
             }
         )+
 
+        #[cfg(test)]
+        const REGISTERED: &[&str] = &[stringify!($select),$(stringify!($name)),+];
+
         fn commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-            builder.invoke_handler(tauri::generate_handler![$($name),+])
+            builder.invoke_handler(tauri::generate_handler![$select,$($name),+])
         }
     }
 }
 
-register!(
+register!(pa_upload_select;
     pa_session_get,
     pa_login_begin,
     pa_login_finish,
@@ -81,6 +110,15 @@ register!(
     pa_capabilities_get,
     pa_usage_get,
     pa_snapshot_get,
+    pa_input_submit,
+    pa_input_get,
+    pa_messages_get,
+    pa_upload_accept,
+    pa_upload_get,
+    pa_upload_cancel,
+    pa_upload_open,
+    pa_library_get,
+    pa_asset_open,
 );
 
 fn open_main<R: Runtime>(
@@ -104,7 +142,6 @@ fn open_main<R: Runtime>(
         .title("Flowy")
         .inner_size(1120.0, 760.0)
         .data_directory(host.webview_dir.clone())
-        .disable_drag_drop_handler()
         .devtools(false)
         .on_navigation(|url| {
             let local = if cfg!(windows) {
@@ -115,8 +152,10 @@ fn open_main<R: Runtime>(
             local && matches!(url.path(), "/" | "/index.html")
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        .on_download(|_, _| false)
-        .build()?;
+        .on_download(|_, _| false);
+    #[cfg(not(windows))]
+    let window = window.disable_drag_drop_handler();
+    let window = window.build()?;
 
     let target = app.clone();
     let subscription = tauri::async_runtime::spawn(async move {
@@ -257,6 +296,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     app.manage(host);
+    #[cfg(windows)]
+    let mut app = app;
+    #[cfg(windows)]
+    app.wry_plugin(files::NativeDrop(app.handle().clone()));
     app.run(|app, event| {
         // Destroy the closed webview. A new one starts behind the session gate.
         if let RunEvent::ExitRequested {

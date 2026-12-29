@@ -1,0 +1,305 @@
+use super::routing_tests::account_with_local_billing;
+use super::*;
+use crate::usage::{FixedClock, Period};
+use std::io::{BufRead, BufReader, Write};
+use time::OffsetDateTime;
+
+const AT: &str = "2028-03-01T01:00:00Z";
+fn clock() -> FixedClock {
+    FixedClock {
+        now: OffsetDateTime::from_unix_timestamp(1_835_524_800).unwrap(),
+        offset: time::UtcOffset::UTC,
+    }
+}
+fn fresh() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+fn response(listener: &std::net::TcpListener, expected: &str, reply: Value) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("missing billing request {e}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut request = BufReader::new(&socket).lines();
+    assert!(request.next().unwrap().unwrap().starts_with(expected));
+    for line in request {
+        if line.unwrap().is_empty() {
+            break;
+        }
+    }
+    let body = json!({"code":200,"data":reply}).to_string();
+    write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+}
+
+fn receipt(turn: &str, id: i64, amount: i64) -> Value {
+    let call = |id, charge, status: &str| json!({"chatId":id,"modelName":ROUTE,"channelModelId":17,"creditConsumed":charge,"callStatus":status,"createdAt":AT});
+    let calls = if id == 31 {
+        vec![call(31, 8, "FAILED"), call(32, 2, "SUCCESS")]
+    } else {
+        vec![call(id, amount, "SUCCESS")]
+    };
+    json!({"turnId":turn,"callCount":calls.len(),"creditsConsumed":amount,"calls":calls})
+}
+
+#[test]
+fn strict_probe_cannot_establish_personal_cost_of_a_mixed_turn() {
+    let (_root, listener, gateway) = account_with_local_billing(1);
+    let turn = reserve(&gateway.0.turns, None, ROUTE, None, "job").unwrap();
+    let target = turn.clone();
+    let server = std::thread::spawn(move || {
+        response(
+            &listener,
+            &format!("GET /credits/usageByTurn?turnId={target} "),
+            receipt(&target, 31, 10),
+        );
+    });
+    let result = gateway.receipts(&[turn]).unwrap();
+    server.join().unwrap();
+    println!(
+        "mixedTurnCalls={} strictProbeCredits={}",
+        result["turns"][0]["call_count"], result["credits"]
+    );
+    assert_eq!(result["turns"][0]["call_count"], 2);
+    assert_eq!(result["reconciled"], false);
+    assert!(result["credits"].is_null());
+}
+
+#[test]
+fn charge_lookup_rejects_a_mismatched_attempt_before_any_billing_read() {
+    for other_account in [true, false] {
+        let (_root, listener, gateway) = account_with_local_billing(1);
+        let key = fresh();
+        gateway
+            .0
+            .attempts
+            .set((
+                Arc::new(|_| Ok(())),
+                Arc::new(move |owner, source| {
+                    Ok(vec![AttemptRef {
+                        owner: if other_account {
+                            owner_key(2)
+                        } else {
+                            owner.to_owned()
+                        },
+                        session: if other_account {
+                            format!("chat/{source}")
+                        } else {
+                            format!("chat/{}", fresh())
+                        },
+                        route: ROUTE.into(),
+                        turn_id: fresh(),
+                        inference: fresh(),
+                        reserved_at_ms: 1,
+                    }])
+                }),
+            ))
+            .ok()
+            .unwrap();
+        let count = gateway
+            .reserved_attempts_for_input(&key)
+            .unwrap_or_default();
+        println!("mismatchedAttemptCount={count}");
+        assert_eq!(count, 0);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
+    for case in [
+        "stable",
+        "short",
+        "duplicate",
+        "unconfirmed",
+        "conflict",
+        "unassigned",
+        "zero",
+    ] {
+        let (_root, listener, gateway) = account_with_local_billing(1);
+        let sources = [fresh(), format!("work/{}/1", fresh())];
+        let keys = sources.clone();
+        let a = fresh();
+        let b = fresh();
+        let turns = [a.clone(), b.clone()];
+        gateway
+            .0
+            .attempts
+            .set((
+                Arc::new(|_| Ok(())),
+                Arc::new(move |owner, key| {
+                    let index = keys.iter().position(|id| id == key).unwrap();
+                    Ok(vec![AttemptRef {
+                        owner: owner.to_string(),
+                        session: if index == 0 {
+                            format!("chat/{key}")
+                        } else {
+                            key.to_string()
+                        },
+                        route: ROUTE.into(),
+                        turn_id: turns[index].clone(),
+                        inference: fresh(),
+                        reserved_at_ms: 1,
+                    }])
+                }),
+            ))
+            .ok()
+            .unwrap();
+        let clock = clock();
+        let spent = if case == "zero" { 0 } else { 20 };
+        let server = std::thread::spawn(move || {
+            response(
+                &listener,
+                "GET /credits/balance ",
+                json!({"balance":120}),
+            );
+            response(
+                &listener,
+                "GET /credits/consumptionStats?",
+                json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":spent}),
+            );
+            let call = |id, charge| json!({"chat_id":id,"model_name":ROUTE,"channel_model_id":17,"credit_consumed":charge,"created_at":AT,"prompt_tokens":1,"completion_tokens":1,"cache_tokens":0});
+            let mut rows = vec![
+                call(40, if case == "unconfirmed" { 0 } else { 14 }),
+                call(32, 2),
+                call(31, 4),
+            ];
+            if case == "zero" {
+                for row in &mut rows {
+                    row["credit_consumed"] = json!(0);
+                }
+            }
+            if case == "duplicate" {
+                rows.push(call(31, 4));
+            }
+            let total = if case == "short" { 201 } else { rows.len() };
+            response(
+                &listener,
+                "GET /model/calls?page=1&pageSize=200 ",
+                json!({"total":total,"list":rows}),
+            );
+            response(
+                &listener,
+                &format!("GET /credits/usageByTurn?turnId={a} "),
+                receipt(&a, 31, 10),
+            );
+            let mut bill = receipt(&b, 40, 14);
+            if case == "conflict" {
+                bill["calls"][0]["channelModelId"] = json!(23);
+            }
+            if case == "unassigned" {
+                bill["turnId"] = json!(fresh());
+            }
+            response(
+                &listener,
+                &format!("GET /credits/usageByTurn?turnId={b} "),
+                bill,
+            );
+        });
+        let (usage, grouping) = gateway
+            .personal_usage(Period::Month, clock, &sources)
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            serde_json::to_value(usage).unwrap()["spent"]["value"],
+            spent.to_string()
+        );
+        let groups = grouping.groups;
+        assert_eq!(groups[0].calls, 2);
+        println!(
+            "case={case} covered={} ratios={:?} {:?}",
+            grouping.complete, groups[0].percent, groups[1].percent
+        );
+        if case == "zero" {
+            assert!(
+                groups
+                    .iter()
+                    .all(|g| g.personal.is_none() && g.percent.is_none())
+            );
+            continue;
+        }
+        assert_eq!(groups[0].personal.as_deref(), Some("6"));
+        assert_eq!(groups[0].percent, (case == "stable").then_some(30));
+        assert_eq!(groups[1].percent, (case == "stable").then_some(70));
+        if matches!(case, "conflict" | "unassigned") {
+            assert_eq!(grouping.unassigned.calls, 1);
+            assert_eq!(groups[1].calls, 0);
+        } else if case == "unconfirmed" {
+            assert!(groups[1].personal.is_none());
+        } else {
+            assert_eq!(groups[1].personal.as_deref(), Some("14"));
+        }
+        assert_eq!(gateway.requests(), 0);
+    }
+}
+
+pub(super) async fn verify_actual_attempts(
+    workspace: &Path,
+    sources: [String; 2],
+    turns: [String; 3],
+) {
+    use super::routing_tests::IDS;
+    let (_auth, listener, gateway) = account_with_local_billing(1);
+    let _harness = crate::client::open_account_harness(
+        &gateway,
+        workspace,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        response(&listener, "GET /credits/balance ", json!({"balance":120}));
+        response(
+            &listener,
+            "GET /credits/consumptionStats?",
+            json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":20}),
+        );
+        let rows = [(31, IDS[0], 4), (32, IDS[1], 2), (40, IDS[0], 14)];
+        let page=rows.iter().rev().map(|(id,model,amount)|json!({"chat_id":id,"model_name":model,"channel_model_id":17,"credit_consumed":amount,"created_at":AT})).collect::<Vec<_>>();
+        response(
+            &listener,
+            "GET /model/calls?page=1&pageSize=200 ",
+            json!({"total":page.len(),"list":page}),
+        );
+        for (turn, (id, model, amount)) in turns.iter().zip(rows) {
+            response(
+                &listener,
+                &format!("GET /credits/usageByTurn?turnId={turn} "),
+                json!({"turnId":turn,"callCount":1,"creditsConsumed":amount,"calls":[{"chatId":id,"modelName":model,"channelModelId":17,"creditConsumed":amount,"callStatus":"FAILED","createdAt":AT}]}),
+            );
+        }
+        listener
+    });
+    let groups = tokio::task::spawn_blocking(move || {
+        let (_usage, breakdown) = gateway
+            .personal_usage(Period::Month, clock(), &sources)
+            .unwrap();
+        assert_eq!(gateway.requests(), 0);
+        breakdown.groups
+    })
+    .await
+    .unwrap();
+    let listener = server.join().unwrap();
+    assert_eq!(groups[0].calls, 2);
+    assert_eq!(groups[0].percent, Some(30));
+    assert_eq!(groups[1].calls, 1);
+    assert_eq!(groups[1].percent, Some(70));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

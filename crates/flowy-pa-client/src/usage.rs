@@ -1,5 +1,28 @@
 //! Read-only personal account projection. Receipt totals may include team charges.
-use flowy_account::ModelCallItem;
+use flowy_account::{AuthClient, ConsumptionDim, ModelCallItem, Session};
+use time::{
+    OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Month,
+    Days14,
+    All,
+}
+
+/// Use only where the service confirms a fixed accounting offset.
+/// A timestamp alone does not establish a calendar across DST changes.
+#[derive(Clone, Copy)]
+pub struct FixedClock {
+    pub now: OffsetDateTime,
+    pub offset: UtcOffset,
+}
+
+fn parse(s: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(s, &Rfc3339).ok()
+}
+
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -59,6 +82,19 @@ impl Usage {
         }
     }
 
+    /// The account service supplies personal consumption independently of
+    /// balance changes and mixed personal/team receipts.
+    pub fn with_personal_trend(
+        mut self,
+        trend: &flowy_account::CreditConsumptionStats,
+    ) -> Self {
+        let from = trend.start_time.as_deref().and_then(parse);
+        let to = trend.end_time.as_deref().and_then(parse);
+        let valid = from.zip(to).is_some_and(|(a, b)| a < b);
+        self.spent = Metric::new(trend.total.filter(|_| valid), true);
+        self
+    }
+
     /// Rows are for one account and a single time window. Partial rows
     /// cannot establish a zero or a complete cache hit rate.
     pub fn with_calls(
@@ -66,10 +102,11 @@ impl Usage {
         rows: &[ModelCallItem],
         complete: bool,
     ) -> Self {
-        if rows.is_empty() && !complete {
-            return self;
-        }
+        let (rows, complete) = distinct(rows, complete);
         let sum = |field: fn(&ModelCallItem) -> Option<i64>| {
+            if rows.is_empty() && !complete {
+                return Metric::new(None, false);
+            }
             Metric::new(
                 rows.iter().try_fold(0_i64, |total, row| {
                     total.checked_add(field(row).filter(|n| *n >= 0)?)
@@ -111,5 +148,215 @@ impl Usage {
         let prompt = i128::from(self.input_tokens.value?);
         let cached = i128::from(self.cached_tokens.value?);
         u8::try_from((cached * 100 + prompt / 2).checked_div(prompt)?).ok()
+    }
+}
+
+impl Usage {
+    /// Blocking read scoped by the caller's current generation. Every request
+    /// rechecks that generation. The service's unproven history is bounded
+    /// to the same observable fourteen days, explicitly marked partial.
+    pub fn read<E>(
+        auth: &AuthClient,
+        authorized: impl FnMut() -> Result<Session, E>,
+        period: Period,
+        clock: Option<FixedClock>,
+    ) -> Result<Self, E> {
+        Ok(Self::read_details(auth, authorized, period, clock)?.0)
+    }
+
+    pub(crate) fn read_details<E>(
+        auth: &AuthClient,
+        mut authorized: impl FnMut() -> Result<Session, E>,
+        period: Period,
+        clock: Option<FixedClock>,
+    ) -> Result<(Self, Vec<ModelCallItem>, bool), E> {
+        let balance = auth.credits_balance(&authorized()?.access_token).ok();
+        let mut view = Self::from_balance(balance);
+        view.period = match period {
+            Period::Month => "month",
+            Period::Days14 => "days14",
+            Period::All => "all",
+        };
+        let Some(clock) = clock else {
+            authorized()?;
+            return Ok((view, Vec::new(), false));
+        };
+        let now = clock.now.to_offset(clock.offset);
+        let today = now.date();
+        let start = match period {
+            Period::Month => today.replace_day(1).ok(),
+            Period::Days14 | Period::All => {
+                today.checked_sub(time::Duration::days(13))
+            }
+        };
+        let Some((first, next)) = start.zip(today.next_day()) else {
+            authorized()?;
+            return Ok((view, Vec::new(), false));
+        };
+        let from = first.midnight().assume_offset(clock.offset);
+        let until = next.midnight().assume_offset(clock.offset);
+        let Ok(start) = from.format(&Rfc3339) else {
+            authorized()?;
+            return Ok((view, Vec::new(), false));
+        };
+        let Ok(end) =
+            (until - time::Duration::milliseconds(1)).format(&Rfc3339)
+        else {
+            authorized()?;
+            return Ok((view, Vec::new(), false));
+        };
+        view.time_zone = Some(format!("UTC{}", clock.offset));
+        view.as_of = now.format(&Rfc3339).ok();
+        let bounded = period != Period::All;
+        if let Ok(stats) = auth.credits_consumption_stats(
+            &authorized()?.access_token,
+            ConsumptionDim::Day,
+            &start,
+            &end,
+        ) && stats.dim == "day"
+            && stats.start_time.as_deref().and_then(parse) == Some(from)
+            && stats.end_time.as_deref().and_then(parse) == Some(until)
+        {
+            view.spent = Metric::new(stats.total, bounded);
+        }
+        let mut rows = Vec::new();
+        let mut complete = false;
+        let mut total = None;
+        let mut valid = true;
+        let mut previous = None;
+        let mut received = 0usize;
+        let started = std::time::Instant::now();
+        for page in 1..=2 {
+            if started.elapsed() >= std::time::Duration::from_secs(15) {
+                break;
+            }
+            let Ok(batch) =
+                auth.model_calls(&authorized()?.access_token, page, 200)
+            else {
+                break;
+            };
+            let count = batch.total.and_then(|n| usize::try_from(n).ok());
+            if page == 1 {
+                total = count;
+            }
+            valid &=
+                count.is_some() && total == count && batch.list.len() <= 200;
+            let size = batch.list.len();
+            received += size;
+            for row in batch.list.into_iter().take(200) {
+                valid &= previous.is_none_or(|id| row.chat_id < id)
+                    && row.chat_id > 0;
+                previous = Some(row.chat_id);
+                let Some(at) = row.created_at.as_deref().and_then(parse) else {
+                    valid = false;
+                    continue;
+                };
+                if at >= from && at < until {
+                    rows.push(row);
+                }
+            }
+            if !valid || size < 200 || total == Some(received) {
+                complete = valid && total == Some(received);
+                break;
+            }
+        }
+        authorized()?;
+        Ok((
+            view.with_calls(&rows, complete && bounded),
+            rows,
+            complete && bounded,
+        ))
+    }
+}
+
+pub(crate) fn distinct(
+    rows: &[ModelCallItem],
+    complete: bool,
+) -> (Vec<&ModelCallItem>, bool) {
+    let mut unique = std::collections::BTreeMap::new();
+    let mut complete = complete;
+    for row in rows {
+        if row.chat_id <= 0 {
+            complete = false;
+            continue;
+        }
+        unique
+            .entry(row.chat_id)
+            .and_modify(|seen: &mut Option<&ModelCallItem>| {
+                complete = false;
+                if *seen != Some(row) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(row));
+    }
+    let rows = unique.into_values().flatten().collect::<Vec<_>>();
+    (rows, complete)
+}
+
+/// Independent of the posting-date trend. These amounts cover loaded
+/// personal calls in their creation window, grouped by verified local keys.
+pub struct Breakdown {
+    pub groups: Vec<CallGroup>,
+    pub unassigned: CallGroup,
+    pub complete: bool,
+}
+
+pub struct CallGroup {
+    pub calls: usize,
+    pub personal: Option<String>,
+    pub percent: Option<u8>,
+}
+
+impl Breakdown {
+    pub(crate) fn from_calls(
+        rows: &[&ModelCallItem],
+        links: &std::collections::BTreeMap<i64, Option<usize>>,
+        count: usize,
+        complete: bool,
+    ) -> Self {
+        let mut totals = vec![(0usize, Some(0_i64)); count + 1];
+        for row in rows {
+            let index =
+                links.get(&row.chat_id).copied().flatten().unwrap_or(count);
+            let (calls, sum) = &mut totals[index];
+            *calls += 1;
+            *sum = sum.and_then(|n| {
+                n.checked_add(row.credit_consumed.filter(|v| *v > 0)?)
+            });
+        }
+        let complete = complete
+            && totals[count].0 == 0
+            && totals.iter().all(|(_, sum)| sum.is_some());
+        let denominator = (complete
+            && totals.iter().filter(|(n, _)| *n > 0).count() > 1)
+            .then(|| {
+                totals.iter().try_fold(0_i128, |d, (_, n)| {
+                    d.checked_add(i128::from((*n)?))
+                })
+            })
+            .flatten();
+        let mut groups: Vec<_> = totals
+            .into_iter()
+            .map(|(calls, sum)| {
+                let amount = sum.filter(|_| calls > 0);
+                let percent = amount.zip(denominator).and_then(|(n, d)| {
+                    u8::try_from((i128::from(n) * 100 + d / 2).checked_div(d)?)
+                        .ok()
+                });
+                CallGroup {
+                    calls,
+                    personal: amount.map(|n| n.to_string()),
+                    percent,
+                }
+            })
+            .collect();
+        let unassigned =
+            groups.pop().expect("unassigned bucket always included");
+        Self {
+            groups,
+            unassigned,
+            complete,
+        }
     }
 }

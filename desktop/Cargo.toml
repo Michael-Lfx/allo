@@ -20,7 +20,14 @@ tauri = { version = "=2.13.1", features = ["custom-protocol", "tray-icon"] }
 tauri-plugin-single-instance = "=2.5.5"
 tokio.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "=5.4.3", features = ["std"] }
+rfd = { version = "=0.16.0", default-features = false }
+tauri-runtime-wry = { version = "=2.14.0", default-features = false }
+
 [dev-dependencies]
+flowy-account.workspace = true
+flowy-http = { workspace = true, features = ["test-support"] }
 tauri = { version = "=2.13.1", features = ["test"] }
 tempfile = "3"
 

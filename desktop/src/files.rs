@@ -1,0 +1,257 @@
+//! Keep native paths on the host side of the window boundary.
+use super::{Host, MAIN};
+use std::path::PathBuf;
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, EventLoopMessage, Manager, Runtime,
+    WebviewWindow,
+};
+use tauri_runtime_wry::{
+    Context, EventLoopIterationContext, Message, Plugin, PluginBuilder,
+    SynthesizedWindowEvent, WebContextStore, WindowsStore,
+    tao::{
+        event::Event,
+        event_loop::{ControlFlow, EventLoopProxy, EventLoopWindowTarget},
+    },
+};
+
+type Selection = Result<Vec<PathBuf>, &'static str>;
+
+fn choose(
+    source: &str,
+    active: impl Fn() -> bool,
+    picker: impl FnOnce() -> Option<Vec<PathBuf>>,
+    confirm: impl FnOnce() -> bool,
+    paste: impl FnOnce() -> Selection,
+) -> Selection {
+    if !active() {
+        return Err("inactive window");
+    }
+    match source {
+        "picker" => Ok(picker().unwrap_or_default()),
+        "paste" if !confirm() => Ok(Vec::new()),
+        "paste" if active() => paste(),
+        _ => Err("selection unavailable"),
+    }
+}
+
+pub(super) fn select<R: Runtime>(
+    window: &WebviewWindow<R>,
+    epoch: Option<&str>,
+    source: &str,
+) -> Selection {
+    let host = window.state::<Host>();
+    let _dialog = host.dialog.try_lock().map_err(|_| "dialog busy")?;
+    choose(
+        source,
+        || {
+            window.label() == MAIN
+                && epoch.is_some()
+                && host.ipc.selection_epoch().as_deref() == epoch
+                && window.is_focused().unwrap_or(false)
+        },
+        || {
+            rfd::FileDialog::new()
+                .set_parent(window)
+                .set_title("Flowy · 选择文件")
+                .pick_files()
+        },
+        || {
+            rfd::MessageDialog::new()
+                .set_parent(window)
+                .set_title("Flowy · 粘贴文件")
+                .set_description(
+                    "允许 Flowy 读取剪贴板中的文件并将它们加入草稿吗？",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes
+        },
+        || {
+            use clipboard_win::{
+                Clipboard,
+                formats::{FileList, Format},
+            };
+            let _guard =
+                Clipboard::new_attempts(10).map_err(|_| "clipboard busy")?;
+            if !FileList.is_format_avail() {
+                return Ok(Vec::new());
+            }
+            clipboard_win::get(FileList).map_err(|_| "clipboard unavailable")
+        },
+    )
+}
+
+pub(super) async fn send_drop<R: Runtime>(
+    app: &AppHandle<R>,
+    epoch: String,
+    paths: Vec<PathBuf>,
+) {
+    let host = app.state::<Host>();
+    let Some(event) = host.ipc.dropped(epoch.clone(), paths).await else {
+        return;
+    };
+    // Destruction and reopening reuse the label. Recheck on the same thread
+    // as the window lifecycle instead of targeting a replacement by name.
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if target.get_webview_window(MAIN).is_some()
+            && target.state::<Host>().ipc.selection_epoch() == Some(epoch)
+        {
+            let _ = target.emit_to(MAIN, "pa-selected", event);
+        }
+    });
+}
+
+// In the pinned runtime, a WebviewWindow receives SynthesizedWindowEvent.
+// Returning true *before* Tauri dispatch prevents both the automatic file
+// scope grant and the raw drag-enter/drop events sent to web listeners.
+type NativeMessage = Message<EventLoopMessage>;
+fn intercept(
+    event: &Event<'_, NativeMessage>,
+    windows: &WindowsStore,
+    on_drop: impl FnOnce(&[PathBuf]),
+) -> bool {
+    match event {
+        Event::UserEvent(Message::SynthesizedWindowEvent(
+            id,
+            SynthesizedWindowEvent::DragDrop(event),
+        )) => {
+            if let DragDropEvent::Drop { paths, .. } = event
+                && let Ok(windows) = windows.0.try_borrow()
+                && windows.get(id).is_some_and(|window| window.label() == MAIN)
+            {
+                on_drop(paths);
+            }
+            true
+        }
+        // Child webviews are not authorized. These events are exclusively
+        // drag/drop in this runtime version.
+        Event::UserEvent(Message::WebviewEvent(..)) => true,
+        _ => false,
+    }
+}
+
+pub(super) struct NativeDrop(pub(super) AppHandle);
+
+impl PluginBuilder<EventLoopMessage> for NativeDrop {
+    type Plugin = Self;
+    fn build(self, _: Context<EventLoopMessage>) -> Self {
+        self
+    }
+}
+
+impl Plugin<EventLoopMessage> for NativeDrop {
+    fn on_event(
+        &mut self,
+        event: &Event<'_, NativeMessage>,
+        _: &EventLoopWindowTarget<NativeMessage>,
+        _: &EventLoopProxy<NativeMessage>,
+        _: &mut ControlFlow,
+        context: EventLoopIterationContext<'_, EventLoopMessage>,
+        _: &WebContextStore,
+    ) -> bool {
+        intercept(event, context.windows, |paths| {
+            if let Some(epoch) = self.0.state::<Host>().ipc.selection_epoch() {
+                let app = self.0.clone();
+                let paths = paths.to_vec();
+                tauri::async_runtime::spawn(async move {
+                    send_drop(&app, epoch, paths).await;
+                });
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_requires_confirmation_and_the_same_active_view() {
+        let forbidden = || panic!("must not read clipboard");
+        assert!(
+            choose(
+                "paste",
+                || false,
+                || unreachable!(),
+                || unreachable!(),
+                forbidden
+            )
+            .is_err()
+        );
+        assert!(
+            choose("paste", || true, || unreachable!(), || false, forbidden)
+                .unwrap()
+                .is_empty()
+        );
+        let active = std::cell::Cell::new(true);
+        assert!(
+            choose(
+                "paste",
+                || active.get(),
+                || unreachable!(),
+                || {
+                    active.set(false);
+                    true
+                },
+                forbidden
+            )
+            .is_err()
+        );
+        let files = vec![PathBuf::from("one"), PathBuf::from("two")];
+        assert_eq!(
+            choose(
+                "paste",
+                || true,
+                || unreachable!(),
+                || true,
+                || Ok(files.clone())
+            )
+            .unwrap(),
+            files
+        );
+        assert_eq!(
+            choose(
+                "picker",
+                || true,
+                || Some(files.clone()),
+                || unreachable!(),
+                forbidden
+            )
+            .unwrap(),
+            files
+        );
+        assert!(
+            choose("picker", || true, || None, || unreachable!(), forbidden)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unowned_drag_events_never_reach_tauri_or_selection() {
+        let windows = WindowsStore(Default::default());
+        let paths = vec![PathBuf::from("private.txt")];
+        let position = tauri::PhysicalPosition::new(1.0, 2.0);
+        for drag in [
+            DragDropEvent::Enter {
+                paths: paths.clone(),
+                position,
+            },
+            DragDropEvent::Over { position },
+            DragDropEvent::Drop { paths, position },
+            DragDropEvent::Leave,
+        ] {
+            let event = Event::UserEvent(Message::SynthesizedWindowEvent(
+                1.into(),
+                SynthesizedWindowEvent::DragDrop(drag),
+            ));
+            assert!(intercept(&event, &windows, |_| panic!("stale window")));
+        }
+        let focus = Event::UserEvent(Message::SynthesizedWindowEvent(
+            1.into(),
+            SynthesizedWindowEvent::Focused(true),
+        ));
+        assert!(!intercept(&focus, &windows, |_| unreachable!()));
+    }
+}
