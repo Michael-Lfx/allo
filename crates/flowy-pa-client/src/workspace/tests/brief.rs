@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod usage;
+
 #[tokio::test]
 async fn cold_application_reads_leave_an_empty_workspace_absent() {
     let root = tempfile::tempdir().unwrap();

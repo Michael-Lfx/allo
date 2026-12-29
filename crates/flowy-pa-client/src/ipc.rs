@@ -389,19 +389,23 @@ impl PaIpc {
             gate.register(
                 request["requestId"].as_str().ok_or("invalid request id")?,
             )?;
-            if matches!(
-                command,
-                Command::Begin
-                    | Command::Finish
-                    | Command::Logout
-                    | Command::InputSubmit
-                    | Command::Select
-                    | Command::Accept
-                    | Command::Cancel
-                    | Command::BriefConfigure
-                    | Command::BriefGenerate
-                    | Command::ScheduleSave
-            ) && request.as_object().is_some_and(|object| object.len() != 4)
+            let scoped_usage = matches!(command, Command::Usage)
+                && request["body"].get("briefMessageId").is_some();
+            if (scoped_usage
+                || matches!(
+                    command,
+                    Command::Begin
+                        | Command::Finish
+                        | Command::Logout
+                        | Command::InputSubmit
+                        | Command::Select
+                        | Command::Accept
+                        | Command::Cancel
+                        | Command::BriefConfigure
+                        | Command::BriefGenerate
+                        | Command::ScheduleSave
+                ))
+                && request.as_object().is_some_and(|object| object.len() != 4)
             {
                 return Ok(command.reply(&request, Err(Failure::InvalidInput)));
             }
@@ -566,7 +570,8 @@ impl Command {
                 )
             }
             Self::Usage => {
-                if fields != 1 {
+                let brief = body.get("briefMessageId");
+                if fields != 1 + usize::from(brief.is_some()) {
                     return Err(Failure::InvalidInput);
                 }
                 let period = match id(&body["period"])? {
@@ -575,12 +580,25 @@ impl Command {
                     "all" => Period::All,
                     _ => return Err(Failure::Unsupported),
                 };
-                Ok(json!(Usage::read(
-                    &gate.auth,
-                    || gate.authorized(epoch),
-                    period,
-                    None
-                )?))
+                if let Some(message) = brief {
+                    return workspace.brief_usage(
+                        gate,
+                        gate.store.root(),
+                        epoch,
+                        id(message)?,
+                        period,
+                    );
+                }
+                Ok(json!(
+                    Usage::read_details(
+                        &gate.auth,
+                        || gate.authorized(epoch),
+                        period,
+                        None
+                    )
+                    .map_err(|error| error.or_auth(Failure::AuthRequired))?
+                    .0
+                ))
             }
             Self::Capabilities => {
                 let task = body.get("taskId").ok_or(Failure::InvalidInput)?;

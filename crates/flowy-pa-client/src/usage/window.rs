@@ -1,5 +1,6 @@
 use super::{
-    AuthClient, ConsumptionDim, FixedClock, Period, Rfc3339, Session, parse,
+    AuthClient, ConsumptionDim, FixedClock, Period, ReadFailure, Rfc3339,
+    Session, account_data, parse,
 };
 use flowy_account::CreditConsumptionStats;
 use time::{Date, Duration, OffsetDateTime, Time};
@@ -51,19 +52,17 @@ impl Window {
 
     pub(super) fn read<E>(
         auth: &AuthClient,
-        mut authorized: impl FnMut() -> Result<Session, E>,
+        mut authorized: impl FnMut() -> Result<Session, ReadFailure<E>>,
         period: Period,
         clock: Option<FixedClock>,
-    ) -> Result<Option<Self>, E> {
-        let mut stats = |start: &str, end: &str| -> Result<_, E> {
-            Ok(auth
-                .credits_consumption_stats(
-                    &authorized()?.access_token,
-                    ConsumptionDim::Day,
-                    start,
-                    end,
-                )
-                .ok())
+    ) -> Result<Option<Self>, ReadFailure<E>> {
+        let mut stats = |start: &str, end: &str| {
+            account_data(auth.credits_consumption_stats(
+                &authorized()?.access_token,
+                ConsumptionDim::Day,
+                start,
+                end,
+            ))
         };
         if let Some(clock) = clock {
             let Some(mut window) = Self::fixed(period, clock) else {

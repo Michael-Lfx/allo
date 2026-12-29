@@ -201,6 +201,12 @@ async fn live_statement() -> Check<()> {
     statement::check().await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Read-only personal call comparison for two completed isolated publications"]
+async fn live_brief_statement() -> Check<()> {
+    statement::brief_costs().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Manual approved account and a paid inference window required"]
 async fn live_pair() -> Check<()> {

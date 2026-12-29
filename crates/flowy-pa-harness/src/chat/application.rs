@@ -143,6 +143,9 @@ impl AppStore {
         record: impl FnOnce(&AppTx<'_>, &str) -> Outcome<T>,
     ) -> Outcome<Option<T>> {
         valid(operation)?;
+        if self.namespace.contains('/') {
+            return Err("ambiguous publication namespace".into());
+        }
         let inner = live(&self.inner)?;
         let before = inner.store()?.db.total_changes();
         if !eligible()? {
@@ -229,28 +232,38 @@ impl AppWork {
     }
 }
 
-impl AppStore {
-    fn source(&self, request: &AppWorkRequest) -> Outcome<String> {
-        valid(&request.operation)?;
-        // User sources are UUIDs. A tuple preserves namespace boundaries even
-        // when an operation contains slashes, and excludes the paying account.
-        let key = serde_json::to_string(&(&self.namespace, &request.operation))
-            .map_err(err)?;
-        Ok(format!("app/{key}"))
-    }
+fn app_source(namespace: &str, operation: &str) -> Outcome<String> {
+    valid(operation)?;
+    // Operation keys can contain slashes. Preserve both components exactly.
+    let key = serde_json::to_string(&(namespace, operation)).map_err(err)?;
+    Ok(format!("app/{key}"))
+}
 
+fn app_task(db: &Connection, source: &str) -> Outcome<Option<Task>> {
+    let found:Option<(String,String)>=db.query_row(
+        "SELECT id,body FROM task_chat WHERE source=? AND source GLOB 'app/*'",
+        [source], |row|Ok((row.get(0)?,row.get(1)?))
+    ).optional().map_err(err)?;
+    let Some((id, raw)) = found else {
+        return Ok(None);
+    };
+    let task: Task = serde_json::from_str(&raw).map_err(err)?;
+    if task.source != source || task.id != id {
+        return Err("conflicting application task".into());
+    }
+    Ok(Some(task))
+}
+
+impl AppStore {
     fn find(
         store: &Store,
         source: &str,
         request: &AppWorkRequest,
     ) -> Outcome<Option<AppWork>> {
-        let raw:Option<String>=store.db.query_row(
-            "SELECT body FROM task_chat WHERE source=? AND source GLOB 'app/*'",
-            [source], |row|row.get(0)
-        ).optional().map_err(err)?;
-        let Some(raw) = raw else { return Ok(None) };
-        let task: Task = serde_json::from_str(&raw).map_err(err)?;
-        if task.source != source || task.application_request()? != *request {
+        let Some(task) = app_task(&store.db, source)? else {
+            return Ok(None);
+        };
+        if task.application_request()? != *request {
             return Err("conflicting application operation".into());
         }
         Ok(Some(AppWork::from_task(task)))
@@ -263,13 +276,17 @@ impl AppStore {
     ) -> Outcome<Option<AppWork>> {
         let inner = live(&self.inner)?;
         let store = inner.store()?;
-        Self::find(&store, &self.source(request)?, request)
+        Self::find(
+            &store,
+            &app_source(&self.namespace, &request.operation)?,
+            request,
+        )
     }
 
     pub fn start_work(&self, request: &AppWorkRequest) -> Outcome<AppWork> {
         let inner = live(&self.inner)?;
         let mut store = inner.store()?;
-        let source = self.source(request)?;
+        let source = app_source(&self.namespace, &request.operation)?;
         if let Some(found) = Self::find(&store, &source, request)? {
             return Ok(found);
         }
@@ -307,12 +324,73 @@ impl Task {
     }
 }
 
+/// Local identity proof for a completed private task behind a notice.
+/// Neither the operation nor the private task is part of the public message.
+pub struct AppPublication {
+    pub operation: String,
+    pub text: String,
+    pub task_id: String,
+    pub revision: u64,
+}
+
 pub struct AppTx<'a> {
     db: &'a Connection,
     namespace: &'a str,
 }
 
 impl AppTx<'_> {
+    pub fn publication(
+        &self,
+        message_id: &str,
+        owner: &str,
+    ) -> Outcome<Option<AppPublication>> {
+        valid(message_id)?;
+        valid(owner)?;
+        if self.namespace.contains('/') {
+            return Err("ambiguous publication namespace".into());
+        }
+        let row:Option<(String,String)>=self.db.query_row(
+            "SELECT body,json_extract(body,'$.notice_key') FROM chat_message
+             WHERE id=? AND parent IS NULL AND json_type(body,'$.notice_key')='text'",
+            [message_id],|r|Ok((r.get(0)?,r.get(1)?))
+        ).optional().map_err(err)?;
+        let Some((raw, key)) = row else {
+            return Ok(None);
+        };
+        let Some((namespace, operation)) = key.split_once('/') else {
+            return Ok(None);
+        };
+        if namespace != self.namespace {
+            return Ok(None);
+        }
+        let message: Message = serde_json::from_str(&raw).map_err(err)?;
+        if message.id != message_id
+            || message.origin != "notice"
+            || message.status != "sent"
+            || message.reply_to.is_some()
+            || message.task_id.is_some()
+        {
+            return Ok(None);
+        }
+        let source = app_source(namespace, operation)?;
+        let Some(task) = app_task(self.db, &source)? else {
+            return Ok(None);
+        };
+        let request = task.application_request()?;
+        if task.status != "done"
+            || task.report.is_none()
+            || request.owner != owner
+            || request.operation != operation
+        {
+            return Ok(None);
+        }
+        Ok(Some(AppPublication {
+            operation: request.operation,
+            text: message.text,
+            task_id: task.id,
+            revision: task.revision,
+        }))
+    }
     pub fn get(&self, key: &str) -> Outcome<Option<String>> {
         valid(key)?;
         self.db.query_row(

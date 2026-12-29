@@ -16,7 +16,7 @@ pub use actions::application::{
 pub use assets::Asset;
 pub use attempts::{AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef};
 pub use chat::application::{
-    AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
+    AppPublication, AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
 };
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use grants::{

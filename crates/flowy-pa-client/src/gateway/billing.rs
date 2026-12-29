@@ -20,80 +20,99 @@ impl Gateway {
         {
             return Err("invalid usage selection".into());
         }
-        let (view, rows, mut covered) = Usage::read_details(
+        read_attribution(
             &self.0.auth,
-            || self.session(),
+            || self.session().map_err(str::to_owned),
             period,
             Some(clock),
-        )?;
-        let mut groups = BTreeMap::<i64, Option<usize>>::new();
-        let mut seen = std::collections::BTreeSet::new();
-        let started = std::time::Instant::now();
-        'groups: for (index, source) in sources.iter().enumerate() {
-            let attempts = self.recorded_attempts(source)?;
-            for attempt in attempts {
-                if seen.len() >= 16
-                    || started.elapsed() >= Duration::from_secs(15)
+            self.0.priority,
+            sources.iter().map(|source| self.recorded_attempts(source)),
+            SESSION_CHANGED.to_string(),
+        )
+    }
+}
+
+/// Both cold and running workspaces bind the lookup to an existing attempt
+/// list. Authorization is renewed before every request and at return.
+pub(crate) fn read_attribution<E>(
+    auth: &AuthClient,
+    mut authorized: impl FnMut() -> Result<Session, E>,
+    period: Period,
+    clock: Option<FixedClock>,
+    routes: &[&str],
+    sources: impl ExactSizeIterator<Item = Result<Vec<AttemptRef>, E>>,
+    expired: E,
+) -> Result<(Usage, Breakdown), E> {
+    let (view, rows, mut covered) =
+        match Usage::read_details(auth, &mut authorized, period, clock) {
+            Ok(details) => details,
+            Err(error) => return Err(error.or_auth(expired)),
+        };
+    let mut groups = BTreeMap::<i64, Option<usize>>::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let started = std::time::Instant::now();
+    let group_count = sources.len();
+    'groups: for (index, attempts) in sources.enumerate() {
+        for attempt in attempts? {
+            if seen.len() >= 16 || started.elapsed() >= Duration::from_secs(15)
+            {
+                covered = false;
+                break 'groups;
+            }
+            if !routes.contains(&attempt.route.as_str())
+                || !valid_receipt_list(std::slice::from_ref(&attempt.turn_id))
+                || !seen.insert(attempt.turn_id.clone())
+            {
+                covered = false;
+                continue;
+            }
+            let session = authorized()?;
+            let bill = match auth
+                .credits_usage_by_turn(&session.access_token, &attempt.turn_id)
+            {
+                Ok(bill)
+                    if bill.turn_id == attempt.turn_id
+                        && bill.call_count == Some(bill.calls.len()) =>
                 {
-                    covered = false;
-                    break 'groups;
+                    bill
                 }
-                if !self.0.priority.contains(&attempt.route.as_str())
-                    || !valid_receipt_list(std::slice::from_ref(
-                        &attempt.turn_id,
-                    ))
-                    || !seen.insert(attempt.turn_id.clone())
-                {
+                Err(AuthError::SessionExpired | AuthError::AuthRequired) => {
+                    return Err(expired);
+                }
+                _ => {
                     covered = false;
                     continue;
                 }
-                let session = self.session()?;
-                let bill = match self.0.auth.credits_usage_by_turn(
-                    &session.access_token,
-                    &attempt.turn_id,
-                ) {
-                    Ok(bill)
-                        if bill.turn_id == attempt.turn_id
-                            && bill.call_count == Some(bill.calls.len()) =>
-                    {
-                        bill
-                    }
-                    Err(
-                        AuthError::SessionExpired | AuthError::AuthRequired,
-                    ) => return Err(SESSION_CHANGED.into()),
-                    _ => {
-                        covered = false;
-                        continue;
-                    }
+            };
+            let mut in_this_turn = std::collections::BTreeSet::new();
+            for call in bill.calls {
+                let Some(row) =
+                    rows.iter().find(|row| row.chat_id == call.chat_id)
+                else {
+                    // A mixed receipt cannot prove why a personal row is
+                    // missing. Keep matched calls but withhold completeness.
+                    covered = false;
+                    continue;
                 };
-                let mut in_this_turn = std::collections::BTreeSet::new();
-                for call in bill.calls {
-                    let Some(row) =
-                        rows.iter().find(|row| row.chat_id == call.chat_id)
-                    else {
-                        continue;
-                    };
-                    let group =
-                        confirmed(row, &attempt.route, &call).then_some(index);
-                    let first = in_this_turn.insert(call.chat_id);
-                    groups
-                        .entry(call.chat_id)
-                        .and_modify(|prior| {
-                            // A new receipt claiming an already linked call
-                            // makes the attribution ambiguous even in one group.
-                            if first || *prior != group {
-                                *prior = None;
-                            }
-                        })
-                        .or_insert(group);
-                }
+                let group =
+                    confirmed(row, &attempt.route, &call).then_some(index);
+                let first = in_this_turn.insert(call.chat_id);
+                groups
+                    .entry(call.chat_id)
+                    .and_modify(|prior| {
+                        // A new receipt claiming an already linked call
+                        // makes the attribution ambiguous even in one group.
+                        if first || *prior != group {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(group);
             }
         }
-        self.check_owner()?;
-        let breakdown =
-            Breakdown::from_calls(&rows, &groups, sources.len(), covered);
-        Ok((view, breakdown))
     }
+    authorized()?;
+    let breakdown = Breakdown::from_calls(&rows, &groups, group_count, covered);
+    Ok((view, breakdown))
 }
 
 fn confirmed(

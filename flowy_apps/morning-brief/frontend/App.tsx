@@ -243,7 +243,8 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
         <h2>历史记录</h2>
         {history.items.length === 0 && <p className="mb-empty">还没有晨报。生成后，你可以在这里回看并打开原任务。</p>}
         {history.items.map((brief, index) =>
-          <Publication key={brief.messageId} brief={brief} latest={!index} openSource={openSource} />
+          <Publication key={brief.messageId + "/" + settings.revision} brief={brief}
+            latest={!index} openSource={openSource} lookupUsage={api.usage} onError={failed} />
         )}
         {history.nextCursor && <button type="button" disabled={loading} onClick={() => void more()}>查看更早记录</button>}
       </section>}

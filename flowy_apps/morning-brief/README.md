@@ -8,12 +8,14 @@
 
 | 属性 | 宿主负责的行为 |
 | --- | --- |
-| `port` | 传入会话期间稳定的桌面桥实例。按 [IPC v1](../../docs/IPC-CONTRACT.md) 原样转交应用的 7 个具名请求，返回原始回包。 |
+| `port` | 传入会话期间稳定的桌面桥实例。按 [IPC v1](../../docs/IPC-CONTRACT.md) 原样转交应用的 7 个具名请求和已有的 `pa_usage_get`，返回原始回包。 |
 | `epoch` | 传入当前已确认的窗口代际。切号、退出、会话失效时卸载旧页，重新确认后再挂载。 |
 | `openSource(source)` | 用 `taskId` 打开任务，核对 `revision`、`waitId`。历史来源不得定位到另一个问题，找不到原任务时返回失败。 |
 | `onSessionInvalid` | 可选。接到会话拒绝后，交给宿主重查登录状态。 |
 
 挂载、刷新和查看历史只读。页面生成前说明额度并由用户确认。同一桥和代际内重挂可继续核实未决操作。等待超过 10 秒后只查原编号，停止等待不撤销后端操作。重新生成才使用新编号。
+
+在历史中点「查看用量」后，页面用发布消息编号 `briefMessageId` 和周期 `period` 查询当前账号的个人用量。只显示回包中对应的 `brief` 小计。相同日期和正文的两份晨报各自核对。部分明细标为已核，缺失归属或换账号后不推算费用。切换周期、收起、重挂后旧回包失效。全部时间受限时以页面标出的已核区间为准。
 
 ## 动作与权限
 
@@ -48,8 +50,9 @@ cargo test --locked -p flowy-morning-brief --test actions
 cargo test --locked -p flowy-pa-client --lib due::
 cargo test --locked -p flowy-pa-client --lib workspace::tests::actions
 cargo test --locked -p flowy-pa-client --lib workspace::tests::brief
+cargo test --locked -p flowy-pa-client --lib gateway::billing_tests::brief -- --nocapture
 ```
 
-安装好应用依赖和 Bun 类型后运行 `bun test ./flowy_apps/morning-brief/frontend`。设置 `FLOWY_APP_WIRE` 指向同版桌面命令测试的原始输出可额外核对 Rust 生产的应用回包。
+安装好应用依赖和 Bun 类型后运行 `bun test ./flowy_apps/morning-brief/frontend`。设置 `FLOWY_APP_WIRE` 指向同版桌面命令测试的原始输出，`FLOWY_BRIEF_USAGE_WIRE` 指向上述账单测试的原始输出，可额外核对 Rust 生产的应用回包和逐份用量。
 
 测试使用隔离工作区、受控时间和外部能力替身。真实账号推理、费用核对、系统通知和窗口点击需在获准的桌面验收中单独验证。

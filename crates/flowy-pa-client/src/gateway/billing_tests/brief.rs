@@ -23,6 +23,8 @@ use tokio::{
 const KEY: &str = "summary-01";
 const NOW: &str = "2028-03-01T01:00:00Z";
 
+mod ipc;
+
 fn operation() -> Operation {
     Operation::Manual {
         input_id: KEY.into(),

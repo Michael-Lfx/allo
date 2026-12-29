@@ -101,6 +101,12 @@ Message = `{messageId,taskId,turnId,replyTo,origin,text,uploadIds,assets,created
 - Schedule = `{plan,revision,nextAt,phase,lastPeriod,lastEffect}`。phase 是 next、due、missed 或 inactive。后两者 nextAt 为空。lastPeriod 和 lastEffect 表示最近一次已登记的当地日期与效果，尚无记录时均为空。效果为 `{state,messageId,notification}`。state 是 delivered、missed、noNewSources、sourcesChanged 或 failed。仅 delivered 带消息 ID 和通知状态 off、skipped、unknown、accepted 或 failed，其余两字段为空。accepted 只代表系统受理。
 - Brief = `{period,messageId,text,sources}`。period 为当地日期，messageId 关联主聊通知。sources 的元素为 `{taskId,revision,waitId,prompt}`，revision 用十进制字符串。来源按原标识定位，不能把历史问题当成当前待办。
 
+### P3 晨报个人用量
+
+- 仅在用户点选某份晨报的用量时调用已有 `pa_usage_get`。普通请求 `{period}` 维持 U 原形。定向请求为 `{period,briefMessageId}`，period 取 month、days14 或 all，第二项只能取该份 Brief 的 messageId。拒绝空值、额外字段和客户端提供的身份、工作或调用凭证。应用停用时返回 FORBIDDEN，历史记录不存在时返回 NOT_FOUND。沿用 usage 和 session 错误范围。
+- 定向成功数据在 U 上增添 `brief = {messageId,calls,spent}`。后两项分别表示本机可核实的个人调用次数和积分，沿用 U 的三态十进制指标。仅有部分证据时显示已核小计。没有可证的关联时两项均为 unknown，value 为 null，允许不查账号，此时其余指标亦未知。顶层 spent 是账号范围的消费，绝不展示为该份晨报的费用。应用仅取 brief，按调用日归入所选周期。
+- 只接受当前代际中本次请求、周期、发布消息全部匹配的结果。切号、停用、收起或重挂撤下旧数据。不得以材料日期、同名任务、相同正文或客户端提供的调用编号猜测归属。读取及补通知不得启动生成。共同样本见 `briefUsageCases`，验 UC04、UC08、UC10。
+
 ## 5. 事件、重挂和失败
 
 1. bridge 先订阅窗口事件 `pa-changed`，再读会话及快照。事件仅发已授权窗口。负载 `{v:1,epoch,seq,kind,taskId,turnId}`，最后两项可空，kind 为 session、workspace、message、task、asset、usage。切号或失效只通知旧视图重新核实会话，不携带新账号资料。登录前无业务事件。

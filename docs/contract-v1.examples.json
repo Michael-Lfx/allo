@@ -1274,6 +1274,120 @@
       }
     }
   ],
+  "briefUsageCases": [
+    {
+      "caseId": "UC10A",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC10A",
+        "epoch": "app-window",
+        "body": {
+          "period": "month",
+          "briefMessageId": "message-1"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC10A",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "month",
+          "timeZone": "+00:00",
+          "asOf": "2028-03-01T12:00:00Z",
+          "balance": {
+            "state": "complete",
+            "value": "120"
+          },
+          "spent": {
+            "state": "complete",
+            "value": "15"
+          },
+          "inputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "outputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "brief": {
+            "messageId": "message-1",
+            "calls": {
+              "state": "partial",
+              "value": "1"
+            },
+            "spent": {
+              "state": "partial",
+              "value": "4"
+            }
+          }
+        }
+      }
+    },
+    {
+      "caseId": "UC10B",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC10B",
+        "epoch": "app-window",
+        "body": {
+          "period": "all",
+          "briefMessageId": "message-2"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC10B",
+        "epoch": "app-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "all",
+          "timeZone": null,
+          "asOf": null,
+          "balance": {
+            "state": "unknown",
+            "value": null
+          },
+          "spent": {
+            "state": "unknown",
+            "value": null
+          },
+          "inputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "outputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "brief": {
+            "messageId": "message-2",
+            "calls": {
+              "state": "unknown",
+              "value": null
+            },
+            "spent": {
+              "state": "unknown",
+              "value": null
+            }
+          }
+        }
+      }
+    }
+  ],
   "sourceUtf8": {
     "asset-a1": "# SQLite FTS5\n",
     "asset-b1": "<p>第三天：原计划</p>",

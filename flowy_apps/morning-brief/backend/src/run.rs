@@ -364,7 +364,35 @@ pub fn published_work(
     op: &Operation,
     owner: &str,
 ) -> Result<Option<(String, u64)>, String> {
-    let Some(run) = Run::load(rows, &op.key()?)? else {
+    linked_work(rows, &op.key()?, owner, None)
+}
+
+/// A history read starts from the committed publication, never a caller's
+/// operation key or a reconstructed date.
+pub fn work_for_notice(
+    rows: &dyn Records,
+    key: &str,
+    owner: &str,
+    message_id: &str,
+    text: &str,
+) -> Result<Option<(String, u64)>, String> {
+    let mut parts = key.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some("manual"), Some(id), None, None) if valid_id(id) => {}
+        (Some("daily"), Some(id), Some(day), None)
+            if valid_id(id) && valid_id(day) => {}
+        _ => return Ok(None),
+    }
+    linked_work(rows, key, owner, Some((message_id, text)))
+}
+
+fn linked_work(
+    rows: &dyn Records,
+    key: &str,
+    owner: &str,
+    notice: Option<(&str, &str)>,
+) -> Result<Option<(String, u64)>, String> {
+    let Some(run) = Run::load(rows, key)? else {
         return Ok(None);
     };
     if owner.is_empty() || run.grant.owner != owner {
@@ -379,6 +407,11 @@ pub fn published_work(
         || revision == 0
         || !valid_id(&brief.message_id)
         || brief.period != run.period
+        || (key.starts_with("daily/")
+            && key.rsplit('/').next() != Some(brief.period.as_str()))
+        || notice.is_some_and(|(id, text)| {
+            id != brief.message_id || text != brief.text
+        })
     {
         return Ok(None);
     }

@@ -177,18 +177,10 @@ pub(super) fn brief_view(brief: &Brief) -> Value {
 }
 
 impl Workspace {
-    pub(super) fn closed_settings(
-        &self,
-        gate: &SessionGate,
-    ) -> Result<(bool, u64), Failure> {
-        Harness::read_closed_app(
-            gate.store.root(),
-            OWNER,
-            "due",
-            due::read_settings,
-        )
-        .map(|r| r.unwrap_or((true, 0)))
-        .map_err(|_| Failure::Unavailable)
+    pub(super) fn closed_settings(root: &Path) -> Result<(bool, u64), Failure> {
+        Harness::read_closed_app(root, OWNER, "due", due::read_settings)
+            .map(|r| r.unwrap_or((true, 0)))
+            .map_err(|_| Failure::Unavailable)
     }
 
     pub(super) fn local(
@@ -320,7 +312,7 @@ impl Workspace {
         if let Some(active) = gate.running(epoch)? {
             return history(&active, epoch, after);
         }
-        if !self.closed_settings(gate)?.0 {
+        if !Self::closed_settings(gate.store.root())?.0 {
             return Err(Failure::Forbidden);
         }
         let page = Harness::read_closed_app(

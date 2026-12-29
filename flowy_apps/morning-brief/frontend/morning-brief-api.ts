@@ -58,7 +58,25 @@ const run = z.discriminatedUnion("state", [
     brief: z.null(),
   }),
 ]);
+const period = z.enum(["month", "days14", "all"]);
+const metric = z.discriminatedUnion("state", [
+  z.object({ state: z.enum(["partial", "complete"]), value: decimal }),
+  z.object({ state: z.literal("unknown"), value: z.null() }),
+]);
+const attributed = z.object({ messageId: id, calls: metric, spent: metric })
+  .refine(row => row.calls.state !== "unknown" || row.spent.state === "unknown")
+  .refine(row => row.calls.state === "complete" || row.spent.state !== "complete");
+const usage = z.object({
+  scope: z.literal("personal"), period,
+  timeZone: id.nullable(), asOf: z.iso.datetime({ offset: true }).nullable(),
+  balance: metric, spent: metric, inputTokens: metric, outputTokens: metric, cachedTokens: metric,
+  brief: attributed,
+});
+export type UsagePeriod = z.infer<typeof period>;
+export type BriefUsage = z.infer<typeof attributed>;
+
 const results = {
+  pa_usage_get: usage.transform(value => value.brief),
   pa_brief_history: page(brief),
   pa_schedules_get: page(schedule),
   pa_schedule_save: schedule,
@@ -81,7 +99,7 @@ export type Settings = z.infer<typeof preferences>;
 
 const envelope = z.object({ v: z.literal(1), requestId: id, epoch: id });
 const refusal = z.object({
-  code: id, messageKey: id, scope: z.enum(["app", "session"]),
+  code: id, messageKey: id, scope: z.enum(["app", "session", "usage"]),
   inputId: id.nullable(), taskId: z.null(), revision: decimal.nullable(),
   intake: z.literal("notApplicable"),
   action: z.enum(["none", "signIn", "lookup", "refresh", "edit"]),
@@ -103,10 +121,17 @@ export function decode<K extends BriefCommand>(
       || reply.ok === ("error" in reply) || reply.ok !== ("data" in reply)) {
     throw new Error("Unconfirmed application response");
   }
-  if (!reply.ok) throw new Rejected(refusal.parse(reply.error));
+  if (!reply.ok) {
+    const failure = refusal.parse(reply.error);
+    if (failure.scope !== "session" && failure.scope !== (command === "pa_usage_get" ? "usage" : "app"))
+      throw new Error("Unexpected error scope");
+    throw new Rejected(failure);
+  }
   const body = request.body;
   const data = results[command].parse(reply.data);
-  if (("inputId" in data && data.inputId !== body.inputId)
+  if (("messageId" in data && (data.messageId !== body.briefMessageId
+        || z.object({ period }).parse(reply.data).period !== body.period))
+      || ("inputId" in data && data.inputId !== body.inputId)
       || ("plan" in data && data.plan.planId !== plan.parse(body.plan).planId)
       || (command === "pa_schedules_get" && body.planId !== null
         && ("items" in data && (data.nextCursor !== null || data.items.length > 1
@@ -131,6 +156,8 @@ export function createBriefApi(port: BriefPort, epoch: string) {
     }
   };
   return {
+    usage: (messageId: string, selected: UsagePeriod) =>
+      call("pa_usage_get", { period: period.parse(selected), briefMessageId: id.parse(messageId) }),
     history: (cursor: string | null) => call("pa_brief_history", { cursor }),
     settings: () => call("pa_brief_settings_get", {}),
     configure: (enabled: boolean, expectedRevision: string) =>

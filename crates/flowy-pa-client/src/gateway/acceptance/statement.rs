@@ -2,6 +2,149 @@ use super::*;
 use flowy_account::{ConsumptionDim, CreditConsumptionStats, ModelCallItem};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    message: String,
+    work: String,
+    turns: Vec<String>,
+}
+
+/// Read a completed isolated trial in place. The login stays in its own
+/// store and the child workspace must remain closed for the entire check.
+pub(super) async fn brief_costs() -> Check<()> {
+    let original =
+        std::env::var("FLOWY_PA_BRIEF_TRIAL").map_err(|_| "trial required")?;
+    let parse = |s: &str| {
+        uuid::Uuid::try_parse(s)
+            .ok()
+            .filter(|v| v.get_version_num() == 7 && v.to_string() == s)
+            .ok_or("invalid trial id")
+    };
+    let trial = parse(&original)?;
+    let references = std::env::var("FLOWY_PA_BRIEF_RECEIPTS")
+        .map_err(|_| "receipt selection required")?;
+    let pair: [Publication; 2] =
+        serde_json::from_str(&references).map_err(|_| "invalid selection")?;
+    if pair[0].work == pair[1].work || pair[0].message == pair[1].message {
+        return Err("duplicate publication");
+    }
+    let mut ids = HashSet::new();
+    for publication in &pair {
+        parse(&publication.message)?;
+        if publication.turns.is_empty()
+            || !valid_receipt_list(&publication.turns)
+            || publication.turns.len() > 16
+            || publication.turns.iter().any(|v| !ids.insert(v.clone()))
+        {
+            return Err("invalid paid turns");
+        }
+    }
+    let (ipc, epoch) = Window::signed("brief-costs").await?;
+    tokio::task::spawn_blocking(move || {
+        read_brief_costs(ipc, epoch, trial, pair)
+    })
+    .await
+    .map_err(|_| "interrupted account lookup")?
+}
+
+fn read_brief_costs(
+    ipc: PaIpc,
+    epoch: Value,
+    trial: uuid::Uuid,
+    pair: [Publication; 2],
+) -> Check<()> {
+    let gate = &ipc.gate;
+    let id = epoch.as_str().ok_or("epoch")?;
+    let root = gate.store.root().join(trial.to_string());
+    flowy_platform::persistence::ensure_no_symlink_components(&root)
+        .map_err(|_| "unavailable trial")?;
+    let session = gate.authorized(id).map_err(|_| "login unavailable")?;
+    let owner = owner_key(
+        session
+            .user_id
+            .filter(|v| *v > 0)
+            .ok_or("no verified user")?,
+    );
+    let verify = || -> Check<()> {
+        if gate.running(id).map_err(|_| "session changed")?.is_some() {
+            return Err("workspace started");
+        }
+        for item in &pair {
+            let source = Harness::read_closed_app(
+                &root,
+                "local-workspace",
+                "morning-brief",
+                |tx| crate::due::usage_source(tx, &item.message, &owner),
+            )
+            .map_err(|_| "publication unavailable")?
+            .flatten()
+            .ok_or("no work")?;
+            if source != item.work {
+                return Err("work mismatch");
+            }
+            let attempts = Harness::read_closed_attempts(
+                &root,
+                "local-workspace",
+                &owner,
+                &source,
+            )
+            .map_err(|_| "attempts unavailable")?;
+            if !attempts.iter().map(|a| &a.turn_id).eq(&item.turns)
+                || attempts.iter().any(|row| {
+                    row.session != source
+                        || row.owner != owner
+                        || row.reserved_at_ms == 0
+                        || !CLOUD_ROUTES.contains(&row.route.as_str())
+                })
+            {
+                return Err("original turns changed");
+            }
+        }
+        Ok(())
+    };
+    verify()?;
+    for (index, item) in pair.iter().enumerate() {
+        let usage = gate
+            .workspace
+            .brief_usage(
+                gate,
+                &root,
+                id,
+                &item.message,
+                crate::usage::Period::Month,
+            )
+            .map_err(|_| "read unavailable")?;
+        let result = &usage["brief"];
+        if result["messageId"] != item.message
+            || usage["scope"] != "personal"
+            || usage["period"] != "month"
+        {
+            return Err("mismatched view");
+        }
+        let summary = json!({
+            "order":index,"calls":result["calls"],"spent":result["spent"],"period":"month"
+        });
+        println!("live_brief_cost {summary}");
+        let count = result["calls"]["value"]
+            .as_str()
+            .and_then(|v| v.parse::<usize>().ok());
+        if count != Some(item.turns.len())
+            || !result["spent"]["value"].is_string()
+        {
+            return Err("unverified cost");
+        }
+    }
+    verify()?;
+    let summary = json!({
+        "verified":pair.len(), "attempts":pair.iter().map(|x|x.turns.len()).sum::<usize>(),
+        "no_running_workspace":gate.running(id).is_ok_and(|v|v.is_none()),
+        "unchanged_turns":true
+    });
+    println!("live_brief_closed {summary}");
+    Ok(())
+}
+
 pub(super) async fn check() -> Check<()> {
     let (ipc, epoch) = Window::signed("statement").await?;
     let mut views = Vec::new();

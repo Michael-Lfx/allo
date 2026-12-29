@@ -85,6 +85,15 @@
 .mb-app .mb-paper { background: var(--mb-paper); border-radius: .75rem; padding: 1rem 1.125rem .75rem; margin-bottom: 1rem; }
 .mb-text { white-space: pre-wrap; line-height: 1.9; }
 .mb-links { margin: .625rem 0 0 -.5rem; gap: .25rem; }
+.mb-usage-toggle { margin-inline-start: auto; }
+.mb-usage { border-top: 1px solid var(--mb-rule); padding: .75rem 0 .25rem; margin-top: .5rem; }
+.mb-usage > * + * { margin-top: .75rem; }
+.mb-usage .mb-row { gap: .375rem; }
+.mb-app .mb-usage button { border-color: transparent; padding-inline: .5rem; }
+.mb-app .mb-usage button[aria-pressed=true] { background: var(--surface-muted, transparent); border-color: var(--mb-brand); color: var(--mb-fg); font-weight: 600; }
+.mb-usage dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); gap: .75rem; margin: 0; }
+.mb-usage dd { margin: .125rem 0 0; font-size: 1rem; font-weight: 600; color: var(--mb-fg); }
+.mb-app .mb-usage .mb-muted { margin-top: .75rem; font-size: .8125rem; }
 .mb-options > .mb-row:first-of-type { margin-top: .125rem; }
 .mb-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .875rem; }
 .mb-form label { min-width: 0; }

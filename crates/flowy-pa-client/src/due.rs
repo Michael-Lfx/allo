@@ -289,6 +289,30 @@ pub(crate) async fn execute(
     }
 }
 
+/// Only map a history item when all three persisted records point to
+/// the same operation and task, independent of its title or publication day.
+pub(crate) fn usage_source(
+    tx: &AppTx<'_>,
+    message: &str,
+    owner: &str,
+) -> Result<Option<String>, String> {
+    let Some(notice) = tx.publication(message, owner)? else {
+        return Ok(None);
+    };
+    let work = run::work_for_notice(
+        &Rows(tx),
+        &notice.operation,
+        owner,
+        message,
+        &notice.text,
+    )?;
+    Ok(work
+        .filter(|(id, revision)| {
+            *id == notice.task_id && *revision == notice.revision
+        })
+        .map(|(id, revision)| format!("work/{id}/{revision}")))
+}
+
 pub(crate) fn read_step(
     tx: &AppTx<'_>,
     op: &Operation,

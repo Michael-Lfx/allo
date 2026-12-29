@@ -10,6 +10,8 @@ use flowy_morning_brief::run::{State, Step};
 use jiff::{Timestamp, tz::TimeZone};
 use serde::Deserialize;
 
+mod usage;
+
 fn preferences(enabled: bool, revision: u64) -> Value {
     json!({"enabled":enabled,"revision":revision.to_string()})
 }
@@ -61,7 +63,7 @@ impl Workspace {
         let (enabled, revision) = if let Some(active) = gate.running(epoch)? {
             due::settings(&active.harness).map_err(|_| Failure::Unavailable)?
         } else {
-            self.closed_settings(gate)?
+            Self::closed_settings(gate.store.root())?
         };
         Ok(preferences(enabled, revision))
     }
@@ -119,7 +121,7 @@ impl Workspace {
             }
             step
         } else {
-            if !self.closed_settings(gate)?.0 {
+            if !Self::closed_settings(gate.store.root())?.0 {
                 return Err(Failure::Forbidden);
             }
             let account = gate

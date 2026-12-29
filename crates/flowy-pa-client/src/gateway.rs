@@ -1332,6 +1332,7 @@ fn reconcile(
 #[cfg(test)]
 mod acceptance;
 mod billing;
+pub(crate) use billing::read_attribution;
 #[cfg(test)]
 mod billing_tests;
 #[cfg(test)]
