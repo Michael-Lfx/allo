@@ -85,7 +85,7 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
     model.context_window = 64_000;
     model.max_tokens = 4096;
     let script = script.clone();
-    let stream = stream_fn(move |model, ctx, _| {
+    let stream = stream_fn(move |model, ctx, options| {
         let mut input = prompt(ctx);
         if input.starts_with("<reminder>") {
             assert_eq!(ctx.tools.len(), 1);
@@ -229,8 +229,7 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                 }
             }
             "say" | "chat_send" if input.starts_with("<task_events>") => {
-                script.queued.notify_one();
-                Content::text("已提交。")
+                panic!("a submitted decision must end the review")
             }
             "" if input == START => {
                 call("chat_start", json!({"title":"星岚","brief":input}))
@@ -312,6 +311,9 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
             0,
         );
         message.stop_reason = reason.into();
+        let verdict = (input.starts_with("<task_events>")
+            && matches!(&reply, Content::ToolCall(tool) if matches!(tool.name.as_str(), "say" | "chat_send")))
+            .then(|| options.signal.clone());
         message.content.push(reply);
         let delay = input == ASK
             && last.is_empty()
@@ -326,8 +328,17 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                 gate.reviewing.notify_one();
                 gate.release_review[attempt].notified().await;
             }
-            tx.push(AssistantMessageEvent::Done { reason, message })
+            let accepted = tx
+                .push(AssistantMessageEvent::Done { reason, message })
                 .await;
+            drop(tx);
+            if let Some(signal) = verdict {
+                assert!(accepted, "the review must receive this decision");
+                // Pi drops this turn after processing its tool batch. The next
+                // main input is the FIFO barrier proving the decision took effect.
+                signal.cancelled().await;
+                gate.queued.notify_one();
+            }
         });
         rx
     });

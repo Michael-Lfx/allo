@@ -114,10 +114,11 @@ impl Receipt {
             input_id: key.to_owned(),
             intake: if msg.is_some() { "accepted" } else { "unknown" },
             message_id: msg.map(|m| m.id.clone()),
-            turn_id: None,
+            turn_id: msg.and_then(|m| m.turn_id.clone()),
             disposition: match msg.map(|m| m.status.as_str()) {
                 Some("queued") => Some("queued"),
-                Some("running" | "done") => Some("started"),
+                Some("running" | "done" | "started") => Some("started"),
+                Some("steering") => Some("steering"),
                 _ => None,
             },
             links: Vec::new(),
@@ -160,7 +161,9 @@ impl Receipt {
     }
 
     fn link(&mut self, task: &Task, revision: u64, direct: bool) {
-        if direct {
+        // A newer revision may advance received. A recorded landing belongs
+        // to this specific input and survives later turns and recovery.
+        if direct && self.turn_id.is_none() {
             self.disposition = if task.received == revision {
                 Some("started")
             } else if task.status == "queued" && task.revision == revision {
@@ -230,11 +233,7 @@ impl Input {
 impl super::Snapshot {
     pub fn input_get(&self, key: &str) -> Result<Receipt, InputError> {
         validate_key(key)?;
-        match self
-            .messages
-            .iter()
-            .find(|m| m.id == key && m.reply_to.is_none())
-        {
+        match self.messages.iter().find(|m| m.id == key && m.is_input()) {
             Some(saved) => Receipt::from_tasks(saved, &self.tasks),
             None => Ok(Receipt::new(key, None)),
         }
@@ -245,7 +244,7 @@ impl super::Snapshot {
         else {
             return Ok(None);
         };
-        if saved.reply_to.is_some() {
+        if !saved.is_input() {
             return Err(InputError::InvalidInput);
         }
         if !input.matches(saved, &[]) {
@@ -261,7 +260,7 @@ impl Harness {
         validate_key(key)?;
         let db = self.inner.store().map_err(|_| InputError::Unconfirmed)?;
         match db.message(key).map_err(|_| InputError::Unconfirmed)? {
-            Some(m) if m.reply_to.is_none() => Receipt::lookup(&db, &m),
+            Some(m) if m.is_input() => Receipt::lookup(&db, &m),
             _ => Ok(Receipt::new(key, None)),
         }
     }
@@ -281,7 +280,7 @@ impl Harness {
         if let Some(saved) =
             db.message(key).map_err(|_| InputError::Unconfirmed)?
         {
-            if saved.reply_to.is_some() {
+            if !saved.is_input() {
                 return Err(InputError::InvalidInput);
             }
             if !input.matches(&saved, uploads) {
@@ -313,6 +312,9 @@ impl Harness {
             }
             let mut task =
                 db.task(target).map_err(|_| InputError::Unconfirmed)?;
+            if task.is_application() {
+                return Err(InputError::NotFound);
+            }
             if task.revision != revision {
                 return Err(InputError::StaleRevision(task.revision));
             }
@@ -394,6 +396,9 @@ impl Harness {
                             .message(&msg.id)
                             .map_err(|_| InputError::Unconfirmed)?
                         {
+                            if !saved.is_input() {
+                                return Err(InputError::InvalidInput);
+                            }
                             if !approval.matches(&saved, uploads) {
                                 return Err(InputError::Conflict);
                             }

@@ -1,5 +1,6 @@
 //! Local workspace and cloud account binding for Flowy PA.
 mod client;
+pub mod due;
 pub mod gateway;
 pub mod ipc;
 mod session;

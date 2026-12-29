@@ -1,0 +1,372 @@
+//! Bounded due checks and morning brief execution against a host-bound workspace.
+mod production;
+pub use flowy_morning_brief::run::{Grant, Operation, WorkInput, WorkResult};
+pub use production::{BriefUsage, WorkspaceWork};
+
+pub trait BriefWork: Send + Sync {
+    /// The current verified workspace binding, independent of window visibility.
+    fn current(&self) -> Option<Grant>;
+    /// Bind exactly one work to this original operation. Check the grant again at dispatch.
+    fn start(
+        &self,
+        input: WorkInput,
+    ) -> impl Future<Output = WorkResult> + Send;
+    /// Only read the original operation. Missing evidence remains pending.
+    fn lookup(
+        &self,
+        input: WorkInput,
+    ) -> impl Future<Output = WorkResult> + Send;
+}
+
+pub mod schedule;
+
+use flowy_morning_brief::{
+    Page, Records, Source,
+    run::{self, State, Step},
+};
+use flowy_pa_harness::{AppTx, Harness};
+use jiff::Timestamp;
+
+struct Rows<'a, 'b>(&'a AppTx<'b>);
+impl Records for Rows<'_, '_> {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, value: &str) -> Result<(), String> {
+        self.0.put(key, value)
+    }
+    fn list(
+        &self,
+        prefix: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, String)>, String> {
+        self.0.list(prefix, before, limit)
+    }
+}
+
+pub fn enabled(h: &Harness) -> Result<bool, String> {
+    enabled_in(&h.app_store("due")?)
+}
+
+fn enabled_in(store: &flowy_pa_harness::AppStore) -> Result<bool, String> {
+    store.transaction(|tx| match tx.get("brief/enabled")?.as_deref() {
+        None | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        _ => Err("invalid enable setting".into()),
+    })
+}
+
+pub fn set_enabled(h: &Harness, value: bool) -> Result<(), String> {
+    h.app_store("due")?.transaction(|tx| {
+        tx.put("brief/enabled", if value { "1" } else { "0" })
+    })
+}
+
+pub fn history(
+    h: &Harness,
+    work: &impl BriefWork,
+    before: Option<&str>,
+) -> Result<Page, String> {
+    let grant = work.current().ok_or("authorization required")?;
+    if !enabled(h)? {
+        return Err("application disabled".into());
+    }
+    let page = h.app_store("morning-brief")?.transaction(|tx| {
+        flowy_morning_brief::history(&Rows(tx), true, before)
+    })?;
+    if work.current() != Some(grant) || !enabled(h)? {
+        return Err("application unavailable".into());
+    }
+    Ok(page)
+}
+
+fn sources(h: &Harness) -> Result<Vec<Source>, String> {
+    Ok(h.snapshot()?
+        .tasks
+        .into_iter()
+        .filter(|task| task.status == "waiting")
+        .filter_map(|task| {
+            let waiting = task.waiting?;
+            Some(Source {
+                task_id: task.id,
+                revision: task.revision,
+                wait_id: waiting.wait_id,
+                prompt: waiting.prompt,
+            })
+        })
+        .collect())
+}
+
+pub async fn manual(
+    h: &Harness,
+    work: &impl BriefWork,
+    input_id: &str,
+    now: Timestamp,
+    time_zone: &str,
+) -> Result<State, String> {
+    let day = now
+        .in_tz(time_zone)
+        .map_err(|_| "unknown time zone")?
+        .date()
+        .to_string();
+    let op = Operation::Manual {
+        input_id: input_id.into(),
+        day,
+    };
+    let grant = work.current().ok_or("application unavailable")?;
+    if !enabled(h)? {
+        return Err("application disabled".into());
+    }
+    execute(h, work, &grant, &op, || Ok(true)).await
+}
+
+fn reconcile_notice(
+    h: &Harness,
+    op: &Operation,
+    grant: &Grant,
+) -> Result<Option<State>, String> {
+    let key = format!("morning-brief/{}", op.key()?);
+    let Some(message) = h.notice_get(&key)? else {
+        return Ok(None);
+    };
+    if message.origin != "notice" || message.task_id.is_some() {
+        return Err("unexpected delivery".into());
+    }
+    h.app_store("morning-brief")?.transaction(|tx| {
+        run::published(&Rows(tx), op, grant, &message.id, &message.text)
+            .map(Some)
+    })
+}
+
+async fn execute(
+    h: &Harness,
+    work: &impl BriefWork,
+    grant: &Grant,
+    op: &Operation,
+    scheduled: impl Fn() -> Result<bool, String>,
+) -> Result<State, String> {
+    let active = || {
+        Ok::<_, String>(
+            work.current().as_ref() == Some(grant)
+                && enabled(h)?
+                && scheduled()?,
+        )
+    };
+    if !active()? {
+        return Ok(State::Pending);
+    }
+    if let Some(saved) = reconcile_notice(h, op, grant)? {
+        return Ok(if active()? { saved } else { State::Pending });
+    }
+    let store = h.app_store("morning-brief")?;
+    let visible = sources(h)?;
+    let next =
+        store.transaction(|tx| run::begin(&Rows(tx), op, grant, &visible))?;
+    if !active()? {
+        return Ok(State::Pending);
+    }
+    // Never hold the application transaction or workspace lock across Work.
+    let finish = |result| -> Result<State, String> {
+        if !active()? {
+            return Ok(State::Pending);
+        }
+        let current = sources(h)?;
+        store.transaction(|tx| {
+            run::finish(&Rows(tx), op, grant, &current, result)
+        })
+    };
+    let state = match next {
+        Step::Known(state) => state,
+        Step::Start(input) => finish(work.start(input).await)?,
+        Step::Lookup(input) => finish(work.lookup(input).await)?,
+    };
+    if !active()? {
+        return Ok(State::Pending);
+    }
+    if !matches!(state, State::Ready(_)) {
+        return Ok(state);
+    }
+    let current = sources(h)?;
+    let checked = store.transaction(|tx| {
+        run::before_publish(&Rows(tx), op, grant, &current)
+    })?;
+    let State::Ready(draft) = checked else {
+        return Ok(checked);
+    };
+    if !active()? {
+        return Ok(State::Pending);
+    }
+    h.publish_notice(&format!("morning-brief/{}", op.key()?), &draft.text)?;
+    let posted =
+        reconcile_notice(h, op, grant)?.ok_or("unconfirmed publication")?;
+    Ok(if active()? { posted } else { State::Pending })
+}
+
+pub async fn lookup_pending(
+    h: &Harness,
+    work: &impl BriefWork,
+    op: &Operation,
+) -> Result<WorkResult, String> {
+    let grant = work.current().ok_or("authorization required")?;
+    if !enabled(h)? {
+        return Err("application disabled".into());
+    }
+    let original = h
+        .app_store("morning-brief")?
+        .transaction(|tx| run::inspect(&Rows(tx), op, &grant.owner))?;
+    let Some(Step::Lookup(input)) = original else {
+        return Ok(WorkResult::Pending);
+    };
+    let result = work.lookup(input).await;
+    Ok(if work.current() == Some(grant) && enabled(h)? {
+        result
+    } else {
+        WorkResult::Pending
+    })
+}
+
+#[cfg(test)]
+mod integration;
+
+#[cfg(test)]
+mod tests {
+    use flowy_pa_harness::Harness;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn a_plain_reminder_is_one_visible_notice_without_inference() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, respond) = crate::fixture::sample();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let count = calls.clone();
+        let stream = rpi_agent::stream_fn(move |model, context, options| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = started.send(());
+            respond(model, context, options)
+        });
+        let owner = "local-workspace";
+        let h = Harness::open(dir.path(), owner, model, stream).unwrap();
+        let text = "提醒查看会议安排";
+        let key = uuid::Uuid::now_v7().to_string();
+        for _ in 0..2 {
+            let id = h.publish_notice(&key, text).unwrap();
+            let saved = h.notice_get(&key).unwrap().unwrap();
+            assert_eq!(saved.id, id);
+            assert_eq!(saved.text, text);
+            assert_eq!(saved.origin, "notice");
+        }
+        let _ =
+            tokio::time::timeout(Duration::from_millis(400), seen.recv()).await;
+        let snapshot = h.snapshot().unwrap();
+        let matching: Vec<_> = snapshot
+            .messages
+            .iter()
+            .filter(|m| m.text == text && m.task_id.is_none())
+            .collect();
+        let origins: Vec<_> =
+            matching.iter().map(|m| m.origin.as_str()).collect();
+        let calls = calls.load(Ordering::SeqCst);
+        println!(
+            "PLAIN_REMINDER={}",
+            serde_json::json!({"origins":origins,"plainReminderCalls":calls})
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(origins, ["notice"]);
+        assert!(snapshot.tasks.is_empty());
+        drop(h);
+        let persisted = Harness::read_snapshot(dir.path(), owner).unwrap();
+        assert_eq!(
+            persisted
+                .messages
+                .iter()
+                .filter(|m| m.text == text && m.origin == "notice")
+                .count(),
+            1
+        );
+    }
+}
+#[cfg(test)]
+mod morning_database {
+    use super::{Harness, Rows};
+    use flowy_morning_brief::history;
+
+    #[tokio::test]
+    async fn unsupported_brief_schema_rolls_back_without_changing_main_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || {
+            let (model, stream) = crate::fixture::sample();
+            Harness::open(root.path(), "local-workspace", model, stream)
+                .unwrap()
+        };
+        let h = open();
+        let store = h.app_store("morning-brief").unwrap();
+        let failed = store.transaction(|tx| {
+            tx.put("schema", "2")?;
+            tx.put("history/interrupted", "partial")?;
+            history(&Rows(tx), true, None)
+        });
+        assert_eq!(failed.unwrap_err(), "unsupported morning brief schema");
+        drop(store);
+        drop(h);
+        let reopened = open();
+        let store = reopened.app_store("morning-brief").unwrap();
+        let page = store
+            .transaction(|tx| {
+                assert!(tx.get("schema")?.is_none());
+                assert!(tx.get("history/interrupted")?.is_none());
+                history(&Rows(tx), true, None)
+            })
+            .unwrap();
+        assert!(page.items.is_empty());
+        assert!(reopened.snapshot().unwrap().messages.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod recovery {
+    #[tokio::test]
+    async fn lost_notification_ack_does_not_send_a_second_alert() {
+        let root = tempfile::tempdir().unwrap();
+        struct Lost(std::cell::Cell<usize>);
+        impl super::schedule::Notifications for Lost {
+            fn send(&self, _: &str) -> Result<bool, String> {
+                self.0.set(self.0.get() + 1);
+                Err("lost acknowledgement".into())
+            }
+        }
+        let deliveries = Lost(std::cell::Cell::new(0));
+        let mut messages = 0;
+        for _ in 0..2 {
+            let (model, stream) = crate::fixture::sample();
+            let h = flowy_pa_harness::Harness::open(
+                root.path(),
+                "local-workspace",
+                model,
+                stream,
+            )
+            .unwrap();
+            let id = h.publish_notice("once/today", "查看日程").unwrap();
+            assert_eq!(
+                super::schedule::notify_once(&h, &deliveries, &id).unwrap(),
+                super::schedule::Notification::Unknown
+            );
+            messages = h
+                .snapshot()
+                .unwrap()
+                .messages
+                .iter()
+                .filter(|m| m.origin == "notice")
+                .count();
+        }
+        assert_eq!(messages, 1);
+        assert_eq!(deliveries.0.get(), 1);
+    }
+}

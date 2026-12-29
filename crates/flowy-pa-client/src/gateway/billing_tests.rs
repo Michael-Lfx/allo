@@ -4,6 +4,8 @@ use crate::usage::{FixedClock, Period};
 use std::io::{BufRead, BufReader, Write};
 use time::OffsetDateTime;
 
+mod brief;
+
 const AT: &str = "2028-03-01T01:00:00Z";
 fn clock() -> FixedClock {
     FixedClock {

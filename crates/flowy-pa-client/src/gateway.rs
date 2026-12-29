@@ -50,9 +50,12 @@ pub fn capabilities(catalog: &AvailableModels) -> (bool, Option<bool>) {
     (true, vision)
 }
 
-// Only Qwen has a verified provider-side spelling in usageByTurn.
+// Only observed usageByTurn spellings. Catalog IDs stay exact.
 fn matches_receipt(route: &str, model: &str) -> bool {
-    model == route || (route == ROUTE && model == "qwen3.8-flash")
+    model == route
+        || (route == ROUTE && model == "qwen3.8-flash")
+        || (route == "AIPC-deepseek-v4.1-flash"
+            && model == "deepseek-v4.1-flash")
 }
 
 fn failure_class(detail: &str) -> &'static str {
@@ -116,7 +119,7 @@ struct Binding {
     priority: &'static [&'static str],
     required_level: u8,
     routes: Mutex<Vec<Model>>,
-    probe_limit: Option<usize>,
+    request_limit: Option<usize>,
     turns: Mutex<Turns>,
     streams: Arc<ActiveStreams>,
     attempts: OnceLock<(AttemptRecorder, AttemptLookup)>,
@@ -352,13 +355,13 @@ struct Turn {
 // desktop binding retains only the most recent attempts, not a lifetime quota.
 fn reserve(
     turns: &Mutex<Turns>,
-    probe_limit: Option<usize>,
+    request_limit: Option<usize>,
     route: &str,
     run: Option<(&str, &tokio_util::sync::CancellationToken)>,
     inference: &str,
 ) -> Result<String, &'static str> {
     let mut turns = turns.lock().map_err(|_| "request count unavailable")?;
-    if probe_limit.is_some_and(|limit| turns.total >= limit) {
+    if request_limit.is_some_and(|limit| turns.total >= limit) {
         return Err("inference request limit reached");
     }
     if let Some((name, signal)) = run {
@@ -418,7 +421,7 @@ fn usage_snapshot(mut usage: Value, observed: usize, total: usize) -> Value {
 struct RoutePolicy {
     routes: &'static [&'static str],
     required_level: u8,
-    probe_limit: Option<usize>,
+    request_limit: Option<usize>,
 }
 
 impl Gateway {
@@ -458,7 +461,7 @@ impl Gateway {
             RoutePolicy {
                 routes: &CLOUD_ROUTES,
                 required_level: 0,
-                probe_limit: None,
+                request_limit: None,
             },
         )
     }
@@ -490,7 +493,7 @@ impl Gateway {
         expected_uid: Option<i64>,
         routes: &'static [&'static str],
         required_level: u8,
-        probe_limit: Option<usize>,
+        request_limit: Option<usize>,
     ) -> Result<Self, String> {
         if !auth_root.is_absolute() {
             return Err("invalid account root or request limit".into());
@@ -523,7 +526,7 @@ impl Gateway {
             RoutePolicy {
                 routes,
                 required_level,
-                probe_limit,
+                request_limit,
             },
         )
     }
@@ -537,7 +540,7 @@ impl Gateway {
         RoutePolicy {
             routes,
             required_level,
-            probe_limit,
+            request_limit,
         }: RoutePolicy,
     ) -> Result<Self, String> {
         let eligible = permitted_routes(catalog, routes, required_level)?;
@@ -563,7 +566,7 @@ impl Gateway {
             priority: routes,
             required_level,
             routes: Mutex::new(eligible),
-            probe_limit,
+            request_limit,
             turns: Mutex::default(),
             streams: Arc::default(),
             attempts: OnceLock::new(),
@@ -575,7 +578,7 @@ impl Gateway {
     /// The host fences catalog updates by account and generation. Keep
     /// Pi's logical binding stable while the permitted physical models change.
     pub fn refresh_catalog(&self, catalog: &AvailableModels) {
-        if self.0.probe_limit.is_none() && !self.is_revoked() {
+        if self.0.priority.len() > 1 && !self.is_revoked() {
             let routes = permitted_routes(
                 catalog,
                 self.0.priority,
@@ -858,7 +861,7 @@ impl Gateway {
             };
             let turn = reserve(
                 &binding.turns,
-                binding.probe_limit,
+                binding.request_limit,
                 &model.id,
                 run.as_ref().map(|(name, token)| (name.as_str(), token)),
                 &inference,
@@ -1027,11 +1030,8 @@ impl Gateway {
                 return Err("unknown account attempt".into());
             }
         }
-        let pinned = self
-            .0
-            .probe_limit
-            .is_some()
-            .then_some(self.0.model.id.as_str());
+        let pinned =
+            (self.0.priority.len() == 1).then_some(self.0.model.id.as_str());
         let mut model = None::<String>;
         let mut turns = Vec::with_capacity(ids.len());
         let mut total = [0_i128; 3];
@@ -1244,6 +1244,8 @@ fn reconcile(
         .then_some([credits, prompt, completion])
 }
 
+#[cfg(test)]
+mod acceptance;
 mod billing;
 #[cfg(test)]
 mod billing_tests;
@@ -1509,6 +1511,11 @@ mod tests {
         row.calls[0].credit_consumed = Some(4);
         row.calls[0].model_name = "deepseek-v4.1-flash".into();
         assert_eq!(reconcile("a", &row, ROUTE), None);
+        assert_eq!(reconcile("a", &row, CLOUD_ROUTES[0]), Some([4, 20, 10]));
+        assert_eq!(reconcile("a", &row, CLOUD_ROUTES[2]), None);
+        assert!(!matches_receipt(CLOUD_ROUTES[0], "deepseek-v4.1-flash "));
+        assert!(!matches_receipt(CLOUD_ROUTES[2], "deepseek-v4-flash"));
+        assert!(!matches_receipt("AIPC-extra", "extra"));
         row.calls[0].model_name = "another model".into();
         assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls.clear();

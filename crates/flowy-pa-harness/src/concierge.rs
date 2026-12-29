@@ -538,11 +538,16 @@ fn dispatch(
         _ => {
             let key = param(args, "task")?;
             let mut t = db.task(key)?;
+            if t.is_application() {
+                return Err("unknown task".into());
+            }
             match name {
                 "chat_read" => {
                     let delivered = db.delivered(&t)?;
+                    let messages = db.recent_dialogue(&t)?;
                     drop(db);
                     let mut result = summary(&t);
+                    result["messages"] = Value::Array(messages);
                     if let Some(asset) = delivered {
                         let content = host.document(&asset)?;
                         result["delivered"] =

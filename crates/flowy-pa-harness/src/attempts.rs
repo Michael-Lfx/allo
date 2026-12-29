@@ -41,6 +41,23 @@ pub(super) fn task_key(session: &str) -> Outcome<(&str, u64)> {
 }
 
 impl Harness {
+    /// Read private attribution from a closed workspace without running recovery.
+    /// The client obtains the account key from its authorized session.
+    pub fn read_closed_attempts(
+        root: &std::path::Path,
+        workspace_owner: &str,
+        account: &str,
+        input: &str,
+    ) -> Outcome<Vec<AttemptRef>> {
+        if account.trim().is_empty() || input.trim().is_empty() {
+            return Err("missing attempt identity".into());
+        }
+        let dir = super::workspace(root, workspace_owner)?;
+        let db =
+            super::chat::Store::read_only(&dir)?.ok_or("unknown workspace")?;
+        db.attempts(account, input)
+    }
+
     /// The authorized gateway records its opaque owner and per-send identity.
     /// A gateway holding the callback must not keep a closed workspace alive.
     pub fn attempt_recorder(&self) -> AttemptRecorder {

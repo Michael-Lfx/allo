@@ -12,6 +12,7 @@ publish = false
 sha2.workspace = true
 flowy-account.workspace = true
 flowy-http.workspace = true
+flowy-morning-brief.workspace = true
 flowy-pa-harness.workspace = true
 flowy-platform.workspace = true
 scraper = { version = "0.27.0", default-features = false }
@@ -21,6 +22,7 @@ tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time = { version = "0.3.55", features = ["parsing", "formatting"] }
+jiff = { version = "1.0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 uuid.workspace = true
 rpi-ai.workspace = true
 rpi-agent.workspace = true

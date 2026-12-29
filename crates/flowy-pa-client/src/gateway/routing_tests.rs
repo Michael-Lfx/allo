@@ -154,12 +154,45 @@ pub(crate) fn local_gateway()
         priority: &IDS,
         required_level: 1,
         routes: Mutex::default(),
-        probe_limit: None,
+        request_limit: None,
         turns: Mutex::default(),
         streams: Arc::default(),
         attempts: OnceLock::new(),
     }));
     (root, listener, gateway, models)
+}
+
+#[tokio::test]
+async fn bounded_formal_routes_obey_catalog_revocation_before_fallback() {
+    use super::work_tests::{receive, respond};
+    let (_auth, listener, mut gateway, models) = local_gateway();
+    Arc::get_mut(&mut gateway.0).unwrap().request_limit = Some(4);
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let mut events = gateway.stream()(
+        &gateway.model(),
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "test".to_string(),
+            0,
+        ))]),
+        &SimpleStreamOptions::default(),
+    );
+    let (socket, _, sent) = receive(&listener).await;
+    assert_eq!(sent["model"], IDS[0]);
+    gateway.refresh_catalog(&AvailableModels::default());
+    respond(socket, 503, r#"{"error":{"code":"model_unavailable"}}"#);
+    let _ =
+        tokio::time::timeout(Duration::from_millis(900), events.next()).await;
+    assert_eq!(
+        gateway.requests(),
+        1,
+        "account lost entitlement during a bounded run"
+    );
+    assert!(!gateway.has_route());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]

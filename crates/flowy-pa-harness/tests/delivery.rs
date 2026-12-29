@@ -1389,10 +1389,17 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     let stream = stream_fn(move |model, ctx, opts| {
         let input = prompt(ctx);
         let last = last_tool(ctx);
-        if input.starts_with("<task_events>")
-            && input.contains("shenzhen.html")
-            && last.is_none()
+        if input.starts_with("<task_events>") && input.contains("shenzhen.html")
         {
+            assert!(
+                last.is_none(),
+                "no model request after queuing the decision"
+            );
+            let event: Value =
+                serde_json::from_str(input.lines().nth(1).unwrap()).unwrap();
+            returned
+                .set((event, opts.signal.clone()))
+                .expect("one B review");
             log.record(json!({"model_request":ctx}));
             return respond(
                 model,
@@ -1401,21 +1408,6 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
                 Some(held.enter()),
                 opts.signal.clone(),
             );
-        }
-        if input.starts_with("<task_events>")
-            && input.contains("shenzhen.html")
-            && let Some(tool) = last
-        {
-            assert_eq!(tool.tool_name, "say");
-            assert_eq!(
-                Content::text_only(&tool.content, ""),
-                "queued for revision check"
-            );
-            let event: Value =
-                serde_json::from_str(input.lines().nth(1).unwrap()).unwrap();
-            let stream = base(model, ctx, opts);
-            returned.set(event).expect("only one B review receipt");
-            return stream;
         }
         if input == STOP
             && let Some(tool) = last
@@ -1460,11 +1452,13 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     trace
         .wait(&h, "late report released", |_| {
             barrier.accepted.lock().unwrap().is_some()
-                && receipt.get().is_some()
+                && receipt
+                    .get()
+                    .is_some_and(|(_, signal)| signal.is_cancelled())
         })
         .await;
     assert_eq!(*barrier.accepted.lock().unwrap(), Some(true));
-    let returned = receipt.get().unwrap();
+    let (returned, _) = receipt.get().unwrap();
     let snapshot = h.snapshot().unwrap();
     let guide = by_source(&snapshot, &b);
     assert_eq!(returned["task"], guide.id);

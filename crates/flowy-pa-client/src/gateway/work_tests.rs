@@ -5,7 +5,9 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
-async fn receive(listener: &TcpListener) -> (TcpStream, String, Value) {
+pub(super) async fn receive(
+    listener: &TcpListener,
+) -> (TcpStream, String, Value) {
     let socket = tokio::time::timeout(Duration::from_secs(6), async {
         loop {
             match listener.accept() {
@@ -28,7 +30,7 @@ async fn receive(listener: &TcpListener) -> (TcpStream, String, Value) {
     .unwrap()
 }
 
-fn respond(mut socket: TcpStream, status: u16, body: &str) {
+pub(super) fn respond(mut socket: TcpStream, status: u16, body: &str) {
     write!(socket, "HTTP/1.1 {status} Response\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
 }
 
@@ -242,6 +244,73 @@ async fn independent_work_revisions_keep_their_routes_in_both_orders() {
             std::io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decided_report_has_no_further_model_request() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let harness = crate::client::open_account_harness(
+        &gateway,
+        workspace.path(),
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let input = harness.submit("independent task").unwrap();
+    let (first, _, _) = receive(&listener).await;
+    delegate(first, "task-A");
+    let mut report = None;
+    for _ in 0..3 {
+        let (socket, turn, payload) = receive(&listener).await;
+        if payload["messages"].to_string().contains("<task_events>") {
+            assert!(report.replace(turn).is_none());
+            respond_tool(
+                socket,
+                "answer",
+                "say",
+                json!({"text":"needs input","complete":false}),
+            );
+        } else {
+            respond(socket, 200, DONE);
+        }
+    }
+    let report = report.unwrap();
+    let snapshot = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let view = harness.snapshot().unwrap();
+            if view.tasks[0].status == "incomplete" {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .filter(|m| m.reply_to.as_ref() == Some(&input)
+                && m.text == "needs input")
+            .count(),
+        1
+    );
+    assert!(
+        gateway.wait_for_idle(Duration::from_secs(1)),
+        "model still running after report decision"
+    );
+    assert_eq!(gateway.requests(), 4);
+    let attempts = gateway
+        .recorded_attempts(&format!("report/{}/1", snapshot.tasks[0].id))
+        .unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].turn_id, report);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

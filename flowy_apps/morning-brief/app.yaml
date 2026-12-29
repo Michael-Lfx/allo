@@ -1,0 +1,16 @@
+{
+  "id": "morning-brief",
+  "version": 1,
+  "actions": [
+    {
+      "name": "morning-brief:history",
+      "effect": "read",
+      "description": "查阅已发布的晨报和来源，不启动生成。"
+    },
+    {
+      "name": "morning-brief:generate",
+      "effect": "write",
+      "description": "根据当前待回应的事项生成带来源的晨报。"
+    }
+  ]
+}

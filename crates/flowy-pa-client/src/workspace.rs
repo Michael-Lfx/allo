@@ -30,6 +30,12 @@ impl Drop for Running {
 }
 
 impl Running {
+    pub(crate) fn open(gateway: Gateway, root: &Path) -> Result<Self, Failure> {
+        let harness = open_account_harness(&gateway, root, &Handle::current())
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(Self { gateway, harness })
+    }
+
     pub(crate) fn watch(self: &Arc<Self>, gate: &Arc<SessionGate>) {
         let runtime = Arc::downgrade(self);
         let session = Arc::downgrade(gate);
@@ -210,13 +216,7 @@ impl Workspace {
                 )
                 .map_err(|_| Failure::Unavailable)?;
                 gate.install(epoch, || {
-                    let harness = open_account_harness(
-                        &gateway,
-                        gate.store.root(),
-                        &Handle::current(),
-                    )
-                    .map_err(|_| Failure::Unavailable)?;
-                    Ok(Running { harness, gateway })
+                    Running::open(gateway, gate.store.root())
                 })?
             }
         };
@@ -281,6 +281,15 @@ pub(crate) fn messages(
         if m.task_id.as_deref() != task && forward.is_none() {
             continue;
         }
+        // The open wait is already the task's question card.
+        if m.origin == "work"
+            && target.and_then(|t| t.waiting.as_ref()).is_some_and(|w| {
+                w.kind == "information"
+                    && Some(&w.wait_id) == m.wait_id.as_ref()
+            })
+        {
+            continue;
+        }
         let created = m.created_at.as_deref();
         let assets = m
             .assets
@@ -297,7 +306,12 @@ pub(crate) fn messages(
         } else {
             (m.origin.as_str(), m.text.as_str(), &m.upload_ids)
         };
-        rows.push(json!({"messageId":m.id,"taskId":task,"turnId":null,"replyTo":m.reply_to,"origin":origin,"text":text,"uploadIds":uploads,"assets":assets,"createdAt":created}));
+        let turn = if forward.is_some() {
+            None
+        } else {
+            m.turn_id.as_deref()
+        };
+        rows.push(json!({"messageId":m.id,"taskId":task,"turnId":turn,"replyTo":m.reply_to,"origin":origin,"text":text,"uploadIds":uploads,"assets":assets,"createdAt":created}));
     }
     let result = page(
         rows,

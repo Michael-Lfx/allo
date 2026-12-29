@@ -12,6 +12,9 @@ mod work;
 
 pub use assets::Asset;
 pub use attempts::{AttemptLookup, AttemptRecorder, AttemptRef};
+pub use chat::application::{
+    AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
+};
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use grants::{
     ApprovedAction, Depth, Operation, WebRead, WebResolver, WorkResolver,

@@ -171,17 +171,28 @@ fn config(
     signal: CancellationToken,
     session: String,
 ) -> AgentLoopConfig {
+    let report = session.starts_with("report/");
     AgentLoopConfig {
         model,
         signal,
         tool_execution: ToolExecutionMode::Sequential,
         convert_to_llm: default_convert_to_llm_fn(),
         convert_to_llm_incremental: None,
-        should_stop_after_turn: Some(Arc::new(|ctx| {
+        should_stop_after_turn: Some(Arc::new(move |ctx| {
+            // A report enqueues exactly one decision. Main can already have
+            // delivered it or moved to another revision when the tool returns.
+            let decided = report
+                && ctx.tool_results.iter().any(|result| {
+                    !result.is_error
+                        && matches!(
+                            result.tool_name.as_str(),
+                            "say" | "chat_send"
+                        )
+                });
             let exhausted =
                 ctx.new_messages.iter().filter(|m| m.is_assistant()).count()
                     >= MAX_REQUESTS;
-            Box::pin(async move { exhausted })
+            Box::pin(async move { decided || exhausted })
         })),
         transform_context: None,
         get_api_key: None,
@@ -243,6 +254,7 @@ pub(super) struct Update {
     pub session: String,
     pub stream: StreamFn,
     pub tools: Vec<Arc<dyn AgentTool>>,
+    pub take: Box<dyn FnOnce() -> super::Outcome<()> + Send>,
 }
 
 type Steer = Box<dyn Fn() -> Option<Update> + Send + Sync>;
@@ -255,9 +267,19 @@ fn with_steering(
     steer: Steer,
     timestamp: i64,
 ) -> StreamFn {
-    let next = Arc::new(std::sync::OnceLock::<(StreamFn, String)>::new());
-    let pending = Arc::new(std::sync::Mutex::new(None::<AgentMessage>));
-    let (bound, waiting) = (next.clone(), pending.clone());
+    use std::sync::Mutex;
+    struct Binding {
+        stream: StreamFn,
+        session: Option<String>,
+        ready: Option<Update>,
+    }
+    let binding = Arc::new(Mutex::new(Binding {
+        stream,
+        session: cfg.session_id.clone(),
+        ready: None,
+    }));
+    let pending = Arc::new(Mutex::new(None::<Update>));
+    let waiting = pending.clone();
     cfg.prepare_next_turn = Some(Arc::new(move |ctx| {
         let mut reads = false;
         let safe = ctx.new_messages.iter().all(|m| match m {
@@ -273,20 +295,16 @@ fn with_steering(
         });
         let update = if safe
             && reads
-            && bound.get().is_none()
             && ctx.message.stop_reason == StopReason::Stop
             && ctx.new_messages.iter().filter(|m| m.is_assistant()).count()
                 < MAX_REQUESTS
-            && let Some(change) = steer()
+            && let Some(mut change) = steer()
         {
             let mut context = ctx.context.clone();
             // A superseded answer is neither evidence nor a user instruction.
             context.messages.pop();
-            context.tools = change.tools;
-            let _ = bound.set((change.stream, change.session));
-            *waiting.lock().unwrap() = Some(AgentMessage::User(
-                UserMessage::new(change.text, timestamp),
-            ));
+            context.tools = std::mem::take(&mut change.tools);
+            *waiting.lock().unwrap() = Some(change);
             Some(rpi_agent::AgentLoopTurnUpdate {
                 context: Some(context),
                 model: None,
@@ -297,18 +315,36 @@ fn with_steering(
         };
         Box::pin(async move { update })
     }));
+    let selected = binding.clone();
     cfg.get_steering_messages = Some(Arc::new(move || {
-        let message = pending.lock().unwrap().take();
+        let message = pending.lock().unwrap().take().map(|update| {
+            let user = UserMessage::new(update.text.clone(), timestamp);
+            selected.lock().unwrap().ready = Some(update);
+            AgentMessage::User(user)
+        });
         Box::pin(async move { message.into_iter().collect() })
     }));
     Arc::new(move |model, ctx, opts| {
-        if let Some((send, session)) = next.get() {
-            let mut opts = opts.clone();
-            opts.session_id = Some(session.clone());
-            send(model, ctx, &opts)
-        } else {
-            stream(model, ctx, opts)
+        // Pi may stop between preparing a turn and requesting a stream.
+        // Confirm receipt only for the actual input at the stream boundary.
+        let mut active = binding.lock().unwrap();
+        if let Some(update) = active.ready.take() {
+            if opts.signal.is_cancelled()
+                || !matches!(ctx.messages.last(),Some(rpi_ai::Message::User(user))
+                    if matches!(&user.content,rpi_ai::UserContent::Text(text) if text==&update.text))
+                || (update.take)().is_err()
+            {
+                opts.signal.cancel();
+                return rpi_ai::event_stream::create_assistant_message_event_stream().1;
+            }
+            active.stream = update.stream;
+            active.session = Some(update.session);
         }
+        let send = active.stream.clone();
+        let mut opts = opts.clone();
+        opts.session_id.clone_from(&active.session);
+        drop(active);
+        send(model, ctx, &opts)
     })
 }
 
@@ -323,6 +359,42 @@ impl From<String> for Input {
 }
 
 impl Input {
+    pub(super) fn append(&mut self, text: &str) {
+        if !self.text.is_empty() {
+            self.text.push_str("\n\nUpdated request:\n");
+        }
+        self.text.push_str(text);
+    }
+
+    pub(super) fn dialogue(
+        model: &Model,
+        requests: &[crate::Request],
+        questions: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        let mut input = Self::from(String::new());
+        for request in requests {
+            if let Some(question) = questions.get(&request.parent) {
+                let before = std::mem::take(&mut input.text);
+                input
+                    .history
+                    .push(AgentMessage::User(UserMessage::new(before, 0)));
+                let mut answer = rpi_ai::AssistantMessage::empty(
+                    model.api.clone(),
+                    model.provider.clone(),
+                    model.id.clone(),
+                    0,
+                );
+                answer.stop_reason = StopReason::Stop;
+                answer.content.push(Content::text(question.clone()));
+                input
+                    .history
+                    .push(AgentMessage::Assistant(Box::new(answer)));
+            }
+            input.append(&request.brief);
+        }
+        input
+    }
+
     pub(super) fn steer_with(&mut self, steer: Steer) {
         self.steer = Some(steer);
     }
@@ -370,6 +442,7 @@ pub async fn run(
         .map_err(|error| error.to_string())?
         .as_millis();
     let timestamp = i64::try_from(now).map_err(|error| error.to_string())?;
+    let report = session.starts_with("report/");
     let mut cfg = config(model, signal, session);
     let stream = match prompt.steer {
         Some(steer) => with_steering(&mut cfg, stream, steer, timestamp),
@@ -415,6 +488,14 @@ pub async fn run(
     }
     if missing_write {
         return Err("truncated write was not completed".into());
+    }
+    if report
+        && matches!(messages.last(), Some(AgentMessage::ToolResult(t)) if !t.is_error && matches!(t.tool_name.as_str(), "say" | "chat_send"))
+    {
+        return Ok(Reply {
+            text: String::new(),
+            messages,
+        });
     }
     let Some(AgentMessage::Assistant(last)) = messages.last() else {
         return Err("model request limit or unfinished tool turn".into());
