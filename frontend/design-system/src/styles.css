@@ -1,25 +1,19 @@
-:root {
-  color-scheme: light dark;
-  font: 16px/1.55 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --flowy-background: #faf8f4;
-  --flowy-surface: #fffefa;
-  --flowy-ink: #2d2926;
-  --flowy-muted: #706960;
-  --flowy-line: #ded9d2;
-  --flowy-accent: #c54b2e;
-  --flowy-dim: #19161255;
-}
+@import "./rome/themes.css";
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/funnel-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/funnel-sans-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("./fonts/funnel-sans-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/petrona-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2"); }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --flowy-background: #1c1b1a;
-    --flowy-surface: #272624;
-    --flowy-ink: #f8f4ec;
-    --flowy-muted: #c1bab2;
-    --flowy-line: #46413d;
-    --flowy-accent: #ff8866;
-    --flowy-dim: #0008;
-  }
+:root {
+  font: 16px/1.55 "Funnel Sans", "Microsoft YaHei UI", system-ui, sans-serif;
+  --flowy-background: var(--background);
+  --flowy-surface: var(--surface);
+  --flowy-ink: var(--foreground);
+  --flowy-muted: var(--muted-foreground);
+  --flowy-line: var(--border);
+  --flowy-accent: var(--primary);
+  --flowy-dim: var(--overlay);
 }
 
 * { box-sizing: border-box; }

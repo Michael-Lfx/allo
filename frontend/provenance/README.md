@@ -4,3 +4,4 @@
 
 | 来源 | 目标 | 改动 | 测试 | 许可 |
 |---|---|---|---|---|
+| packages/web/src/lib/themes.ts | frontend/design-system/src/rome/themes.css | Extract Ember and Slate as static light/dark CSS | frontend/checks/visual.test.ts | MIT |

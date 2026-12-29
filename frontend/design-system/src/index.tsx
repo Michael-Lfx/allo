@@ -1,5 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { ReactNode } from "react";
+export { Moon, Sun } from "lucide-react";
 
 type InfoDialogProps = {
   title: string;

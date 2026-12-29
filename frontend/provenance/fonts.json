@@ -1,0 +1,32 @@
+[
+  {
+    "package": "@fontsource/funnel-sans",
+    "version": "6.0.0",
+    "file": "funnel-sans-latin-400-normal.woff2",
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "package": "@fontsource/funnel-sans",
+    "version": "6.0.0",
+    "file": "funnel-sans-latin-500-normal.woff2",
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "package": "@fontsource/funnel-sans",
+    "version": "6.0.0",
+    "file": "funnel-sans-latin-600-normal.woff2",
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "package": "@fontsource/petrona",
+    "version": "6.0.1",
+    "file": "petrona-latin-400-normal.woff2",
+    "license": "SIL OFL 1.1"
+  },
+  {
+    "package": "@fontsource/ibm-plex-mono",
+    "version": "6.0.1",
+    "file": "ibm-plex-mono-latin-400-normal.woff2",
+    "license": "SIL OFL 1.1"
+  }
+]

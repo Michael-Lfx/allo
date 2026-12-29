@@ -38,6 +38,7 @@ export function checkModule(id: string, root: string, importers: string[] = []) 
 }
 
 export function checkAsset(name: string, contents: string, emitted: Set<string>) {
+  if (name !== "index.html" && !/^assets\/[\w.-]+\.(js|css|woff2)$/.test(name)) reject(name);
   if (testOnly.test(name) || /contract-v1\.examples\.json|@rome(-os)?\/|fonts\.(googleapis|gstatic)\.com/i.test(contents)) {
     reject(name + " contains a fixture or upstream dependency");
   }
@@ -84,11 +85,12 @@ export function productionBoundary(): Plugin {
         if (file.isDirectory()) continue;
         const path = join(file.parentPath, file.name);
         const name = relative(dir, path).replaceAll("\\", "/");
-        if (!file.isFile() || !emitted.has(name) ||
-            (name !== "index.html" && !/^assets\/[\w.-]+\.(js|css)$/.test(name))) {
+        if (!file.isFile() || !emitted.has(name)) {
           reject("unexpected build output " + name);
         }
-        checkAsset(name, readFileSync(path, "utf8"), emitted);
+        const bytes = readFileSync(path);
+        if (name.endsWith(".woff2") && bytes.toString("ascii", 0, 4) !== "wOF2") reject(name);
+        checkAsset(name, name.endsWith(".woff2") ? "" : bytes.toString(), emitted);
       }
     },
   };

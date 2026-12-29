@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/themes.ts",
+    "target": "frontend/design-system/src/rome/themes.css",
+    "changes": "Extract Ember and Slate as static light/dark CSS",
+    "tests": "frontend/checks/visual.test.ts",
+    "license": "MIT"
+  }
+]

@@ -11,7 +11,7 @@ const allowed: Record<Layer, string[]> = {
     "react", "react-dom", "react-dom/client", "@flowy/design-system",
     "@flowy/design-system/styles.css", "@flowy/desktop-bridge",
   ],
-  "design-system": ["react", "react-dom", "@radix-ui/react-dialog"],
+  "design-system": ["react", "react-dom", "@radix-ui/react-dialog", "lucide-react"],
   "desktop-bridge": ["@tauri-apps/api", "@tauri-apps/api/core", "@tauri-apps/api/event"],
 };
 

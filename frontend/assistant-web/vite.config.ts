@@ -1,9 +1,30 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { readFileSync } from "node:fs";
+import { defineConfig, type Plugin } from "vite";
 import { productionBoundary } from "../checks/production";
 
+function themeBoot(): Plugin {
+  let ref: string;
+  let root: string;
+  return {
+    name: "flowy-theme-boot",
+    configResolved(config) { root = config.root; },
+    buildStart() {
+      if (this.meta.watchMode) return;
+      ref = this.emitFile({ type: "asset", name: "theme-boot.js",
+        source: readFileSync(root + "/src/theme-boot.js", "utf8") });
+    },
+    transformIndexHtml(_html, ctx) {
+      const path = ctx.bundle ? Object.values(ctx.bundle).find(asset =>
+        asset.type === "asset" && asset.name === "theme-boot.js")?.fileName : "src/theme-boot.js";
+      if (!path) throw Error("Missing theme bootstrap " + ref);
+      return [{ tag: "script", attrs: { src: "./" + path }, injectTo: "head-prepend" }];
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), productionBoundary()],
+  plugins: [react(), themeBoot(), productionBoundary()],
   base: "./",
   publicDir: false,
   envDir: false,
