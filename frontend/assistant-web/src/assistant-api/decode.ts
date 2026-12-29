@@ -63,7 +63,8 @@ const task = z.object({
   progress:z.string().nullable(),
   waiting:z.object({waitId:id,kind:id.transform(s=>s==="information" || s==="approval" ? s : "unknown"),prompt:z.string()}).nullable(),
   latest:asset.nullable(),
-}).refine(t=>!t.latest || (t.latest.taskId===t.taskId && BigInt(t.latest.revision)<=BigInt(t.revision)));
+}).refine(t=>!t.latest || (t.latest.taskId===t.taskId && BigInt(t.latest.revision)<=BigInt(t.revision)))
+  .transform(t=>t.latest && t.latest.revision!==t.revision?{...t,latest:null}:t);
 const workspace = z.object({seq:decimal,mainChatId:id,tasks:z.array(task),nextCursor:id.nullable()});
 export const notification = z.object({
   v:z.literal(1),epoch:id,seq:decimal,kind:id,taskId:id.nullable(),turnId:id.nullable(),

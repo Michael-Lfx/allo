@@ -61,7 +61,7 @@ export function ProjectDashboard({app}:{app:SessionController}) {
     {data?.tasks.length?data.tasks.map(row=>{
       const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
       return <div className="usage-task" key={row.taskId??"unmapped"}>
-        {task?<Button variant="ghost" onClick={()=>{app.targetTask=task.taskId;navigate("/");}}>
+        {task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
           {task.title} · {task.taskId}</Button>:t("other")} <span>{row.spent??"—"}</span>
       </div>;
     }):empty}

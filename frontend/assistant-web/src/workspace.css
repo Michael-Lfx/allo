@@ -166,3 +166,4 @@
 .usage-scroll :is(th,td) {white-space:nowrap;padding:.7rem .6rem;text-align:right;font-size:.86rem;border-bottom:1px solid var(--border);}
 .usage-task {display:flex;align-items:center;justify-content:space-between;gap:1rem;overflow-wrap:anywhere;}
 .usage-task button {white-space:normal;height:auto;min-width:0;}
+.open-source-task {max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere;}

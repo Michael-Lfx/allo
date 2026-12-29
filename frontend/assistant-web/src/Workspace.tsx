@@ -14,16 +14,18 @@ export function Workspace({app}:{app:SessionController}) {
   useEffect(()=>{
     void app.start();
     const resume = () => {
-      if (document.visibilityState === "visible" && !app.view.busy) void app.start();
+      if (document.visibilityState === "visible" && !app.view.busy && (app.view.session || app.view.error)) void app.start();
     };
     const timer=window.setInterval(()=>{
       if (document.visibilityState==="visible") void app.reconcile();
     },15000);
     document.addEventListener("visibilitychange",resume);
+    window.addEventListener("focus",resume);
     window.addEventListener("online",resume);
     return ()=>{
       document.removeEventListener("visibilitychange",resume);
       window.clearInterval(timer);
+      window.removeEventListener("focus",resume);
       window.removeEventListener("online",resume);
       app.suspend();
     };

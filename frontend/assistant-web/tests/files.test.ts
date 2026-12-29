@@ -145,3 +145,12 @@ test("LIB01 original entry cannot open another task's latest or a future revisio
   task.latest.revision="3";
   expect(()=>decode(command,response)).toThrow();
 });
+
+test("TC04 old B is historical only and cannot be presented as latest, A stays readable",()=>{
+  const {command,response}=sample("D2");
+  response.data.tasks[1].latest=sample("D4").response.data.ref;
+  const result=decode(command,response);
+  if (!result.ok || !("tasks" in result.data)) throw Error("unavailable");
+  expect(result.data.tasks[0].latest).toEqual(response.data.tasks[0].latest);
+  expect(result.data.tasks[1].latest).toBeNull();
+});

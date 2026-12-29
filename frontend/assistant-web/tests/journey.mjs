@@ -1,0 +1,182 @@
+import {preview} from "vite";
+import {createRequire} from "node:module";
+import {readFileSync,readdirSync} from "node:fs";
+import {resolve} from "node:path";
+import assert from "node:assert/strict";
+
+// A deterministic consumer scenario. The simulated port does not execute Work.
+const {chromium}=createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT||"playwright-core");
+const root=resolve(".scratch/workspace-preview");
+const bundle=readdirSync(root+"/assets").find(file=>/^workspace-.*\.js$/.test(file));
+assert(bundle);
+const cases=JSON.parse(readFileSync("docs/contract-v1.examples.json","utf8")).cases;
+const fixture=id=>structuredClone(cases.find(c=>c.caseId===id).response);
+const browser=await chromium.launch({executablePath:process.env.B1_HEADLESS,headless:true});
+const server=await preview({configFile:false,root:resolve(".scratch"),build:{outDir:root},preview:{host:"127.0.0.1",port:1422}});
+const url=server.resolvedUrls.local[0];
+try {
+ for (const width of [1280,360]) {
+  const ctx=await browser.newContext({locale:"zh-CN",viewport:{width,height:840}});
+  const page=await ctx.newPage();
+  const errors=[],writes=[],lookups=[],opened=[],messages=[],tasks=[],receipts=new Map();
+  const [a,b]=fixture("D2").data.tasks;
+  const original=fixture("D4").data.ref;
+  const revised=fixture("D3").data.ref;
+  const publishedA=a.latest;
+  let seq=1,epoch="e1";
+  page.setDefaultTimeout(4500);
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.route("**/*",r=>{
+    if(new URL(r.request().url()).origin===new URL(url).origin)return r.continue();
+    errors.push(r.request().url());return r.abort();
+  });
+  await page.clock.install();
+  await page.goto(url);
+  function post(messageId,taskId,origin,text,assets=[]) {
+    const createdAt=new Date(Date.UTC(2026,0,1,0,0,messages.length)).toISOString();
+    messages.push({messageId,taskId,origin,text,assets,createdAt,turnId:null,replyTo:null,uploadIds:[]});
+  }
+  await page.exposeFunction("host",async(name,{v,requestId,epoch:echo,body})=>{
+    const header={v,requestId,epoch:echo};
+    if(name!=="pa_session_get" && echo!==epoch) errors.push("old epoch "+name);
+    let data;
+    switch(name) {
+      case "pa_session_get":data=epoch==="e1"?fixture("A1").data:fixture("L3").data;break;
+      case "pa_capabilities_get":data={...fixture("M1").data,taskId:body.taskId};break;
+      case "pa_usage_get":data=fixture("U1").data;break;
+      case "pa_snapshot_get":data={mainChatId:"main",seq:String(seq),tasks,nextCursor:null};break;
+      case "pa_messages_get":data={items:messages.filter(item=>item.taskId===body.taskId).reverse(),nextCursor:null};break;
+      case "pa_input_submit": {
+        console.log(width,"submit",writes.length+1);
+        writes.push(body);
+        const {taskId,text,inputId}=body;
+        const messageId="msg-"+writes.length;
+        const links=[];
+        if(taskId===null && writes.length<=2) {
+          const selected=writes.length===1?a:b;
+          const task={...selected,sourceId:messageId,revision:"1",received:"1",state:"running",latest:null};
+          tasks.push(task);
+          links.push({taskId:task.taskId,revision:"1",received:"1"});
+        }
+        post(messageId,taskId,"user",text);
+        if (writes.length===3) post("leap",null,"main","闰年二月有 29 天。");
+        if (writes.length===4) post("progress",null,"main","两项均在运行，已实收第一版。");
+        if (writes.length===5) {
+          tasks[1]={...tasks[1],revision:"2",latest:null,state:"queued"};
+          links.push({taskId:b.taskId,revision:"2",received:"1"});
+        }
+        seq++;
+        data={inputId,intake:"accepted",messageId,turnId:null,disposition:links.length?"queued":null,links};
+        receipts.set(inputId,data);
+        if(writes.length===5) throw Error("lost after acceptance");
+        break;
+      }
+      case "pa_input_get":lookups.push(body);data=receipts.get(body.inputId);break;
+      case "pa_asset_open":
+        opened.push(body);
+        if(body.assetId===publishedA.assetId)data={ref:publishedA,text:"# SQLite FTS5\n\nMATCH"};
+        else data=fixture(body.assetId===original.assetId?"D4":"D3").data;
+        break;
+      default:errors.push("unexpected "+name);throw Error(name);
+    }
+    return {...header,ok:true,data};
+  });
+  await page.evaluate(async bundle=>{
+    document.querySelector("#root").hidden=true;
+    const {mount}=await import("/assets/"+bundle);
+    const topics=new Map();
+    window.activeListeners=()=>[...topics].map(([topic,set])=>[topic,set.size]);
+    window.emit=(topic,event)=>{
+      const listeners=topics.get(topic);
+      let count=listeners?.size??0;
+      listeners?.forEach(fn=>{
+        if (--count<0) throw Error("listener registered during dispatch");
+        fn(event);
+      });
+    };
+    mount(document.body.appendChild(document.createElement("div")),{
+      send:window.host,
+      listen:async(topic,fn)=>{
+        if (!topics.has(topic))topics.set(topic,new Set());
+        const set=topics.get(topic);
+        set.add(fn);
+        return ()=>set.delete(fn);
+      }
+    });
+  },bundle);
+  async function change(kind="task") {
+    console.log(width,"change",kind,seq+1);
+    await page.evaluate(([kind,seq])=>window.emit("pa-changed",
+      {v:1,kind,seq:String(seq),epoch:"e1",taskId:null,turnId:null}),[kind,++seq]);
+  }
+  const main=page.locator(".chat-page");
+  const side=page.locator("aside");
+  async function send(panel,text) {
+    const input=panel.locator("textarea");
+    await input.fill(text);
+    await panel.locator('button[type=submit]').click();
+  }
+  const first="写一份 SQLite FTS5 检索入门 Markdown，含建表和 MATCH 示例";
+  const second="做一份深圳三日游静态 HTML，每天标地点、餐食和交通";
+  await send(main,first);
+  await main.getByText(first,{exact:true}).waitFor();
+  await send(main,second);
+  const source=i=>main.locator('[data-chat-card-message="msg-'+i+'"]');
+  await source(2).waitFor();
+  await send(main,"闰年二月有几天");
+  await main.getByText("闰年二月有 29 天。").waitFor();
+  await send(main,"两件各自到哪一步？");
+  await main.getByText("两项均在运行，已实收第一版。").waitFor();
+  assert.equal(await main.locator(".task-list button").count(),2);
+  assert.deepEqual(tasks.map(t=>t.state),["running","running"]);
+  // Deliberately use the same title for both tasks. The source identifies B.
+  tasks[1].latest=original;
+  post("history",null,"report","深圳首稿",[original]);
+  await change();
+  await source(2).getByRole("button",{name:"打开任务 · 文档",exact:true}).click();
+  const correction="只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。";
+  await send(side,correction);
+  await side.getByText("查询原请求").waitFor();
+  assert.equal(writes[4].taskId,b.taskId);
+  assert.equal(writes[4].expectedRevision,"1");
+  assert.equal(await side.locator("textarea").inputValue(),correction);
+  await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+  await side.getByText("已排队",{exact:true}).waitFor();
+  await side.getByText("修改已受理，等待任务实收。",{exact:true}).waitFor();
+  assert.deepEqual(lookups,[{inputId:writes[4].inputId}]);
+  assert.equal(await side.locator("textarea").inputValue(),"");
+  assert.equal(await source(2).locator(".file-chip").count(),0);
+  tasks[0]={...tasks[0],state:"finished",latest:publishedA};
+  post("report-a",null,"report","SQLite 已交付",[publishedA]);
+  await change();
+  await side.locator(":scope > button").click();
+  await main.getByText("SQLite 已交付").waitFor();
+  async function read(chip,expected) {
+    await chip.click();
+    await page.locator(".file-body").getByText(expected,{exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("[role=dialog]").waitFor({state:"hidden"});
+  }
+  await read(source(1).locator(".file-chip"),"MATCH");
+  assert.equal(tasks[1].received,"1");
+  tasks[1]={...tasks[1],state:"finished",received:"2",latest:revised};
+  post("report-b",null,"report","深圳已交付",[revised]);
+  seq++;
+  // No final pa-changed. The visible-app reconciliation must discover B.
+  await page.clock.fastForward(16000);
+  await main.getByText("深圳已交付").waitFor();
+  await read(source(2).locator(".file-chip"),fixture("D3").data.text);
+  await read(main.locator('[data-chat-card-message="history"] .file-chip'),fixture("D4").data.text);
+  assert.deepEqual(opened,[publishedA,revised,original].map(({parentId,assetId})=>({parentId,assetId})));
+  assert.equal(writes.length,5);
+  assert.equal(new Set(writes.map(w=>w.inputId)).size,5);
+  assert.equal((await page.evaluate(()=>Object.fromEntries(window.activeListeners())))["pa-changed"],1);
+  epoch="guest";
+  await change("session");
+  await page.locator("#email").waitFor();
+  assert.equal(await page.locator(".message").count(),0);
+  assert.deepEqual(errors,[]);
+  console.log(width,"B2 simulated port PASS",writes.length,"writes",lookups.length,"readback",opened.length,"exact reads");
+  await ctx.close();
+ }
+} finally {await browser.close();await server.close();}

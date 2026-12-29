@@ -85,6 +85,9 @@ try {
   await capture("login");
   await page.fill("#email","demo@example.invalid");
   await page.click("button[type=submit]");
+  await page.fill("#otp","12");
+  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(()=>document.querySelector("#otp")?.value==="");
   await page.fill("#otp","000000");
   await page.click("button[type=submit]");
   await page.locator(".usage-dashboard .recharts-line").waitFor();

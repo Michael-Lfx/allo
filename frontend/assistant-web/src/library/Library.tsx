@@ -27,6 +27,7 @@ export function Library({app}:{app:SessionController}) {
         {output?<FileChip files={files} item={ref}/>:<FileChip files={files} item={{messageId,uploadId:ref.uploadId}} label={ref.name}/>}
         <small>{output?[task?.title,ref.taskId].filter(Boolean).join(" · "):t("files.original")}</small>
         <Button variant="ghost" onClick={()=>{
+          app.selectTask();
           app.anchor=task?.sourceId??messageId;
           navigate("/");
         }}>{t(task?"sourceTask":"sourceMessage")}</Button>

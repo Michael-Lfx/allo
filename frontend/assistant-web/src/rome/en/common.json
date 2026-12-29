@@ -114,5 +114,6 @@
   "sourceMessage": "Original message",
   "moreFiles": "More files",
   "noFiles": "No matching files",
-  "missingSource": "Could not locate the original message in these pages."
+  "missingSource": "Could not locate the original message in these pages.",
+  "openTask": "Open task"
 }

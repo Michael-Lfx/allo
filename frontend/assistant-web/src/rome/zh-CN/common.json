@@ -114,5 +114,6 @@
   "sourceMessage": "回原消息",
   "moreFiles": "更多文件",
   "noFiles": "暂无匹配文件",
-  "missingSource": "当前分页中未找到原消息。"
+  "missingSource": "当前分页中未找到原消息。",
+  "openTask": "打开任务"
 }

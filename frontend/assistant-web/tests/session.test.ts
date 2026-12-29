@@ -287,3 +287,89 @@ test("unconfirmed task text cannot borrow main capability",async()=>{
   expect(calls.filter(c=>c==="pa_input_submit")).toHaveLength(1);
   app.stop();
 });
+
+test("B2 loss of final notice reads the report after the terminal snapshot and retries a failed read",async()=>{
+  const {app,replies,calls}=harness();
+  let published=false,fail=true;
+  replies.pa_snapshot_get=()=>data("D1");
+  const report={taskId:null,messageId:"report-b",turnId:null,replyTo:"m-b1",origin:"report" as const,
+    text:"Published",uploadIds:[],assets:[data("D3").ref],createdAt:"2026-12-22T01:00:00Z"};
+  replies.pa_messages_get=()=>{
+    if(published && fail) {fail=false;throw Error("offline");}
+    return {items:published?[report]:[],nextCursor:null};
+  };
+  await app.start();
+  const chat=app.openChat(null)!;
+  await tick();
+  replies.pa_snapshot_get=async()=>{await tick();published=true;return data("D2");};
+  await app.reconcile();
+  expect(chat.view.unavailable).toBe(true);
+  await app.reconcile();
+  expect(chat.view.messages).toEqual([report]);
+  const count=calls.length;
+  await app.reconcile();
+  expect(calls).toHaveLength(count);
+  expect(calls).not.toContain("pa_input_submit");
+  app.stop();
+});
+test("stale snapshot after change notification cannot strand a terminal workspace",async()=>{
+  const {app,event,replies}=harness();
+  replies.pa_snapshot_get=()=>data("D2");
+  await app.start();
+  event("task","12");
+  await tick();
+  replies.pa_snapshot_get=()=>({...data("D2"),seq:"12"});
+  await app.reconcile();
+  expect(app.view.snapshot?.seq).toBe("12");
+  app.stop();
+});
+
+test("session invalidation locks immediately and resubscribes outside live event dispatch",async()=>{
+  const {app,replies,listeners,calls}=harness();
+  await app.start();
+  replies.pa_session_get=()=>guest;
+  let count=0;
+  for (const receive of listeners) {
+    if (++count>1) break;
+    receive({v:1,epoch:"e1",kind:"session",seq:"99",taskId:null,turnId:null});
+  }
+  expect(app.view.session).toBeUndefined();
+  expect(count).toBe(1);
+  await tick();
+  expect(app.view.session?.state).toBe("signedOut");
+  expect(listeners.size).toBe(1);
+  expect(calls.filter(name=>name==="pa_session_get")).toHaveLength(2);
+  app.stop();
+});
+
+test("returning from email keeps only a same-epoch challenge and never sends a second code",async()=>{
+  const {app,calls,replies}=harness();
+  replies.pa_session_get=()=>guest;
+  await app.start();
+  await app.begin("otp@example.invalid");
+  await app.start();
+  expect(app.view.challengeId).toBe("challenge-1");
+  expect(calls.filter(c=>c==="pa_login_begin")).toHaveLength(1);
+  expect(JSON.stringify(app.view)).not.toContain("otp@example.invalid");
+  replies.pa_session_get=()=>({...guest,epoch:"other"});
+  await app.start();
+  expect(app.view.challengeId).toBeUndefined();
+  expect(calls).not.toContain("pa_login_finish");
+  app.stop();
+});
+test("slow usage must not delay same-epoch original-key lookup",async()=>{
+  const {app,calls,replies}=harness();
+  await app.start();
+  await app.inputs!.submit({taskId:null,kind:"message",text:"recover",expectedRevision:null,waitId:null,uploadIds:[]});
+  expect(app.inputs!.get(null)?.status).toBe("unknown");
+  let finish!:(value:unknown)=>void;
+  replies.pa_usage_get=()=>new Promise(resolve=>finish=resolve);
+  const resume=app.start();
+  await tick();
+  const lookups=calls.filter(c=>c==="pa_input_get").length;
+  finish(data("U1"));
+  await resume;
+  expect(lookups).toBe(1);
+  expect(calls.filter(c=>c==="pa_input_submit")).toHaveLength(1);
+  app.stop();
+});
