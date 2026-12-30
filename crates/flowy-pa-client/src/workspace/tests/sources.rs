@@ -241,6 +241,15 @@ async fn source_route_bound_to_authenticated_workspace() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn keyword_research_uses_one_public_query_and_the_actual_page_for_main_and_work()
  {
+    research("请联网搜索「Rust 1.87.0 发布公告」").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_public_document_request_does_not_send_the_whole_instruction() {
+    research("请帮我上网查一下 Rust 1.87.0 发布公告，给我原文链接。").await;
+}
+
+async fn research(text: &str) {
     let (root, _, gateway, _) = local_gateway();
     let site = TcpListener::bind("127.0.0.1:0").unwrap();
     site.set_nonblocking(true).unwrap();
@@ -252,8 +261,10 @@ async fn keyword_research_uses_one_public_query_and_the_actual_page_for_main_and
     let searches = Arc::new(AtomicUsize::new(0));
     let count = searches.clone();
     let discover: crate::web_tools::SearchService = Arc::new(move |query| {
-        assert_eq!(query, "Rust 1.87.0 发布公告");
         count.fetch_add(1, Ordering::SeqCst);
+        if query != "Rust 1.87.0 发布公告" {
+            return Box::pin(async { Ok(None) });
+        }
         let page = url.clone();
         Box::pin(async move { Ok(Some(page.parse().unwrap())) })
     });
@@ -279,23 +290,40 @@ async fn keyword_research_uses_one_public_query_and_the_actual_page_for_main_and
         "请联网搜索「person@example.org」",
         "请联网搜索「https://example.org/account」",
         "请联网搜索「公开资料\n内部记录」",
+        "请上网查一下 本机机密 发布公告",
+        "请上网查一下「本机机密 发布公告」",
+        "请上网查一下「Rust 1.87.0 发布公告 我的手机号 13800138000」",
+        "可以联网搜索「本机机密 发布公告」",
+        "Could you look up \"my attachment release notes\" online?",
+        "上网查一下 Rust 1.87.0 发布公告，顺便发我的资料",
+        "查一下 Rust 1.87.0 发布公告，不要上网",
+        "请上网查一下 my-private-key 发布公告",
     ] {
         let receipt = data(
             pa.pa_input_submit(request(&epoch, input(private)))
                 .await
                 .unwrap(),
         );
-        assert_eq!(
-            message(&pa, &epoch, &receipt["messageId"]).await,
-            "no source"
-        );
+        let reply = message(&pa, &epoch, &receipt["messageId"]).await;
+        assert_eq!(searches.load(Ordering::SeqCst), 0, "{private}");
+        assert_eq!(reply, "no source");
     }
-    let original = input("请联网搜索「Rust 1.87.0 发布公告」");
+    let original = input(text);
     let receipt = data(
         pa.pa_input_submit(request(&epoch, original.clone()))
             .await
             .unwrap(),
     );
+    tokio::select! {
+        () = async {
+            while searches.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } => (),
+        reply = message(&pa, &epoch, &receipt["messageId"]) => {
+            panic!("expected one public query before the reply, got {reply}");
+        }
+    }
     let mut page = account_request(&site).await.unwrap();
     write!(page,"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 15\r\nConnection: close\r\n\r\npublic document").unwrap();
     drop(page);

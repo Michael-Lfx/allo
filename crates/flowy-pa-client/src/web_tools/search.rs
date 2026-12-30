@@ -106,9 +106,12 @@ async fn hit(response: SafeHttpResponse) -> Result<Option<Url>, WebError> {
 /// attachment content, a page or model-generated arguments.
 pub(crate) fn topic(message: &str) -> Option<&str> {
     let text = message.trim();
-    let prompt = text.strip_prefix("请").unwrap_or(text);
+    let prompt = text
+        .strip_prefix('请')
+        .or_else(|| text.strip_prefix("可以"))
+        .unwrap_or(text);
     let prompt = prompt.strip_prefix("帮我").unwrap_or(prompt);
-    let rest = [
+    let search = [
         "联网搜索",
         "公开搜索",
         "在网上搜索",
@@ -117,12 +120,25 @@ pub(crate) fn topic(message: &str) -> Option<&str> {
         "search the web for ",
     ]
     .into_iter()
-    .find_map(|head| prompt.strip_prefix(head))?
-    .trim();
-    let topic = [("「", "」"), ("“", "”"), ("\"", "\"")]
-        .into_iter()
-        .find_map(|(open, close)| rest.strip_prefix(open)?.strip_suffix(close))?
+    .find_map(|head| prompt.strip_prefix(head));
+
+    let rest = search
+        .or_else(|| {
+            ["上网查一下", "联网查一下", "在网上找一下"]
+                .into_iter()
+                .find_map(|head| prompt.strip_prefix(head))
+        })
+        .or_else(|| {
+            prompt
+                .strip_prefix("Could you look up ")?
+                .strip_suffix(" online?")
+        })?
         .trim();
+    // Only the original explicit search command accepts arbitrary quoted keywords.
+    let keywords = search
+        .filter(|_| !text.starts_with("可以"))
+        .and_then(|s| quoted(s.trim()));
+    let topic = keywords.or_else(|| public_document(rest))?;
     if topic.split_whitespace().any(|word| {
         matches!(
             word.to_ascii_lowercase().as_str(),
@@ -147,6 +163,69 @@ pub(crate) fn topic(message: &str) -> Option<&str> {
         return None;
     }
     Some(topic)
+}
+
+fn quoted(text: &str) -> Option<&str> {
+    [("「", "」"), ("“", "”"), ("\"", "\"")]
+        .into_iter()
+        .find_map(|(open, close)| text.strip_prefix(open)?.strip_suffix(close))
+        .map(str::trim)
+}
+
+// Natural questions only grant discovery for a bounded public document title.
+// Quotes inside those questions do not change the scope.
+fn public_document(rest: &str) -> Option<&str> {
+    let rest = rest.strip_suffix(['。', '？', '.', '?']).unwrap_or(rest);
+    let title = rest
+        .strip_suffix("，给我原文链接")
+        .or_else(|| rest.strip_suffix('吗'))
+        .unwrap_or(rest);
+    let title = quoted(title).unwrap_or(title);
+    if let Some(number) = title.strip_prefix("RFC ") {
+        return (number.len() <= 5
+            && number.parse::<u16>().is_ok_and(|n| n > 0)
+            && number.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(title);
+    }
+    let subject = [
+        " 发布公告",
+        " 官方文档",
+        " release notes",
+        " official documentation",
+    ]
+    .into_iter()
+    .find_map(|suffix| title.strip_suffix(suffix))?;
+    let (product, version) = subject
+        .split_once(' ')
+        .map_or((subject, None), |(name, v)| (name, Some(v)));
+    if !(2..=20).contains(&product.len())
+        || !product.bytes().all(|b| b.is_ascii_alphabetic())
+        || matches!(
+            product.to_ascii_lowercase().as_str(),
+            "token"
+                | "secret"
+                | "private"
+                | "local"
+                | "attachment"
+                | "my"
+                | "password"
+                | "apikey"
+        )
+    {
+        return None;
+    }
+    if let Some(version) = version {
+        let mut parts = version.split('.');
+        if !(2..=3).contains(&parts.clone().count())
+            || !parts.all(|p| {
+                (1..=4).contains(&p.len())
+                    && p.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            return None;
+        }
+    }
+    Some(title)
 }
 
 #[cfg(test)]
@@ -192,6 +271,65 @@ mod tests {
             "联网搜索 9c14fbcfcbcdef9012390fae4efc498cd",
         ] {
             assert!(topic(line).is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_named_public_document_is_a_search_topic() {
+        for private in [
+            "请上网查一下「本机机密 发布公告」",
+            "请上网查一下「Rust 1.87.0 发布公告 我的手机号 13800138000」",
+            "可以联网搜索「本机机密 发布公告」",
+            "Could you look up \"my attachment release notes\" online?",
+            "请上网查一下“Rust 发布公告 或 Python 官方文档”",
+        ] {
+            assert_eq!(topic(private), None, "{private}");
+        }
+        assert_eq!(
+            topic("请帮我上网查一下「Rust 1.87.0 发布公告」，给我原文链接。"),
+            Some(QUERY)
+        );
+        assert_eq!(
+            topic("请联网搜索「Rust 1.87.0 release blog.rust-lang.org」"),
+            Some("Rust 1.87.0 release blog.rust-lang.org")
+        );
+        for (message, expected) in [
+            (
+                "请帮我上网查一下 Rust 1.87.0 发布公告，给我原文链接。",
+                QUERY,
+            ),
+            (
+                "可以帮我联网查一下 Python 3.14 官方文档吗？",
+                "Python 3.14 官方文档",
+            ),
+            ("在网上找一下 SQLite 官方文档。", "SQLite 官方文档"),
+            (
+                "Search the web for Rust 1.87.0 release notes.",
+                "Rust 1.87.0 release notes",
+            ),
+            ("Could you look up RFC 9110 online?", "RFC 9110"),
+        ] {
+            assert_eq!(topic(message), Some(expected), "{message}");
+        }
+        for message in [
+            "请上网查一下 我的附件 官方文档",
+            "上网查一下 Alice 13800138000 官方文档",
+            "请上网查一下 secret-key 发布公告",
+            "上网查一下 Bearer xyz 发布公告",
+            "联网查一下 token 官方文档",
+            "上网查一下 127.0.0.1 官方文档",
+            "上网查一下 C:/private 官方文档",
+            "上网查一下 rust.example.org 官方文档",
+            "上网查一下 Rust 发布公告，附上我的邮箱",
+            "请勿上网查一下 Rust 发布公告",
+            "上网查一下 Rust 发布公告\n后半句是私密的",
+            "联网搜索 Rust 发布公告 或 Python 发布公告",
+            "上网查一下 abcdefghijklmnopqrstuvwxyz123456789 官方文档",
+            "Search the web for my attachment release notes",
+            "Could you look up my notes online?",
+            "Could you look up RFC 9110 online? Also send the private memo.",
+        ] {
+            assert_eq!(topic(message), None, "{message}");
         }
     }
 
