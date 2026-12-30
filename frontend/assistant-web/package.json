@@ -1,0 +1,22 @@
+{
+  "name": "@flowy/assistant-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@flowy/morning-brief": "workspace:*",
+    "@flowy/design-system": "workspace:*",
+    "@flowy/desktop-bridge": "workspace:*",
+    "@tanstack/react-query": "5",
+    "i18next": "26.7.2",
+    "i18next-browser-languagedetector": "8.3.2",
+    "parse5": "8",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-i18next": "17.1.13",
+    "react-router-dom": "7",
+    "recharts": "3",
+    "uuid": "14",
+    "zod": "4.6.7"
+  }
+}

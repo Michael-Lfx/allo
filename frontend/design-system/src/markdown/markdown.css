@@ -1,0 +1,793 @@
+/*
+ * `@rome-os/ui/markdown.css` — the stylesheet half of `@rome-os/ui/markdown`.
+ *
+ * Deliberately NOT part of `@rome-os/ui/styles.css`: the kit's canon stylesheet
+ * is imported by every host and every app bundle, and Streamdown + KaTeX are
+ * several hundred kilobytes of CSS that only a surface actually rendering
+ * Markdown should carry. Import this alongside the canon in the hosts that do:
+ *
+ *   @import "@rome-os/ui/styles.css";
+ *   @import "@rome-os/ui/markdown.css";
+ *
+ * An app bundle mounted in a Shadow DOM needs this import in its own
+ * stylesheet — the host document's copy does not cross the shadow boundary.
+ * Token values still do (they are inherited custom properties), so the prose
+ * tracks the live host theme and its `.dark` half without anything injected.
+ */
+
+@import "streamdown/styles.css";
+@import "katex/dist/katex.min.css";
+@reference "../styles.css";
+
+/* These are filesystem paths, not package specifiers. Streamdown and its
+   plugins ship Tailwind utility class names in compiled JS, while Tailwind v4
+   ignores node_modules unless a stylesheet explicitly registers a source.
+   The first group covers this package linked from the workspace; the second
+   group covers the published layout at node_modules/@rome-os/ui/src. */
+@source "../../node_modules/streamdown/dist/*.js";
+@source "../../node_modules/@streamdown/code/dist/*.js";
+@source "../../node_modules/@streamdown/math/dist/*.js";
+
+/* Dependency sources and authored docs still expose off-roster candidates.
+   Keep them out of host bundles. Restate inline code on Rome's spacing scale. */
+@source not inline("py-0.5");
+@source not inline("p-1.5");
+@source not inline("px-1.5");
+
+/* Streamdown's compiled JS also carries the legacy radius ladder, and repo
+   prose leaks the bare `rounded` word into the scan. Keep the ladder out of
+   host bundles and restate the four names on the radius scale — each lands
+   within 2px of its shadcn value, and the ordering survives.
+   Scale rationale: docs/ui/primitive-token/border-radius-primitives.md. */
+@source not inline("rounded");
+@source not inline("rounded-md");
+@source not inline("rounded-lg");
+@source not inline("rounded-xl");
+
+/* Element selectors never change with density. Compact mode only rebinds the
+   Markdown semantic tokens that the canon stylesheet supplies. */
+.rome-markdown {
+  /* Keep child margins inside the prose container without giving every child
+     grid-item stretching semantics (notably image and diagram wrappers). */
+  display: flow-root;
+  font-size: var(--markdown-body-font-size);
+  font-weight: var(--markdown-body-font-weight);
+  letter-spacing: var(--markdown-body-letter-spacing);
+  line-height: var(--markdown-body-line-height);
+}
+
+.rome-markdown.rome-markdown-compact {
+  --markdown-body-font-size: var(--rome-font-size-14);
+  --markdown-body-line-height: var(--rome-line-height-143);
+
+  /* The 14px strut leaves the line box at 20px, which cannot hold a 14px
+     monospace tint clear of the line above. One step down keeps it clear. */
+  --markdown-inline-code-font-size: var(--rome-font-size-13);
+  --markdown-table-font-size: var(--rome-font-size-13);
+
+  --markdown-heading-1-font-size: var(--rome-font-size-22);
+  --markdown-heading-1-line-height: var(--rome-line-height-127);
+  --markdown-heading-2-font-size: var(--rome-font-size-18);
+  --markdown-heading-2-line-height: var(--rome-line-height-133);
+  --markdown-heading-3-font-size: var(--rome-font-size-16);
+  --markdown-heading-3-line-height: var(--rome-line-height-150);
+  --markdown-heading-4-font-size: var(--rome-font-size-14);
+  --markdown-heading-4-line-height: var(--rome-line-height-143);
+  --markdown-heading-floor-font-size: var(--rome-font-size-14);
+  --markdown-heading-floor-line-height: var(--rome-line-height-143);
+
+  --markdown-block-space-between: var(--rome-space-2);
+  --markdown-heading-1-space-before: var(--rome-space-4);
+  --markdown-heading-1-space-after: var(--rome-space-1);
+  --markdown-heading-2-space-before: var(--rome-space-4);
+  --markdown-heading-2-space-after: var(--rome-space-1);
+  --markdown-heading-3-space-before: var(--rome-space-3);
+  --markdown-heading-3-space-after: var(--rome-space-1);
+  --markdown-heading-4-space-before: var(--rome-space-3);
+  --markdown-heading-4-space-after: var(--rome-space-1);
+  --markdown-heading-floor-space-before: var(--rome-space-3);
+  --markdown-heading-floor-space-after: var(--rome-space-1);
+  --markdown-list-space-block: var(--rome-space-1);
+  --markdown-code-block-space-block: var(--rome-space-3);
+  --markdown-blockquote-space-block: var(--rome-space-3);
+  --markdown-table-space-block: var(--rome-space-3);
+  --markdown-rule-space-block: var(--rome-space-2);
+  --markdown-media-space-block: var(--rome-space-3);
+}
+
+/* Prose inside a chat message. A message is a turn of conversation, not an
+   article, so its headings label sections rather than title a page: the top
+   two sit one step above the body and the rest at the body size, all at the
+   heading weight. The body takes a loose 28px line, which keeps long answers
+   and CJK text easy to read, and blocks sit one body size apart. List items
+   keep a small gap of their own, so a list reads as one block. Put the class
+   on the prose root or on any ancestor of it. Compact prose rebinds its own
+   type on the root, which wins over this class. */
+.rome-markdown-message {
+  --markdown-body-line-height: var(--rome-line-height-175);
+
+  --markdown-heading-1-font-size: var(--rome-font-size-17);
+  --markdown-heading-1-line-height: var(--rome-line-height-141);
+  --markdown-heading-2-font-size: var(--rome-font-size-17);
+  --markdown-heading-2-line-height: var(--rome-line-height-141);
+  --markdown-heading-3-font-size: var(--rome-font-size-16);
+  --markdown-heading-3-line-height: var(--rome-line-height-150);
+  --markdown-heading-4-font-size: var(--rome-font-size-16);
+  --markdown-heading-4-line-height: var(--rome-line-height-150);
+  --markdown-heading-floor-font-size: var(--rome-font-size-16);
+  --markdown-heading-floor-line-height: var(--rome-line-height-150);
+
+  --markdown-block-space-between: var(--rome-space-4);
+  --markdown-heading-1-space-before: var(--rome-space-6);
+  --markdown-heading-1-space-after: var(--rome-space-2);
+  --markdown-heading-2-space-before: var(--rome-space-6);
+  --markdown-heading-2-space-after: var(--rome-space-2);
+  --markdown-heading-3-space-before: var(--rome-space-5);
+  --markdown-heading-3-space-after: var(--rome-space-2);
+  --markdown-heading-4-space-before: var(--rome-space-5);
+  --markdown-heading-4-space-after: var(--rome-space-2);
+  --markdown-heading-floor-space-before: var(--rome-space-5);
+  --markdown-heading-floor-space-after: var(--rome-space-2);
+  --markdown-list-space-block: var(--rome-space-4);
+  --markdown-list-item-space-block: var(--rome-space-0);
+  --markdown-list-item-gap: var(--rome-space-1);
+  --markdown-code-block-space-block: var(--rome-space-4);
+  --markdown-blockquote-space-block: var(--rome-space-4);
+  --markdown-table-space-block: var(--rome-space-4);
+  --markdown-rule-space-block: var(--rome-space-4);
+  --markdown-media-space-block: var(--rome-space-4);
+}
+
+.rome-markdown > * {
+  margin-block: 0;
+}
+
+.rome-markdown > * + * {
+  margin-block-start: var(--markdown-block-space-between);
+}
+
+/* Streamdown renders bold as a span with its own semibold utility, so the
+   token is spent on the span's hook, not only on a strong element. */
+.rome-markdown :is(strong, b, [data-streamdown="strong"]) {
+  font-weight: var(--markdown-strong-font-weight);
+}
+
+.rome-markdown [data-streamdown^="heading-"] {
+  font-weight: var(--markdown-heading-font-weight);
+  letter-spacing: var(--markdown-heading-letter-spacing);
+}
+
+.rome-markdown [data-streamdown="heading-1"] {
+  font-size: var(--markdown-heading-1-font-size);
+  line-height: var(--markdown-heading-1-line-height);
+}
+
+.rome-markdown [data-streamdown="heading-2"] {
+  font-size: var(--markdown-heading-2-font-size);
+  line-height: var(--markdown-heading-2-line-height);
+}
+
+.rome-markdown [data-streamdown="heading-3"] {
+  font-size: var(--markdown-heading-3-font-size);
+  line-height: var(--markdown-heading-3-line-height);
+}
+
+.rome-markdown [data-streamdown="heading-4"] {
+  font-size: var(--markdown-heading-4-font-size);
+  line-height: var(--markdown-heading-4-line-height);
+}
+
+.rome-markdown [data-streamdown="heading-5"] {
+  font-size: var(--markdown-heading-floor-font-size);
+  line-height: var(--markdown-heading-floor-line-height);
+}
+
+.rome-markdown [data-streamdown="heading-6"] {
+  font-size: var(--markdown-heading-floor-font-size);
+  line-height: var(--markdown-heading-floor-line-height);
+}
+
+.rome-markdown > [data-streamdown="heading-1"] {
+  margin-block: var(--markdown-heading-1-space-before) var(--markdown-heading-1-space-after);
+}
+
+.rome-markdown > [data-streamdown="heading-2"] {
+  margin-block: var(--markdown-heading-2-space-before) var(--markdown-heading-2-space-after);
+}
+
+.rome-markdown > [data-streamdown="heading-3"] {
+  margin-block: var(--markdown-heading-3-space-before) var(--markdown-heading-3-space-after);
+}
+
+.rome-markdown > [data-streamdown="heading-4"] {
+  margin-block: var(--markdown-heading-4-space-before) var(--markdown-heading-4-space-after);
+}
+
+.rome-markdown > :is([data-streamdown="heading-5"], [data-streamdown="heading-6"]) {
+  margin-block: var(--markdown-heading-floor-space-before)
+    var(--markdown-heading-floor-space-after);
+}
+
+.rome-markdown > :is([data-streamdown="ordered-list"], [data-streamdown="unordered-list"]) {
+  margin-block: var(--markdown-list-space-block);
+}
+
+.rome-markdown [data-streamdown="list-item"] {
+  padding-block: var(--markdown-list-item-space-block);
+}
+
+/* A gap between items, rather than padding on each, opens the list without
+   adding space above its first item or under its last. */
+.rome-markdown [data-streamdown="list-item"] + [data-streamdown="list-item"] {
+  margin-block-start: var(--markdown-list-item-gap);
+}
+
+/* Markers hang outside the text column, so a wrapped item's second line
+   aligns with its first line's text and the list keeps its shape. Streamdown
+   sets them inside, where a wrapped line runs back under the marker. A nested
+   list indents from its item's text, not from the outer marker. */
+.rome-markdown :is([data-streamdown="ordered-list"], [data-streamdown="unordered-list"]) {
+  list-style-position: outside;
+  /* An em of the body, so the indent follows the density the body renders at. */
+  padding-inline-start: calc(var(--markdown-body-font-size) * 1.5);
+}
+
+.rome-markdown
+  [data-streamdown="list-item"]
+  > :is([data-streamdown="ordered-list"], [data-streamdown="unordered-list"]) {
+  margin-block: 0;
+  padding-inline-start: calc(var(--markdown-body-font-size) * 1.25);
+}
+
+.rome-markdown [data-streamdown="list-item"]::marker {
+  color: var(--muted-foreground);
+}
+
+.rome-markdown > [data-streamdown="code-block"] {
+  margin-block: var(--markdown-code-block-space-block);
+}
+
+.rome-markdown > [data-streamdown="blockquote"] {
+  margin-block: var(--markdown-blockquote-space-block);
+}
+
+/* The bar marks a quote. Italic adds nothing a CJK face can render — it
+   synthesises an oblique — so the quote sets upright at muted ink. */
+.rome-markdown [data-streamdown="blockquote"] {
+  font-style: normal;
+}
+
+.rome-markdown > [data-streamdown="table-wrapper"] {
+  margin-block: var(--markdown-table-space-block);
+}
+
+.rome-markdown > [data-streamdown="horizontal-rule"] {
+  margin-block: var(--markdown-rule-space-block);
+}
+
+.rome-markdown
+  > :is(
+    [data-streamdown="image-wrapper"],
+    [data-streamdown="mermaid-block"],
+    [data-streamdown="mermaid"]
+  ) {
+  margin-block: var(--markdown-media-space-block);
+}
+
+.rome-markdown
+  > :is(
+      [data-streamdown^="heading-"],
+      [data-streamdown="ordered-list"],
+      [data-streamdown="unordered-list"],
+      [data-streamdown="code-block"],
+      [data-streamdown="blockquote"],
+      [data-streamdown="table-wrapper"],
+      [data-streamdown="horizontal-rule"],
+      [data-streamdown="image-wrapper"],
+      [data-streamdown="mermaid-block"],
+      [data-streamdown="mermaid"]
+    )
+  + :not([data-streamdown^="heading-"]) {
+  margin-block-start: 0;
+}
+
+/* A heading's space-before is the heading's own, whatever block precedes it:
+   the rule above would otherwise leave a heading after a list with only the
+   list's trailing margin above it. Two headings in a row are one group, and
+   the second keeps only the first's space-after. */
+.rome-markdown > [data-streamdown^="heading-"] + [data-streamdown^="heading-"] {
+  margin-block-start: 0;
+}
+
+/* A document that opens with a heading should align with one that opens with
+   body copy; heading space-before only separates a heading from prior prose. */
+.rome-markdown > :first-child {
+  margin-block-start: 0;
+}
+
+/* The mirror at the closing edge. A block carrying `margin-block` on both sides
+   leaks its trailing space outside the prose box — invisible on an open column,
+   where it only widens the gap to whatever follows, but a filled container
+   renders it as extra padding under the last line. */
+.rome-markdown > :last-child {
+  margin-block-end: 0;
+}
+
+.rounded {
+  @apply rounded-4;
+}
+.rounded-md {
+  @apply rounded-8;
+}
+.rounded-lg {
+  @apply rounded-12;
+}
+.rounded-xl {
+  @apply rounded-16;
+}
+
+/* Inline padding only, on a size the prose line can hold. Padding on an inline
+   box paints outside the line box without growing it, so a vertical step would
+   spill the tint over the lines above and below. That leaves the content area
+   as the whole of the tint, and IBM Plex Mono sets it at 1.3em — Streamdown's
+   own fixed 14px paints 18.2px. Standard's line box opens to 21px and holds
+   it; compact's stops at 20px, where inline code on consecutive lines reads as
+   one slab rather than two spans. The token carries that difference, so this
+   rule only has to spend it. The face carries the rest of the breathing room
+   itself: its ascent clears the caps by a third of an em.
+
+   The tint is the ink at low strength rather than a surface, so it shows the
+   same on a page, on a tinted bubble, and on the sent bubble's primary fill,
+   where the ink is remapped. The padding is a hair, so a word in code keeps
+   the spacing of the sentence around it. */
+[data-streamdown="inline-code"] {
+  font-size: var(--markdown-inline-code-font-size);
+  line-height: inherit;
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+  @apply rounded-4 px-1;
+}
+
+[data-streamdown="code-block-actions"],
+[data-streamdown="mermaid-block-actions"] {
+  @apply px-2;
+}
+
+[data-streamdown="mermaid-block"] button:is([title="Zoom in"], [title="Zoom out"], [title="Reset zoom and pan"]) {
+  @apply p-2;
+}
+
+/* Shiki provides its own inline code-block background. Keep the syntax colors
+   and let the surrounding Streamdown frame inherit the app's surface. */
+[data-streamdown="code-block-body"] pre {
+  background-color: transparent !important;
+}
+
+/* ── Table ────────────────────────────────────────────────────────────────
+   Streamdown frames a table as a card: a tinted, bordered, padded wrapper
+   around a bordered scroller, with 14px cells and a permanent row of buttons
+   above. Rome draws one light frame instead: the scroller takes a hairline
+   border and the ink's faintest tint, as wide as the table and no wider, and
+   scrolls sideways when the table is wider than the column. Cells set one step
+   under the body, with hairlines between rows and a slightly stronger tint on
+   the header. Columns take their width from their content.
+
+   The lines and tints are the ink at low strength, not `--border` or a
+   surface: `--border` is nearly the color of a received bubble's fill in light
+   themes, and the ink also follows the sent bubble's remap. The buttons float
+   over the header's inline end and join the same reveal as a fence's chrome. */
+.rome-markdown [data-streamdown="table-wrapper"] {
+  --markdown-table-rule: color-mix(in oklab, var(--foreground) 12%, transparent);
+  position: relative;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.rome-markdown [data-streamdown="table-wrapper"] > :has(> table) {
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--markdown-table-rule);
+  border-radius: var(--rome-radius-8);
+  background: color-mix(in oklab, var(--foreground) 2%, transparent);
+}
+
+.rome-markdown [data-streamdown="table"] {
+  width: auto;
+  border-collapse: collapse;
+  font-size: var(--markdown-table-font-size);
+  line-height: var(--markdown-table-line-height);
+}
+
+.rome-markdown [data-streamdown="table-wrapper"] :is(tbody, [data-streamdown="table-row"]) {
+  border: 0;
+  background: transparent;
+}
+
+.rome-markdown [data-streamdown="table-wrapper"] thead {
+  border: 0;
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+}
+
+/* A header names its column and keeps one line; its width is the column's
+   floor, so a short name never splits mid-word. */
+.rome-markdown [data-streamdown="table-header-cell"] {
+  padding: var(--rome-space-2) var(--rome-space-3);
+  border-bottom: 1px solid var(--markdown-table-rule);
+  font-size: inherit;
+  font-weight: 600;
+  line-height: inherit;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.rome-markdown [data-streamdown="table-cell"] {
+  padding: var(--rome-space-2) var(--rome-space-3);
+  border-bottom: 1px solid var(--markdown-table-rule);
+  font-size: inherit;
+  line-height: inherit;
+  vertical-align: top;
+}
+
+.rome-markdown [data-streamdown="table-row"]:last-child > [data-streamdown="table-cell"] {
+  border-bottom: 0;
+}
+
+/* CJK text breaks between any two characters, so a cell's min-content width
+   is one glyph and a narrow column shrinks to a vertical strip. A floor on
+   every cell keeps short columns readable. A table whose floors overrun the
+   column overflows into Streamdown's `overflow-x: auto` scroller instead. */
+.rome-markdown :is([data-streamdown="table-header-cell"], [data-streamdown="table-cell"]) {
+  min-width: 6em;
+}
+
+/* With three columns or more, the first is usually a label for its row, such
+   as a date or a name, and wrapping it splits the label the row is found by.
+   A wider floor keeps such a label on one line, while a first cell that is a
+   sentence still wraps as the rest do instead of taking the table's width.
+   A two-column table is often a question and its answer, so its first
+   column keeps the common floor. */
+.rome-markdown
+  [data-streamdown="table"]:has([data-streamdown="table-header-cell"]:nth-child(3))
+  :is([data-streamdown="table-header-cell"], [data-streamdown="table-cell"]):first-child {
+  min-width: 8em;
+}
+
+/* The button row is the wrapper's first child and the only one without the
+   table; it carries no `data-streamdown` hook of its own. It joins the fence
+   chrome's reveal below. */
+.rome-markdown [data-streamdown="table-wrapper"] > :first-child:not(:has(> table)) {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  z-index: 10;
+  padding: var(--rome-space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--rome-radius-8);
+  background-color: var(--surface-elevated);
+  box-shadow: var(--rome-shadow-1);
+}
+
+/* Without hover the button row never hides, and would sit over the header
+   cells. There it drops the floating card and takes its own line above the
+   table, as plain icons on the inline end. */
+@media (hover: none) {
+  .rome-markdown [data-streamdown="table-wrapper"] > :first-child:not(:has(> table)) {
+    position: static;
+    align-self: flex-end;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+/* ── Fenced block chrome ──────────────────────────────────────────────────
+   Streamdown frames a code fence and a Mermaid fence the same way: an outer
+   tinted card around an inner bordered body, plus a permanent row holding the
+   language name. Around four lines of code, or one small diagram, that chrome
+   outweighs the thing it frames.
+
+   Rome renders one card. The language name and the buttons ride one band at
+   the card's inline end, floating over the content instead of holding a row of
+   their own: hidden until the block is hovered or holds keyboard focus. A
+   diagram's zoom stack keeps its own corner and joins the same reveal. Where
+   hover does not exist nothing can hide the chrome, so there it moves out of
+   the content's way instead, as the table's button row does.
+
+   A Mermaid block's parts carry no `data-streamdown` hooks, so its language
+   row is addressed as the card's first child and its canvas as the last —
+   the shape the plugin has rendered since it shipped. Should that change, the
+   chrome falls back into a row of its own rather than breaking. */
+.rome-markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"]) {
+  /* One row, three columns: free space, the language name, the buttons. The
+     content spans all three of that same row, so the band rides over it and
+     the card measures the content alone. */
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: start;
+  gap: 0;
+  padding: 0;
+}
+
+/* One frame, and the two fences hand it to opposite parts. A code fence keeps
+   the card — its tint is what separates code from the prose around it — and
+   the body goes flush inside it. */
+.rome-markdown [data-streamdown="code-block-body"] {
+  border: 0;
+  border-radius: inherit;
+  background-color: transparent;
+}
+
+/* A diagram keeps its canvas instead, and the card goes flush around it:
+   Pele fills its nodes with the same `--surface` the card is tinted with,
+   so a diagram drawn straight onto that tint loses every node interior. */
+.rome-markdown [data-streamdown="mermaid-block"] {
+  border: 0;
+  background-color: transparent;
+}
+
+.rome-markdown [data-streamdown="mermaid-block"] > :last-child {
+  border-radius: inherit;
+}
+
+/* The band. Both parts sit in the row's last two columns and both stick, so
+   they stay together and stay reachable down a fence taller than the
+   viewport. */
+.rome-markdown
+  :is(
+    [data-streamdown="code-block-header"],
+    [data-streamdown="mermaid-block"] > :first-child,
+    [data-streamdown="code-block"] > :has(> [data-streamdown="code-block-actions"]),
+    [data-streamdown="mermaid-block"] > :has(> [data-streamdown="mermaid-block-actions"])
+  ) {
+  position: sticky;
+  z-index: 10;
+  inset-block-start: var(--rome-space-2);
+  height: var(--rome-space-8);
+  margin-block-start: var(--rome-space-2);
+}
+
+/* The language name leads the band. The `1fr` column ahead of it takes every
+   spare pixel, which is what carries the pair to the inline end. */
+.rome-markdown
+  :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > :first-child) {
+  grid-area: 1 / 2;
+  margin-inline-end: var(--rome-space-2);
+  padding-inline: var(--rome-space-2);
+  border-radius: var(--rome-radius-8);
+  /* Opaque, unlike the buttons' translucent pill: it covers content. */
+  background-color: var(--surface-elevated);
+}
+
+.rome-markdown
+  :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > :first-child)
+  > span {
+  margin-inline-start: 0;
+}
+
+/* A fence opened without a language still renders the name, empty. Collapse it
+   to nothing rather than float a blank chip — it stays in the band, where its
+   height is what the content below measures its climb against. */
+.rome-markdown
+  :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > :first-child):has(
+    > span:empty
+  ) {
+  margin-inline-end: 0;
+  padding-inline: 0;
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+
+/* Streamdown lays the buttons out across the full width and pulls the row up
+   over the language row. Here the row is one item on a shared line, holding
+   the band's gap from the card's inline end. */
+.rome-markdown
+  :is(
+    [data-streamdown="code-block"] > :has(> [data-streamdown="code-block-actions"]),
+    [data-streamdown="mermaid-block"] > :has(> [data-streamdown="mermaid-block-actions"])
+  ) {
+  grid-area: 1 / 3;
+  width: auto;
+  padding-inline-end: var(--rome-space-2);
+}
+
+/* The content takes the whole of that same row, so the band costs no height
+   and the card is exactly as tall as the thing it frames. A zero minimum keeps
+   a long line of code inside its own scroll area instead of widening the
+   columns the band sits in. */
+.rome-markdown
+  :is([data-streamdown="code-block-body"], [data-streamdown="mermaid-block"] > :last-child) {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  align-self: stretch;
+  min-width: 0;
+}
+
+/* Every floating part carries the same border and lift, so a reader sees
+   chrome resting on the content rather than a line of it that changed. */
+.rome-markdown
+  :is(
+    [data-streamdown="code-block-header"],
+    [data-streamdown="mermaid-block"] > :first-child,
+    [data-streamdown="code-block-actions"],
+    [data-streamdown="mermaid-block-actions"]
+  ) {
+  border: 1px solid var(--border);
+  box-shadow: var(--rome-shadow-1);
+}
+
+/* Without hover the chrome never hides. Floating, it would cover the end of a
+   code fence's first lines and two corners of a diagram, and at the 44px
+   control floor the band and the zoom stack overlap on a narrow or short
+   diagram. So the band takes the row above the content, as plain icons, and
+   the zoom stack moves below the diagram as a row at every UI scale, since a
+   column there would add its full height under each diagram. The stack stays
+   positioned so its `z-index` keeps it above a zoomed diagram, which overflows
+   its own box. A fullscreen diagram sits outside `.rome-markdown` and keeps
+   its floating stack. */
+@media (hover: none) {
+  .rome-markdown
+    :is([data-streamdown="code-block-body"], [data-streamdown="mermaid-block"] > :last-child) {
+    grid-row: 2;
+  }
+
+  .rome-markdown
+    :is(
+      [data-streamdown="code-block-header"],
+      [data-streamdown="mermaid-block"] > :first-child,
+      [data-streamdown="code-block"] > :has(> [data-streamdown="code-block-actions"]),
+      [data-streamdown="mermaid-block"] > :has(> [data-streamdown="mermaid-block-actions"])
+    ) {
+    position: static;
+    align-self: center;
+  }
+
+  .rome-markdown
+    :is(
+      [data-streamdown="code-block-header"],
+      [data-streamdown="mermaid-block"] > :first-child,
+      [data-streamdown="code-block-actions"],
+      [data-streamdown="mermaid-block-actions"]
+    ) {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .rome-markdown [data-streamdown="mermaid"] :has(> button[title="Zoom in"]) {
+    position: relative;
+    inset: auto;
+    order: 1;
+    align-self: flex-start;
+    flex-direction: row;
+    margin: var(--rome-space-2);
+  }
+}
+
+/* The reveal. Opacity rather than visibility keeps the copy button in the tab
+   order, so keyboard focus can bring the chrome back for a pointerless user.
+   Streamdown portals a fullscreen diagram to document.body, outside
+   `.rome-markdown` — its zoom stack is the whole interface at that point, and
+   stays visible. A table's button row rides the same reveal. */
+@media (hover: hover) {
+  .rome-markdown
+    :is(
+      [data-streamdown="code-block-header"],
+      [data-streamdown="mermaid-block"] > :first-child,
+      [data-streamdown="code-block-actions"],
+      [data-streamdown="mermaid-block-actions"],
+      [data-streamdown="mermaid"] :has(> button[title="Zoom in"]),
+      [data-streamdown="table-wrapper"] > :first-child:not(:has(> table))
+    ) {
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+
+  .rome-markdown
+    :is(
+      [data-streamdown="code-block"],
+      [data-streamdown="mermaid-block"],
+      [data-streamdown="table-wrapper"]
+    ):is(:hover, :focus-within)
+    :is(
+      [data-streamdown="code-block-header"],
+      [data-streamdown="mermaid-block"] > :first-child,
+      [data-streamdown="code-block-actions"],
+      [data-streamdown="mermaid-block-actions"],
+      [data-streamdown="mermaid"] :has(> button[title="Zoom in"]),
+      [data-streamdown="table-wrapper"] > :first-child:not(:has(> table))
+    ) {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rome-markdown
+      :is(
+        [data-streamdown="code-block-header"],
+        [data-streamdown="mermaid-block"] > :first-child,
+        [data-streamdown="code-block-actions"],
+        [data-streamdown="mermaid-block-actions"],
+        [data-streamdown="mermaid"] :has(> button[title="Zoom in"]),
+        [data-streamdown="table-wrapper"] > :first-child:not(:has(> table))
+      ) {
+      transition: none;
+    }
+  }
+}
+
+/* Streamdown chrome consumes the selected platform scale, including when
+   fullscreen diagrams render outside the prose root. */
+/* The row's own buttons only: each is a child of the row, or of the wrapper
+   around a button that opens a format menu. The menu's items sit a level
+   deeper, in its `absolute` panel, and keep their left-aligned layout. */
+:is(
+    [data-streamdown="code-block-actions"],
+    [data-streamdown="mermaid-block-actions"],
+    [data-streamdown="mermaid"] :has(> button[title="Zoom in"]),
+    [data-streamdown="table-wrapper"] > :first-child:not(:has(> table))
+  )
+  > button,
+:is(
+    [data-streamdown="code-block-actions"],
+    [data-streamdown="mermaid-block-actions"],
+    [data-streamdown="table-wrapper"] > :first-child:not(:has(> table))
+  )
+  > div
+  > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--control-min-h, 0px);
+  min-height: var(--control-min-h, 0px);
+}
+
+:is([data-streamdown="code-block-actions"], [data-streamdown="mermaid-block-actions"]) {
+  padding-block: var(--markdown-action-py, 0.25rem);
+}
+
+[data-streamdown="mermaid"] :has(> button[title="Zoom in"]) {
+  flex-direction: var(--markdown-zoom-direction, column);
+}
+
+.rome-markdown
+  :is(
+    [data-streamdown="code-block-header"],
+    [data-streamdown="mermaid-block"] > :first-child,
+    [data-streamdown="code-block"] > :has(> [data-streamdown="code-block-actions"]),
+    [data-streamdown="mermaid-block"] > :has(> [data-streamdown="mermaid-block-actions"])
+  ) {
+  height: var(--markdown-band-height, 2rem);
+  min-height: var(--rome-space-8);
+}
+
+/* Mermaid SVGs are wrapped in a shrink-to-fit pan/zoom layer. Streamdown portals
+   fullscreen diagrams to document.body, so these rules cannot depend on the
+   .rome-markdown ancestor. */
+[data-streamdown="mermaid"] [aria-label="Mermaid chart"] {
+  width: 100%;
+}
+
+[data-streamdown="mermaid"] [aria-label="Mermaid chart"] svg {
+  width: 80% !important;
+  max-width: 80% !important;
+  height: auto;
+  max-height: 80vh;
+}
+
+/* Streamdown strips embedded SVG styles. Keep the diagram palette in the host. */
+.rome-markdown svg.pele {
+  --_fg: var(--foreground);
+  --_bg: var(--background);
+  --_s: var(--surface);
+  --_sa: var(--surface-muted);
+  --_a: var(--primary);
+  --_b: var(--border-strong);
+  --_l: var(--muted-foreground);
+  --_m: var(--muted-foreground);
+  --_r: var(--rome-size-8);
+  font-family: var(--rome-font-sans);
+}
+.rome-markdown svg.pele text { fill: var(--foreground); }
