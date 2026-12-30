@@ -1086,5 +1086,13 @@
     "changes": "Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/composer-field.tsx",
+    "target": "frontend/assistant-web/src/chat/composer-field.tsx",
+    "changes": "Reuse textarea sizing and Enter handling with PA send and repeat guards",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
   }
 ]

@@ -140,3 +140,4 @@
 | packages/web/src/shell/RecentChats.tsx | frontend/assistant-web/src/shell/RecentChats.tsx | Original header and scroll viewport, main chat and PA snapshot task targets only | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/lib/chat-search-shortcut.ts | frontend/assistant-web/src/lib/chat-search-shortcut.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/shell/ChatSearchDialog.tsx | frontend/assistant-web/src/shell/ChatSearchDialog.tsx | Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/chat/composer/composer-field.tsx | frontend/assistant-web/src/chat/composer-field.tsx | Reuse textarea sizing and Enter handling with PA send and repeat guards | frontend/assistant-web/tests/composer.test.ts | MIT |
