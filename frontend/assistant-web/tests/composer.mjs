@@ -24,16 +24,47 @@ try {
     await field.dispatchEvent("keydown", { key: "Enter", isComposing: true });
     await field.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
     await field.dispatchEvent("keydown", { key: "Enter", repeat: true });
-    assert.deepEqual(await sent(), []);
+    // Real IME lifecycle: compositionstart guards Enter even without isComposing/keyCode.
+    await field.dispatchEvent("compositionstart");
+    await field.dispatchEvent("keydown", { key: "Enter" });
+    assert.deepEqual(await sent(), [], "Enter during compositionstart must not submit");
+    await field.dispatchEvent("compositionend");
     await field.press(hasTouch ? "Enter" : "Shift+Enter");
     assert.deepEqual(await sent(), [], "newline must not submit");
     assert.equal(await field.inputValue(), "测试\n");
-    if (hasTouch) await page.locator("button").click();
+    if (hasTouch) await page.locator("button[type=submit]").click();
     else await field.press("Enter");
     assert.deepEqual(await sent(), ["测试\n"]);
     await field.fill("line\n".repeat(40));
     assert.equal(await field.evaluate(el => el.style.height), "240px");
     assert.equal(await field.evaluate(el => el.style.overflowY), "auto");
+    // Switching task -> main restores full 240px budget after a tray shrunk it.
+    await page.evaluate(() => window.setOverrides({ task: true, trayHeight: 100 }));
+    await page.waitForFunction(() => document.querySelector("textarea")?.style.maxHeight === "140px");
+    await page.evaluate(() => window.setOverrides({ task: false, trayHeight: 0 }));
+    await page.waitForFunction(() => document.querySelector("textarea")?.style.maxHeight === "240px");
+    assert.equal(await field.evaluate(el => el.style.height), "240px");
+
+    // Clipboard file paste is forwarded only when upload is enabled and not disabled.
+    const pasteFiles = () => field.evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["hello"], "note.txt", { type: "text/plain" }));
+      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(await pasteFiles(), true);
+    assert.deepEqual(await page.evaluate(() => window.picks), ["paste"]);
+    await page.evaluate(() => window.setOverrides({ allowPick: false }));
+    assert.equal(await pasteFiles(), false, "paste must not swallow event when upload is unavailable");
+    assert.deepEqual(await page.evaluate(() => window.picks), ["paste"]);
+    await page.evaluate(() => window.setOverrides({ allowPick: true, fieldDisabled: true }));
+    assert.equal(await page.locator("form[data-chat-composer-box]").getAttribute("data-composer-disabled"), "true");
+    assert.equal(await field.isDisabled(), true);
+    assert.equal(await page.locator("[data-attach]").isDisabled(), true);
+    assert.equal(await page.locator("button[type=submit]").isDisabled(), true);
+    await page.evaluate(() => window.setOverrides({ fieldDisabled: false }));
+
     await field.fill(" ");
     assert.equal(await field.evaluate(el => el.style.overflowY), "hidden");
     assert.equal(await page.locator("button[type=submit]").count(), 0, "empty draft hides Send");

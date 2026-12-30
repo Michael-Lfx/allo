@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, Button, Paperclip } from "@flowy/design-system";
+import { ArrowUp, Button, cn, Paperclip } from "@flowy/design-system";
 import { useCoarsePointer } from "../hooks/use-coarse-pointer";
 import { clampTextareaHeight, handleFieldKeyDown, TEXTAREA_MAX_HEIGHT } from "./composer-field";
 
@@ -12,21 +12,40 @@ type Props = {
   send: () => void;
   busy: boolean;
   disabled: boolean;
+  /** True when the text capability itself is unavailable or unconfirmed. */
+  fieldDisabled?: boolean;
+  placeholder?: string;
   task?: boolean;
   children?: ReactNode;
 };
 
-export function ConciergeComposer({ text, edit, send, busy, disabled, attached, pick, task, children }: Props) {
-  const {t} = useTranslation();
+export function ConciergeComposer({
+  text,
+  edit,
+  send,
+  busy,
+  disabled,
+  fieldDisabled = false,
+  placeholder,
+  attached,
+  pick,
+  task,
+  children,
+}: Props) {
+  const { t } = useTranslation();
   const coarsePointer = useCoarsePointer();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaFocusedAtPressRef = useRef(false);
+  const composingRef = useRef(false);
   const attachmentTrayRef = useRef<HTMLDivElement>(null);
   const [textareaMaxHeight, setTextareaMaxHeight] = useState(TEXTAREA_MAX_HEIGHT);
 
   useLayoutEffect(() => {
     const tray = attachmentTrayRef.current;
-    if (!task || !tray) return;
+    if (!task || !tray) {
+      setTextareaMaxHeight(TEXTAREA_MAX_HEIGHT);
+      return;
+    }
     // Rome's task composer shares its text area's height budget with the tray.
     const measure = () => {
       setTextareaMaxHeight(Math.max(0, TEXTAREA_MAX_HEIGHT - tray.getBoundingClientRect().height));
@@ -41,20 +60,36 @@ export function ConciergeComposer({ text, edit, send, busy, disabled, attached, 
     if (textareaRef.current) clampTextareaHeight(textareaRef.current, textareaMaxHeight);
   }, [text, textareaMaxHeight]);
 
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastWidth = Math.round(el.getBoundingClientRect().width);
+    const observer = new ResizeObserver(() => {
+      const nextWidth = Math.round(el.getBoundingClientRect().width);
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      clampTextareaHeight(el, textareaMaxHeight);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [textareaMaxHeight]);
+
   const empty = !text.trim() && !attached;
-  const blocked = busy || disabled || empty;
+  const blocked = busy || disabled || fieldDisabled || empty;
   const attach = pick && (
     <Button
       data-attach
       type="button"
       variant="ghost"
       size="icon-sm"
-      disabled={busy}
+      disabled={busy || fieldDisabled}
       aria-label={t("files.attach")}
       title={t("files.attach")}
       className="touch-target"
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => pick("picker")}
+      onClick={() => {
+        if (!busy && !fieldDisabled) pick("picker");
+      }}
     >
       <Paperclip aria-hidden />
     </Button>
@@ -63,25 +98,42 @@ export function ConciergeComposer({ text, edit, send, busy, disabled, attached, 
     <textarea
       ref={textareaRef}
       value={text}
-      onChange={event => edit(event.target.value)}
-      onInput={event => clampTextareaHeight(event.currentTarget, textareaMaxHeight)}
-      onKeyDown={event => handleFieldKeyDown(event, {
-        enterSends: !coarsePointer,
-        send: () => { if (!blocked) send(); },
-      })}
-      onPaste={event => {
-        if (event.clipboardData.types.includes("Files")) {
+      onChange={(event) => {
+        if (busy || fieldDisabled) return;
+        edit(event.target.value);
+      }}
+      onInput={(event) => clampTextareaHeight(event.currentTarget, textareaMaxHeight)}
+      onCompositionStart={() => {
+        composingRef.current = true;
+      }}
+      onCompositionEnd={() => {
+        composingRef.current = false;
+      }}
+      onKeyDown={(event) =>
+        handleFieldKeyDown(event, {
+          enterSends: !coarsePointer,
+          composing: composingRef.current,
+          send: () => {
+            if (!blocked) send();
+          },
+        })
+      }
+      onPaste={(event) => {
+        if (pick && !busy && !fieldDisabled && event.clipboardData.types.includes("Files")) {
           event.preventDefault();
-          if (!busy) pick?.("paste");
+          pick("paste");
         }
       }}
-      placeholder={t("compose")}
+      placeholder={placeholder ?? t("compose")}
       aria-label={t("compose")}
+      aria-busy={busy || undefined}
       rows={1}
-      className={task
-        ? "block w-full resize-none border-0 bg-transparent text-composer text-foreground placeholder:text-subtle-foreground focus:outline-none focus:ring-0"
-        : "block w-full resize-none border-0 bg-transparent text-composer text-foreground placeholder:truncate placeholder:text-subtle-foreground focus:outline-none"}
+      className={cn(
+        "block w-full resize-none border-0 bg-transparent text-composer text-foreground placeholder:text-subtle-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60",
+        task ? "focus:ring-0" : "placeholder:truncate",
+      )}
       style={{ minHeight: "1lh", maxHeight: textareaMaxHeight }}
+      disabled={fieldDisabled}
       readOnly={busy}
     />
   );
@@ -112,15 +164,23 @@ export function ConciergeComposer({ text, edit, send, busy, disabled, attached, 
   return (
     <form
       data-chat-composer-box
-      className={task
-        ? "composer @container/composer relative z-10 rounded-16 border border-border bg-surface/95 p-4 shadow-10 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80"
-        : "composer relative z-10 rounded-16 border border-border bg-surface/95 p-2 shadow-10 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80"}
-      onSubmit={event => {
+      data-composer-disabled={fieldDisabled ? "true" : undefined}
+      data-composer-busy={busy ? "true" : undefined}
+      className={cn(
+        "composer relative z-10 rounded-16 border border-border bg-surface/95 shadow-10 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80",
+        task ? "@container/composer p-4" : "p-2",
+        fieldDisabled && "bg-muted/70 text-muted-foreground",
+      )}
+      onSubmit={(event) => {
         event.preventDefault();
         if (!blocked) send();
       }}
     >
-      <div ref={attachmentTrayRef} data-attachment-tray={task || undefined} className={task ? "flow-root" : "flow-root empty:hidden"}>
+      <div
+        ref={attachmentTrayRef}
+        data-attachment-tray={task || undefined}
+        className={task ? "flow-root" : "flow-root empty:hidden"}
+      >
         {children}
       </div>
       {task ? (
