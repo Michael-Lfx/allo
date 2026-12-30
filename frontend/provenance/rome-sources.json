@@ -1094,5 +1094,21 @@
     "changes": "Reuse textarea sizing and Enter handling with PA send and repeat guards",
     "tests": "frontend/assistant-web/tests/composer.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-stick-to-bottom.ts",
+    "target": "frontend/assistant-web/src/chat/use-stick-to-bottom.ts",
+    "changes": "Use the local scroll container import",
+    "tests": "frontend/assistant-web/tests/scroll.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/scroll-container.ts",
+    "target": "frontend/assistant-web/src/chat/scroll-container.ts",
+    "changes": "Unmodified Rome scroll container",
+    "tests": "frontend/assistant-web/tests/scroll.test.ts",
+    "license": "MIT"
   }
 ]

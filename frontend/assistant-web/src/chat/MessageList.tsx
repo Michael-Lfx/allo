@@ -1,10 +1,11 @@
-import { useContext, useState, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useContext, useState, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { ProviderOutageNotice } from "./ProviderOutageNotice";
 import { FileContext } from "../files/OutputsPanel";
 import { Button } from "@flowy/design-system";
 import type { Transcript } from "../assistant-api/transcript";
 import { Markdown } from "@flowy/design-system/markdown";
+import { HOLD_STICK_EVENT, useStickToBottom } from "./use-stick-to-bottom";
 import { ConciergeTranscript } from "./ConciergeTranscript";
 
 export function MessageList({chat}:{chat:Transcript}) {
@@ -15,7 +16,13 @@ export function MessageList({chat}:{chat:Transcript}) {
   const visited=useRef(new Set<string>());
   const [missing,setMissing]=useState(false);
   const [paused,setPaused]=useState(false);
-  const follow=useRef(true);
+  const {contentRef,scrollRef}=useStickToBottom({
+    initialStuck: app?.anchor?.taskId!==chat.taskId,
+  });
+  const attachScroller=useCallback((node:HTMLDivElement|null)=>{
+    scroller.current=node;
+    scrollRef(node);
+  },[scrollRef]);
   useLayoutEffect(()=>{
     if (!app?.anchor || chat.taskId!==app.anchor.taskId || loading || paused) return;
     const {messageId,uploadId}=app.anchor;
@@ -24,7 +31,7 @@ export function MessageList({chat}:{chat:Transcript}) {
     const target=Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-chat-card-message]")??[])
       .find(element=>exact && element.dataset.chatCardMessage===messageId);
     if(target) {
-      follow.current=false;
+      target.dispatchEvent(new CustomEvent(HOLD_STICK_EVENT,{bubbles:true}));
       target.tabIndex=-1;
       target.focus({preventScroll:true});
       target.scrollIntoView({block:"center"});
@@ -40,19 +47,14 @@ export function MessageList({chat}:{chat:Transcript}) {
       app.anchor=undefined;
     }
   },[app,messages,next,loading,unavailable,chat,paused]);
-  useLayoutEffect(()=>{
-    const node=scroller.current;
-    if (node && follow.current) node.scrollTop=node.scrollHeight;
-  },[messages,previews]);
-  return <div ref={scroller} className="message-list" role="log" onScroll={event=>{
-    const node=event.currentTarget;
-    follow.current=node.scrollHeight-node.scrollTop-node.clientHeight<48;
-  }}>
-    {missing && <p role="status">{t("missingSource")}</p>}
-    {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
-    {next && !paused && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
-    {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
-    <ConciergeTranscript messages={messages}/>
-    {previews.map(item=><Markdown key={item.messageId} controls={false}>{item.text}</Markdown>)}
+  return <div ref={attachScroller} className="message-list" role="log">
+    <div ref={contentRef}>
+      {missing && <p role="status">{t("missingSource")}</p>}
+      {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
+      {next && !paused && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
+      {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
+      <ConciergeTranscript messages={messages}/>
+      {previews.map(item=><Markdown key={item.messageId} controls={false}>{item.text}</Markdown>)}
+    </div>
   </div>;
 }
