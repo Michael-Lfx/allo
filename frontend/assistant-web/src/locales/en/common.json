@@ -92,6 +92,7 @@
     "decline": "Decline"
   },
   "files": {
+    "noRowsToPreview": "No rows to preview.",
     "attach": "Attach files",
     "drop": "Drop files here",
     "preview": "Read only",

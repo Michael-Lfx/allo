@@ -523,7 +523,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/common.json",
     "target": "frontend/assistant-web/src/locales/en/common.json",
-    "changes": "PA labels plus main greetings and message actions from sibling chat.json",
+    "changes": "PA labels plus main greetings and message actions from chat.json and empty preview from files.json",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -547,7 +547,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/common.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/common.json",
-    "changes": "PA labels plus main greetings and message actions from sibling chat.json",
+    "changes": "PA labels plus main greetings and message actions from chat.json and empty preview from files.json",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -771,8 +771,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-preview.tsx",
     "target": "frontend/assistant-web/src/files/FilePreview.tsx",
-    "changes": "Dispatch passive text, markdown, delimited data and sandboxed HTML only.",
-    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "changes": "Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering",
+    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
   },
   {
@@ -1181,6 +1181,14 @@
     "target": "frontend/assistant-web/src/chat/message-timestamp.ts",
     "changes": "Reuse Rome message utility",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/files-pane.tsx",
+    "target": "frontend/assistant-web/src/library/FileRow.tsx",
+    "changes": "Use PA exact version reference and source jump without path actions",
+    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
   }
 ]

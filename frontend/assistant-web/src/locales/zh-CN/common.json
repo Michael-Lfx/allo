@@ -92,6 +92,7 @@
     "decline": "拒绝"
   },
   "files": {
+    "noRowsToPreview": "没有可预览的行。",
     "attach": "添加附件",
     "drop": "拖放文件到此处",
     "preview": "只读预览",
