@@ -1,4 +1,9 @@
 {
+  "message": {
+    "copy": "Copy message",
+    "copied": "Copied",
+    "details": "Message details"
+  },
   "chatEmpty": {
     "greeting": "Hi {{name}},",
     "greetingFallback": "Welcome,",
