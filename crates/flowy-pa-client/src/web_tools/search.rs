@@ -195,17 +195,6 @@ async fn hits(response: SafeHttpResponse) -> Result<Vec<SearchHit>, WebError> {
 pub(crate) fn web_opted_out(user_input: &str) -> bool {
     let lower = user_input.to_lowercase();
     [
-        "不要上网",
-        "不要联网",
-        "别上网",
-        "别联网",
-        "不用上网",
-        "不用联网",
-        "请勿上网",
-        "请勿联网",
-        "不需要联网",
-        "不要搜索",
-        "别搜索",
         "do not search",
         "don't search",
         "do not browse",
@@ -216,6 +205,63 @@ pub(crate) fn web_opted_out(user_input: &str) -> bool {
     ]
     .into_iter()
     .any(|phrase| lower.contains(phrase))
+        || cjk_web_opted_out(&lower)
+}
+
+/// String-boundary check for Chinese opt-outs on `联网`/`上网`/`搜索`. A negator
+/// (`不要`/`不用`/`不需要`/`请勿`/`别`) may precede the verb with only whitespace
+/// or `分别` in between. A trailing `别` is read as part of the adverb `分别`
+/// ("respectively") only when `分别` sits at a clear adverb position (clause
+/// start, after punctuation, or after `请`/`先`/`再`) with no negator before it;
+/// every other position stays strict.
+fn cjk_web_opted_out(input_lower: &str) -> bool {
+    fn ends_with_negator(text: &str) -> bool {
+        ["不需要", "不要", "不用", "请勿", "别"]
+            .into_iter()
+            .any(|neg| text.ends_with(neg))
+    }
+
+    fn negated_before(before: &str) -> bool {
+        let head = before.trim_end();
+        let Some(rest) = head.strip_suffix("分别") else {
+            return ends_with_negator(head);
+        };
+        let lead = rest.trim_end();
+        if ends_with_negator(lead) {
+            return true;
+        }
+        let adverb_pos = match lead.chars().next_back() {
+            None => true,
+            Some(c) => {
+                matches!(c, '请' | '先' | '再')
+                    || c.is_ascii_punctuation()
+                    || matches!(
+                        c,
+                        '，' | '。'
+                            | '、'
+                            | '；'
+                            | '：'
+                            | '！'
+                            | '？'
+                            | '「'
+                            | '」'
+                            | '【'
+                            | '】'
+                            | '《'
+                            | '》'
+                            | '（'
+                            | '）'
+                    )
+            }
+        };
+        !adverb_pos
+    }
+
+    ["联网", "上网", "搜索"].into_iter().any(|action| {
+        input_lower
+            .match_indices(action)
+            .any(|(idx, _)| negated_before(&input_lower[..idx]))
+    })
 }
 
 const PRIVATE_MARKERS: &[&str] = &[
@@ -947,6 +993,118 @@ mod tests {
                 "must reject input={user_input:?} query={query:?}"
             );
         }
+    }
+
+    #[test]
+    fn respective_adverb_boundaries_keep_opt_in_and_refuse_real_negations() {
+        let research = crate::gateway::acceptance::research::PROMPT;
+        assert!(!web_opted_out(research));
+        for query in [
+            "Rust 1.87.0 release blog.rust-lang.org",
+            "Rust 1.88.0 release blog.rust-lang.org",
+        ] {
+            assert!(
+                check_grounded_query(query, research, 512).is_ok(),
+                "research query must stay grounded: {query}"
+            );
+        }
+
+        for (input, query) in [
+            ("请分别联网查一下 Rust 1.87.0 发布公告", "Rust 1.87.0"),
+            (
+                "请分别联网检索 Rust 1.87.0 发布公告",
+                "Rust 1.87.0 发布公告",
+            ),
+            (
+                "请分别上网查询 Rust 1.87.0 发布公告",
+                "Rust 1.87.0 发布公告",
+            ),
+            ("分别上网查一下深圳天气", "深圳天气"),
+            ("请分别搜索 Rust 1.87.0 发布公告", "Rust 1.87.0"),
+            ("分别搜索武汉天气和深圳天气", "深圳天气"),
+            (
+                "先分别联网查 Rust 1.87.0，再分别搜索 1.88.0 发布公告",
+                "1.88.0 发布公告",
+            ),
+            ("按版本分别说明 Rust 1.87.0 发布公告", "Rust 1.87.0"),
+            ("不要文件，请分别联网查 Rust 1.87.0 发布公告", "Rust 1.87.0"),
+            (
+                "Please search online for PostgreSQL 17 changes",
+                "PostgreSQL 17",
+            ),
+            ("Could you browse the web for RFC 9110?", "RFC 9110"),
+            (
+                "Please search separately for Rust 1.87.0 notes",
+                "Rust 1.87.0",
+            ),
+        ] {
+            assert!(!web_opted_out(input), "must not opt out: {input}");
+            assert_eq!(
+                validate_grounded_query(query, input, 512).as_deref(),
+                Ok(query),
+                "input={input:?} query={query:?}"
+            );
+        }
+
+        for input in [
+            "不要分别联网",
+            "不要分别联网查 Rust 1.87.0",
+            "请勿分别搜索",
+            "请勿分别搜索 Rust 1.87.0",
+            "请别联网",
+            "请别联网查一下 Rust 1.87.0",
+            "请分别搜索后别上网",
+            "分别联网，但别联网",
+            "不要分别上网",
+            "不要分别搜索",
+            "请勿分别联网",
+            "请勿分别上网",
+            "不用分别联网",
+            "不需要分别联网",
+            "请分别联网查 Rust 1.87.0，但不要联网",
+            "请分别联网，不要分别联网",
+            "不要分别联网，请分别联网",
+            "不要联网，请分别联网",
+            "分 别联网查 Rust 1.87.0",
+            "不要分别 联网",
+            "分别上网查资料，别搜索",
+            "不要上网",
+            "不要联网",
+            "别上网",
+            "别联网",
+            "不用上网",
+            "不用联网",
+            "请勿上网",
+            "请勿联网",
+            "不需要联网",
+            "不要搜索",
+            "别搜索",
+            "Please research Rust 1.87.0, do not search",
+            "Research Rust 1.87.0, DO NOT SEARCH",
+            "don't search for PostgreSQL 17 changes",
+            "do not browse example.org for RFC 9110",
+            "don't browse the web",
+            "check RFC 9110 without searching the web",
+            "no web search, just summarize RFC 9110",
+            "offline only: RFC 9110",
+            "请分别联网检索，do not search Rust 1.87.0",
+        ] {
+            assert!(web_opted_out(input), "must opt out: {input}");
+            assert!(
+                matches!(
+                    check_grounded_query("Rust 1.87.0", input, 512),
+                    Err(QueryCheckError::Rejected(WebError::Forbidden))
+                ),
+                "opted-out input must fail with Forbidden: {input}"
+            );
+        }
+
+        let private = "请分别联网查 Rust 我的密码";
+        assert!(!web_opted_out(private));
+        assert_eq!(
+            validate_grounded_query("Rust 密码", private, 512),
+            Err(WebError::Forbidden)
+        );
     }
 
     fn reply(mime: &str, data: &str) -> SafeHttpResponse {

@@ -21,15 +21,42 @@ impl Sources {
                 (message.task_id.is_none()
                     && matches!(message.status.as_str(), "queued" | "running"))
                     || view.tasks.iter().any(|task| {
-                        matches!(task.status.as_str(), "running" | "queued")
-                            && task
-                                .requests
-                                .last()
-                                .is_some_and(|r| r.parent == *id)
+                        matches!(
+                            task.status.as_str(),
+                            "running" | "queued" | "pending_report"
+                        ) && task
+                            .requests
+                            .last()
+                            .is_some_and(|r| r.parent == *id)
                     })
             });
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn retained(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|entries| entries.contains_key(id))
+    }
+}
+
+pub(super) fn resolve_web(
+    gate: &Arc<SessionGate>,
+    running: &Arc<Running>,
+    id: &str,
+    target: Option<(&str, u64)>,
+) -> Option<flowy_pa_harness::WebCapabilities> {
+    let source = gate.workspace.sources.0.lock().ok()?.get(id)?.clone();
+    // Each caller uses only its own candidate allowlist. A Work turn must
+    // still be actively driven by this input's latest user request, either
+    // directly or via proven internal review send-backs; Main and siblings
+    // never lend discovered URLs.
+    if let Some((task, revision)) = target
+        && (task.is_empty()
+            || !running.harness.input_work_scope(id, task, revision))
+    {
+        return None;
+    }
+    source(id, target)
 }
 
 impl Workspace {
@@ -50,22 +77,8 @@ impl Workspace {
             .harness
             .register_web(Arc::new(move |id, target| {
                 let gate = session.upgrade()?;
-                let source =
-                    gate.workspace.sources.0.lock().ok()?.get(id)?.clone();
-                // The grant follows a user request only to the revision that
-                // received it. Main and that Work revision share deduplicated
-                // operations and the same discovered-URL allowlist.
-                if let Some((task, revision)) = target {
-                    let receipt =
-                        current.upgrade()?.harness.input_get(id).ok()?;
-                    if !receipt.links.iter().any(|link| {
-                        link.task_id == task
-                            && link.revision == revision.to_string()
-                    }) {
-                        return None;
-                    }
-                }
-                source(id, None)
+                let running = current.upgrade()?;
+                resolve_web(&gate, &running, id, target)
             }))
             .map_err(|_| Failure::Unavailable)
     }
@@ -108,7 +121,7 @@ impl Workspace {
             allow_search.then(|| self.web_search.clone()).flatten(),
         );
         let key = input.input_id.clone();
-        let bound = tools.bind(key.clone(), None, input.text.clone());
+        let bound = tools.bind_input(key.clone(), input.text.clone());
         // Admission and publication are indivisible to the resolver. This
         // lock covers local work only and is never held during a web request.
         let mut entries =
