@@ -474,8 +474,18 @@ async fn saved_alert_records_system_acceptance_separately_from_delivery() {
         let h = &running.harness;
         let effect = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if let Some(outcome) =
-                    schedule::load(h, "alert").unwrap().outcome
+                // The message is already visible while the alert is in flight.
+                if calls.load(Ordering::SeqCst) > 0
+                    && let Some(outcome) =
+                        schedule::load(h, "alert").unwrap().outcome
+                    && (expected == Notification::Unknown
+                        || !matches!(
+                            &outcome,
+                            Effect::Delivered {
+                                notification: Notification::Unknown,
+                                ..
+                            }
+                        ))
                 {
                     return outcome;
                 }

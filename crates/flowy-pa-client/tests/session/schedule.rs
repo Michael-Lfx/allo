@@ -1,6 +1,74 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_published_once_plan_cannot_be_edited_before_the_receipt_is_restored()
+{
+    use flowy_pa_client::due::schedule::{self, Mode, Plan, Purpose};
+    use flowy_pa_harness::Harness;
+    let root = tempfile::tempdir().unwrap();
+    let account = Account::local();
+    let pa = account.open(root.path());
+    let epoch = session(&pa).await["epoch"].clone();
+    let id = uuid::Uuid::now_v7().to_string();
+    let original = "已在主聊发布";
+    {
+        let (model, stream) = fixture::sample();
+        let h = Harness::open(root.path(), "local-workspace", model, stream)
+            .unwrap();
+        let plan = Plan {
+            id: id.clone(),
+            purpose: Purpose::Once {
+                text: original.into(),
+            },
+            mode: Mode::Active,
+            start_date: "2100-03-01".into(),
+            time: "09:00".into(),
+            time_zone: "UTC".into(),
+            grace_seconds: 60,
+            notify: true,
+        };
+        schedule::save(&h, plan, 0).unwrap();
+        // A previous client committed the notice before updating its plan.
+        h.publish_notice(&format!("once/{id}"), original).unwrap();
+    }
+    let active = login(&pa, &account, &epoch, 7).await;
+    let get = || {
+        pa.pa_schedules_get(request(
+            &active,
+            json!({"planId":id,"cursor":null}),
+        ))
+    };
+    let before = success(get().await.unwrap());
+    let mut plan = before["items"][0]["plan"].clone();
+    assert_eq!(plan["text"], original);
+    plan["text"] = json!("不可绑定旧回执");
+    plan["time"] = json!("10:30");
+    for (rev, code) in [("0", "STALE_REVISION"), ("1", "FORBIDDEN")] {
+        let reply = pa
+            .pa_schedule_save(request(
+                &active,
+                json!({
+                    "expectedRevision":rev, "plan":plan
+                }),
+            ))
+            .await
+            .unwrap();
+        rejected(&reply, code);
+    }
+    assert_eq!(success(get().await.unwrap()), before);
+    let messages = success(
+        pa.pa_messages_get(request(
+            &active,
+            json!({"taskId":null, "cursor":null}),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(messages["items"].as_array().unwrap().len(), 1);
+    assert_eq!(messages["items"][0]["text"], original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn otp_login_rechecks_a_closing_owner_and_only_delivers_the_fixed_reminder()
  {
     use flowy_pa_client::due::schedule::{self, Mode, Plan, Purpose};
