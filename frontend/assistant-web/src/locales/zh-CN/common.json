@@ -1,0 +1,173 @@
+{
+  "message": {
+    "latest": "查看最新",
+    "code": "代码",
+    "copyCode": "复制代码",
+    "copy": "复制消息",
+    "copied": "已复制",
+    "details": "消息详情"
+  },
+  "chatEmpty": {
+    "greeting": "你好 {{name}},",
+    "greetingFallback": "欢迎,",
+    "mainHeadline": "今天要做点什么?"
+  },
+  "brief": "晨报",
+  "overview": "概览",
+  "accountOnly": "可查看账号和用量。此版本暂未开放对话和文件。",
+  "appName": "Flowy PA",
+  "chat": "对话",
+  "shell": {
+    "palette": "切换主题",
+    "mode": "切换明暗模式",
+    "locked": "工作区已锁定",
+    "details": "运行信息",
+    "description": "此版本尚未接入登录。登录前，聊天、任务和文件均不可用。",
+    "environment": "运行环境",
+    "desktop": "桌面应用",
+    "web": "浏览器",
+    "close": "关闭"
+  },
+  "pa": {
+    "error": {
+      "invalid_input": "请检查输入。",
+      "stale_epoch": "会话已过期，请重新登录。",
+      "stale_wait": "问题已更新。"
+    },
+    "feature": {
+      "denied": "暂不可用",
+      "checking": "待核实"
+    }
+  },
+  "libraryEmpty": "暂无文件",
+  "libraryLoading": "正在加载文件…",
+  "library": "资料库",
+  "usage": "用量",
+  "text": "文字能力",
+  "available": "可用",
+  "paneResize": "调整分栏宽度",
+  "taskGroups": {
+    "needs_you": "需要你",
+    "active": "进行中",
+    "paused": "已暂停或待核实",
+    "ended": "已结束"
+  },
+  "tasks": "任务",
+  "empty": "暂无任务",
+  "unconfirmed": "等待工作区数据",
+  "balance": "当前余额",
+  "partial": "已知小计",
+  "compose": "发消息",
+  "send": "发送",
+  "older": "查看更早的消息",
+  "retryRead": "重新读取消息",
+  "lookup": "查询原请求",
+  "staleRevision": "任务版本有变化，请核对草稿。",
+  "origin": {
+    "user": "你",
+    "main": "Flowy PA",
+    "work": "任务",
+    "forward": "转达",
+    "report": "回报",
+    "notice": "通知"
+  },
+  "submission": {
+    "pending": "正在提交…",
+    "accepted": "已受理",
+    "notAccepted": "未受理，已保留草稿。",
+    "unknown": "待核实",
+    "conflict": "请求冲突，已保留草稿。"
+  },
+  "version": "版本",
+  "received": "实收版本",
+  "backChat": "返回主聊",
+  "question": "需要补充信息",
+  "approval": "请核对审批请求",
+  "waitSubmitted": "答复已受理，等待状态更新。",
+  "awaitReceipt": "修改已受理，等待任务实收。",
+  "staleWait": "问题已更新，请核对后再答复。",
+  "states": {
+    "queued": "已排队",
+    "running": "执行中",
+    "paused": "已暂停",
+    "waiting": "等待答复",
+    "stopped": "已停止",
+    "failed": "执行失败",
+    "finished": "运行结束",
+    "unknown": "待核实"
+  },
+  "action": {
+    "pause": "暂停",
+    "resume": "恢复",
+    "stop": "停止",
+    "approve": "批准",
+    "decline": "拒绝"
+  },
+  "files": {
+    "noRowsToPreview": "没有可预览的行。",
+    "attach": "添加附件",
+    "drop": "拖放文件到此处",
+    "preview": "只读预览",
+    "loading": "正在打开…",
+    "image": "暂不支持图片预览",
+    "original": "原始附件",
+    "latest": "查看最新",
+    "check": "查询",
+    "cancel": "取消",
+    "close": "关闭",
+    "receiving": "接收中",
+    "accepted": "待发送",
+    "unknown": "待确认",
+    "failed": "接收失败",
+    "parse": {
+      "pending": "等待解析",
+      "parsed": "已解析",
+      "unsupported": "不支持解析",
+      "failed": "解析失败"
+    },
+    "UNSUPPORTED": "不支持此格式",
+    "NOT_FOUND": "未找到文件",
+    "ASSET_CHANGED": "文件版本不一致",
+    "PREVIEW_LIMIT": "预览超过 2 MiB",
+    "UNAVAILABLE": "暂时无法读取文件"
+  },
+  "invalidRequest": "请检查输入。每轮最多新建四个任务。",
+  "unsupportedRequest": "暂不支持此操作",
+  "messagesUnavailable": "暂时无法读取本对话。",
+  "byName": "按文件名查找",
+  "searchFiles": "搜索",
+  "sourceTask": "回原委托",
+  "sourceMessage": "回原消息",
+  "moreFiles": "更多文件",
+  "noFiles": "暂无匹配文件",
+  "linkedUnavailable": "原件副本不可用",
+  "continueSource": "继续查找原消息",
+  "missingSource": "当前分页中未找到原消息。",
+  "openTask": "打开任务",
+  "nav": {
+    "chatList": "对话列表",
+    "openSidebar": "打开侧边栏",
+    "closeSidebar": "关闭侧边栏",
+    "expandSidebar": "展开侧边栏",
+    "expandSidebarShortcut": "展开侧边栏（{{shortcut}}）",
+    "collapseSidebar": "收起侧边栏",
+    "collapseSidebarShortcut": "收起侧边栏（{{shortcut}}）",
+    "settings": "设置"
+  },
+  "profile": {
+    "signOut": "退出登录",
+    "menuLabel": "账户"
+  },
+  "language": {
+    "label": "语言"
+  },
+  "sidebar": {
+    "hideNames": "隐藏名称",
+    "showNames": "显示名称",
+    "resizeChatList": "调整对话列表宽度",
+    "search": "搜索",
+    "searchScope": "搜索页面与任务标题",
+    "clear": "清除",
+    "noResult": "没有匹配的结果"
+  }
+}

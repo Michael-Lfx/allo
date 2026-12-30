@@ -1,0 +1,12 @@
+/* Locked-build controls outside the original auth form. */
+.preferences, .runtime-status { position: absolute; top: 1rem; display: flex; align-items: center; gap: .5rem; }
+.preferences { left: 1rem; }
+.preferences button { padding: .375rem; color: var(--muted-foreground); }
+.runtime-status { right: 1rem; }
+@media (max-width: 440px) {
+  .preferences, .runtime-status { position: static; justify-content: center; }
+  #root { display: flex; flex-direction: column; }
+  .preferences { order: -2; }
+  .runtime-status { order: -1; }
+  #root > main { min-height: calc(100dvh - 5rem); }
+}

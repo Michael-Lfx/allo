@@ -1,0 +1,161 @@
+import {useContext,useEffect,useId,useState} from "react";
+import {useNavigate} from "react-router-dom";
+import {useTranslation} from "react-i18next";
+import {Button} from "@flowy/design-system";
+import {BarChart,Bar,Cell,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
+import type {SessionController} from "../assistant-api/session";
+import {DetailContext,full,type Period,type Usage} from "./model";
+import {figures,localDay,series,shares} from "./metrics";
+import {UsageSummaryView} from "./UsageSummaryView";
+
+const dashboardClassName =
+  "@container/project-dashboard flex h-full min-h-0 flex-col bg-surface font-sans text-ui text-foreground antialiased [text-rendering:optimizeLegibility]";
+const dashboardBodyClassName =
+  "flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-8 pt-5 pb-6 @max-[640px]/project-dashboard:px-6 @max-[640px]/project-dashboard:py-5 @max-[480px]/project-dashboard:p-5";
+const panelGridClassName =
+  "grid shrink-0 grid-cols-[minmax(280px,1fr)_minmax(320px,1.4fr)] gap-4 @max-[640px]/project-dashboard:grid-cols-1";
+const heroClassName = "flex shrink-0 items-start gap-3 py-1";
+const heroTitleClassName = "m-0 truncate text-title text-foreground";
+const panelHeaderClassName = "flex shrink-0 items-end justify-between gap-3";
+const sectionTitleClassName = "m-0 text-section whitespace-nowrap text-foreground";
+const sectionSubtitleClassName = "mt-1 text-aux whitespace-nowrap text-subtle-foreground";
+const panelClassName = "flex h-[280px] flex-col rounded-12 border border-border bg-surface p-4";
+const axisNumberFormat = new Intl.NumberFormat("en", {
+  maximumSignificantDigits: 3,
+  notation: "compact",
+});
+
+const AUXILIARY_CHART_TEXT = {
+  fill: "var(--subtle-foreground)",
+  fontFamily: "var(--font-mono)",
+  fontSize: "var(--text-aux)",
+  fontWeight: "var(--text-aux--font-weight)",
+  letterSpacing: "var(--text-aux--letter-spacing)",
+  lineHeight: "var(--text-aux--line-height)",
+};
+
+// Only a dated, strictly newer snapshot may supersede the session projection.
+function latestBalance(base?:Usage,candidate?:Usage) {
+  if (!base) return candidate;
+  if (!candidate?.asOf) return base;
+  return !base.asOf || Date.parse(candidate.asOf)>Date.parse(base.asOf)?candidate:base;
+}
+
+export function ProjectDashboard({app}:{app:SessionController}) {
+  const {t}=useTranslation("usage");
+  const navigate=useNavigate();
+  const patternId=useId();
+  const [period,setPeriod]=useState<Period>("month");
+  const [metric,setMetric]=useState<"spent"|"tokens">("spent");
+  const context=useContext(DetailContext);
+  const {usage,session,snapshot}=app.view;
+  const data=context && context.epoch===session?.epoch?context.periods[period]:undefined;
+  const [result,setResult]=useState<{epoch:string;period:Period;value?:Usage}>();
+  const epoch=session?.epoch;
+  const [balance,setBalance]=useState<{epoch:string;value:Usage}>();
+  useEffect(()=>setBalance(undefined),[app,epoch]);
+  const remote=app.phase==="p1" && period!=="month" && !data && !!epoch;
+  useEffect(()=>{
+    setResult(undefined);
+    if(!remote || !epoch)return;
+    let live=true;
+    void app.readUsagePeriod(period).then(value=>{
+      if(!live || app.view.session?.epoch!==epoch)return;
+      setResult({epoch,period,value});
+      if(value?.asOf) setBalance(previous=>{
+        if(previous?.epoch===epoch && latestBalance(previous.value,value)===previous.value)return previous;
+        return {epoch,value};
+      });
+    });
+    return ()=>{live=false;};
+  },[app,epoch,period,remote]);
+  const selected=remote && result?.epoch===epoch && result?.period===period?result:undefined;
+  const totals=period==="month"?usage:data?.totals??selected?.value;
+  const current=latestBalance(usage,balance && balance.epoch===epoch?balance.value:undefined)??selected?.value;
+  const timeZone=(selected?.value??usage)?.timeZone??null;
+  const today=localDay(new Date().toISOString(),timeZone);
+  const points=data?series(data.keys,data[metric],today):[];
+  const parts=data?shares(data.sources.map(s=>full(s.spent)),data.complete):null;
+
+  const empty=<p className="text-ui text-subtle-foreground">{t("empty")}</p>;
+  return <section className={"usage-dashboard "+dashboardClassName}>
+    <div className={dashboardBodyClassName}>
+      <header className={heroClassName+" flex-wrap justify-between"}>
+        <h1 className={heroTitleClassName}>{t("title")}</h1>
+        {app.phase==="p1" && <div role="group" className="flex flex-wrap items-center gap-2" aria-label={t("period")}>
+          {(["days14","month","all"] as const).map(key=>
+            <Button key={key} size="sm" variant={period===key?"default":"ghost"} aria-pressed={period===key}
+              onClick={()=>setPeriod(key)}>{t(key)}</Button>)}
+        </div>}
+      </header>
+      {remote && !selected && <progress aria-label={t("period")}/>}
+      {period==="all" && !data?.complete && <p>{t("limited")}</p>}
+      <div className={panelGridClassName}>
+        <UsageSummaryView current={current} totals={totals} period={period}/>
+        <section className={panelClassName+" min-w-0 gap-2 @max-[640px]/project-dashboard:h-auto"}>
+          <header className={panelHeaderClassName+" flex-wrap"}>
+            <div>
+              <h2 className={sectionTitleClassName}>{t("trend")}</h2>
+              <div className={sectionSubtitleClassName}>{t(metric==="spent"?"charged":"called")} · {timeZone??"—"}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("trend")}>
+              {(["spent","tokens"] as const).map(key=><Button key={key} size="sm" variant="outline"
+                aria-pressed={metric===key} onClick={()=>setMetric(key)}>{t(key)}</Button>)}
+            </div>
+          </header>
+          {points.some(p=>p.y!==null)?<div className="min-h-[120px] min-w-0 flex-1" role="img" aria-label={t(metric)}>
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{width:560,height:150}}>
+              <BarChart data={points} margin={{top:6,right:12,bottom:0,left:0}} barCategoryGap={4} barGap={0} accessibilityLayer>
+                <defs>
+                  <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                    <rect width="6" height="6" fill="var(--primary)"/>
+                    <rect width="2" height="6" fill="color-mix(in oklch, var(--background) 65%, transparent)"/>
+                  </pattern>
+                </defs>
+                <XAxis dataKey="key" axisLine={false} tickLine={false} tickMargin={8} tick={AUXILIARY_CHART_TEXT}
+                  tickFormatter={key=>points.find(p=>p.key===key)?.today?t("today"):key} minTickGap={22}/>
+                <YAxis axisLine={false} tickLine={false} tickMargin={8} width={52} allowDecimals={false}
+                  domain={[0,"auto"]} tick={AUXILIARY_CHART_TEXT} tickFormatter={value=>axisNumberFormat.format(value)}/>
+                <Tooltip isAnimationActive={false} cursor={{fill:"var(--surface-hover)",radius:4}}
+                  wrapperStyle={{outline:"none",zIndex:10}} content={({active,payload})=>{
+                    const point=payload?.[0]?.payload;
+                    if(!active || point?.exact==null)return null;
+                    return <div className="pointer-events-none rounded-8 border border-border bg-popover px-2 py-1 text-aux whitespace-nowrap text-popover-foreground shadow-4" role="status">
+                      <div className="mb-1 text-aux text-muted-foreground">{point.key}</div>
+                      <span className="font-mono text-popover-foreground">{point.exact}</span>
+                    </div>;
+                  }}/>
+                <Bar dataKey="y" name={t(metric)} fill="var(--primary)" radius={[3,3,2,2]} isAnimationActive={false}>
+                  {points.map(point=><Cell key={point.key} fill={point.today?"url(#"+patternId+")":"var(--primary)"}/>)}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>:empty}
+        </section>
+      </div>
+      <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
+        <h2 className={sectionTitleClassName}>{t("sources")}</h2>
+        {data?.sources.length?<div className="usage-scroll"><table>
+          <thead><tr>{["source","input","output","cached","tokens","spent",...(parts?["share"]:[])].map(k=>
+            <th key={k}>{t(k)}</th>)}</tr></thead>
+          <tbody>{data.sources.map((s,i)=>{
+            const f=figures(full(s.inputTokens),full(s.outputTokens),full(s.cachedTokens));
+            return <tr key={s.source}><td>{t(s.source)}</td>
+              {[f.input,f.output,f.cached,f.tokens,full(s.spent)].map((v,j)=><td key={j}>{v??"—"}</td>)}
+              {parts && <td>{parts[i]}</td>}</tr>;
+          })}</tbody>
+        </table></div>:empty}
+      </section>
+      <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
+        <h2 className={sectionTitleClassName}>{t("local")}</h2>
+        {data?.tasks.length?data.tasks.map(row=>{
+          const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
+          return <div className="usage-task" key={row.taskId??"unmapped"}>
+            {task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
+              {task.title} · {task.taskId}</Button>:t("other")} <span>{row.spent??"—"}</span>
+          </div>;
+        }):empty}
+      </section>
+    </div>
+  </section>;
+}

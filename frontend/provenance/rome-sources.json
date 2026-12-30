@@ -1,0 +1,1290 @@
+[
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/themes.ts",
+    "target": "frontend/design-system/src/theme/themes.css",
+    "changes": "Static buildThemeCss output for Ember and Slate, both modes",
+    "tests": "frontend/checks/rome-kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/alert.tsx",
+    "target": "frontend/design-system/src/components/alert.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/avatar.tsx",
+    "target": "frontend/design-system/src/components/avatar.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/badge.tsx",
+    "target": "frontend/design-system/src/components/badge.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/breadcrumb.tsx",
+    "target": "frontend/design-system/src/components/breadcrumb.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/button-group.tsx",
+    "target": "frontend/design-system/src/components/button-group.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/button.tsx",
+    "target": "frontend/design-system/src/components/button.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/card.tsx",
+    "target": "frontend/design-system/src/components/card.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/checkbox.tsx",
+    "target": "frontend/design-system/src/components/checkbox.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/cn.ts",
+    "target": "frontend/design-system/src/components/cn.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/command.tsx",
+    "target": "frontend/design-system/src/components/command.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/context-menu.tsx",
+    "target": "frontend/design-system/src/components/context-menu.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/control-size.ts",
+    "target": "frontend/design-system/src/components/control-size.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/dialog.tsx",
+    "target": "frontend/design-system/src/components/dialog.tsx",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/dropdown-menu.tsx",
+    "target": "frontend/design-system/src/components/dropdown-menu.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/empty-state.tsx",
+    "target": "frontend/design-system/src/components/empty-state.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/field.tsx",
+    "target": "frontend/design-system/src/components/field.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/filter-chip-group.tsx",
+    "target": "frontend/design-system/src/components/filter-chip-group.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/hover-card.tsx",
+    "target": "frontend/design-system/src/components/hover-card.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/icon-button.tsx",
+    "target": "frontend/design-system/src/components/icon-button.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/index.ts",
+    "target": "frontend/design-system/src/components/index.ts",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/input-otp.tsx",
+    "target": "frontend/design-system/src/components/input-otp.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/input.tsx",
+    "target": "frontend/design-system/src/components/input.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/keyboard-submit.ts",
+    "target": "frontend/design-system/src/components/keyboard-submit.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/layout-form.tsx",
+    "target": "frontend/design-system/src/components/layout-form.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/layout-list.tsx",
+    "target": "frontend/design-system/src/components/layout-list.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/list-row.tsx",
+    "target": "frontend/design-system/src/components/list-row.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/page.tsx",
+    "target": "frontend/design-system/src/components/page.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/popover.tsx",
+    "target": "frontend/design-system/src/components/popover.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/portal-container.ts",
+    "target": "frontend/design-system/src/components/portal-container.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/portal.tsx",
+    "target": "frontend/design-system/src/components/portal.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/progressive-blur.tsx",
+    "target": "frontend/design-system/src/components/progressive-blur.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/radio-group.tsx",
+    "target": "frontend/design-system/src/components/radio-group.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/scroll-area.tsx",
+    "target": "frontend/design-system/src/components/scroll-area.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/scroll-edges.tsx",
+    "target": "frontend/design-system/src/components/scroll-edges.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/segmented-control.tsx",
+    "target": "frontend/design-system/src/components/segmented-control.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/select.tsx",
+    "target": "frontend/design-system/src/components/select.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/separator.tsx",
+    "target": "frontend/design-system/src/components/separator.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/sheet.tsx",
+    "target": "frontend/design-system/src/components/sheet.tsx",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/skeleton.tsx",
+    "target": "frontend/design-system/src/components/skeleton.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/sonner.tsx",
+    "target": "frontend/design-system/src/components/sonner.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/spinner.tsx",
+    "target": "frontend/design-system/src/components/spinner.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/style-modules.ts",
+    "target": "frontend/design-system/src/theme/style-modules.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/styles.css",
+    "target": "frontend/design-system/src/theme/styles.css",
+    "changes": "Scope Tailwind sources to migrated modules",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/switch.tsx",
+    "target": "frontend/design-system/src/components/switch.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/table.tsx",
+    "target": "frontend/design-system/src/components/table.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/tabs.tsx",
+    "target": "frontend/design-system/src/components/tabs.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/textarea.tsx",
+    "target": "frontend/design-system/src/components/textarea.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/timestamp.tsx",
+    "target": "frontend/design-system/src/components/timestamp.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/toggle.tsx",
+    "target": "frontend/design-system/src/components/toggle.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/token-contract.ts",
+    "target": "frontend/design-system/src/theme/token-contract.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/toolbar.tsx",
+    "target": "frontend/design-system/src/components/toolbar.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/tooltip.tsx",
+    "target": "frontend/design-system/src/components/tooltip.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/typography-roles.ts",
+    "target": "frontend/design-system/src/theme/typography-roles.ts",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/ui-scale.tsx",
+    "target": "frontend/design-system/src/components/ui-scale.tsx",
+    "changes": "Local design system module",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/form-row-skeleton.tsx",
+    "target": "frontend/design-system/src/components/form-row-skeleton.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/inline-skeleton.tsx",
+    "target": "frontend/design-system/src/components/inline-skeleton.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/reveal-toggle.tsx",
+    "target": "frontend/design-system/src/components/reveal-toggle.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-confirm-dialog.tsx",
+    "target": "frontend/design-system/src/components/confirm-dialog.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-input-dialog.tsx",
+    "target": "frontend/design-system/src/components/input-dialog.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/data-table.tsx",
+    "target": "frontend/design-system/src/components/data-table.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/kbd.tsx",
+    "target": "frontend/design-system/src/components/kbd.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/mobile-backdrop.tsx",
+    "target": "frontend/design-system/src/components/mobile-backdrop.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/stepper.tsx",
+    "target": "frontend/design-system/src/components/stepper.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/tile.tsx",
+    "target": "frontend/design-system/src/components/tile.tsx",
+    "changes": "Local imports and display props",
+    "tests": "frontend/checks/kit.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/common.json",
+    "target": "frontend/assistant-web/src/locales/en/common.json",
+    "changes": "PA labels plus main greetings and message actions from chat.json and empty preview from files.json",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/auth.json",
+    "target": "frontend/assistant-web/src/locales/en/auth.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/settings.json",
+    "target": "frontend/assistant-web/src/locales/en/settings.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/common.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/common.json",
+    "changes": "PA labels plus main greetings and message actions from chat.json and empty preview from files.json",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/auth.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/auth.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/settings.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/settings.json",
+    "changes": "Remove upstream account and service options",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/AuthGate.tsx",
+    "target": "frontend/assistant-web/src/auth/AuthGate.tsx",
+    "changes": "Gate on confirmed PA session without upstream bootstrap",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/LoginPage.tsx",
+    "target": "frontend/assistant-web/src/auth/LoginPage.tsx",
+    "changes": "Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/ProfileMenu.tsx",
+    "target": "frontend/assistant-web/src/shell/ProfileMenu.tsx",
+    "changes": "PA profile, settings and session logout. Omit unsupported Rome account switching and device grants.",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RomeShellLayout.tsx",
+    "target": "frontend/assistant-web/src/shell/FlowyShellLayout.tsx",
+    "changes": "PA route and session lifecycle host for original RomeShellLayout",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SettingsTabPage.tsx",
+    "target": "frontend/assistant-web/src/shell/SettingsDialog.tsx",
+    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls.",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/Chat.tsx",
+    "target": "frontend/assistant-web/src/chat/Chat.tsx",
+    "changes": "Mount an epoch-scoped transcript and composer",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatComposer.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatComposer.tsx",
+    "changes": "Use PA drafts and one-shot intents only",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/ConciergeComposer.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeComposer.tsx",
+    "changes": "Rome concierge row and ChatComposer task grid with PA capability gates",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeTranscript.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeTranscript.tsx",
+    "changes": "Adapt components/chat/concierge-groups.ts five-minute grouping while preserving PA message anchors and ephemeral previews",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeGroup.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeGroup.tsx",
+    "changes": "Preserve every origin and raw message",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/MessageList.tsx",
+    "target": "frontend/assistant-web/src/chat/MessageList.tsx",
+    "changes": "Use IPC pages and cumulative live text",
+    "tests": "frontend/assistant-web/tests/scroll.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/markdown.tsx",
+    "target": "frontend/design-system/src/markdown/markdown.tsx",
+    "changes": "Use non-loading HTML, image and link rendering with local plugins",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/markdown.css",
+    "target": "frontend/design-system/src/markdown/markdown.css",
+    "changes": "Scan workspace package sources and use bundled KaTeX",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/markdown-plugins.ts",
+    "target": "frontend/design-system/src/markdown/markdown-plugins.ts",
+    "changes": "Local dynamic imports only",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/code-highlighter.ts",
+    "target": "frontend/design-system/src/markdown/code-highlighter.ts",
+    "changes": "Resolve Vite TS worker",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/code-highlighter.worker.ts",
+    "target": "frontend/design-system/src/markdown/code-highlighter.worker.ts",
+    "changes": "Run Shiki in dedicated module worker",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/diagram-renderer.ts",
+    "target": "frontend/design-system/src/markdown/diagram-renderer.ts",
+    "changes": "Restrict SVG output to local diagrams",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/mermaid-download-menu.tsx",
+    "target": "frontend/design-system/src/markdown/mermaid-download-menu.tsx",
+    "changes": "Local popover imports, disabled for PA message content",
+    "tests": "frontend/checks/markdown.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TaskList.tsx",
+    "target": "frontend/assistant-web/src/tasks/TaskList.tsx",
+    "changes": "Select by public taskId and show confirmed projection only",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/TaskChatCard.tsx",
+    "target": "frontend/assistant-web/src/tasks/TaskChatCard.tsx",
+    "changes": "Use state, revision and received without inferred status",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/QuestionCard.tsx",
+    "target": "frontend/assistant-web/src/tasks/QuestionCard.tsx",
+    "changes": "Render current public question only",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/ApprovalCard.tsx",
+    "target": "frontend/assistant-web/src/tasks/ApprovalCard.tsx",
+    "changes": "Explicit answer buttons bound to current question",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/SettledCard.tsx",
+    "target": "frontend/assistant-web/src/tasks/SettledCard.tsx",
+    "changes": "Show intake without implying execution",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/FreeGrid.tsx",
+    "target": "frontend/assistant-web/src/shell/FreeGrid.tsx",
+    "changes": "Main plus one selected independent task",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/ToolWorkspace.tsx",
+    "target": "frontend/assistant-web/src/tasks/ToolWorkspace.tsx",
+    "changes": "Responsive workspace by taskId",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-preview.tsx",
+    "target": "frontend/assistant-web/src/files/FilePreview.tsx",
+    "changes": "Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering",
+    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/FileView.tsx",
+    "target": "frontend/assistant-web/src/files/FileView.tsx",
+    "changes": "Remove path operations and editor. Show exact revision or scoped error.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/FileChip.tsx",
+    "target": "frontend/assistant-web/src/files/FileChip.tsx",
+    "changes": "Open controlled IDs only.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/PendingUploadsList.tsx",
+    "target": "frontend/assistant-web/src/files/PendingUploadsList.tsx",
+    "changes": "Align attachment tray and retain PA upload IDs, parsing and permission states",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/OutputsPanel.tsx",
+    "target": "frontend/assistant-web/src/files/OutputsPanel.tsx",
+    "changes": "Bind reports and latest actions to distinct public references.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/DropOverlay.tsx",
+    "target": "frontend/assistant-web/src/files/DropOverlay.tsx",
+    "changes": "Display host selection hint without paths.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-file-drop-area.ts",
+    "target": "frontend/assistant-web/src/files/use-file-drop-area.ts",
+    "changes": "Route host drag events by composer without reading native paths.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ProviderFailureCard.tsx",
+    "target": "frontend/assistant-web/src/chat/ProviderFailureCard.tsx",
+    "changes": "Map structured E codes to localized reasons without provider controls.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ErrorEventView.tsx",
+    "target": "frontend/assistant-web/src/chat/ErrorEventView.tsx",
+    "changes": "Reuse existing attempt status for conflicts and unconfirmed writes.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ProviderOutageNotice.tsx",
+    "target": "frontend/assistant-web/src/chat/ProviderOutageNotice.tsx",
+    "changes": "Refresh only the failed read in this conversation.",
+    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
+    "target": "frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx",
+    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only.",
+    "tests": "frontend/assistant-web/tests/usage.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/UsageSummaryView.tsx",
+    "target": "frontend/assistant-web/src/usage-dashboard/UsageSummaryView.tsx",
+    "changes": "Use personal balance and non-overlapping prompt and cached token metrics.",
+    "tests": "frontend/assistant-web/tests/usage.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/calendar.tsx",
+    "target": "frontend/design-system/src/components/calendar.tsx",
+    "license": "MIT",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/shadow-scroll.ts",
+    "target": "frontend/design-system/src/components/shadow-scroll.ts",
+    "license": "MIT",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web-content/src/news-item/styles.css",
+    "target": "frontend/design-system/src/theme/news.css",
+    "license": "MIT",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/rome-node-ui/src/styles.css",
+    "target": "frontend/design-system/src/theme/node.css",
+    "license": "MIT",
+    "changes": "Point Tailwind at original device components",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/globals.css",
+    "target": "frontend/design-system/src/theme/globals.css",
+    "license": "MIT",
+    "changes": "Local CSS imports and explicit PA sources instead of scanning mock bundles",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/auth-screen.tsx",
+    "target": "frontend/assistant-web/src/components/auth-screen.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/logo/index.tsx",
+    "target": "frontend/assistant-web/src/components/logo/index.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/language-switcher.tsx",
+    "target": "frontend/assistant-web/src/components/language-switcher.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/settings-group.tsx",
+    "target": "frontend/assistant-web/src/components/settings-group.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/mobile-backdrop.tsx",
+    "target": "frontend/assistant-web/src/components/ui/mobile-backdrop.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/slot.tsx",
+    "target": "frontend/assistant-web/src/components/slot.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-pane-resize.ts",
+    "target": "frontend/assistant-web/src/hooks/use-pane-resize.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-media-query.ts",
+    "target": "frontend/assistant-web/src/hooks/use-media-query.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-desktop.ts",
+    "target": "frontend/assistant-web/src/hooks/use-desktop.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-chat-list-width.ts",
+    "target": "frontend/assistant-web/src/hooks/use-chat-list-width.ts",
+    "changes": "Local geometry preferences and SSR maximum width fallback",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-coarse-pointer.ts",
+    "target": "frontend/assistant-web/src/hooks/use-coarse-pointer.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/use-chat-peek.ts",
+    "target": "frontend/assistant-web/src/shell/use-chat-peek.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/use-swipe-sidebar.ts",
+    "target": "frontend/assistant-web/src/shell/use-swipe-sidebar.ts",
+    "changes": "Local media query import and narrow optional event targets for TypeScript",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/ChatListEdge.tsx",
+    "target": "frontend/assistant-web/src/shell/ChatListEdge.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/media-query.ts",
+    "target": "frontend/assistant-web/src/lib/media-query.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/platform.ts",
+    "target": "frontend/assistant-web/src/lib/platform.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/sidebar-shared.ts",
+    "target": "frontend/assistant-web/src/shell/sidebar-shared.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/stored-preference.ts",
+    "target": "frontend/assistant-web/src/lib/stored-preference.ts",
+    "changes": "Restrict storage to PA sidebar geometry",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RomeShellLayout.tsx",
+    "target": "frontend/assistant-web/src/shell/RomeShellLayout.tsx",
+    "changes": "Preserve original browser rail, responsive drawer, resize, peek and shortcuts. PA routes and session instead of Electron, cloud, upgrade and voice services.",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/AppGrid.tsx",
+    "target": "frontend/assistant-web/src/shell/AppGrid.tsx",
+    "changes": "Original labelled and compact rail tiles with authorized PA routes and peek",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RecentChats.tsx",
+    "target": "frontend/assistant-web/src/shell/RecentChats.tsx",
+    "changes": "Original header and scroll viewport, main chat and PA snapshot task targets only",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/chat-search-shortcut.ts",
+    "target": "frontend/assistant-web/src/lib/chat-search-shortcut.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/ChatSearchDialog.tsx",
+    "target": "frontend/assistant-web/src/shell/ChatSearchDialog.tsx",
+    "changes": "Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/composer-field.tsx",
+    "target": "frontend/assistant-web/src/chat/composer-field.tsx",
+    "changes": "Reuse textarea sizing and Enter handling with PA send and repeat guards",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-stick-to-bottom.ts",
+    "target": "frontend/assistant-web/src/chat/use-stick-to-bottom.ts",
+    "changes": "Use the local scroll container import",
+    "tests": "frontend/assistant-web/tests/scroll.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/scroll-container.ts",
+    "target": "frontend/assistant-web/src/chat/scroll-container.ts",
+    "changes": "Unmodified Rome scroll container",
+    "tests": "frontend/assistant-web/tests/scroll.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatBubble.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatBubble.tsx",
+    "changes": "Design system import only",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatEmptyState.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatEmptyState.tsx",
+    "changes": "Main greeting using session display name",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeBubble.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeBubble.tsx",
+    "changes": "PA message anchors and copy-only actions",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeEmptyState.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeEmptyState.tsx",
+    "changes": "Design system import only",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeMessageMeta.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx",
+    "changes": "Time and copy for settled messages",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/CopyMessageButton.tsx",
+    "target": "frontend/assistant-web/src/chat/CopyMessageButton.tsx",
+    "changes": "Local icon and translation imports",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/UserMessageBubble.tsx",
+    "target": "frontend/assistant-web/src/chat/UserMessageBubble.tsx",
+    "changes": "Preserve exact user text with separate PA outputs",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-copy-feedback.ts",
+    "target": "frontend/assistant-web/src/chat/use-copy-feedback.ts",
+    "changes": "Reuse Rome message utility",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/message-timestamp.ts",
+    "target": "frontend/assistant-web/src/chat/message-timestamp.ts",
+    "changes": "Reuse Rome message utility",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/files-pane.tsx",
+    "target": "frontend/assistant-web/src/library/FileRow.tsx",
+    "changes": "Use PA exact version reference and source jump without path actions",
+    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatCodeBlock.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatCodeBlock.tsx",
+    "changes": "Render inert message content and collapsible code with local copy controls",
+    "tests": "frontend/assistant-web/tests/chat-history.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatMarkdown.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatMarkdown.tsx",
+    "changes": "Render inert message content and collapsible code with local copy controls",
+    "tests": "frontend/assistant-web/tests/chat-history.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/CollapsibleCard.tsx",
+    "target": "frontend/assistant-web/src/chat/CollapsibleCard.tsx",
+    "changes": "Render inert message content and collapsible code with local copy controls",
+    "tests": "frontend/assistant-web/tests/chat-history.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/ConciergeHeaderStatus.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeHeaderStatus.tsx",
+    "changes": "Show the PA identity without synthetic activity",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/ConciergeQuickBar.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeQuickBar.tsx",
+    "changes": "Bind text availability, library and task selection",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/files-pane.tsx",
+    "target": "frontend/assistant-web/src/library/Library.tsx",
+    "changes": "Adapt search, scroll area and empty states to PA library",
+    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/settings-flat.css",
+    "target": "frontend/assistant-web/src/shell/settings-flat.css",
+    "changes": "Scope flat settings rows to the dialog",
+    "tests": "frontend/assistant-web/tests/settings-dialog.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatEdgeBlur.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatEdgeBlur.tsx",
+    "changes": "Use PA design system and local timestamps",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeTimeSeparator.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeTimeSeparator.tsx",
+    "changes": "Use PA design system and local timestamps",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/tool-tab-fit.ts",
+    "target": "frontend/assistant-web/src/tasks/tool-tab-fit.ts",
+    "changes": "Fit visible tabs including the active task",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/tool-tasks.ts",
+    "target": "frontend/assistant-web/src/tasks/tool-tasks.ts",
+    "changes": "Use public task IDs and states for tabs, groups and pane layout",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TaskGlyph.tsx",
+    "target": "frontend/assistant-web/src/tasks/TaskGlyph.tsx",
+    "changes": "Map projected task states to local design system icons",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  }
+]

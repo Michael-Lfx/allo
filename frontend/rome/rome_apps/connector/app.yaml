@@ -1,0 +1,99 @@
+formatVersion: 1
+id: connector
+name: Connector
+icon: assets/icon.svg
+version: 0.14.0
+# NOTE: the connectable-toolkit slugs below are those of SUPPORTED_CONNECTORS that
+# Composio connects. A service Rome connects itself is described by its connection in
+# core (`agentSummary` and its tools), never here. SUPPORTED_CONNECTORS is in
+# packages/app-runtime-sdk/src/index.ts (the source of truth for this app's UI,
+# server-side gates, and connector:connector_proxy default-host map). Keep the slug list in
+# sync when adding/removing a toolkit; the per-toolkit host is NOT duplicated here
+# — connector:connector_proxy fills it in from the catalog's apiHost.
+description: |
+  Connect and orchestrate third-party APIs (Calendar, Linear, Supabase, Neon, and more) via Composio. Once a toolkit is connected, call its native provider REST/GraphQL API with the `connector:connector_proxy` action: pass the toolkit slug, a relative `path` (e.g. `/calendar/v3/users/me/calendarList`), and the method — Connector prepends the toolkit's API host and injects the connection's credential, so you handle neither the host nor the token. `connector:connector_proxy` requires the toolkit connected (`connector:connector_connect`) first, and fails closed (not-connected or a non-2xx provider response returns an action error). Connectable toolkits (slug): Calendar (`googlecalendar`), Drive (`googledrive`), Sheets (`googlesheets`), Docs (`googledocs`), Slides (`googleslides`), Google Ads (`googleads`), Dropbox (`dropbox`), Linear (`linear`), Discord (`discord`), LinkedIn (`linkedin`), Meta Ads (`metaads`), Supabase (`supabase`), Neon (`neon`), HubSpot (`hubspot`), Stripe (`stripe`), Freshdesk (`freshdesk`), Otter.ai (`otter_ai_mcp`). Gmail, Outlook, Slack, Notion, GitHub and Shopify are no toolkits here: Rome connects them itself, and each has actions of its own. This is the set of toolkits that are connectable; the `<connections>` header lists the ones connected as the turn starts. An error that carries `connection_required {…}` names the service's `kind`, its `state` and how to `connect` it: the `connect_service` tool, `connector:connector_connect`, or `settings`, the guardian's step in Settings → Connections. Follow it: what a call answers counts over the header. Rome fills in each toolkit's API host, so pass only `path` and omit `host` — except where there is no deterministic host: supply `host` for Supabase (the per-project `<project-ref>.supabase.co`) and Freshdesk (the account's `<domain>.freshdesk.com`), or to reach a provider's non-default host (Dropbox content `content.dropboxapi.com`). Rome doesn't know a Freshdesk account's domain, so prefer its Composio tools (`connector:connector_search`, then `connector:connector_tool_execute`), which call the connected account's domain themselves. Proxy Freshdesk only for an endpoint those tools don't cover, and ask the guardian for the domain once rather than guessing it. Otter.ai has no REST API to proxy: find its tools with `connector:connector_search` and run them with `connector:connector_tool_execute`.
+tagline: "Give your agent Gmail, Slack, GitHub, Notion, and 19 more, in one click."
+hideInLauncher: true
+appRoot: dist
+
+web:
+  manifest: web/manifest.json
+  displayName: Connector
+  navLabel: Connector
+
+api:
+  entry: api/index
+  noAuth:
+    - /webhook
+  # Relay consumer: core drains the webhook relay mailbox and replays each
+  # deposited webhook into this app's POST /webhook handler.
+  relayWebhook: /webhook
+
+db:
+  migrations: db/migrations
+
+# Inline components this app registers (via defineComponent) and may render into
+# the chat transcript. Core validates an action's renderComponent.componentId
+# against this list before mounting.
+components:
+  - connect-card
+
+actions:
+  - actions/connector-connect
+  - actions/connector-search
+  - actions/connector-tool-schema
+  - actions/connector-tool-execute
+  - actions/connector-proxy
+  - actions/connector-event-search
+  - actions/connector-event-schema
+  - actions/connector-event-subscribe
+  - actions/connector-github-subscribe
+  - actions/connector-github-unsubscribe
+  - actions/connector-event-ensure
+  - actions/connector-publish-owed
+
+hooks:
+  # Publishes the stored events that are still owed to the bus.
+  - hooks/app-started
+
+# Events this app delivers on the bus. A `defer` on one of them calls
+# `ensureAction` to subscribe first.
+eventSources:
+  # The connected Google Calendar's primary calendar, through Composio's polling
+  # triggers: a meeting about to start, an event created, changed or deleted
+  # (with its attendees), and an attendee's reply. These and the Composio
+  # events below follow the connected account and name no key, and each
+  # service's other triggers stay undeclared, so `defer` sets their waits with
+  # a warning.
+  - events: "provider:event:googlecalendar.googlecalendar_event_starting_soon_trigger"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:googlecalendar.googlecalendar_google_calendar_event_sync_trigger"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:googlecalendar.googlecalendar_attendee_response_changed_trigger"
+    ensureAction: connector_event_ensure
+  # Linear's public-team webhooks, workspace-wide: a new issue, a changed
+  # issue, a new comment.
+  - events: "provider:event:linear.linear_public_team_issue_created"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:linear.linear_public_team_issue_properties_updated"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:linear.linear_public_team_comment_created"
+    ensureAction: connector_event_ensure
+  # The connected Stripe account: failed payments and payouts, disputes,
+  # refunds, canceled subscriptions, and successful charges.
+  - events: "provider:event:stripe.stripe_charge_failed"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_invoice_payment_failed"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_charge_dispute_created"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_charge_dispute_closed"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_charge_refunded"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_customer_subscription_deleted"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_payout_failed"
+    ensureAction: connector_event_ensure
+  - events: "provider:event:stripe.stripe_charge_succeeded"
+    ensureAction: connector_event_ensure

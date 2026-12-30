@@ -1,0 +1,56 @@
+import { Fragment } from "react";
+import { ConciergeTimeSeparator } from "./ConciergeTimeSeparator";
+
+import type { Message } from "../assistant-api/decode";
+import { AgentEntry, ConciergeGroup } from "./ConciergeGroup";
+
+// Rome groups nearby messages from one sender and longer runs replying
+// to the same message. Keep the individual PA message anchors intact.
+function groupMessages(messages: Message[]) {
+  const groups: Message[][] = [];
+  for (const message of messages) {
+    const group = groups.at(-1);
+    const previous = group?.at(-1);
+    if (group && previous && previous.origin === message.origin) {
+      const at = new Date(message.createdAt);
+      const before = new Date(previous.createdAt);
+      const gap = at.getTime() - before.getTime();
+      const sameReply = message.origin === "main" && message.replyTo && message.replyTo === previous.replyTo;
+      if (at.toDateString() === before.toDateString() && gap < 3_600_000 && (gap < 300_000 || sameReply)) {
+        group.push(message);
+        continue;
+      }
+    }
+    groups.push([message]);
+  }
+  return groups;
+}
+
+export function ConciergeTranscript({ messages, previews = [] }: {
+  messages: Message[];
+  previews?: { messageId: string; text: string }[];
+}) {
+  const groups = groupMessages(messages);
+  const saved = new Set(messages.map(message => message.messageId));
+  return (
+    <div className="flex-1 px-3 pt-4 md:px-6">
+      <div
+        data-chat-transcript
+        data-concierge-transcript
+        className="@container mx-auto flex max-w-5xl flex-col gap-4 pb-4"
+      >
+        {groups.map((group, index) => (
+          <Fragment key={group[0].messageId}>
+            <ConciergeTimeSeparator at={group[0].createdAt} previous={groups[index - 1]?.at(-1)?.createdAt} />
+            <div data-concierge-group={group[0].origin} className="flex min-w-0 flex-col gap-2">
+              {group.map(message => <ConciergeGroup key={message.messageId} message={message}/>)}
+            </div>
+          </Fragment>
+        ))}
+        {previews.map(item => item.text && !saved.has(item.messageId) && (
+          <AgentEntry key={item.messageId} messageId={item.messageId} text={item.text} streaming />
+        ))}
+      </div>
+    </div>
+  );
+}

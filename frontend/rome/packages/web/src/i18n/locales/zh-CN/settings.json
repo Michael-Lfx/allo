@@ -1,0 +1,1282 @@
+{
+  "gemini": {
+    "connect": "登录 Gemini",
+    "notice": "OpenCode 使用你的个人 Google AI Ultra 套餐。Google 可能保存和人工审核聊天上下文以改进模型，请勿发送敏感数据。Google 名单中有 OpenCode，没有 Rome。如果这种用法不符合规则，你可能永久失去这项功能。",
+    "open": "通过 Google 登录",
+    "instructions": "登录后，如果浏览器提示无法访问 127.0.0.1，请复制那个标签页的完整网址并粘贴到下方。不要发到聊天里。",
+    "redirect": "完整回调网址",
+    "new": "新建聊天，选择 Gemini 4 Neon",
+    "cleanup": "可能还有其他登录账号，Gemini 已停用。请逐一登出后重新登录。",
+    "blocked": "已连接，但 Gemini 4 Neon 暂不可用。",
+    "failed": "登录失败，请使用符合条件的个人 Google AI Ultra 账号重试。",
+    "insecure": "请使用安全的私人浏览器连接。",
+    "disconnect": "退出 Gemini 登录？",
+    "removeNote": "OpenCode 会移除本机登录并向 Google 请求撤销授权，其他设备上的 OpenCode 也可能因此断开。",
+    "disconnectFailed": "未能确认退出，请在 Google 账号中检查连接。"
+  },
+  "page": {
+    "title": "设置",
+    "loading": "加载设置中…",
+    "loadFailedFallback": "加载设置失败。",
+    "retry": "重试",
+    "savedFlash": "设置已保存",
+    "saveFailedFallback": "保存失败"
+  },
+  "names": {
+    "title": "名称",
+    "guardian": "你的名字",
+    "agent": "智能体名称",
+    "save": "保存"
+  },
+  "tabs": {
+    "General": "通用",
+    "Team": "团队",
+    "Connections": "连接",
+    "Favors": "Favors",
+    "Trust": "信任",
+    "Advanced": "高级",
+    "Devices": "设备",
+    "This Mac": "权限"
+  },
+  "thisMac": {
+    "description": "Rome 在这台 Mac 上能用的功能和对应的系统权限。",
+    "rows": {
+      "device": {
+        "description": "运行程序、读写文件、操作 app 窗口。"
+      },
+      "keepDisplayOn": {
+        "description": "Rome 可以使用这台 Mac 时，屏幕不熄灭，Mac 也不睡眠。"
+      },
+      "notifications": {
+        "title": "通知",
+        "description": "任务完成或有人提到你时显示提醒。"
+      },
+      "microphone": {
+        "title": "麦克风",
+        "description": "用语音和 Rome 对话。"
+      },
+      "shareSelection": {
+        "title": "划词发送给 Rome",
+        "description": "需要 Rome 的「辅助功能」权限。"
+      }
+    },
+    "on": "已开启",
+    "turnOn": "开启",
+    "waiting": "等待在系统设置中授权",
+    "denied": "已在系统设置中关闭",
+    "openSettings": "打开系统设置",
+    "loadFailed": "无法读取这台 Mac 的权限。",
+    "actionFailed": "无法打开授权流程。"
+  },
+  "appearance": {
+    "title": "外观",
+    "language": {
+      "title": "语言"
+    },
+    "theme": {
+      "title": "主题"
+    },
+    "mode": {
+      "title": "外观模式",
+      "system": "系统",
+      "light": "浅色",
+      "dark": "深色"
+    },
+    "chatList": {
+      "title": "对话列表",
+      "chatAndAgent": "对话和 Agent",
+      "agentOnly": "仅 Agent"
+    }
+  },
+  "shortcuts": {
+    "title": "快捷键",
+    "quickStart": {
+      "title": "快速开始",
+      "description": "在任意应用中打开一个小框，给 {{name}} 发消息",
+      "recording": "请按下快捷键…",
+      "change": "更改快速开始的快捷键",
+      "turnOff": "关闭快捷键",
+      "off": "已关闭",
+      "taken": "{{key}} 现在用不了，可能被其他应用或系统占用。请换一个快捷键。",
+      "reserved": "{{key}} 已经是 Rome 的快捷键，请换一个快捷键。",
+      "invalid": "请用 ⌘、⌃ 或 ⌥ 加一个键。"
+    },
+    "pointChat": {
+      "title": "指向提问",
+      "description": "指向屏幕上的任何内容，向 {{name}} 提问",
+      "change": "更改指向提问的快捷键",
+      "turnOff": "关闭指向提问的快捷键"
+    },
+    "share": {
+      "title": "分享选中的文字",
+      "description": "在任意应用中选中文字后，用 {{app}} 打开",
+      "turnOff": "关闭分享快捷键"
+    }
+  },
+  "common": {
+    "close": "关闭",
+    "loading": "加载中…",
+    "save": "保存",
+    "saving": "保存中…",
+    "disconnect": "断开",
+    "disconnecting": "断开中…",
+    "connect": "连接",
+    "connecting": "连接中…",
+    "networkError": "网络错误，请重试。",
+    "connectionFailed": "连接失败。",
+    "unknown": "未知",
+    "online": "在线",
+    "offline": "离线",
+    "remove": "移除",
+    "cancel": "取消"
+  },
+  "deviceConnect": {
+    "title": "连接 {{title}}",
+    "onDevice": "请在{{device}}上打开 Rome，允许它使用 {{title}}。然后回到聊天，告诉 Agent 已连接。",
+    "notAllowed": "{{device}}的系统没有允许 Rome 使用 {{title}}。请在该设备的系统设置里允许，然后回到聊天，告诉 Agent 已允许。",
+    "connected": "{{title}} 已在{{device}}上连接。回到聊天，告诉 Agent 已连接。",
+    "yourDevice": "你的设备",
+    "retry": "重试",
+    "notAComputer": "这项连接只开启已在用 Rome 的设备上的一项能力，不能添加电脑，也不能让离线的电脑重新上线。",
+    "devicesLink": "在“设置 › 设备”里管理电脑"
+  },
+  "connectAccount": {
+    "title": "连接账号",
+    "intro": "连接你用来给 Rome 发消息的账号，Rome 就知道这个账号的消息来自你。在这里获取代码，再从那个账号发给 Rome。",
+    "getCode": "获取代码",
+    "getNewCode": "获取新代码",
+    "asking": "正在获取代码…",
+    "replaces": "新代码会替换这个代码，这个代码随即失效。",
+    "yourCode": "你的代码",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyRefused": "无法复制，请直接选中代码",
+    "expiresIn": "{{time}} 后失效",
+    "expired": "这个代码已过期。",
+    "stepsTitle": "发给 Rome",
+    "stepOpen": "用你要连接的账号，打开与 Rome 的私信。",
+    "stepSend": "只发送代码，消息里不要有别的内容。",
+    "stepWait": "等 Rome 回复账号已连接。",
+    "warningTitle": "这个代码只属于你",
+    "warningBody": "只从你自己的账号发送，不要分享给任何人。谁发送了它，谁就得到你在 Rome 的权限。",
+    "errorTitle": "无法获取代码",
+    "noPerson": "这个登录不属于这个 Rome 上的任何人。请向守护者要一个邀请链接。",
+    "discordNote": "Rome 官方 Discord bot 和 Slack app 的账号不用代码：在 设置 → 团队 里你的名字下面选择“连接 Discord”或“连接 Slack”。"
+  },
+  "connections": {
+    "loading": "正在加载连接",
+    "errorTitle": "无法加载连接",
+    "emptyTitle": "暂无可用连接",
+    "connect": "连接",
+    "search": {
+      "placeholder": "搜索连接",
+      "clear": "清除搜索",
+      "noMatch": {
+        "all": "没有与“{{query}}”匹配的服务。",
+        "add": "用网址添加"
+      }
+    },
+    "addByUrl": {
+      "add": "添加",
+      "title": "用网址添加服务",
+      "nameLabel": "名称",
+      "urlLabel": "网址",
+      "help": "在这个服务的帮助页里找“MCP server URL”。",
+      "trust": "只连接你信任的服务。恶意的服务可能骗 Rome 泄露或改动你的数据。",
+      "changeLabel": "新网址",
+      "change": "更换网址",
+      "changeOf": "更换{{name}}的网址",
+      "waiting": "正在连接 {{host}}…",
+      "signInOpen": "请在打开的标签页里登录 {{host}}，然后回到这里。",
+      "signInBlocked": "请先登录 {{host}}。浏览器没有自动打开登录页。",
+      "openPage": "打开登录页",
+      "openPageAgain": "重新打开登录页",
+      "askInChat": "在聊天里直接让 Rome 做这些事。",
+      "showAll": "显示全部 {{count}} 项",
+      "nothing": "这个服务没有告诉 Rome 它能做什么。",
+      "disconnectBody": "Rome 将无法再使用它，也会忘记它的网址。重新连接时需要再次填写网址。",
+      "can": "Rome 可以"
+    },
+    "loadFailedFallback": "加载连接失败。",
+    "accounts": {
+      "add": "添加账号",
+      "addedNotShown": "账号已连接，可在连接列表中找到。",
+      "noAgent": "无。Rome 不监听此账号。",
+      "agentSpeaksAs": "以此账号的身份发言",
+      "agentAnswersForYou": "代你在此账号上回复",
+      "noAgentTitle": "无智能体",
+      "agentNone": "Rome 不监听此账号",
+      "open": "打开 {{name}}",
+      "disconnectConfirm": "断开 {{name}}",
+      "disconnected": "已断开 {{name}}。",
+      "disconnectedUnnamed": "已断开这个账号。",
+      "heading": "账号",
+      "signInExpired": "登录已过期",
+      "accountUnknown": "Rome 无法确认这是哪个账号",
+      "permissionMissing": "有权限没有允许",
+      "needsSetup": "需要设置",
+      "search": "搜索账号",
+      "searchWithServers": "搜索账号和服务器"
+    },
+    "tile": {
+      "connected": "已连接",
+      "attention": "需要处理",
+      "fix": "处理",
+      "fixOf": "处理 {{name}}",
+      "accounts": "{{n}} 个账号"
+    },
+    "advanced": {
+      "github": "高级",
+      "github_app": "高级"
+    },
+    "oauth": {
+      "advanced": {
+        "github": "用 OAuth 连接整个账号。适合你没有权限安装 App 的仓库，比如别人的开源项目。一个账号只能用其中一种方式连接。",
+        "github_app": "安装 Rome 的 GitHub App，只连接你选择的仓库。一个账号只能用其中一种方式连接。"
+      },
+      "githubApp": {
+        "settings": {
+          "install": "在仓库上安装 Rome 的 GitHub App",
+          "personal": "批准 {{login}} 的新权限",
+          "organization": "{{login}} 的组织所有者批准新权限后才能用"
+        }
+      },
+      "shopify": {
+        "ownApp": "使用你自己的 Shopify 应用",
+        "installNote": "Shopify 会在新标签页中打开，你在那里选择店铺并授权 Rome OS。",
+        "inReview": "Shopify 还在审查 Rome OS。通过之前，Rome OS 只能连接开发测试店铺。"
+      }
+    },
+    "connectService": "连接 {{name}}",
+    "connectedTo": "已连接 {{name}}。",
+    "connectedOther": "连接的是另一个账号 {{other}}，{{account}} 没有重新连接。",
+    "connectedOtherUnnamed": "连接的是另一个账号，你选的账号没有重新连接。",
+    "reconnectService": "重新连接 {{name}}",
+    "openPlatform": "前往 {{name}} 继续",
+    "cancelFailed": "没能取消，它可能仍会连上。",
+    "setup": {
+      "actions": {
+        "submit": "继续",
+        "cancel": "取消",
+        "retry": "重试",
+        "continue": "继续",
+        "connected": "已连接",
+        "failed": "出错了",
+        "cancelled": "已取消"
+      },
+      "forms": {
+        "added_service_account": {
+          "instructions": "这个服务不会告诉 Rome 你登录的是哪个账号。请给这个账号起个名字，比如你登录时用的邮箱。之后不能修改。",
+          "fields": {
+            "account": {
+              "label": "账号名称"
+            }
+          }
+        },
+        "added_service_sign_in": {
+          "instructions": "这个服务不登录也能用。想用到你自己账号里的内容，请登录。",
+          "fields": {
+            "sign_in": {
+              "label": "登录方式",
+              "options": {
+                "yes": "登录",
+                "no": "不登录，直接使用"
+              }
+            }
+          }
+        },
+        "feishu": {
+          "mode": {
+            "fields": {
+              "mode": {
+                "label": "连接方式",
+                "description": "选择连接方式：自动创建会通过扫码在你的飞书 / Lark 企业内自动创建 Rome 应用；手动配置则填写已有自建应用的凭证。",
+                "options": {
+                  "agent-ready": "自动创建（扫码创建应用）",
+                  "manual": "手动配置（填写 App ID 和 App Secret）"
+                }
+              },
+              "domain": {
+                "label": "服务区域",
+                "options": {
+                  "feishu": "飞书（中国大陆 · feishu.cn）",
+                  "lark": "Lark（国际版 · larksuite.com）"
+                }
+              }
+            }
+          },
+          "renew": {
+            "instructions": "选择服务区域，并在下一步重新粘贴该应用的 App ID 和 App Secret。",
+            "fields": {
+              "domain": {
+                "label": "服务区域",
+                "options": {
+                  "feishu": "飞书（中国大陆 · feishu.cn）",
+                  "lark": "Lark（国际版 · larksuite.com）"
+                }
+              }
+            }
+          },
+          "credentials": {
+            "instructions": "粘贴你的飞书或 Lark 自建应用的 App ID 和 App Secret。",
+            "fields": {
+              "appId": {
+                "label": "App ID"
+              },
+              "appSecret": {
+                "label": "App Secret"
+              }
+            }
+          }
+        }
+      },
+      "views": {
+        "feishu": {
+          "preparing": {
+            "title": "正在创建应用",
+            "body": {
+              "preparing": "正在生成应用创建二维码…"
+            }
+          },
+          "qr": {
+            "title": "用飞书或 Lark 扫码",
+            "body": {
+              "scan": "请使用飞书或 Lark 手机客户端扫描此二维码，在你的企业中创建 Rome 应用。",
+              "expires": "二维码将于 {{expiresAt}} 过期。"
+            },
+            "links": {
+              "openCreatePage": "打开应用创建页面",
+              "qrCode": "二维码"
+            }
+          },
+          "finishing": {
+            "title": "正在完成配置",
+            "body": {
+              "finishing": "正在读取机器人名称…"
+            }
+          },
+          "connected": {
+            "title": "飞书已连接",
+            "body": {
+              "ready": "应用 {{appId}} 已就绪。请向机器人发送一条私聊消息，然后在「设置 → 连接」或「动态」中批准你的账号。"
+            }
+          }
+        }
+      }
+    },
+    "accountGuide": {
+      "settingsTitle": "还要在 {{kind}} 里确认",
+      "chatLinkScan": "扫码打开和这个账号的对话，试一试",
+      "rechecking": "Rome 会自己再检查",
+      "chatLinkOpen": "打开和这个账号的对话"
+    },
+    "reach": {
+      "repositories": {
+        "title": "仓库",
+        "change": "更改仓库",
+        "all": "所有仓库",
+        "unlisted": "选定的仓库"
+      },
+      "pages": {
+        "title": "页面",
+        "change": "更改页面",
+        "unlisted": "选定的页面",
+        "none": "没有共享给 Rome 的页面"
+      },
+      "untitled": "无标题",
+      "separator": "、",
+      "more": "{{names}}，另有 {{more}} 个",
+      "moreUncounted": "{{names}} 等"
+    },
+    "spaces": {
+      "heading": "Rome 在哪里回答",
+      "direct": "私信",
+      "unknownName": "名称未知",
+      "on": "已打开",
+      "off": "已关闭",
+      "repliesHere": "Rome 在这里回答",
+      "offMeans": "关闭时，Rome 不记录也不回答这里的新消息。",
+      "changeFailed": "更改没有成功，请重试。",
+      "loadFailed": "无法加载 Rome 在哪里回答。",
+      "retry": "重试",
+      "searchServers": "搜索服务器",
+      "noMatch": "没有与“{{query}}”匹配的结果。",
+      "partialExpired": "重新连接后才能列出全部，现在只有已关闭的。",
+      "partialSilent": "{{service}} 暂时没有回应，现在只能列出已关闭的。",
+      "silent": "暂时没有回应",
+      "servers_one": "{{count}} 个服务器",
+      "servers_other": "{{count}} 个服务器",
+      "someOff": "{{servers}}，{{off}} 处已关闭"
+    }
+  },
+  "appKeys": {
+    "title": "应用密钥",
+    "openLabel": "打开应用密钥",
+    "keyCount_one": "{{count}} 个密钥",
+    "keyCount_other": "{{count}} 个密钥",
+    "noKeysYet": "尚未添加",
+    "loading": "正在加载应用密钥",
+    "errorTitle": "应用密钥加载失败",
+    "emptyTitle": "还没有应用密钥",
+    "emptyBody": "当应用需要时再添加密钥——例如数据库密码或 API 密钥。",
+    "add": "添加密钥",
+    "overridden": "已被服务器设置覆盖",
+    "overriddenHint": "存在同名的服务器环境变量并优先生效，此处保存的值不会被使用。",
+    "replace": "替换",
+    "remove": "移除",
+    "removeTitle": "移除 {{name}}？",
+    "removeBody": "应用将无法再读取该值。此操作无法撤销。",
+    "valueHidden": "值已隐藏",
+    "form": {
+      "titleAdd": "新密钥",
+      "titleReplace": "替换 {{name}}",
+      "close": "关闭",
+      "labelField": "这个密钥是做什么用的？",
+      "labelPlaceholder": "例如：我的商店数据库密码",
+      "nameField": "应用读取的名称",
+      "namePlaceholder": "例如：SHOP_DB_PASSWORD",
+      "nameHint": "大写字母、数字和下划线。",
+      "valueField": "秘密值",
+      "valueHint": "Rome 不会再次显示该值。若要修改，请重新输入。",
+      "showValue": "显示值",
+      "hideValue": "隐藏值",
+      "valueRequired": "请输入秘密值。",
+      "consent": "安装在你 Rome 上的任何应用都能读取它。",
+      "save": "对所有应用保存",
+      "saving": "保存中…",
+      "cancel": "取消",
+      "inputMethod": "添加密钥的方式",
+      "singleKey": "单个密钥",
+      "pasteEnv": "粘贴 .env",
+      "envContent": ".env 内容",
+      "envHint": "粘贴 KEY=value 格式的内容，支持注释和带引号的值。同名密钥会被替换，变量引用会按原文保存。",
+      "envEmpty": "请粘贴至少一条 KEY=value 内容",
+      "envError": "第 {{line}} 行：{{reason}}",
+      "envErrors": {
+        "assignment": "应使用 KEY=value 格式",
+        "quote": "引号未闭合，或引号后存在多余内容",
+        "duplicate": "密钥名称重复",
+        "emptyValue": "值不能为空",
+        "longValue": "值超过 32,768 个字符",
+        "name": "密钥名称无效"
+      },
+      "batchFailed": "已保存 {{saved}} 个，{{count}} 个失败。表单中仅保留失败的条目，请重试保存。",
+      "back": "返回应用密钥"
+    },
+    "saved": "已保存。应用现在可以读取 {{name}}。",
+    "savedOverridden": "已保存，但存在同名的服务器设置并优先生效——你输入的值不会被使用。",
+    "removed": "已移除 {{name}}。",
+    "batchSaved_one": "已为所有应用保存 {{count}} 个密钥。",
+    "batchSaved_other": "已为所有应用保存 {{count}} 个密钥。",
+    "batchOverridden": "部分已保存的密钥被服务器设置覆盖，输入的值未被使用。",
+    "summary": "应用可以读取的密钥，比如数据库密码或 API Key。",
+    "manage": "编辑密钥"
+  },
+  "vault": {
+    "title": "密码箱",
+    "openLabel": "打开密码箱",
+    "keyCount_one": "{{count}} 个密钥",
+    "keyCount_other": "{{count}} 个密钥",
+    "loading": "正在加载密码箱",
+    "errorTitle": "密码箱加载失败",
+    "emptyTitle": "密码箱里还没有内容",
+    "emptyBody": "添加一个密钥，比如访问令牌，经你批准后智能体才能使用它。",
+    "add": "添加密钥",
+    "removeBody": "智能体将无法再使用该密钥。此操作无法撤销。",
+    "form": {
+      "titleAdd": "新密钥",
+      "labelField": "这个密钥是做什么用的？",
+      "labelPlaceholder": "例如：发布用的 GitHub 令牌",
+      "nameField": "名称",
+      "namePlaceholder": "例如：GITHUB_TOKEN",
+      "nameHint": "大写字母、数字和下划线。命令会按这个名称读取密钥。",
+      "consent": "智能体只有在你批准后才能使用它。",
+      "save": "保存",
+      "inputMethod": "添加密钥的方式",
+      "singleKey": "单个密钥",
+      "back": "返回密码箱",
+      "pin": "PIN",
+      "confirmPin": "确认 PIN",
+      "newPin": "新 PIN",
+      "pinMismatch": "两次输入的 PIN 不一致"
+    },
+    "pinStep": {
+      "setTitle": "设置 PIN",
+      "enterTitle": "输入 PIN",
+      "continue": "继续"
+    },
+    "forgotPin": "忘记 PIN？",
+    "reset": {
+      "title_one": "删除全部 {{count}} 个密钥？此操作无法撤销。",
+      "title_other": "删除全部 {{count}} 个密钥？此操作无法撤销。",
+      "confirm": "重置"
+    },
+    "saved": "已保存 {{name}}。",
+    "batchSaved_one": "已保存 {{count}} 个密钥。",
+    "batchSaved_other": "已保存 {{count}} 个密钥。",
+    "summary": "经你批准后，智能体可以使用的密钥。",
+    "lastUsed": "使用于 {{time}}",
+    "neverUsed": "从未使用",
+    "grantedUntil": "授权至 {{time}}"
+  },
+  "channels": {
+    "conversationSettings": {
+      "searchPlaceholder": "搜索聊天",
+      "kinds": {
+        "channel": "频道",
+        "group": "群组",
+        "dm": "私聊",
+        "topic": "话题"
+      },
+      "loading": "正在加载聊天…",
+      "emptyTitle": "所有聊天都使用默认规则",
+      "loadMore": "加载更多",
+      "sections": {
+        "activation": "触发",
+        "replies": "回复",
+        "session": "会话",
+        "routing": "路由"
+      },
+      "fields": {
+        "enabled": "Rome 在此聊天中",
+        "respond": "响应条件",
+        "botMessages": "自动账号的消息",
+        "whenOthersMentioned": "提及其他人时",
+        "replies": "回复位置",
+        "agent": "智能体",
+        "sessionReset": "提供商会话重置"
+      },
+      "descriptions": {
+        "sessionReset": "清除模型提供商侧保存的智能体记忆。"
+      },
+      "options": {
+        "mentions": "仅提及消息",
+        "all": "全部",
+        "ignore": "忽略",
+        "respond": "响应",
+        "thread": "原生话题",
+        "inline": "会话内",
+        "replyRule": {
+          "mention": "仅在对它说话时",
+          "all": "每条消息"
+        }
+      },
+      "mainAgent": "main（默认）",
+      "accountAgent": "{{agent}}（此账号的智能体）",
+      "silentAccount": "此关联账号有智能体之前，这里的消息不会到达 Rome。",
+      "silentAccountOverride": "关联后，此聊天选择的 {{agent}} 将生效。",
+      "sessionReset": {
+        "never": "永不",
+        "afterInactivity": "无活动后",
+        "inactiveFor": "无活动达",
+        "duration": "无活动时长",
+        "unit": "时长单位",
+        "minutes": "分钟",
+        "hours": "小时",
+        "days": "天",
+        "daily": "每天",
+        "resetAt": "重置于",
+        "dailyHour": "每日重置时间",
+        "utc": "UTC"
+      },
+      "saving": "保存中…",
+      "retry": "重试",
+      "chatRules": {
+        "title": "聊天规则"
+      },
+      "otherChats": "群聊默认：",
+      "allChats": "所有聊天默认：",
+      "addChat": "添加聊天",
+      "noMatches": "没有匹配的聊天",
+      "findChats": "Rome 在某个聊天中收到消息后，该聊天会出现在这里。",
+      "close": "关闭",
+      "addDialog": {
+        "title": "添加聊天"
+      },
+      "resetToDefaults": "恢复默认",
+      "changed": "已改动默认值",
+      "summary": {
+        "defaults": "使用默认规则",
+        "on": "开启",
+        "off": "关闭",
+        "thread": "在话题中回复",
+        "inline": "直接回复",
+        "agent": "由 {{agent}} 回答",
+        "resetNever": "从不开始新会话",
+        "resetDaily": "每天 {{time}} UTC 开始新会话",
+        "resetIdle": "闲置 {{duration}}后开始新会话",
+        "minutes_one": "{{count}} 分钟",
+        "minutes_other": "{{count}} 分钟",
+        "hours_one": "{{count}} 小时",
+        "hours_other": "{{count}} 小时",
+        "days_one": "{{count}} 天",
+        "days_other": "{{count}} 天"
+      },
+      "allListed": "这里的聊天都已有单独的规则。",
+      "resetTitle": "将 {{name}} 恢复默认？",
+      "resetBody": "这个聊天改过的每条规则都会恢复为默认值。要再改，需要在这里重新设置。"
+    },
+    "restartNeededFallback": "后端不可达 — 需要重启以应用更改",
+    "disconnectFailedFallback": "断开失败。",
+    "reconnect": "重新连接",
+    "disconnectConfirmTitle": "断开 {{name}}？",
+    "disconnectConfirmTitleUnnamed": "断开此账号？",
+    "disconnectConfirmBody": "Rome 将失去对该账号的访问，并停止在它的聊天中回复。再次连接同一个账号时，之前的聊天记录都还在。",
+    "status": {
+      "connected": "已连接",
+      "disconnected": "未连接",
+      "configured": "已配置",
+      "awaitingVerification": "等待验证",
+      "codePending": "等待验证码"
+    },
+    "connectedAs": "已连接为",
+    "telegram": {
+      "title": "Telegram",
+      "guardianLinked": "你的 Telegram 账号已绑定为守护者。",
+      "linkAccount": "绑定你的 Telegram 账号",
+      "sendCodeTo": "在 Telegram 中向 <link>{{target}}</link> 发送以下验证码：",
+      "sendCodeToPlain": "在 Telegram 中向 {{target}} 发送以下验证码：",
+      "yourBot": "智能体的账号",
+      "waitingVerification": "等待验证中…",
+      "codeShownEarlier": "首次连接时已显示验证码。请断开后重新连接以生成新验证码。",
+      "botTokenLabel": "机器人 Token",
+      "botTokenPlaceholder": "来自 @BotFather 的机器人 Token"
+    },
+    "slackApp": {
+      "disconnectConfirmBody": "Rome 不再在这个工作区里回复，私信也一样。把 Rome 再次添加到同一个工作区时，之前的聊天记录都还在。"
+    },
+    "discordApp": {
+      "add": "添加到服务器",
+      "remove": "移除",
+      "removing": "正在移除…",
+      "retry": "重试",
+      "loadFailed": "无法加载你的服务器。",
+      "addFailed": "无法打开 Discord，请重试。",
+      "removeFailed": "无法移除 {{name}}，请重试。",
+      "empty": "加到服务器后，就能在频道里 @Rome。",
+      "removeTitle": "从 {{name}} 移除 Rome？",
+      "removeBody": "Rome 将不再在这个服务器里回复，那里的人也无法再 @它。要恢复，需要重新把它添加到服务器。",
+      "disconnectConfirmBody": "这个 Rome 会退出它的全部 Discord 服务器，不再在那里回复，Discord 上的私信也会断开。再次连接同一个机器人时，之前的聊天记录都还在。",
+      "leave": "让 Rome 退出服务器"
+    },
+    "community": {
+      "trust": {
+        "workspace": "这个工作区里的人都可以使用 Rome",
+        "server": "这个服务器里的人都可以使用 Rome"
+      },
+      "trustFailed": {
+        "workspace": "无法更改这个工作区里谁可以使用 Rome",
+        "server": "无法更改这个服务器里谁可以使用 Rome"
+      }
+    },
+    "discord": {
+      "title": "Discord",
+      "guardianLinked": "你的 Discord 账号已绑定为守护者。",
+      "botTokenLabel": "机器人 Token",
+      "botTokenPlaceholder": "在此粘贴你的机器人 Token",
+      "routing": {
+        "title": "频道路由",
+        "channelHeader": "频道",
+        "agentHeader": "Agent",
+        "main": "main（默认）",
+        "noBindings": "暂无频道绑定。在 Discord 目标频道里运行 /channel agent set <name>。",
+        "loading": "加载中…",
+        "save": "保存",
+        "clear": "清除",
+        "saving": "保存中…",
+        "saved": "已保存",
+        "saveError": "保存失败：",
+        "remove": "删除绑定",
+        "removing": "删除中…",
+        "removeConfirm": "确定删除此频道的绑定？可信发件人将回落到 main。",
+        "removeConfirmYes": "删除",
+        "removeConfirmNo": "取消",
+        "stale": "已保存，但列表可能已过期 — 请重新加载刷新。",
+        "addButton": "+ 新增绑定",
+        "addTitle": "新增 频道 → agent 绑定",
+        "addChannelPlaceholder": "选择 Discord 频道…",
+        "addAgentPlaceholder": "选择 agent…",
+        "addSubmit": "新增",
+        "adding": "新增中…",
+        "addCancel": "取消",
+        "addPickBoth": "请同时选择频道和 agent。",
+        "addAllBound": "所有可见频道都已绑定 — 请在上方编辑现有行进行修改。",
+        "addDiscordOffline": "Discord 未连接。请先在上方连接账号以填充列表。",
+        "suggestionsTitle": "应用建议",
+        "suggestionFromApp": "{{app}} 建议把某个 Discord 频道路由到"
+      }
+    },
+    "feishu": {
+      "title": "飞书",
+      "guardianLinked": "你的飞书账号已绑定为守护者。"
+    },
+    "disconnectConfirmBodyAccess": "Rome 将无法再使用这个账号。用到它的聊天、任务和关注都会停止，直到重新连接。",
+    "disconnectConfirmBodyMail": "Rome 将无法再读取、发送或关注这个邮箱。邮件本身仍留在你的邮箱里。"
+  },
+  "favors": {
+    "payingApprovalRequest": "正在支付审批请求",
+    "decliningApprovalRequest": "正在拒绝审批请求",
+    "startingPackPurchase": "正在购买 favor 套餐"
+  },
+  "publicAccess": {
+    "title": "访问与隐私"
+  },
+  "team": {
+    "members": {
+      "title": "成员",
+      "empty": "还没有其他人。邀请别人一起用这个 Rome。",
+      "active": "已加入",
+      "notSignedIn": "还没登录过",
+      "notSignedInHint": "通过邮箱添加，用这个邮箱登录就能进来。",
+      "actions": "{{name}} 的操作",
+      "removeAction": "移除",
+      "removeTitle": "移除 {{email}}？",
+      "removeBody": "对方会立刻失去这个 Rome 的访问权。所有待接受的邀请链接也会作废，请给仍在邀请中的人重新发送。",
+      "saveFailedFallback": "保存团队失败。",
+      "loadFailed": "加载团队失败"
+    },
+    "invite": {
+      "emailLabel": "邮箱",
+      "placeholder": "用邮箱邀请 — name@example.com",
+      "invalidEmail": "请输入有效的邮箱地址。",
+      "send": "发送邀请",
+      "sending": "正在发送…",
+      "sentTo": "邀请已发到 {{email}}",
+      "linkLabel": "邀请链接",
+      "copy": "复制",
+      "copiedShort": "已复制",
+      "done": "关闭",
+      "tooMany": "最多同时有 20 个待接受的邀请链接，请先撤销一个。",
+      "failed": "邀请没能创建，请重试。",
+      "pendingTitle": "待接受的邀请",
+      "rowLink": "邀请链接",
+      "sentMeta": "邀请已发送 · {{when}}过期",
+      "linkMeta": "未发邮件 · {{when}}过期",
+      "copyAction": "复制链接",
+      "resendAction": "重发",
+      "revokeAction": "撤销",
+      "revokeLabel": "撤销给 {{name}} 的邀请",
+      "copied": "链接已复制",
+      "revoked": "邀请已撤销",
+      "cooldown": "请等一分钟再重发这个邀请。",
+      "notDelivered": "没能发邮件给 {{email}}",
+      "noEmail": "这个 Rome 不能发邮件",
+      "handOverBody": "对方可以用受邀邮箱直接登录此 Rome，也可以使用下面的链接。",
+      "undeliveredMeta": "邮件未送达 · 可用受邀邮箱直接登录",
+      "retryAction": "重发邮件",
+      "revokeTitle": "撤销给 {{name}} 的邀请？",
+      "revokeBody": "邀请链接会立刻失效。要重新邀请，请发送新的邀请。"
+    },
+    "discord": {
+      "connect": "连接 Discord",
+      "directElsewhere": "私信目前发到另一个 Rome。",
+      "useHere": "改到这里",
+      "disconnect": "断开你的账号",
+      "connectFailed": "无法打开 Discord，请重试。",
+      "disconnectFailed": "无法断开 Discord，请重试。",
+      "notConnected": "未连接",
+      "guardian": "守护者",
+      "morePlatforms": "连接更多平台",
+      "comingSoonAll": "更多平台敬请期待。",
+      "disconnectTitle": "断开你的 Discord 账号？",
+      "disconnectBody": "你在 Discord 上给 Rome 的私信将不再发到这个 Rome，Rome 也不再认得这个 Discord 账号是你的。之后可以重新连接。"
+    },
+    "slack": {
+      "connect": "连接 Slack",
+      "connectIn": "在 {{workspace}} 连接 Slack",
+      "disconnect": "断开你的账号",
+      "disconnectIn": "断开你在 {{workspace}} 的账号",
+      "connectFailed": "无法打开 Slack，请重试。",
+      "disconnectFailed": "无法断开 Slack，请重试。",
+      "notConnected": "未连接",
+      "notConnectedIn": "未连接 · {{workspace}}",
+      "disconnectTitle": "断开你的 Slack 账号？",
+      "disconnectBody": "Rome 将不再认得这个 Slack 账号是你的。之后可以重新连接。",
+      "disconnectBodyIn": "Rome 将不再认得你在 {{workspace}} 的 Slack 账号是你的。之后可以重新连接。"
+    },
+    "github": {
+      "connect": "在提交上署我的 GitHub 名字",
+      "notConnected": "Rome 替你做的提交目前署名为 Rome",
+      "declined": "提交上不署你的名字",
+      "never": "以后都不署我的名字",
+      "disconnect": "不再在提交上署我的 GitHub 名字",
+      "disconnectTitle": "不再在提交上署你的 GitHub 名字？",
+      "disconnectBody": "之后 Rome 替你做的提交将署名为 Rome，下次提交前会再问你。已经做好的提交仍保留你的名字。",
+      "connectFailed": "无法打开 GitHub，请重试。",
+      "declineFailed": "没能保存，请重试。",
+      "linked": "Rome 替你做的提交现在会署你的 GitHub 名字。",
+      "taken": "这个 GitHub 账号在这个 Rome 上已经属于别人。",
+      "failed": "没能确认你的 GitHub 账号，请重试。",
+      "wrong_person": "这个 GitHub 页面是别人打开的，请重新连接 GitHub。"
+    }
+  },
+  "aiTools": {
+    "codexCredits": {
+      "balanceLabel": "ChatGPT 额度",
+      "remaining": "剩余 {{balance}} 积分",
+      "unlimited": "不限额",
+      "empty": "暂无可用积分",
+      "balanceUnavailable": "余额暂不可用",
+      "confirmTitle": "启用额度使用？",
+      "enable": "启用",
+      "manageCredits": "查看 ChatGPT 使用情况",
+      "settingsButton": "设置",
+      "label": "允许使用额度",
+      "description": "订阅额度用完时使用 ChatGPT 积分。开启后，因额度用尽而暂停的对话会继续，可能立即消耗积分。不会自动购买积分。",
+      "saveFailed": "无法读取或保存积分设置，请重试。"
+    },
+    "title": "AI 工具",
+    "refresh": "刷新",
+    "refreshing": "正在刷新…",
+    "refreshFailed": "无法刷新 AI 工具，请重试。",
+    "romeCredits": {
+      "name": "Rome 额度",
+      "status": {
+        "inUse": "使用中",
+        "usedUp": "已用完",
+        "paused": "已暂停"
+      },
+      "ofGranted": "共 {{amount}}",
+      "meterLabel": "Rome 剩余额度"
+    },
+    "providers": {
+      "claudeCode": {
+        "name": "Claude"
+      },
+      "codex": {
+        "name": "ChatGPT"
+      },
+      "geminiCli": {
+        "name": "Gemini"
+      },
+      "grok": {
+        "name": "Grok"
+      }
+    },
+    "status": {
+      "connected": "已连接",
+      "notConnected": "未连接",
+      "needsReauth": "需要重新登录",
+      "quotaUsedUp": "额度已用完",
+      "quotaUnknown": "额度状态未知",
+      "apiKeyActive": "API 密钥生效中",
+      "apiKeyNeedsUpdate": "API 密钥需要更新",
+      "signedInWith": "已通过 <1>{{method}}</1> 登录",
+      "signedIn": "已登录",
+      "justNow": "刚刚"
+    },
+    "quotaUnknownNote": "{{provider}} 曾达到使用额度上限，目前读不到用量，无法确认是否已恢复。在聊天中点 Retry 或发一条消息即可检查。",
+    "authSource": {
+      "environmentApiKey": "运行环境中的 API 密钥"
+    },
+    "usage": {
+      "unavailable": "用量暂时不可用。",
+      "fiveHour": "5 小时窗口",
+      "sevenDay": "7 天窗口",
+      "resetsIn": "<1>{{time}}</1> 后重置"
+    },
+    "logIn": "登录",
+    "logOut": "登出",
+    "loggingOut": "正在退出…",
+    "codexLogout": {
+      "title": "退出 ChatGPT 登录？",
+      "description": "只在此服务器上退出登录。",
+      "failed": "退出 ChatGPT 登录失败，请重试。"
+    },
+    "claudeLogout": {
+      "title": "退出 Claude 登录？",
+      "description": "只在此服务器上退出登录。",
+      "failed": "退出 Claude 登录失败，请重试。"
+    },
+    "methods": {
+      "browser": "浏览器",
+      "terminal": "终端",
+      "deviceCode": "设备码"
+    },
+    "otherProviders": {
+      "title": "其他 API 提供方",
+      "experimental": "实验性",
+      "apiKey": "API 密钥",
+      "apiProvidersTooltip": "MiniMax、DeepSeek、Kimi、Z.ai 等",
+      "changeProvider": "更换",
+      "dialogDescription": "为 Claude 会话使用 Anthropic 兼容的 API 提供方。移除前，它的优先级高于你的 Claude 账号。",
+      "providerLabel": "提供方",
+      "providerPlaceholder": "选择提供方",
+      "apiKeyLabel": "API 密钥",
+      "apiKeyPlaceholderReplace": "输入新密钥以替换已保存的密钥",
+      "apiKeyPlaceholderNew": "粘贴 API 密钥",
+      "saveKey": "保存密钥",
+      "saveConfiguration": "保存配置",
+      "envHint": "{{envVar}} 将发送至 {{baseUrl}} 用于 Anthropic 兼容的 Claude 会话。",
+      "needsApiKeyUpdate": "保存的 {{providerName}} API 密钥已被拒绝。保存新密钥即可重新连接该提供方。",
+      "saveFailedFallback": "保存提供方密钥失败。",
+      "removeFailedFallback": "移除提供方密钥失败。",
+      "removeConfirm": {
+        "title": "移除 {{providerName}} API 密钥？",
+        "description": "Claude 会话会停止使用 {{providerName}}。若要恢复，需要提供新的密钥。"
+      },
+      "custom": {
+        "providerName": "自定义",
+        "title": "自定义环境变量",
+        "inputModeLabel": "环境变量输入方式",
+        "jsonMode": "粘贴 JSON",
+        "fieldsMode": "Key / Value",
+        "jsonLabel": "自定义环境变量 JSON",
+        "jsonPlaceholder": "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"...\",\n    \"ANTHROPIC_BASE_URL\": \"https://...\"\n  }\n}",
+        "emptyFields": "还没有环境变量。",
+        "keyAriaLabel": "第 {{index}} 个环境变量名称",
+        "valueAriaLabel": "第 {{index}} 个环境变量值",
+        "keyPlaceholder": "VARIABLE_NAME",
+        "valuePlaceholder": "值",
+        "addVariable": "添加变量",
+        "removeVariable": "删除 {{key}}",
+        "securityHint": "仅接受 Claude 和 Anthropic Provider 变量；所有值均按保存内容原样显示。",
+        "errors": {
+          "invalidJson": "请输入有效的 JSON。",
+          "envMustBeObject": "env 必须是一个 JSON 对象。",
+          "valuesMustBeStrings": "所有环境变量的值都必须是字符串。",
+          "emptyKey": "每个环境变量都必须填写名称。",
+          "emptyValue": "每个环境变量都必须填写值。",
+          "duplicateKey": "环境变量名称不能重复。",
+          "emptyEnv": "请至少添加一个环境变量。"
+        }
+      }
+    },
+    "defaultProvider": {
+      "badge": "默认",
+      "setAsDefault": "设为默认",
+      "confirmTitle": "将 {{provider}} 设为默认？",
+      "confirmBody": "进行中的聊天会在下一次回复时切换到 {{provider}}。",
+      "confirmBodyStay": "新聊天使用 {{provider}}，进行中的聊天保留原来的提供方。",
+      "moveExisting": "已有聊天也一起切过去",
+      "confirm": "设为默认",
+      "saveFailed": "未能更改默认提供方",
+      "removedNote": "你已退出 {{from}}，{{to}} 现在是默认。",
+      "dismissNote": "关闭",
+      "ownerPicksKeep": "你指定了模型的聊天会保留它。"
+    },
+    "logoutOutcome": {
+      "otherBecomesDefault": "{{provider}} 会成为默认，聊天在下一次回复时切换过去。",
+      "otherBecomesDefaultStay": "新聊天默认使用 {{provider}}。已有聊天留在 {{leaving}}，等你重新登录。",
+      "otherExpired": "它的登录已过期：登出后请重新登录 {{provider}}。",
+      "creditsBecomeDefault": "Rome 额度会成为默认，聊天在下一次回复时切换过去。",
+      "creditsBecomeDefaultStay": "新聊天默认使用 Rome 额度。已有聊天留在 {{leaving}}，等你重新登录。",
+      "pause": "聊天会暂停，直到你重新登录。",
+      "pauseOrCredits": "聊天会暂停，直到你重新登录，或让所有聊天改用 Rome 额度。"
+    },
+    "lastChecked": "上次检查：{{time}}"
+  },
+  "advanced": {
+    "presentationMode": {
+      "title": "演示模式",
+      "description": "在聊天中隐藏代理的名称和头像。仅对当前浏览器生效。",
+      "toggleLabel": "在聊天中隐藏代理身份"
+    },
+    "features": {
+      "title": "功能"
+    },
+    "developerSettings": {
+      "title": "开发者设置"
+    },
+    "tierModelMappings": {
+      "title": "模型 ID 映射",
+      "danger": "危险",
+      "warning": "会改变所有聊天使用的模型。ID 填错会让聊天无法回复。",
+      "edit": "编辑",
+      "close": "关闭",
+      "description": "设置每个提供商中各层级使用的模型 ID。将 ID 留空可保留默认值。",
+      "openai": {
+        "large": "Codex large 模型 ID",
+        "medium": "Codex medium 模型 ID",
+        "small": "Codex small 模型 ID"
+      },
+      "anthropic": {
+        "large": "Claude large 模型 ID",
+        "medium": "Claude medium 模型 ID",
+        "small": "Claude small 模型 ID"
+      },
+      "save": "保存映射"
+    },
+    "aiToolUsage": {
+      "title": "AI 工具用量",
+      "toggleLabel": "显示 Claude 和 ChatGPT 用量"
+    },
+    "relayHealth": {
+      "title": "Webhook 中继",
+      "loading": "正在检查中继状态…",
+      "loadFailed": "加载中继状态失败。",
+      "status": {
+        "connected": "已连接",
+        "notConnected": "未连接",
+        "notConfigured": "未配置",
+        "reconnecting": "正在重连",
+        "retrying": "正在重试投递"
+      },
+      "notConfiguredHint": "未存储中继凭据，因此传入的 Webhook 不会送达本实例。",
+      "depositUrl": "投递 URL",
+      "drainUrl": "排空 URL",
+      "targetApp": "目标应用",
+      "noConsumer": "没有已安装的应用消费中继 Webhook",
+      "backlog": "积压事件",
+      "nextAttempt": "下次尝试",
+      "failure": "最近失败",
+      "copy": "复制",
+      "copied": "已复制",
+      "ownerFailures": {
+        "title": "Webhook 投递问题",
+        "rejected_one": "{{count}} 个被拒绝",
+        "rejected_other": "{{count}} 个被拒绝",
+        "failed_one": "{{count}} 次尝试失败",
+        "failed_other": "{{count}} 次尝试失败",
+        "latest": "最近一次：{{time}}",
+        "latestJustNow": "最近一次：刚刚",
+        "unnamedOwner": "投递 URL 及其他 URL"
+      }
+    },
+    "diagnosis": {
+      "title": "诊断",
+      "loading": "正在运行诊断…",
+      "loadFailed": "加载诊断信息失败。",
+      "refresh": "刷新",
+      "reconnect": "重新连接",
+      "reconnecting": "正在重新连接…",
+      "reconnectFailed": "无法发起重新连接，请重试。",
+      "status": {
+        "ok": "健康",
+        "degraded": "降级"
+      },
+      "version": "版本",
+      "unversioned": "未版本化构建",
+      "commit": "提交",
+      "builtAt": "构建时间",
+      "uptime": "运行时长",
+      "enrollment": "实例注册",
+      "account": "账户 ID",
+      "auth": {
+        "ok": "已注册",
+        "no_token": "未注册",
+        "unconfigured": "未配置 Rome Cloud",
+        "unreachable": "无法连接 Rome Cloud",
+        "revoked": "令牌已吊销",
+        "unknown": "令牌被拒绝"
+      },
+      "database": "数据库",
+      "dbReachable": "可访问",
+      "dbUnreachable": "无法访问",
+      "relayDepositUrl": "Relay deposit URL",
+      "relayDepositConfigured": "已配置",
+      "relayDepositMissing": "缺失",
+      "relayNotConfigured": "Relay 未配置",
+      "channels": "通道",
+      "noChannels": "无活动通道",
+      "apps": "应用",
+      "appsHealthy": "已加载 {{count}} 个，无失败",
+      "appsUnhealthy": "已加载 {{count}} 个；失败：{{ids}}",
+      "memory": "内存",
+      "disk": "磁盘",
+      "free": "剩余 {{free}}，共 {{total}}",
+      "ok": "正常",
+      "short": "不足",
+      "low": "不足",
+      "memoryShortHint": "内存不足。排队中的任务会等到内存释放后再开始，正在运行的任务可能变慢。",
+      "diskLowHint": "磁盘即将用满。请在写入开始失败前清理空间。",
+      "summary": {
+        "ok": "所有检查都正常",
+        "degraded": "部分检查需要处理"
+      },
+      "details": "详情",
+      "close": "关闭"
+    },
+    "uptimePrefix": "已运行 {{uptime}}",
+    "buildPrefix": "版本 {{sha}} · 构建于 {{builtAt}}",
+    "computerUse": {
+      "title": "浏览器操作",
+      "refresh": "刷新",
+      "loadFailed": "无法刷新浏览器连接",
+      "loading": "正在检查浏览器连接…",
+      "daemon": {
+        "running": "运行中",
+        "unavailable": "不可用"
+      },
+      "daemonUnavailable": "无法访问 OpenCLI。浏览器连接状态无法确认。",
+      "empty": "尚未发现浏览器连接。安装 OpenCLI 扩展并将其连接到此实例。",
+      "browser": "浏览器 {{id}}",
+      "profile": "配置文件 {{id}}",
+      "extensionVersion": "扩展 v{{version}}",
+      "status": {
+        "connected": "已连接",
+        "disconnected": "已断开",
+        "unknown": "未知"
+      },
+      "lastSeen": "上次在线",
+      "notReported": "未提供",
+      "installExtension": "安装 OpenCLI 扩展",
+      "summary_one": "已连接 {{count}} 个浏览器",
+      "summary_other": "已连接 {{count}} 个浏览器",
+      "details": "详情",
+      "close": "关闭"
+    },
+    "feedback": {
+      "agentReports": {
+        "title": "智能体平台问题报告",
+        "description": "允许智能体把 Rome 平台问题报告给 Rome 团队，并附带实例诊断信息。",
+        "toggleLabel": "允许智能体发送报告"
+      }
+    },
+    "spokenRecaps": {
+      "title": "语音回顾",
+      "description": "在较长的对话回合后生成简短总结。每次会多调用一次模型。",
+      "enabled": {
+        "title": "生成回顾",
+        "description": "每次回顾会多调用一次模型。默认关闭。关闭后不再生成新的总结和音频，已有的回顾会保留。"
+      },
+      "threshold": {
+        "title": "长度阈值",
+        "short": "较短的回合",
+        "medium": "较长的回合",
+        "long": "仅很长的回合"
+      },
+      "createAudio": {
+        "title": "生成音频",
+        "description": "用 Microsoft Edge 文字转语音朗读回顾。"
+      },
+      "audioSpeed": {
+        "title": "音频语速",
+        "slower": "较慢（−15%）",
+        "normal": "正常",
+        "faster": "较快（+15%）",
+        "fastest": "最快（+30%）"
+      },
+      "loadFailed": "回顾设置未能加载或保存。",
+      "saving": "正在保存…",
+      "retry": "重试"
+    }
+  },
+  "system": {
+    "title": "系统",
+    "currentVersion": "当前版本",
+    "versionUnknown": "未知 — 源码构建或未标版本的镜像",
+    "builtAt": "构建于 {{builtAt}}",
+    "buildInfoFailed": "无法加载版本信息。",
+    "retry": "重试",
+    "upgradedNotice": "Rome 自上次启动以来已从 {{from}} 升级到 {{to}}。",
+    "checkButton": "检查更新",
+    "checking": "检查中…",
+    "upToDate": "已是最新 — {{version}} 为最新版本。",
+    "upgradeAvailable": "新版本 {{version}} 可用。",
+    "upgradeButton": "升级到 {{version}}",
+    "notManaged": "此实例未由 Rome Cloud 托管，无法从仪表盘发起升级。",
+    "upgradeUnsupported": "开发构建没有发行版本号，无法在这里升级。",
+    "unresolvable": "无法确定最新版本 — 发行注册表不可达，请稍后再试。",
+    "checkFailed": "检查更新失败：{{message}}",
+    "checkFailedFallback": "检查更新失败。",
+    "confirmTitle": "将 {{name}} 升级到 {{version}}？（当前版本 {{current}}）",
+    "confirmDescription": "{{name}} 将重启以应用升级。预计有几分钟的停机时间，进行中的工作会被中断。{{name}} 恢复后此页面会自动重新连接。",
+    "confirmButton": "升级并重启",
+    "upgrading": "正在升级…",
+    "targetChanged": "期间发布了更新的版本（{{version}}）— 请再次确认以升级到该版本。",
+    "upgradeFailed": "升级请求失败：{{message}}",
+    "upgradeFailedFallback": "升级请求失败。",
+    "notesHeading": "新内容",
+    "notesReleased": "发布于 {{date}}",
+    "notesLoading": "正在加载新内容",
+    "notesFailed": "无法加载新内容",
+    "notesMissing": "{{version}} 的发行说明暂不可用。",
+    "notesOnGitHub": "在 GitHub 查看发行说明",
+    "notesPartial": "{{version}} 之前版本的说明不可用，所以这里只列出了本次升级的一部分。",
+    "notesPartialUnknown": "更早版本的说明不可用，所以这里只列出了本次升级的一部分。",
+    "notesShowAll": "显示全部 {{count}} 项",
+    "notesShowFewer": "收起",
+    "notesSeeFull": "在 GitHub 查看完整变更",
+    "restartingBody": "正在升级到 {{version}}。",
+    "restartTimeoutBody": "{{name}} 在 {{minutes}} 分钟后仍未以 {{version}} 版本恢复。升级可能仍在进行，也可能已失败。",
+    "restartTimeoutAction": "前往 Rome Cloud 查看实例状态。",
+    "voiceInput": {
+      "title": "语音输入",
+      "loadFailed": "语音输入信息加载失败",
+      "romeCloudUnreachable": "暂时无法连接 Rome Cloud，语音输入可能无法使用。",
+      "romeCloudNotConfigured": "Rome Cloud 尚未开通语音输入，暂时无法使用。",
+      "romeCloudSignedOut": "Rome Cloud 不接受此 Rome 的登录。请重新登录 Rome Cloud 以使用语音输入。",
+      "microphone": {
+        "title": "麦克风",
+        "description": "在此浏览器中，语音输入使用这个麦克风录音。",
+        "systemDefault": "系统默认",
+        "show": "显示麦克风",
+        "refused": "浏览器已阻止使用麦克风，因此无法列出。请在浏览器的网站设置中允许。"
+      }
+    },
+    "voiceConversation": {
+      "title": "语音对话",
+      "loadFailed": "语音对话设置加载失败",
+      "sampleFailed": "这个声音没能播放，请再试一次。",
+      "playSample": "试听",
+      "stopSample": "停止试听",
+      "loadingSample": "正在准备试听",
+      "voice": {
+        "title": "对话声音",
+        "description": "语音对话时 Rome 用这个声音说话，网页和 iPhone 都一样。选中就会试听。"
+      },
+      "speed": {
+        "title": "对话语速",
+        "description": "语音对话时 Rome 说话的快慢。"
+      },
+      "voices": {
+        "Iris": "女声 · 清晰、耐心",
+        "Grace": "女声 · 美式，平静从容",
+        "Nina": "女声 · 英式，年轻活泼",
+        "Adrian": "男声 · 低沉、沉稳",
+        "Daniel": "男声 · 英式男中音，低沉稳重",
+        "Reid": "男声 · 美式，低沉不急"
+      }
+    }
+  },
+  "voice": {
+    "title": "语音",
+    "terms": {
+      "title": "语音词表",
+      "description": "打开后，语音输入和语音对话会把你的专有词表发给语音识别服务，识别更准。",
+      "toggleLabel": "使用语音词表",
+      "edit": "编辑",
+      "editLabel": "编辑语音词表",
+      "loadFailed": "无法读取语音词表设置。",
+      "saveFailed": "无法保存语音词表设置。"
+    }
+  },
+  "easterEgg": {
+    "closeLabel": "关闭高级彩蛋",
+    "console": "控制台",
+    "artLabel": "高级彩蛋",
+    "estLine": "Est · MMXXVI",
+    "tagline": "Svmmvs · Civitatis"
+  },
+  "devices": {
+    "loadFailed": "设备加载失败",
+    "connectionLabel": "Rome 连接",
+    "connection": {
+      "not_running": "服务未运行",
+      "online": "已连接",
+      "stopped": "空闲",
+      "connecting": "正在连接",
+      "retrying": "正在重连",
+      "revoked": "已从账号移除",
+      "superseded": "连接已被替换",
+      "not_configured": "未配置",
+      "unavailable": "不可用",
+      "incompatible": "需要重启"
+    },
+    "help": {
+      "not_running": "启动此 Rome 实例上的服务后，即可检查已关联的电脑。",
+      "unavailable": "暂时无法获取设备状态，页面会自动重试。",
+      "not_configured": "尚未配置设备访问。将此 Rome 实例关联到 Rome Cloud 后即可准备访问。",
+      "incompatible": "在 Rome 实例上先运行 rome-node daemon stop，再运行 rome-node daemon start。这会重启共享服务，并中断正在进行的设备请求。"
+    },
+    "start": "启动服务",
+    "starting": "正在启动…",
+    "startFailed": "设备服务启动失败",
+    "setup": {
+      "title": "连接设备",
+      "linkDevice": "关联设备",
+      "comingSoon": "即将推出"
+    }
+  }
+}

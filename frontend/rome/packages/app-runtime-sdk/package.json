@@ -1,0 +1,52 @@
+{
+  "name": "@rome-os/app-runtime",
+  "version": "0.11.10",
+  "description": "Runtime SDK for Rome apps",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rome-os/rome.git",
+    "directory": "packages/app-runtime-sdk"
+  },
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./chats": {
+      "types": "./dist/chats.d.ts",
+      "default": "./dist/chats.js"
+    },
+    "./tsconfig.app.json": "./tsconfig.app.json"
+  },
+  "files": [
+    "dist",
+    "tsconfig.app.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.1",
+    "ws": "^8.18.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/sdk-trace-base": "^2.5.1",
+    "@types/ws": "^8.18.0",
+    "typescript": "^5.9.3"
+  }
+}

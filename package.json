@@ -1,0 +1,46 @@
+{
+  "name": "@flowy/pa",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "packageManager": "bun@1.4.0",
+  "workspaces": [
+    "frontend/design-system",
+    "frontend/desktop-bridge",
+    "frontend/assistant-web",
+    "flowy_apps/morning-brief/frontend"
+  ],
+  "scripts": {
+    "dev": "bun --bun vite frontend/assistant-web",
+    "build": "bun --bun vite build frontend/assistant-web",
+    "preview": "bun --bun vite preview frontend/assistant-web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
+    "test:frontend": "bun test --path-ignore-patterns='**/frontend/rome/**' ./frontend/ ./flowy_apps/morning-brief/frontend/",
+    "build:workspace-preview": "bun frontend/checks/candidate.ts",
+    "test:rome-kit": "node frontend/assistant-web/tests/rome-kit.mjs",
+    "test:rome-shell": "node frontend/assistant-web/tests/identity.mjs --shell",
+    "test:identity": "node frontend/assistant-web/tests/identity.mjs",
+    "test:brief:rust": "node frontend/assistant-web/tests/brief-rust.mjs",
+    "test:brief": "node frontend/assistant-web/tests/journey.mjs --brief",
+    "test:journey": "node frontend/assistant-web/tests/journey.mjs",
+    "test:migration": "node frontend/checks/migration.mjs",
+    "test:matrix": "node frontend/assistant-web/tests/matrix.mjs",
+    "check:ipc": "bun frontend/checks/producer.ts",
+    "check:frontend": "bun install --frozen-lockfile && bun frontend/checks/rome.ts && bun frontend/checks/provenance.ts && bun run test:frontend && bun run typecheck && bun run build"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "@types/node": "22.19.7",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.5",
+    "@vitejs/plugin-react": "4.7.0",
+    "typescript": "5.9.3",
+    "vite": "6.4.6",
+    "tailwindcss": "^4.1.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "@tailwindcss/typography": "^0.5.19"
+  },
+  "overrides": {
+    "@radix-ui/react-dialog": "1.1.15"
+  }
+}

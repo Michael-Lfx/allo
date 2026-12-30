@@ -1,0 +1,51 @@
+{
+  "trace": {
+    "archived": "此轮对话的步骤已归档。",
+    "loading": "正在加载追踪…",
+    "retry": "重试",
+    "failed": "错误",
+    "failedWithReason": "错误: {{reason}}",
+    "stoppedByUser": "用户已停止",
+    "thinking": "思考中…",
+    "thoughtFor": "已思考 {{duration}}",
+    "subagents": {
+      "ariaLabel": "已委派的子智能体",
+      "openTrace": "打开 {{agent}} 的追踪",
+      "status": {
+        "running": "运行中",
+        "completed": "已完成",
+        "failed": "失败",
+        "cancelled": "已取消"
+      }
+    },
+    "summary": {
+      "appsUsedSingle": "使用了 {{count}} 个应用",
+      "appsUsedMultiple": "使用了 {{count}} 个应用",
+      "stepsSingle": "{{count}} 步",
+      "stepsMultiple": "{{count}} 步",
+      "joiner": " · ",
+      "stoppedSuffix": " · 已停止",
+      "failedSuffix": " · 错误",
+      "liveAppsSingle": "{{count}} 个应用",
+      "liveAppsMultiple": "{{count}} 个应用",
+      "liveStep": "第 {{count}} 步",
+      "activity": {
+        "usingApp": "使用 {{app}}",
+        "thinking": "思考中…",
+        "responding": "回复中…"
+      }
+    },
+    "drawer": {
+      "title": "追踪",
+      "live": "实时",
+      "ariaLabel": "智能体追踪",
+      "closeAriaLabel": "关闭追踪",
+      "loadFailedHttp": "加载追踪失败 (HTTP {{status}})",
+      "notAvailable": "追踪暂不可用",
+      "loadFailed": "加载追踪失败",
+      "loadFailedReason": "加载追踪失败: {{reason}}",
+      "dumpTitle": "下载原始 trace JSON",
+      "dumpAriaLabel": "下载原始 trace JSON"
+    }
+  }
+}

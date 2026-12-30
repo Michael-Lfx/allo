@@ -1,0 +1,45 @@
+@import "./theme/globals.css";
+@import "./theme/themes.css";
+
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 300; font-display: swap; src: url("./fonts/funnel-sans-latin-300-normal.woff2") format("woff2"); }
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/funnel-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/funnel-sans-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("./fonts/funnel-sans-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Funnel Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("./fonts/funnel-sans-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/petrona-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/petrona-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: normal; font-weight: 600; font-display: swap; src: url("./fonts/petrona-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: normal; font-weight: 700; font-display: swap; src: url("./fonts/petrona-latin-700-normal.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: italic; font-weight: 400; font-display: swap; src: url("./fonts/petrona-latin-400-italic.woff2") format("woff2"); }
+@font-face { font-family: "Petrona"; font-style: italic; font-weight: 500; font-display: swap; src: url("./fonts/petrona-latin-500-italic.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("./fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2"); }
+
+:root {
+  color-scheme: light;
+  --flowy-background: var(--background);
+  --flowy-surface: var(--surface);
+  --flowy-ink: var(--foreground);
+  --flowy-muted: var(--muted-foreground);
+  --flowy-line: var(--border);
+  --flowy-accent: var(--primary);
+  --flowy-dim: var(--overlay);
+}
+
+:root.dark { color-scheme: dark; }
+.flowy-overlay { position: fixed; inset: 0; background: var(--flowy-dim); }
+.flowy-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(25rem, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 1.5rem;
+  border-radius: 1.25rem;
+  background: var(--flowy-surface);
+  box-shadow: 0 12px 72px var(--flowy-dim);
+}
+.flowy-dialog h2 { margin: 0; font-size: 1.2rem; }
+.flowy-dialog p { color: var(--flowy-muted); }

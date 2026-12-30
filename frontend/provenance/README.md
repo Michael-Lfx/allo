@@ -1,0 +1,167 @@
+# Rome 迁入明细
+
+上游 7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b
+
+| 来源 | 目标 | 改动 | 测试 | 许可 |
+|---|---|---|---|---|
+| packages/web/src/lib/themes.ts | frontend/design-system/src/theme/themes.css | Static buildThemeCss output for Ember and Slate, both modes | frontend/checks/rome-kit.test.ts | MIT |
+| packages/ui/src/alert.tsx | frontend/design-system/src/components/alert.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/avatar.tsx | frontend/design-system/src/components/avatar.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/badge.tsx | frontend/design-system/src/components/badge.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/breadcrumb.tsx | frontend/design-system/src/components/breadcrumb.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/button-group.tsx | frontend/design-system/src/components/button-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/button.tsx | frontend/design-system/src/components/button.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/card.tsx | frontend/design-system/src/components/card.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/checkbox.tsx | frontend/design-system/src/components/checkbox.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/cn.ts | frontend/design-system/src/components/cn.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/command.tsx | frontend/design-system/src/components/command.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/context-menu.tsx | frontend/design-system/src/components/context-menu.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/control-size.ts | frontend/design-system/src/components/control-size.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/dialog.tsx | frontend/design-system/src/components/dialog.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/ui/src/dropdown-menu.tsx | frontend/design-system/src/components/dropdown-menu.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/empty-state.tsx | frontend/design-system/src/components/empty-state.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/field.tsx | frontend/design-system/src/components/field.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/filter-chip-group.tsx | frontend/design-system/src/components/filter-chip-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/hover-card.tsx | frontend/design-system/src/components/hover-card.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/icon-button.tsx | frontend/design-system/src/components/icon-button.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/index.ts | frontend/design-system/src/components/index.ts | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/ui/src/input-otp.tsx | frontend/design-system/src/components/input-otp.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/input.tsx | frontend/design-system/src/components/input.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/keyboard-submit.ts | frontend/design-system/src/components/keyboard-submit.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/layout-form.tsx | frontend/design-system/src/components/layout-form.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/layout-list.tsx | frontend/design-system/src/components/layout-list.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/list-row.tsx | frontend/design-system/src/components/list-row.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/page.tsx | frontend/design-system/src/components/page.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/popover.tsx | frontend/design-system/src/components/popover.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/portal-container.ts | frontend/design-system/src/components/portal-container.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/portal.tsx | frontend/design-system/src/components/portal.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/progressive-blur.tsx | frontend/design-system/src/components/progressive-blur.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/radio-group.tsx | frontend/design-system/src/components/radio-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/scroll-area.tsx | frontend/design-system/src/components/scroll-area.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/scroll-edges.tsx | frontend/design-system/src/components/scroll-edges.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/segmented-control.tsx | frontend/design-system/src/components/segmented-control.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/select.tsx | frontend/design-system/src/components/select.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/separator.tsx | frontend/design-system/src/components/separator.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/sheet.tsx | frontend/design-system/src/components/sheet.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/ui/src/skeleton.tsx | frontend/design-system/src/components/skeleton.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/sonner.tsx | frontend/design-system/src/components/sonner.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/spinner.tsx | frontend/design-system/src/components/spinner.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/style-modules.ts | frontend/design-system/src/theme/style-modules.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/styles.css | frontend/design-system/src/theme/styles.css | Scope Tailwind sources to migrated modules | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/switch.tsx | frontend/design-system/src/components/switch.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/table.tsx | frontend/design-system/src/components/table.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/tabs.tsx | frontend/design-system/src/components/tabs.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/textarea.tsx | frontend/design-system/src/components/textarea.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/timestamp.tsx | frontend/design-system/src/components/timestamp.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/toggle.tsx | frontend/design-system/src/components/toggle.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/token-contract.ts | frontend/design-system/src/theme/token-contract.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/toolbar.tsx | frontend/design-system/src/components/toolbar.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/tooltip.tsx | frontend/design-system/src/components/tooltip.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/typography-roles.ts | frontend/design-system/src/theme/typography-roles.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/ui-scale.tsx | frontend/design-system/src/components/ui-scale.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/form-row-skeleton.tsx | frontend/design-system/src/components/form-row-skeleton.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/inline-skeleton.tsx | frontend/design-system/src/components/inline-skeleton.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/reveal-toggle.tsx | frontend/design-system/src/components/reveal-toggle.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/rome-confirm-dialog.tsx | frontend/design-system/src/components/confirm-dialog.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/rome-input-dialog.tsx | frontend/design-system/src/components/input-dialog.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/data-table.tsx | frontend/design-system/src/components/data-table.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/kbd.tsx | frontend/design-system/src/components/kbd.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/mobile-backdrop.tsx | frontend/design-system/src/components/mobile-backdrop.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/stepper.tsx | frontend/design-system/src/components/stepper.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/components/ui/tile.tsx | frontend/design-system/src/components/tile.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
+| packages/web/src/i18n/locales/en/common.json | frontend/assistant-web/src/locales/en/common.json | PA labels plus main greetings and message actions from chat.json and empty preview from files.json | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/en/auth.json | frontend/assistant-web/src/locales/en/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/en/settings.json | frontend/assistant-web/src/locales/en/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/common.json | frontend/assistant-web/src/locales/zh-CN/common.json | PA labels plus main greetings and message actions from chat.json and empty preview from files.json | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/auth.json | frontend/assistant-web/src/locales/zh-CN/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/settings.json | frontend/assistant-web/src/locales/zh-CN/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/shell/AuthGate.tsx | frontend/assistant-web/src/auth/AuthGate.tsx | Gate on confirmed PA session without upstream bootstrap | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/LoginPage.tsx | frontend/assistant-web/src/auth/LoginPage.tsx | Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/ProfileMenu.tsx | frontend/assistant-web/src/shell/ProfileMenu.tsx | PA profile, settings and session logout. Omit unsupported Rome account switching and device grants. | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/FlowyShellLayout.tsx | PA route and session lifecycle host for original RomeShellLayout | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/SettingsTabPage.tsx | frontend/assistant-web/src/shell/SettingsDialog.tsx | Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/chat/Chat.tsx | frontend/assistant-web/src/chat/Chat.tsx | Mount an epoch-scoped transcript and composer | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/ChatComposer.tsx | frontend/assistant-web/src/chat/ChatComposer.tsx | Use PA drafts and one-shot intents only | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/composer/ConciergeComposer.tsx | frontend/assistant-web/src/chat/ConciergeComposer.tsx | Rome concierge row and ChatComposer task grid with PA capability gates | frontend/assistant-web/tests/composer.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeTranscript.tsx | frontend/assistant-web/src/chat/ConciergeTranscript.tsx | Adapt components/chat/concierge-groups.ts five-minute grouping while preserving PA message anchors and ephemeral previews | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeGroup.tsx | frontend/assistant-web/src/chat/ConciergeGroup.tsx | Preserve every origin and raw message | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/MessageList.tsx | frontend/assistant-web/src/chat/MessageList.tsx | Use IPC pages and cumulative live text | frontend/assistant-web/tests/scroll.test.ts | MIT |
+| packages/ui/src/markdown.tsx | frontend/design-system/src/markdown/markdown.tsx | Use non-loading HTML, image and link rendering with local plugins | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/markdown.css | frontend/design-system/src/markdown/markdown.css | Scan workspace package sources and use bundled KaTeX | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/markdown-plugins.ts | frontend/design-system/src/markdown/markdown-plugins.ts | Local dynamic imports only | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/code-highlighter.ts | frontend/design-system/src/markdown/code-highlighter.ts | Resolve Vite TS worker | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/code-highlighter.worker.ts | frontend/design-system/src/markdown/code-highlighter.worker.ts | Run Shiki in dedicated module worker | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/diagram-renderer.ts | frontend/design-system/src/markdown/diagram-renderer.ts | Restrict SVG output to local diagrams | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/mermaid-download-menu.tsx | frontend/design-system/src/markdown/mermaid-download-menu.tsx | Local popover imports, disabled for PA message content | frontend/checks/markdown.test.ts | MIT |
+| packages/web/src/components/concierge/TaskList.tsx | frontend/assistant-web/src/tasks/TaskList.tsx | Select by public taskId and show confirmed projection only | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/components/chat/entries/TaskChatCard.tsx | frontend/assistant-web/src/tasks/TaskChatCard.tsx | Use state, revision and received without inferred status | frontend/assistant-web/tests/task-cards.test.ts | MIT |
+| packages/web/src/components/chat/entries/QuestionCard.tsx | frontend/assistant-web/src/tasks/QuestionCard.tsx | Render current public question only | frontend/assistant-web/tests/task-cards.test.ts | MIT |
+| packages/web/src/components/chat/approval/ApprovalCard.tsx | frontend/assistant-web/src/tasks/ApprovalCard.tsx | Explicit answer buttons bound to current question | frontend/assistant-web/tests/task-cards.test.ts | MIT |
+| packages/web/src/components/chat/entries/SettledCard.tsx | frontend/assistant-web/src/tasks/SettledCard.tsx | Show intake without implying execution | frontend/assistant-web/tests/task-cards.test.ts | MIT |
+| packages/web/src/pages/free/FreeGrid.tsx | frontend/assistant-web/src/shell/FreeGrid.tsx | Main plus one selected independent task | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/pages/free/ToolWorkspace.tsx | frontend/assistant-web/src/tasks/ToolWorkspace.tsx | Responsive workspace by taskId | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/components/file-preview.tsx | frontend/assistant-web/src/files/FilePreview.tsx | Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering | frontend/assistant-web/tests/file-preview.test.ts | MIT |
+| packages/web/src/components/file-browser/FileView.tsx | frontend/assistant-web/src/files/FileView.tsx | Remove path operations and editor. Show exact revision or scoped error. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/FileChip.tsx | frontend/assistant-web/src/files/FileChip.tsx | Open controlled IDs only. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/composer/PendingUploadsList.tsx | frontend/assistant-web/src/files/PendingUploadsList.tsx | Align attachment tray and retain PA upload IDs, parsing and permission states | frontend/assistant-web/tests/composer.test.ts | MIT |
+| packages/web/src/components/chat/outputs/OutputsPanel.tsx | frontend/assistant-web/src/files/OutputsPanel.tsx | Bind reports and latest actions to distinct public references. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/file-browser/DropOverlay.tsx | frontend/assistant-web/src/files/DropOverlay.tsx | Display host selection hint without paths. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/hooks/use-file-drop-area.ts | frontend/assistant-web/src/files/use-file-drop-area.ts | Route host drag events by composer without reading native paths. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/entries/ProviderFailureCard.tsx | frontend/assistant-web/src/chat/ProviderFailureCard.tsx | Map structured E codes to localized reasons without provider controls. | frontend/assistant-web/tests/task-cards.test.ts | MIT |
+| packages/web/src/components/chat/entries/ErrorEventView.tsx | frontend/assistant-web/src/chat/ErrorEventView.tsx | Reuse existing attempt status for conflicts and unconfirmed writes. | frontend/assistant-web/tests/task-cards.test.ts | MIT |
+| packages/web/src/components/chat/ProviderOutageNotice.tsx | frontend/assistant-web/src/chat/ProviderOutageNotice.tsx | Refresh only the failed read in this conversation. | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/projects/ProjectDashboard.tsx | frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx | Display personal credits, exact tooltips, source splits and verified local task links only. | frontend/assistant-web/tests/usage.test.ts | MIT |
+| packages/web/src/components/chat/entries/UsageSummaryView.tsx | frontend/assistant-web/src/usage-dashboard/UsageSummaryView.tsx | Use personal balance and non-overlapping prompt and cached token metrics. | frontend/assistant-web/tests/usage.test.ts | MIT |
+| packages/ui/src/calendar.tsx | frontend/design-system/src/components/calendar.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/ui/src/shadow-scroll.ts | frontend/design-system/src/components/shadow-scroll.ts | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web-content/src/news-item/styles.css | frontend/design-system/src/theme/news.css | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/rome-node-ui/src/styles.css | frontend/design-system/src/theme/node.css | Point Tailwind at original device components | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web/src/globals.css | frontend/design-system/src/theme/globals.css | Local CSS imports and explicit PA sources instead of scanning mock bundles | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web/src/components/auth-screen.tsx | frontend/assistant-web/src/components/auth-screen.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/logo/index.tsx | frontend/assistant-web/src/components/logo/index.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/language-switcher.tsx | frontend/assistant-web/src/components/language-switcher.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/settings-group.tsx | frontend/assistant-web/src/components/settings-group.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/ui/mobile-backdrop.tsx | frontend/assistant-web/src/components/ui/mobile-backdrop.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/slot.tsx | frontend/assistant-web/src/components/slot.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-pane-resize.ts | frontend/assistant-web/src/hooks/use-pane-resize.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-media-query.ts | frontend/assistant-web/src/hooks/use-media-query.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-desktop.ts | frontend/assistant-web/src/hooks/use-desktop.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-chat-list-width.ts | frontend/assistant-web/src/hooks/use-chat-list-width.ts | Local geometry preferences and SSR maximum width fallback | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-coarse-pointer.ts | frontend/assistant-web/src/hooks/use-coarse-pointer.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/use-chat-peek.ts | frontend/assistant-web/src/shell/use-chat-peek.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/use-swipe-sidebar.ts | frontend/assistant-web/src/shell/use-swipe-sidebar.ts | Local media query import and narrow optional event targets for TypeScript | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/ChatListEdge.tsx | frontend/assistant-web/src/shell/ChatListEdge.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/media-query.ts | frontend/assistant-web/src/lib/media-query.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/platform.ts | frontend/assistant-web/src/lib/platform.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/sidebar-shared.ts | frontend/assistant-web/src/shell/sidebar-shared.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/stored-preference.ts | frontend/assistant-web/src/lib/stored-preference.ts | Restrict storage to PA sidebar geometry | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/RomeShellLayout.tsx | Preserve original browser rail, responsive drawer, resize, peek and shortcuts. PA routes and session instead of Electron, cloud, upgrade and voice services. | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/AppGrid.tsx | frontend/assistant-web/src/shell/AppGrid.tsx | Original labelled and compact rail tiles with authorized PA routes and peek | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RecentChats.tsx | frontend/assistant-web/src/shell/RecentChats.tsx | Original header and scroll viewport, main chat and PA snapshot task targets only | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/chat-search-shortcut.ts | frontend/assistant-web/src/lib/chat-search-shortcut.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/ChatSearchDialog.tsx | frontend/assistant-web/src/shell/ChatSearchDialog.tsx | Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/chat/composer/composer-field.tsx | frontend/assistant-web/src/chat/composer-field.tsx | Reuse textarea sizing and Enter handling with PA send and repeat guards | frontend/assistant-web/tests/composer.test.ts | MIT |
+| packages/web/src/hooks/use-stick-to-bottom.ts | frontend/assistant-web/src/chat/use-stick-to-bottom.ts | Use the local scroll container import | frontend/assistant-web/tests/scroll.test.ts | MIT |
+| packages/web/src/lib/scroll-container.ts | frontend/assistant-web/src/chat/scroll-container.ts | Unmodified Rome scroll container | frontend/assistant-web/tests/scroll.test.ts | MIT |
+| packages/web/src/components/chat/ChatBubble.tsx | frontend/assistant-web/src/chat/ChatBubble.tsx | Design system import only | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ChatEmptyState.tsx | frontend/assistant-web/src/chat/ChatEmptyState.tsx | Main greeting using session display name | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeBubble.tsx | frontend/assistant-web/src/chat/ConciergeBubble.tsx | PA message anchors and copy-only actions | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeEmptyState.tsx | frontend/assistant-web/src/chat/ConciergeEmptyState.tsx | Design system import only | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeMessageMeta.tsx | frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx | Time and copy for settled messages | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/CopyMessageButton.tsx | frontend/assistant-web/src/chat/CopyMessageButton.tsx | Local icon and translation imports | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/UserMessageBubble.tsx | frontend/assistant-web/src/chat/UserMessageBubble.tsx | Preserve exact user text with separate PA outputs | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/hooks/use-copy-feedback.ts | frontend/assistant-web/src/chat/use-copy-feedback.ts | Reuse Rome message utility | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/lib/message-timestamp.ts | frontend/assistant-web/src/chat/message-timestamp.ts | Reuse Rome message utility | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/files-pane.tsx | frontend/assistant-web/src/library/FileRow.tsx | Use PA exact version reference and source jump without path actions | frontend/assistant-web/tests/file-preview.test.ts | MIT |
+| packages/web/src/components/chat/ChatCodeBlock.tsx | frontend/assistant-web/src/chat/ChatCodeBlock.tsx | Render inert message content and collapsible code with local copy controls | frontend/assistant-web/tests/chat-history.test.ts | MIT |
+| packages/web/src/components/chat/ChatMarkdown.tsx | frontend/assistant-web/src/chat/ChatMarkdown.tsx | Render inert message content and collapsible code with local copy controls | frontend/assistant-web/tests/chat-history.test.ts | MIT |
+| packages/web/src/components/chat/CollapsibleCard.tsx | frontend/assistant-web/src/chat/CollapsibleCard.tsx | Render inert message content and collapsible code with local copy controls | frontend/assistant-web/tests/chat-history.test.ts | MIT |
+| packages/web/src/components/concierge/ConciergeHeaderStatus.tsx | frontend/assistant-web/src/chat/ConciergeHeaderStatus.tsx | Show the PA identity without synthetic activity | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/concierge/quick-bar/ConciergeQuickBar.tsx | frontend/assistant-web/src/chat/ConciergeQuickBar.tsx | Bind text availability, library and task selection | frontend/assistant-web/tests/composer.test.ts | MIT |
+| packages/web/src/components/files-pane.tsx | frontend/assistant-web/src/library/Library.tsx | Adapt search, scroll area and empty states to PA library | frontend/assistant-web/tests/file-preview.test.ts | MIT |
+| packages/web/src/pages/settings-flat.css | frontend/assistant-web/src/shell/settings-flat.css | Scope flat settings rows to the dialog | frontend/assistant-web/tests/settings-dialog.test.ts | MIT |
+| packages/web/src/components/chat/ChatEdgeBlur.tsx | frontend/assistant-web/src/chat/ChatEdgeBlur.tsx | Use PA design system and local timestamps | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeTimeSeparator.tsx | frontend/assistant-web/src/chat/ConciergeTimeSeparator.tsx | Use PA design system and local timestamps | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/pages/free/tool-tab-fit.ts | frontend/assistant-web/src/tasks/tool-tab-fit.ts | Fit visible tabs including the active task | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/pages/free/tool-tasks.ts | frontend/assistant-web/src/tasks/tool-tasks.ts | Use public task IDs and states for tabs, groups and pane layout | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/components/concierge/TaskGlyph.tsx | frontend/assistant-web/src/tasks/TaskGlyph.tsx | Map projected task states to local design system icons | frontend/assistant-web/tests/split-pane.test.ts | MIT |

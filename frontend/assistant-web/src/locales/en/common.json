@@ -1,0 +1,173 @@
+{
+  "message": {
+    "latest": "View latest",
+    "code": "Code",
+    "copyCode": "Copy code",
+    "copy": "Copy message",
+    "copied": "Copied",
+    "details": "Message details"
+  },
+  "chatEmpty": {
+    "greeting": "Hi {{name}},",
+    "greetingFallback": "Welcome,",
+    "mainHeadline": "What should we get done?"
+  },
+  "brief": "Brief",
+  "overview": "Overview",
+  "accountOnly": "You can view your account and usage. Chat and files are not available in this build.",
+  "appName": "Flowy PA",
+  "chat": "Chat",
+  "shell": {
+    "palette": "Switch theme",
+    "mode": "Toggle dark mode",
+    "locked": "Workspace locked",
+    "details": "Runtime details",
+    "description": "Sign-in is not available in this build. Chats, tasks and files stay locked until you sign in.",
+    "environment": "Environment",
+    "desktop": "Desktop app",
+    "web": "Browser",
+    "close": "Close"
+  },
+  "pa": {
+    "error": {
+      "invalid_input": "Check your input.",
+      "stale_epoch": "Session expired. Sign in again.",
+      "stale_wait": "This question has changed."
+    },
+    "feature": {
+      "denied": "Unavailable",
+      "checking": "Checking…"
+    }
+  },
+  "libraryEmpty": "No files yet",
+  "libraryLoading": "Loading files…",
+  "library": "Library",
+  "usage": "Usage",
+  "text": "Text",
+  "available": "Available",
+  "paneResize": "Resize panes",
+  "taskGroups": {
+    "needs_you": "Needs you",
+    "active": "In progress",
+    "paused": "Paused or unconfirmed",
+    "ended": "Ended"
+  },
+  "tasks": "Tasks",
+  "empty": "No tasks yet",
+  "unconfirmed": "Waiting for workspace data",
+  "balance": "Current balance",
+  "partial": "Known subtotal",
+  "compose": "Message",
+  "send": "Send",
+  "older": "Earlier messages",
+  "retryRead": "Reload messages",
+  "lookup": "Check original request",
+  "staleRevision": "Task changed. Review your draft.",
+  "origin": {
+    "user": "You",
+    "main": "Flowy PA",
+    "work": "Task",
+    "forward": "Forwarded",
+    "report": "Report",
+    "notice": "Notice"
+  },
+  "submission": {
+    "pending": "Submitting…",
+    "accepted": "Received",
+    "notAccepted": "Not accepted. Draft retained.",
+    "unknown": "Unconfirmed",
+    "conflict": "Request conflict. Draft retained."
+  },
+  "version": "Version",
+  "received": "Received version",
+  "backChat": "Back to chat",
+  "question": "More information needed",
+  "approval": "Review this request",
+  "waitSubmitted": "Response accepted. Waiting for an update.",
+  "awaitReceipt": "Updated request accepted, awaiting task receipt.",
+  "staleWait": "This question changed. Check the new request.",
+  "states": {
+    "queued": "Queued",
+    "running": "Running",
+    "paused": "Paused",
+    "waiting": "Waiting",
+    "stopped": "Stopped",
+    "failed": "Failed",
+    "finished": "Run ended",
+    "unknown": "Unconfirmed"
+  },
+  "action": {
+    "pause": "Pause",
+    "resume": "Resume",
+    "stop": "Stop",
+    "approve": "Approve",
+    "decline": "Decline"
+  },
+  "files": {
+    "noRowsToPreview": "No rows to preview.",
+    "attach": "Attach files",
+    "drop": "Drop files here",
+    "preview": "Read only",
+    "loading": "Opening…",
+    "image": "Image preview is unavailable",
+    "original": "Original file",
+    "latest": "View latest",
+    "check": "Check",
+    "cancel": "Cancel",
+    "close": "Close",
+    "receiving": "Receiving",
+    "accepted": "Ready to send",
+    "unknown": "Unconfirmed",
+    "failed": "Failed",
+    "parse": {
+      "pending": "Parse pending",
+      "parsed": "Parsed",
+      "unsupported": "Cannot parse",
+      "failed": "Parsing failed"
+    },
+    "UNSUPPORTED": "Unsupported format",
+    "NOT_FOUND": "File not found",
+    "ASSET_CHANGED": "File version mismatch",
+    "PREVIEW_LIMIT": "Preview exceeds 2 MiB",
+    "UNAVAILABLE": "File unavailable"
+  },
+  "invalidRequest": "Check your input. A single turn can create at most four tasks.",
+  "unsupportedRequest": "This action is unsupported",
+  "messagesUnavailable": "Could not read these messages.",
+  "byName": "Search by file name",
+  "searchFiles": "Search",
+  "sourceTask": "Original request",
+  "sourceMessage": "Original message",
+  "moreFiles": "More files",
+  "noFiles": "No matching files",
+  "linkedUnavailable": "Original copy unavailable",
+  "continueSource": "Continue looking for the original message",
+  "missingSource": "Could not locate the original message in these pages.",
+  "openTask": "Open task",
+  "nav": {
+    "chatList": "Chat list",
+    "openSidebar": "Open sidebar",
+    "closeSidebar": "Close sidebar",
+    "expandSidebar": "Expand sidebar",
+    "expandSidebarShortcut": "Expand sidebar ({{shortcut}})",
+    "collapseSidebar": "Collapse sidebar",
+    "collapseSidebarShortcut": "Collapse sidebar ({{shortcut}})",
+    "settings": "Settings"
+  },
+  "profile": {
+    "signOut": "Log out",
+    "menuLabel": "Account"
+  },
+  "language": {
+    "label": "Language"
+  },
+  "sidebar": {
+    "hideNames": "Hide names",
+    "showNames": "Show names",
+    "resizeChatList": "Resize chat list",
+    "search": "Search",
+    "searchScope": "Search pages and task titles",
+    "clear": "Clear",
+    "noResult": "No results"
+  }
+}
