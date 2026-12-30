@@ -24,13 +24,10 @@
 }
 .preferences-dialog p { font-size: .875rem; margin: .8rem 0; overflow-wrap: anywhere; }
 .chat-page { display:flex; flex-direction:column; min-height:0; height:100%; }
-.chat-context { display:flex; justify-content:space-between; padding:.8rem 1rem; color:var(--muted-foreground); font-size:.85rem; }
 .free-grid { display:grid; grid-template-columns:minmax(0,1fr); height:100%; }
 .free-grid[data-open=true] { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 .free-grid > * { min-height:0; min-width:0; }
-.chat-context { gap:.75rem; align-items:center; }
-.chat-context > span { flex:none; }
-.task-list { display:flex; gap:.5rem; overflow:auto; }
+.task-list { display:flex; flex-direction:column; width:100%; max-height:min(20rem,45vh); gap:.5rem; overflow:auto; }
 .task-list button { max-width:14rem; flex:none; text-align:left; border-radius:.7rem; background:var(--surface); padding:.45rem .7rem; }
 .task-list button[aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--ring); }
 .task-list span, .task-list small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

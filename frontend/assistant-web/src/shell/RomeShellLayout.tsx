@@ -409,7 +409,11 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
             } as CSSProperties
           }
         >
-          {!hideSidebar ? (
+          {!hideSidebar && onChat && !app.targetTask ? (
+            <div data-mobile-header className="absolute left-2 top-[calc(var(--rome-safe-area-top)+0.875rem)] z-20 flex gap-1 md:hidden">
+              {leadingButtons("rounded-full border border-border/60 bg-surface/95 shadow-1 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80")}
+            </div>
+          ) : !hideSidebar ? (
             <header
               data-mobile-header
               className="sticky top-0 z-10 flex h-[var(--rome-mobile-header-height)] shrink-0 flex-col border-b border-border bg-background px-2 pt-safe md:hidden"

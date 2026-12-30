@@ -212,7 +212,9 @@ try {
   await main.getByText("闰年二月有 29 天。").waitFor();
   await send(main,"两件各自到哪一步？");
   await main.getByText("两项均在运行，已实收第一版。").waitFor();
-  assert.equal(await main.locator(".task-list button").count(),2);
+  await main.locator("[data-quick-tasks]").click();
+  assert.equal(await page.locator(".task-list button").count(),2);
+  await page.keyboard.press("Escape");
   assert.deepEqual(tasks.map(t=>t.state),["running","running"]);
   // Deliberately use the same title for both tasks. The source identifies B.
   tasks[1].latest=original;

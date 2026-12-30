@@ -233,7 +233,9 @@ function simulatedPort(){
 
 async function verifyWorkspace(page,history) {
    const main=page.locator(".chat-page");
-   await main.locator(".task-list button").nth(1).waitFor();
+   await main.locator("[data-quick-tasks]").click();
+   await page.locator(".task-list button").nth(1).waitFor();
+   await page.keyboard.press("Escape");
    const original=main.locator(".message[data-origin=user]").filter({hasText:"深圳行程"});
    await original.locator(".open-source-task").waitFor();
    await original.locator(".file-chip").click();

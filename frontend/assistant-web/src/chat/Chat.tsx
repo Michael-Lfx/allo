@@ -1,4 +1,5 @@
 import { cn } from "@flowy/design-system";
+import { ConciergeHeaderStatus } from "./ConciergeHeaderStatus";
 import { DraftGreeting } from "./ChatEmptyState";
 import { ConciergeEmptyState } from "./ConciergeEmptyState";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -31,12 +32,14 @@ function ChatBody({app, chat}:{app:SessionController;chat:Transcript}) {
   return (
     <div className="chat-panel @container/chat relative flex h-full min-h-0 min-w-0 overflow-hidden bg-chat-canvas [--background:var(--chat-canvas)]">
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {!task && <ConciergeHeaderStatus/>}
         {task && <>
           <header><h1>{task.title}</h1></header>
           <TaskChatCard task={task} queue={app.inputs}/>
         </>}
         <div className={cn(
           "@container/transcript relative flex min-h-0 flex-1 flex-col",
+          !task && "concierge-header-clear",
           blankPage && "overflow-y-auto",
         )}>
           {blankPage ? (
