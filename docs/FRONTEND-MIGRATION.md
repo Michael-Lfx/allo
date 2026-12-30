@@ -1,4 +1,8 @@
-# Rome 前端全量迁移方案 · main-latest v4
+# Rome 前端全量迁移方案 · main-latest v5
+
+> **v5 · 1:1 高保真移植**　以固定提交实际运行的 Rome 为准。独立分支 `feat/pa-rome-ui-parity` 承接第 1 批 `f2b6a0437`。UI 专项 Epic 负责逐页对照和独立签收，[#877](https://github.com/Michael-Lfx/allo/issues/877) 保留前端工程、业务和回归记录，[#878](https://github.com/Michael-Lfx/allo/issues/878) 提供后端与桌面契约。旧版的简化设计和取消截图条款失效。
+>
+> **改动边界**　只替换业务数据和后端调用。沿用原版 JSX、DOM、样式层叠、图标、文案层级、尺寸、动效、交互和断点。不得另写近似外壳、改单列导航、重排工具条或以全局覆盖模拟原版。安全、授权与真实状态仍按 PA 契约执行。缺少对应状态时按[逐页验收](FRONTEND-VISUAL.md)单列，未找到可复用的原组件或插槽就登记缺口，不自行设计。
 
 > **先全量迁入前端文件，再接 Flowy 数据和后端，最后补齐 PA 状态。** 直接复用 Rome 原版 React UI/UX，不重写页面。以 [逐路径清单](FRONTEND-SOURCE-FILES.tsv) 和 [八批计划与验收](FRONTEND-VISUAL.md) 为准。以下移除、禁用、延后等约束只适用于 PA 运行时。上游文件统一保留并追踪。
 
@@ -132,7 +136,7 @@ flowchart TD
 
 [来源索引](FRONTEND-INVENTORY.md) 和 [Git 文件清单](FRONTEND-SOURCE-FILES.tsv) 已迁入并逐项核验 2,108 条上游路径，含整包、应用前端、资源、测试和工具。[第 0 批](FRONTEND-VISUAL.md)原始提交 `6ed138e20` 已保留目录和源码，独立复验人待指定。第 1 批 `f2b6a0437` 已接入原版组件导出、全局 CSS、双主题与本地字体，作者自检通过，独立复验待指定。第 2–7 批继续接入页面与业务。必须能从正式入口追踪到迁入组件。
 
-新增 PA 状态先复用原组件、插槽和交互 Hook，缺少时做最小增量扩展。以任务状态表、IPC 契约和权限为准。现有简化展示层不再作为迁移起点。
+新增 PA 状态先复用原组件、插槽和交互 Hook，没有对应展示时记录阻塞，禁止自行设计。以任务状态表、IPC 契约和权限为准。现有简化展示层不再作为迁移起点。
 
 ### 4.2 目标三层物理架构与 B1 导入红线
 
@@ -246,7 +250,7 @@ frontend/
 - 前端提供只读校验命令，集成负责人接入 CI。用缺少许可、SHA 偏离决策 1、迁入文件漏登或目标路径失效的反例验证检查会失败。检查时比对 Markdown 明细，不自动改写。W09 的离线运行、包体与桌面交互另验。
 - 提炼上游 `scripts/check-token-contract.mjs` / `check-tailwind-policy.mjs` 进入前端 CI，拦截硬编码色值与漏配语义令牌。
 - 仅在 `import.meta.env.DEV` 下提供样本画廊读取 [contract-v1.examples.json](contract-v1.examples.json)，生产构建静态剔除（B1）。
-- 按 [逐页验收方法](FRONTEND-VISUAL.md) 检查 React 来源、导入链、DOM、计算样式、布局和行为。取消截图及像素门槛。PA 扩展状态与真实窗口另验。
+- 按 [逐页验收方法](FRONTEND-VISUAL.md) 检查 React 来源、导入链、DOM、计算样式、布局和行为。每页、每状态必须提交 Rome 原图、Flowy 实图、差异图和同条件复跑记录。未解释差异为零且非作者复验通过才可签收。PA 扩展状态与真实窗口另验。
 
 ---
 

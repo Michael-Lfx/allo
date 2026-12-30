@@ -2,7 +2,9 @@
 
 **当前清单见 [FRONTEND-SOURCE-FILES.tsv](FRONTEND-SOURCE-FILES.tsv)，已迁入并逐项核验 2,108 条路径。** 取自 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`，范围、存放、复核及状态补齐见 [全量迁入计划](FRONTEND-VISUAL.md)。原始目标统一为 `frontend/rome/<rome_path>`，模式与内容零差异。第 1 批 [W09 运行时来源表](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/README.md) 共 113 项，另列 [14 个本地 WOFF2 文件](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/fonts.json) 的版本、许可和 SHA-256。
 
-> **下文为旧版业务适配分析，保留供定位耦合使用。** 全部前端文件均纳入，包括原表中标记不迁、删除、移除或暂缓的文件。以下分类和数量不再用于选取文件或确定完成度。依赖启用以 v4 运行时规则为准。
+> **1:1 视觉追踪**　每个目标页面按[页面和状态登记](FRONTEND-VISUAL.md#页面和状态登记)关联原路由、组件源路径、样式来源、实际渲染路径、数据适配位置及三张对照图。2,108 个文件核验和 W09 只证明来源。历史表中的极简外壳、删改可见控件或统一替换图标等建议不得作为实施授权。
+>
+> **下文为旧版业务适配分析，保留供定位耦合使用。** 全部前端文件均纳入，包括原表中标记不迁、删除、移除或暂缓的文件。以下分类和数量不再用于选取文件或确定完成度。依赖启用以 v5 运行时规则为准。
 
 ## 一、旧版核心源码统计
 

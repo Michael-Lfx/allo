@@ -58,7 +58,7 @@ P0 从正式安装入口登录、重挂、登出及重启。P1 用两份同名�
 | 需要判断的问题 | 以哪份文档为准 |
 |---|---|
 | 哪些旧库只读参考，哪些能力提取 | [包裁决](docs/CRATES.md) · [依赖快照](docs/DEPENDENCIES.md) |
-| 上游前端全量迁移、组件库、样式主题与依赖包怎么迁 | [前端全量迁移方案](docs/FRONTEND-MIGRATION.md) · [Rome 全量迁入与 CSS、交互验收](docs/FRONTEND-VISUAL.md) · [上游文件清单](docs/FRONTEND-SOURCE-FILES.tsv) · [逐文件来源索引](docs/FRONTEND-INVENTORY.md) |
+| 上游前端全量迁移、组件库、样式主题与依赖包怎么迁 | [前端全量迁移方案](docs/FRONTEND-MIGRATION.md) · [Rome 1:1 移植、逐页截图对比与交互验收](docs/FRONTEND-VISUAL.md) · [上游文件清单](docs/FRONTEND-SOURCE-FILES.tsv) · [逐文件来源索引](docs/FRONTEND-INVENTORY.md) |
 | 上游页面如何去掉第三方登录和模型选择 | [逐文件清单](docs/PROVIDER-INVENTORY.md) · [公开数据](docs/PROVIDER.md) |
 | 上传、资料库、对话指定目录、联网与主动服务 | [能力边界](docs/CAPABILITIES.md) · [内置应用指南](flowy_apps/AGENTS.md) |
 | 个人积分、Token、跨账号统计 | [用量中心](docs/USAGE-CENTER.md) |
