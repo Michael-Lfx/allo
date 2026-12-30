@@ -1,4 +1,4 @@
-# Rome 前端全量迁移方案 · main-latest v5
+# Rome 前端全量迁移方案 · main-latest v6
 
 > **v6 · 批量迁移与代码验证**　按固定提交的源码和依赖关系划分批次。独立分支 `feat/pa-rome-ui-parity` 承接第 1 批 `f2b6a0437`。[#881](https://github.com/Michael-Lfx/allo/issues/881) 负责批次检查和独立签收，[#877](https://github.com/Michael-Lfx/allo/issues/877) 保留前端工程、业务和回归记录，[#878](https://github.com/Michael-Lfx/allo/issues/878) 提供后端与桌面契约。
 >
