@@ -107,7 +107,7 @@ export function Library({app}:{app:SessionController}) {
           <span aria-hidden>{t("libraryLoading")}</span>
         </div>
       ) : view.searchFailed ? (
-        <Button variant="outline" onClick={()=>void files.search(view.query)}>{t("retryRead")}</Button>
+        <Button variant="outline" onClick={()=>void files.search(view.query,!!view.cursor)}>{t("retryRead")}</Button>
       ) : view.cursor ? (
         <Button variant="outline" onClick={()=>void files.search(view.query,true)}>{t("moreFiles")}</Button>
       ) : !view.items.length && (

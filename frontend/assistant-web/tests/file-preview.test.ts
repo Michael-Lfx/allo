@@ -39,3 +39,10 @@ test("V08 Rome file rows keep a distinct version and independent source action",
     expect(html.match(/<button/g)).toHaveLength(2);
   }
 });
+
+test("V07 long tables keep column headings visible and the final row readable",()=>{
+  const html=read("long.tsv","index\tdata\n"+Array.from({length:800},(_,i)=>i+"\trow-"+i).join("\n"));
+  expect(html.match(/<tr/g)).toHaveLength(801);
+  expect(html).toContain("row-799");
+  expect(html.includes('<thead class="sticky top-0')).toBe(true);
+});
