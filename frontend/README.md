@@ -1,5 +1,11 @@
 # Flowy PA 前端 · 00 / 00A / 03
 
+> [全量迁入与验收](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-VISUAL.md) · [文件清单](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-SOURCE-FILES.tsv) · [#877](https://github.com/Michael-Lfx/allo/issues/877)。第 0 批全量迁入 Rome `7a2e7456b` 前端文件，直接沿用 React UI/UX，再替换业务数据和后端调用，补齐 PA 独有状态。T 编号用于接线和业务验收。按组件来源、DOM、计算样式及行为验证，取消截图门槛。独立复验人待指定。
+
+**第 0 批作者自检**　[原始提交 6ed138e20](https://github.com/Michael-Lfx/allo/commit/6ed138e20361f23d5dc8274ca5a7ff71f31aac8c) 已按[本地清单](ROME-SOURCE-FILES.tsv)迁入 2,108 个文件。目标为 `frontend/rome/<rome_path>`，路径、模式、Git blob 全部一致。运行 `bun frontend/checks/rome.ts` 只读复查文件内容。首次空目录报 `Missing Rome file DESIGN.md`，导入后通过。两个可执行脚本保留 100755，ASCII 图案字符串保留行尾填充。
+
+原始目录保留 MIT LICENSE 和 5 份录制应用许可说明。上游包管理文件、公开域名配置、模拟数据及测试均为来源材料，不接入 PA 构建或生产服务。PA 测试仅排除该原始树，仍使用根 Bun 锁。原版 React 尚未挂载，动态依赖和发布资源许可随接线继续核查。下一批接入共享样式与组件。独立复验人待指定。
+
 在仓根使用 Bun 1.4.0。首次开发先执行 `bun install --frozen-lockfile`。只有仓根维护 Bun 工作区、清单入口与 `bun.lock`。
 
 | 仓根命令 | 用途 |

@@ -15,7 +15,7 @@
     "build": "bun --bun vite build frontend/assistant-web",
     "preview": "bun --bun vite preview frontend/assistant-web",
     "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
-    "test:frontend": "bun test ./frontend/ ./flowy_apps/morning-brief/frontend/",
+    "test:frontend": "bun test --path-ignore-patterns='**/frontend/rome/**' ./frontend/ ./flowy_apps/morning-brief/frontend/",
     "build:workspace-preview": "bun frontend/checks/candidate.ts",
     "test:identity": "node frontend/assistant-web/tests/identity.mjs",
     "test:brief:rust": "node frontend/assistant-web/tests/brief-rust.mjs",
@@ -23,7 +23,7 @@
     "test:journey": "node frontend/assistant-web/tests/journey.mjs",
     "test:matrix": "node frontend/assistant-web/tests/matrix.mjs",
     "check:ipc": "bun frontend/checks/producer.ts",
-    "check:frontend": "bun install --frozen-lockfile && bun frontend/checks/provenance.ts && bun run test:frontend && bun run typecheck && bun run build"
+    "check:frontend": "bun install --frozen-lockfile && bun frontend/checks/rome.ts && bun frontend/checks/provenance.ts && bun run test:frontend && bun run typecheck && bun run build"
   },
   "devDependencies": {
     "@types/bun": "1.4.0",
