@@ -448,11 +448,12 @@ async fn a_notice_with_other_text_is_not_a_receipt_for_the_edited_reminder() {
         text: "原提醒".into(),
     };
     let p = save(&h, plan.clone(), 0).unwrap();
-    h.publish_notice("once/daily", "原提醒").unwrap();
     plan.purpose = Purpose::Once {
         text: "修订后提醒".into(),
     };
     let edited = save(&h, plan, p.revision).unwrap();
+    // Recreate an old mismatched publication without editing a sent plan.
+    h.publish_notice("once/daily", "原提醒").unwrap();
     let now = timestamp("2024-03-01T01:00:00Z");
     assert_eq!(
         check(&h, &w, &w, &edited, now, now).await.unwrap(),

@@ -172,6 +172,113 @@ async fn wake_progresses_past_a_bad_receipt_and_a_corrupt_page_boundary() {
 }
 
 #[tokio::test]
+async fn an_alert_only_runs_after_its_single_reminder_is_sealed() {
+    struct Alert<'a>(&'a Harness, &'a Controlled, Result<bool, String>);
+    impl Notifications for Alert<'_> {
+        fn send(&self, id: &str) -> Result<bool, String> {
+            self.1.alerts.fetch_add(1, Ordering::SeqCst);
+            let original = load(self.0, "sent").unwrap();
+            let message = self.0.notice_get("once/sent").unwrap().unwrap();
+            assert_eq!(message.id, id);
+            assert_eq!(original.last.as_deref(), Some("2024-03-01"));
+            assert_eq!(
+                original.outcome,
+                Some(Effect::Delivered {
+                    message_id: id.to_owned(),
+                    notification: Notification::Unknown
+                })
+            );
+            let mut late = original.plan;
+            late.time = "10:00".into();
+            assert_eq!(
+                save(self.0, late, original.revision).unwrap_err(),
+                "retired schedule"
+            );
+            self.2.clone()
+        }
+    }
+    for (reply, expected) in [
+        (Ok(true), Notification::Accepted),
+        (Ok(false), Notification::Failed),
+        (Err("receipt lost".into()), Notification::Unknown),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let work = Controlled::new();
+        let now = timestamp("2024-03-01T01:00:00Z");
+        let h = open(root.path());
+        let saved = save(&h, reminder("sent"), 0).unwrap();
+        let result =
+            check(&h, &work, &Alert(&h, &work, reply), &saved, now, now)
+                .await
+                .unwrap();
+        let id = h.notice_get("once/sent").unwrap().unwrap().id;
+        let effect = Effect::Delivered {
+            message_id: id.clone(),
+            notification: expected.clone(),
+        };
+        assert_eq!(result, Check::Recorded(effect.clone()));
+        drop(h);
+        let h = open(root.path());
+        wake(&h, &work, &work, &mut None, now, now).await.unwrap();
+        let retained = load(&h, "sent").unwrap();
+        assert_eq!(retained.plan, saved.plan);
+        assert_eq!(retained.outcome, Some(effect));
+        let receipt = h
+            .app_store("due")
+            .unwrap()
+            .transaction(|tx| tx.get(&format!("notification/{id}")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Notification>(&receipt).unwrap(),
+            expected
+        );
+        assert_eq!(h.snapshot().unwrap().messages.len(), 1);
+        assert_eq!(work.alerts.load(Ordering::SeqCst), 1);
+        assert_eq!(work.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn switching_after_main_commit_never_alerts_the_new_session() {
+    struct SwitchAfterCommit<'a>(&'a Harness);
+    impl BriefWork for SwitchAfterCommit<'_> {
+        fn current(&self) -> Option<Grant> {
+            let published =
+                self.0.notice_get("once/switched").unwrap().is_some();
+            Some(owner(if published { "second" } else { "first" }))
+        }
+        async fn start(&self, _: WorkInput) -> WorkResult {
+            panic!("fixed reminder started a job")
+        }
+        async fn lookup(&self, _: WorkInput) -> WorkResult {
+            panic!("fixed reminder queried a job")
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let h = open(root.path());
+    let w = Controlled::new();
+    let now = timestamp("2024-03-01T01:00:00Z");
+    let saved = save(&h, reminder("switched"), 0).unwrap();
+    let check = check(&h, &SwitchAfterCommit(&h), &w, &saved, now, now)
+        .await
+        .unwrap();
+    let id = h.notice_get("once/switched").unwrap().unwrap().id;
+    let expected = Effect::Delivered {
+        message_id: id,
+        notification: Notification::Unknown,
+    };
+    assert_eq!(check, Check::Recorded(expected.clone()));
+    assert_eq!(w.alerts.load(Ordering::SeqCst), 0);
+    drop(h);
+    let h = open(root.path());
+    wake(&h, &w, &w, &mut None, now, now).await.unwrap();
+    assert_eq!(load(&h, "switched").unwrap().outcome, Some(expected));
+    assert_eq!(h.snapshot().unwrap().messages.len(), 1);
+    assert_eq!(w.alerts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn wake_never_uses_a_replacement_grant_for_the_next_record() {
     struct Switch<'a>(&'a Controlled);
     impl Notifications for Switch<'_> {
