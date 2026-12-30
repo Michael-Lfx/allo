@@ -1134,6 +1134,11 @@ async fn two_documents_reverse_commission_research_first() {
     two_documents(1, 0, false).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_documents_reverse_commission_research_first_with_progress() {
+    two_documents(1, 0, true).await;
+}
+
 fn by_source<'a>(s: &'a Snapshot, source: &str) -> &'a Task {
     assert_eq!(s.tasks.len(), 2);
     s.tasks

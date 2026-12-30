@@ -37,12 +37,19 @@ enum Cut {
     AfterShow,
     PendingReport,
     MainEof,
+    ResumedReview,
     LostSubmit,
 }
 
 impl Cut {
     const fn report_ready(self) -> bool {
-        matches!(self, Self::PendingReport | Self::MainEof | Self::LostSubmit)
+        matches!(
+            self,
+            Self::PendingReport
+                | Self::MainEof
+                | Self::ResumedReview
+                | Self::LostSubmit
+        )
     }
 }
 
@@ -120,7 +127,7 @@ fn open(root: &Path, cut: Option<Cut>, probe: &Arc<Probe>) -> Harness {
             return rx;
         }
         if input == HOLD {
-            assert_eq!(cut, Some(Cut::MainEof));
+            assert!(matches!(cut, Some(Cut::MainEof | Cut::ResumedReview)));
             drop(tx);
             return rx;
         }
@@ -225,16 +232,42 @@ async fn child(root: &Path, cut: Cut) {
         .await
         .unwrap();
     let settled = wait(&h, |s| s.messages[0].status == "done").await;
-    let s = if cut == Cut::MainEof {
+    let s = if matches!(cut, Cut::MainEof | Cut::ResumedReview) {
         let hold = h.submit(HOLD).unwrap();
-        wait(&h, |s| {
+        let held = wait(&h, |s| {
             s.messages
                 .iter()
                 .any(|m| m.id == hold && m.status == "interrupted")
         })
-        .await
+        .await;
+        assert_eq!(held.tasks[0].status, "interrupted");
+        assert_eq!(held.tasks[0].pending_input.as_ref(), Some(&hold));
+        held
     } else {
         settled
+    };
+    let s = if cut == Cut::ResumedReview {
+        save(root, "held.json", &s, &probe);
+        let request = h.submit(RESEND).unwrap();
+        tokio::time::timeout(LIMIT, probe.blocked.notified())
+            .await
+            .unwrap();
+        let resumed = wait(&h, |s| {
+            s.messages
+                .iter()
+                .any(|m| m.id == request && m.status == "done")
+        })
+        .await;
+        // A new review owns exactly the same sealed draft, never a new Work revision.
+        let mut expected = json!(&s.tasks[0]);
+        expected["status"] = json!("pending_report");
+        expected["pending_input"] = Value::Null;
+        expected["review_attempt"] =
+            json!(expected["review_attempt"].as_u64().unwrap() + 1);
+        assert_eq!(json!(&resumed.tasks[0]), expected);
+        resumed
+    } else {
+        s
     };
     assert_eq!(s.tasks.len(), 1);
     let task = &s.tasks[0];
@@ -247,7 +280,8 @@ async fn child(root: &Path, cut: Cut) {
         task.status,
         match cut {
             Cut::MainEof => "interrupted",
-            Cut::PendingReport | Cut::LostSubmit => "pending_report",
+            Cut::PendingReport | Cut::ResumedReview | Cut::LostSubmit =>
+                "pending_report",
             _ => "running",
         }
     );
@@ -263,6 +297,15 @@ async fn child(root: &Path, cut: Cut) {
         assert_eq!(count("chat_start"), 1);
         assert_eq!(count("write"), usize::from(cut != Cut::BeforeWrite));
         assert_eq!(count("execute_action"), task.staged.len());
+        assert_eq!(
+            count("chat_resume"),
+            usize::from(cut == Cut::ResumedReview)
+        );
+        assert_eq!(
+            calls.iter().filter(|e| e["role"] == "report").count(),
+            usize::from(cut.report_ready())
+                + usize::from(cut == Cut::ResumedReview)
+        );
     }
     assert!(s.messages.iter().all(|m| m.assets.is_empty()));
     for a in &task.staged {
@@ -548,3 +591,4 @@ recovery_case!(shown_before_provider_reply, AfterShow);
 recovery_case!(pending_report, PendingReport);
 recovery_case!(main_eof, MainEof);
 recovery_case!(lost_submit_response, LostSubmit);
+recovery_case!(interrupted_during_explicit_resend, ResumedReview);
