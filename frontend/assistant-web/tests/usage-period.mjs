@@ -42,6 +42,15 @@ try {
   await page.evaluate(()=>usage.login("C","777"));
   assert.equal(await balance.innerText(),"777");
   console.log("UC05: period totals independent of latest balance, cleared on session switch");
+  await page.evaluate(()=>usage.trend());
+  assert.equal(await page.locator(".usage-cards .bg-surface-muted").count(),4);
+  const chart=page.locator(".recharts-bar-rectangle path").last();
+  await chart.waitFor();
+  await chart.hover();
+  await page.getByRole("status").getByText("71234567890123456",{exact:true}).waitFor();
+  await page.locator(".usage-dashboard [role=group]").last().locator("button").last().click();
+  await page.locator(".recharts-bar").waitFor({state:"detached"});
+  console.log("V10: Rome stat cells, exact bar tooltip and missing token series");
 } finally {
   await browser.close();
 }
