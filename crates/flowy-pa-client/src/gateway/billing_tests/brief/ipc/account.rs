@@ -2,6 +2,86 @@ use super::*;
 use std::io::Write;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn same_text_briefs_follow_the_call_month_across_two_pages() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = publish_pair(root.path()).await;
+    let (pa, epoch, listener) = login(root.path(), 1).await;
+    let feb = "2028-02-29T23:59:59.999Z";
+    let mar = "2028-03-01T00:00:00Z";
+    for (index, period, conflict_receipt, amount) in [
+        (0, "month", None, None),
+        (0, "days14", None, Some("4")),
+        (1, "month", None, Some("11")),
+        (1, "days14", None, Some("11")),
+        (1, "month", Some(mar), None),
+        (1, "days14", Some(mar), None),
+        (1, "days14", Some(feb), None),
+    ] {
+        let (message, turn) = pair[index].clone();
+        let server = listener.try_clone().unwrap();
+        let worker = std::thread::spawn(move || {
+            account_window(&server, period == "month");
+            let row = |chat, cost, at: &str| {
+                json!({"chat_id":chat,"model_name":IDS[0],"channel_model_id":17,
+                    "credit_consumed":cost,"created_at":at})
+            };
+            let mut first: Vec<_> =
+                (33..=231).rev().map(|n| row(n, 1, AT)).collect();
+            first.push(row(32, 11, mar));
+            response(
+                &server,
+                "GET /model/calls?page=1&pageSize=200 ",
+                json!({"total":201,"list":first}),
+            );
+            // Neither row may win, even if the receipt matches that row.
+            let last =
+                row(if conflict_receipt.is_some() { 32 } else { 31 }, 4, feb);
+            response(
+                &server,
+                "GET /model/calls?page=2&pageSize=200 ",
+                json!({"total":201,"list":[last]}),
+            );
+            let (chat, at) = [(31, feb), (32, mar)][index];
+            let at = conflict_receipt.unwrap_or(at);
+            response(
+                &server,
+                &format!("GET /credits/usageByTurn?turnId={turn} "),
+                json!({"turnId":turn,"callCount":1,"creditsConsumed":70,"calls":[{
+                    "chatId":chat,"modelName":IDS[0],"channelModelId":17,
+                    "creditConsumed":70,"callStatus":"SUCCESS","createdAt":at
+                }]}),
+            );
+        });
+        let query =
+            request(&epoch, json!({"period":period,"briefMessageId":message}));
+        let reply = pa.pa_usage_get(query.clone()).await.unwrap();
+        worker.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        let state = if amount.is_some() {
+            "partial"
+        } else {
+            "unknown"
+        };
+        assert_eq!(
+            reply["data"]["brief"],
+            json!({"messageId":message,"calls":{"state":state,"value":amount.map(|_|"1")},
+                "spent":{"state":state,"value":amount}})
+        );
+        assert_eq!(reply["data"]["spent"]["value"], "15");
+        assert!(
+            pa.gate
+                .running(epoch.as_str().unwrap())
+                .is_ok_and(|v| v.is_none())
+        );
+        no_request(&listener);
+        println!(
+            "\nbrief_period_wire {}",
+            json!({"request":query,"response":reply})
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn truncated_body_keeps_explicit_rejection_distinct_from_a_missing_balance()
  {
     let root = tempfile::tempdir().unwrap();
