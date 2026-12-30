@@ -108,7 +108,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
               data-submission-status={attempt.status}
               className={cn(
                 "mb-2 flex w-full flex-wrap items-center gap-2 rounded-12 border border-border bg-surface/95 px-3 text-ui text-foreground shadow-1 backdrop-blur-md supports-[backdrop-filter]:bg-surface/85",
-                attempt.status === "unknown" ? "py-1.5" : "py-2",
+                attempt.status === "unknown" ? "py-1.5 @max-[21rem]/chat:px-1 @max-[21rem]/chat:gap-1" : "py-2",
               )}
             >
               <svg
@@ -121,7 +121,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
                 aria-hidden
                 className={cn(
                   "size-4 shrink-0",
-                  attempt.status === "unknown" ? "text-warning-fg" : "text-destructive",
+                  attempt.status === "unknown" ? "text-warning-fg @max-[21rem]/chat:hidden" : "text-destructive",
                 )}
               >
                 <circle cx="12" cy="12" r="10" />

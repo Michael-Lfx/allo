@@ -150,6 +150,11 @@ async function capture(browser, port, isRome, config, themeName) {
             el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight))))
           throw Error("Clipped attachment status");
       }
+      if (!isRome && state === "failure") {
+        const banner = page.locator('[data-submission-status="unknown"]');
+        if (Math.round((await banner.boundingBox()).height) !== 38)
+          throw Error("Unexpected wrapped status in the interrupted send fixture");
+      }
       const submit = isRome ? "/api/chat/sessions/demo/turns" : "pa_input_submit";
       if (trace.filter(call => call === submit).length !== (state === "failure" ? 1 : 0))
         throw Error("Unexpected submission count");
