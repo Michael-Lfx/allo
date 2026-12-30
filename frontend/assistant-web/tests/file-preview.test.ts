@@ -1,0 +1,41 @@
+import {expect, test} from "bun:test";
+import {createElement} from "react";
+import {renderToStaticMarkup} from "react-dom/server";
+import "../src/i18n";
+import {FilePreview} from "../src/files/FilePreview";
+
+function read(name:string, text:string) {
+  return renderToStaticMarkup(createElement(FilePreview,{file:{name,text,type:"text/plain"}}));
+}
+
+test("V07 Rome delimited preview keeps column headers, quotes, line breaks and inert cells",()=>{
+  const html=read("data.csv",'name,value\n"two\nlines",=1+2\nx,<script>bad()</script>');
+  expect(html).toContain("min-w-full border-collapse text-left text-ui");
+  expect(html.match(/<th /g)).toHaveLength(2);
+  expect(html).toContain("two\nlines");
+  expect(html).toContain("=1+2");
+  expect(html).toContain("&lt;script&gt;");
+  expect(html).not.toContain("<script>");
+  expect(read("empty.tsv","")).not.toContain("<table");
+  expect(read("bad.csv",'"unfinished')).toContain("<pre>");
+});
+
+test("V07 markdown uses the Rome scroll surface without remote resources or active controls",()=>{
+  const html=read("notes.md","**hello** ![test](https://example.invalid/img)");
+  expect(html).toContain("h-full overflow-auto bg-surface p-4 md:p-6");
+  expect(html).toContain('data-streamdown="strong"');
+  expect(html).not.toMatch(/<(img|button|script|iframe)\b/);
+});
+
+test("V08 Rome file rows keep a distinct version and independent source action",async()=>{
+  const {FileRow}=await import("../src/library/FileRow");
+  for(const revision of ["1","2"]) {
+    const html=renderToStaticMarkup(createElement(FileRow,{
+      name:"report.md",revision,onSelect:()=>{},action:createElement("button",{},"Source"),
+    }));
+    expect(html).toContain("flex w-full select-none items-stretch rounded-8");
+    expect(html).toContain("report.md · v"+revision);
+    expect(html).toContain("lucide-file-text");
+    expect(html.match(/<button/g)).toHaveLength(2);
+  }
+});

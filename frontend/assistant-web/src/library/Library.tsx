@@ -3,7 +3,7 @@ import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Button} from "@flowy/design-system";
 import type {SessionController} from "../assistant-api/session";
-import {FileChip} from "../files/FileChip";
+import {FileRow} from "./FileRow";
 
 export function Library({app}:{app:SessionController}) {
   const files=app.files!;
@@ -70,17 +70,18 @@ export function Library({app}:{app:SessionController}) {
       const output="assetId" in ref;
       const task=output?app.view.snapshot?.tasks.find(task=>task.taskId===ref.taskId):undefined;
       const key=output?[messageId,ref.parentId,ref.assetId]:[messageId,ref.uploadId];
-      return <section key={JSON.stringify(key)}>
-        {output?<FileChip files={files} item={ref}/>:ref.state==="failed"?
-          <span className="file-chip">{ref.name} · {t("linkedUnavailable")}</span>:
-          <FileChip files={files} item={{messageId,uploadId:ref.uploadId}} label={ref.name}/>}
-        <small>{output?[task?.title,ref.taskId].filter(Boolean).join(" · "):t("files.original")}</small>
-        <Button variant="ghost" onClick={()=>{
+      return <FileRow key={JSON.stringify(key)}
+        name={ref.name}
+        revision={output?ref.revision:undefined}
+        unavailable={!output && ref.state==="failed"?t("linkedUnavailable"):undefined}
+        onSelect={()=>void files.open(output?ref:{messageId,uploadId:ref.uploadId})}
+        description={output?[task?.title,ref.taskId].filter(Boolean).join(" · "):t("files.original")}
+        action={<Button variant="ghost" onClick={()=>{
           if (!output) return locate(messageId,ref.uploadId);
           cancel();
           show(null,task?.sourceId??messageId);
-        }}>{t(task?"sourceTask":"sourceMessage")}</Button>
-      </section>;
+        }}>{t(task?"sourceTask":"sourceMessage")}</Button>}
+      />;;
     })}
     {view.searching?<p role="status">{t("files.loading")}</p>:view.searchFailed?
       <Button variant="outline" onClick={()=>void files.search(view.query)}>{t("retryRead")}</Button>:

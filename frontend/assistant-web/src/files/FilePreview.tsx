@@ -8,19 +8,76 @@ export function FilePreview({file}:{file:Reading}) {
   const {t}=useTranslation();
   const {text,name,type}=file;
   const kind=format(name,type);
-  try {
-    switch(kind) {
-      case "html":
-        // Rust already extracted inert text. The sandbox is a development-only raw HTML experiment.
-        if (import.meta.env.PROD || isDesktopEnvironment()) return <pre>{text}</pre>;
-        return <iframe title={name} sandbox="" referrerPolicy="no-referrer" srcDoc={staticHtml(text)}/>;
-      case "csv": case "tsv":
-        return <table><tbody>{table(text,kind==="csv"?",":"\t").map((row,i)=>
-          <tr key={i}>{row.map((field,j)=><td key={j}>{field}</td>)}</tr>)}</tbody></table>;
-      case "md": return <Markdown complete controls={false}>{text}</Markdown>;
-      case "text": return <pre>{text}</pre>;
-      case "image": return <p>{t("files.image")}</p>;
-      default: return <p>{t("files.UNSUPPORTED")}</p>;
+  if (kind === "md") {
+    return (
+      <div className="h-full overflow-auto bg-surface p-4 md:p-6">
+        <Markdown className="text-foreground" complete inert controls={false}>
+          {text}
+        </Markdown>
+      </div>
+    );
+  }
+
+  if (kind === "csv" || kind === "tsv") {
+    let delimitedRows: string[][];
+    try {
+      delimitedRows = table(text, kind === "csv" ? "," : "\t");
+    } catch {
+      return <pre>{text}</pre>;
     }
-  } catch { return <pre>{text}</pre>; }
+    return (
+      <div className="h-full overflow-auto bg-surface p-4 md:p-6">
+        {delimitedRows.length === 0 ? (
+          <p className="text-ui text-muted-foreground">{t("files.noRowsToPreview")}</p>
+        ) : (
+          <table className="min-w-full border-collapse text-left text-ui">
+            <tbody>
+              {delimitedRows.map((row, rowIndex) => (
+                <tr key={rowIndex} className={rowIndex === 0 ? "bg-surface-muted" : undefined}>
+                  {row.map((cell, cellIndex) => {
+                    const Cell = rowIndex === 0 ? "th" : "td";
+                    return (
+                      <Cell
+                        key={cellIndex}
+                        className="border border-border px-3 py-2 align-top whitespace-pre text-foreground"
+                      >
+                        {cell}
+                      </Cell>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    );
+  }
+
+  if (kind === "html") {
+    // Rust already extracted inert text. Only the development preview uses a sandbox.
+    if (import.meta.env.PROD || isDesktopEnvironment()) return <pre>{text}</pre>;
+    return (
+      <div className="h-full bg-surface-muted p-4">
+        <iframe
+          title={name}
+          sandbox=""
+          referrerPolicy="no-referrer"
+          srcDoc={staticHtml(text)}
+          className="h-full w-full rounded-12 border border-border bg-white shadow-1"
+        />
+      </div>
+    );
+  }
+
+  if (kind === "text") return <pre>{text}</pre>;
+  return (
+    <div className="flex h-full items-center justify-center bg-surface p-6">
+      <div className="max-w-md text-center">
+        <h3 className="text-section text-foreground">
+          {t(kind === "image" ? "files.image" : "files.UNSUPPORTED")}
+        </h3>
+      </div>
+    </div>
+  );
 }
