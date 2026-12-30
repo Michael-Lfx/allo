@@ -120,5 +120,31 @@
   "linkedUnavailable": "Original copy unavailable",
   "continueSource": "Continue looking for the original message",
   "missingSource": "Could not locate the original message in these pages.",
-  "openTask": "Open task"
+  "openTask": "Open task",
+  "nav": {
+    "chatList": "Chat list",
+    "openSidebar": "Open sidebar",
+    "closeSidebar": "Close sidebar",
+    "expandSidebar": "Expand sidebar",
+    "expandSidebarShortcut": "Expand sidebar ({{shortcut}})",
+    "collapseSidebar": "Collapse sidebar",
+    "collapseSidebarShortcut": "Collapse sidebar ({{shortcut}})",
+    "settings": "Settings"
+  },
+  "profile": {
+    "signOut": "Log out",
+    "menuLabel": "Account"
+  },
+  "language": {
+    "label": "Language"
+  },
+  "sidebar": {
+    "hideNames": "Hide names",
+    "showNames": "Show names",
+    "resizeChatList": "Resize chat list",
+    "search": "Search",
+    "searchScope": "Search pages and task titles",
+    "clear": "Clear",
+    "noResult": "No results"
+  }
 }

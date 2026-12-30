@@ -1,25 +1,12 @@
-.locked-shell { min-height: 100dvh; display: grid; place-items: center; padding: 4rem 1rem; }
-.language {
-  position: absolute;
-  top: 1rem;
-  right: 1.25rem;
-  border: none;
-  background: transparent;
-  padding: .5rem;
-  color: var(--flowy-muted);
-  font-size: .875rem;
+/* Locked-build controls outside the original auth form. */
+.preferences, .runtime-status { position: absolute; top: 1rem; display: flex; align-items: center; gap: .5rem; }
+.preferences { left: 1rem; }
+.preferences button { padding: .375rem; color: var(--muted-foreground); }
+.runtime-status { right: 1rem; }
+@media (max-width: 440px) {
+  .preferences, .runtime-status { position: static; justify-content: center; }
+  #root { display: flex; flex-direction: column; }
+  .preferences { order: -2; }
+  .runtime-status { order: -1; }
+  #root > main { min-height: calc(100dvh - 5rem); }
 }
-.language:hover { color: var(--flowy-ink); }
-.locked-shell section { text-align: center; }
-.locked-shell section svg { color: var(--flowy-accent); }
-.locked-shell h1 { margin: .5rem 0 0; font-size: 2.25rem; font-weight: 600; letter-spacing: -.04em; }
-.locked-shell section p { margin: .25rem 0 2rem; color: var(--flowy-muted); }
-dl { display: flex; justify-content: space-between; border-top: 1px solid var(--flowy-line); padding-top: 1rem; }
-dd { margin: 0; font-weight: 600; }
-
-.preferences { position: absolute; top: 1rem; left: 1.25rem; display: flex; gap: .25rem; }
-.preferences button { display: flex; align-items: center; padding: .5rem; border: none;
-  background: transparent; font-size: .875rem; color: var(--flowy-muted); }
-.preferences button:hover { color: var(--flowy-ink); }
-h1 { font-family: "Petrona", serif; font-weight: 400; }
-dd { font-family: "IBM Plex Mono", monospace; font-weight: 400; }

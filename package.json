@@ -18,6 +18,7 @@
     "test:frontend": "bun test --path-ignore-patterns='**/frontend/rome/**' ./frontend/ ./flowy_apps/morning-brief/frontend/",
     "build:workspace-preview": "bun frontend/checks/candidate.ts",
     "test:rome-kit": "node frontend/assistant-web/tests/rome-kit.mjs",
+    "test:rome-shell": "node frontend/assistant-web/tests/identity.mjs --shell",
     "test:identity": "node frontend/assistant-web/tests/identity.mjs",
     "test:brief:rust": "node frontend/assistant-web/tests/brief-rust.mjs",
     "test:brief": "node frontend/assistant-web/tests/journey.mjs --brief",

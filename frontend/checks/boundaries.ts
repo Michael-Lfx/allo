@@ -89,7 +89,7 @@ function checkCapability(node: ts.Node, file: string) {
     if (ts.isPropertyAccessExpression(method) && /^(getItem|setItem|removeItem)$/.test(method.name.text)
         && ts.isCallExpression(method.parent)) {
       const key = method.parent.arguments[0];
-      if (key && ts.isStringLiteralLike(key) && /^flowy-(theme(-name)?|language|ui-scale)$/.test(key.text)) return;
+      if (key && ts.isStringLiteralLike(key) && /^flowy-(theme(-name)?|language|ui-scale|sidebar-(names|collapsed|width))$/.test(key.text)) return;
     }
     fail("non-preference storage");
   }

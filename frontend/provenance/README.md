@@ -76,10 +76,10 @@
 | packages/web/src/i18n/locales/zh-CN/auth.json | frontend/assistant-web/src/locales/zh-CN/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/settings.json | frontend/assistant-web/src/locales/zh-CN/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/shell/AuthGate.tsx | frontend/assistant-web/src/auth/AuthGate.tsx | Gate on confirmed PA session without upstream bootstrap | frontend/assistant-web/tests/gate.test.ts | MIT |
-| packages/web/src/pages/LoginPage.tsx | frontend/assistant-web/src/auth/LoginPage.tsx | Replace password form with email and masked single-use code | frontend/assistant-web/tests/gate.test.ts | MIT |
-| packages/web/src/shell/ProfileMenu.tsx | frontend/assistant-web/src/shell/ProfileMenu.tsx | Local profile and settings link only | frontend/assistant-web/tests/gate.test.ts | MIT |
-| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/FlowyShellLayout.tsx | Replace dashboard routes with PA identity-scoped navigation | frontend/assistant-web/tests/gate.test.ts | MIT |
-| packages/web/src/pages/SettingsDialog.tsx | frontend/assistant-web/src/shell/SettingsDialog.tsx | Keep appearance, shortcuts and account controls | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/LoginPage.tsx | frontend/assistant-web/src/auth/LoginPage.tsx | Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/ProfileMenu.tsx | frontend/assistant-web/src/shell/ProfileMenu.tsx | PA profile, settings and session logout. Omit unsupported Rome account switching and device grants. | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/FlowyShellLayout.tsx | PA route and session lifecycle host for original RomeShellLayout | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/SettingsTabPage.tsx | frontend/assistant-web/src/shell/SettingsDialog.tsx | General page and unchanged appearance selectors with PA theme, locale, scale and account. No cloud-only settings. | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/components/chat/Chat.tsx | frontend/assistant-web/src/chat/Chat.tsx | Mount an epoch-scoped transcript and composer | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/ChatComposer.tsx | frontend/assistant-web/src/chat/ChatComposer.tsx | Use PA drafts and one-shot intents only | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/composer/ConciergeComposer.tsx | frontend/assistant-web/src/chat/ConciergeComposer.tsx | Keep IME and textarea flow without model or voice services | frontend/assistant-web/tests/input.test.ts | MIT |
@@ -117,3 +117,26 @@
 | packages/web-content/src/news-item/styles.css | frontend/design-system/src/theme/news.css | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
 | packages/rome-node-ui/src/styles.css | frontend/design-system/src/theme/node.css | Point Tailwind at original device components | frontend/checks/rome-kit.test.ts | MIT |
 | packages/web/src/globals.css | frontend/design-system/src/theme/globals.css | Local CSS imports and explicit PA sources instead of scanning mock bundles | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web/src/components/auth-screen.tsx | frontend/assistant-web/src/components/auth-screen.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/logo/index.tsx | frontend/assistant-web/src/components/logo/index.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/language-switcher.tsx | frontend/assistant-web/src/components/language-switcher.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/settings-group.tsx | frontend/assistant-web/src/components/settings-group.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/ui/mobile-backdrop.tsx | frontend/assistant-web/src/components/ui/mobile-backdrop.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/slot.tsx | frontend/assistant-web/src/components/slot.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-pane-resize.ts | frontend/assistant-web/src/hooks/use-pane-resize.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-media-query.ts | frontend/assistant-web/src/hooks/use-media-query.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-desktop.ts | frontend/assistant-web/src/hooks/use-desktop.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-chat-list-width.ts | frontend/assistant-web/src/hooks/use-chat-list-width.ts | Local geometry preferences and SSR maximum width fallback | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/hooks/use-coarse-pointer.ts | frontend/assistant-web/src/hooks/use-coarse-pointer.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/use-chat-peek.ts | frontend/assistant-web/src/shell/use-chat-peek.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/use-swipe-sidebar.ts | frontend/assistant-web/src/shell/use-swipe-sidebar.ts | Local media query import and narrow optional event targets for TypeScript | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/ChatListEdge.tsx | frontend/assistant-web/src/shell/ChatListEdge.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/media-query.ts | frontend/assistant-web/src/lib/media-query.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/platform.ts | frontend/assistant-web/src/lib/platform.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/sidebar-shared.ts | frontend/assistant-web/src/shell/sidebar-shared.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/stored-preference.ts | frontend/assistant-web/src/lib/stored-preference.ts | Restrict storage to PA sidebar geometry | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/RomeShellLayout.tsx | Preserve original browser rail, responsive drawer, resize, peek and shortcuts. PA routes and session instead of Electron, cloud, upgrade and voice services. | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/AppGrid.tsx | frontend/assistant-web/src/shell/AppGrid.tsx | Original labelled and compact rail tiles with authorized PA routes and peek | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RecentChats.tsx | frontend/assistant-web/src/shell/RecentChats.tsx | Original header and scroll viewport, main chat and PA snapshot task targets only | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/lib/chat-search-shortcut.ts | frontend/assistant-web/src/lib/chat-search-shortcut.ts | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/ChatSearchDialog.tsx | frontend/assistant-web/src/shell/ChatSearchDialog.tsx | Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes | frontend/checks/rome-shell.test.ts | MIT |

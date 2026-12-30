@@ -2,16 +2,15 @@ import {preview} from "vite";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {resolve} from "node:path";
-import {readdirSync,readFileSync,mkdirSync} from "node:fs";
+import {readdirSync,readFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import assert from "node:assert/strict";
 const {chromium}=createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT);
 const workspace=process.argv.includes("--workspace");
+const shell=process.argv.includes("--shell");
 const paired=workspace || process.argv.includes("--paired");
 if (paired && (!process.env.B1_SESSION_PORT || process.platform!=="win32"))
   throw Error("Windows paired run requires the isolated cleanup_port test executable in B1_SESSION_PORT");
-const out=resolve(".scratch/identity",new Date().toISOString().replaceAll(":","-"));
-mkdirSync(out,{recursive:true});
 const root=resolve(".scratch/workspace-preview");
 const bundle=readdirSync(root+"/assets").find(file=>/^workspace-.*\.js$/.test(file));
 const server=await preview({configFile:false,root:resolve(".scratch"),build:{outDir:root},preview:{host:"127.0.0.1",port:1424}});
@@ -32,9 +31,9 @@ for(const early of [true,false]){
  const {history}=port;
  try {
    await page.exposeFunction("sendToHost",port.send);
-   await page.goto(url+(workspace?"#/":"#/library"));
+   await page.goto(url+((workspace||shell)?"#/":"#/library"));
    await page.evaluate(async({bundle,early,workspace})=>{
-     document.querySelector("#root").hidden=true;
+     document.querySelector("#root").remove();
      const module=await import("/assets/"+bundle);
      const render=workspace?module.mount:module.mountIdentity;
      const listeners=new Set();
@@ -48,17 +47,62 @@ for(const early of [true,false]){
          return reply;
        },
      });
-   },{bundle,early,workspace});
+   },{bundle,early,workspace:workspace||shell});
+   const email=page.locator("#email");
+   await email.waitFor();
+   const size=await email.boundingBox();
+   console.log("form",size);
+   if(early)assert.ok(size.width>=300 && size.width<=320);else assert.equal(size.width,320);
+   assert.equal(size.height,32);
+   if(shell){
+     const language=page.getByRole("combobox",{name:"语言"});
+     await language.click();
+     await page.getByRole("option",{name:"English"}).click();
+     await page.getByRole("combobox",{name:"Language"}).click();
+     await page.getByRole("option",{name:"简体中文"}).click();
+   }
    await page.fill("#email","local@example.test");
    await page.click("button[type=submit]");
    await page.fill("#otp","123456");
    await page.click("button[type=submit]");
-   if (workspace) await verifyWorkspace(page,history);
+   const openRail=async()=>{
+     if (early) await page.locator("[data-mobile-header]").getByRole("button",{name:"打开侧边栏"}).click();
+   };
+   if(shell){
+     await page.locator("aside nav").waitFor({state:"attached"});
+     await page.keyboard.press("Control+k");
+     const search=page.locator('[role="dialog"] input');
+     await search.fill("用量");
+     await page.locator('[role="option"]').first().waitFor();
+     await page.keyboard.press("Escape");
+     await search.waitFor({state:"detached"});
+     if(early){
+       await page.getByRole("button",{name:"对话列表",exact:true}).click();
+       await page.locator("[data-phone-chat-list]").waitFor();
+       await page.keyboard.press("Escape");
+       await page.locator("[data-phone-chat-list]").waitFor({state:"detached"});
+     }else{
+       const edge=page.locator("[data-chat-list-edge]");
+       await edge.waitFor();
+       assert.equal(await edge.evaluate(el=>el.parentElement.offsetWidth),256);
+       await edge.press("ArrowRight");
+       assert.equal(await edge.evaluate(el=>el.parentElement.offsetWidth),280);
+       await page.keyboard.press("Control+b");
+       await edge.waitFor({state:"detached"});
+       await page.keyboard.press("Control+b");
+       await edge.waitFor();
+       await page.locator("[data-rail-edge]").click();
+       await page.locator("[data-rail-labelled]").waitFor({state:"detached"});
+       await page.getByRole("button",{name:"显示名称"}).click();
+       await page.locator("[data-rail-labelled]").waitFor();
+     }
+   } else if (workspace) await verifyWorkspace(page,history);
    else {
      await page.getByText("暂无任务").waitFor();
      assert.equal(await page.locator('a[href="#/library"]').count(),0);
      assert.equal(await page.locator('a[href="#/apps/morning-brief"]').count(),0);
    }
+   await openRail();
    await page.click('a[href="#/usage"]');
    await page.getByText("0",{exact:true}).waitFor();
    if(workspace){
@@ -72,16 +116,33 @@ for(const early of [true,false]){
        assert.equal(await page.locator(".usage-cards strong").first().innerText(),"—");
      }
      await page.getByRole("button",{name:"本月",exact:true}).click();
-   } else assert.equal(await page.getByRole("button",{name:"近 14 天"}).count(),0);
-   await page.click(".account-link");
-   await page.locator("footer button").first().click();
+   } else if(!shell)assert.equal(await page.getByRole("button",{name:"近 14 天"}).count(),0);
+   await openRail();
+   await page.locator("[data-profile-trigger]").click();
+   await page.getByRole("menuitem",{name:"设置"}).click();
+   const theme=page.locator('[role="combobox"][id$="-theme"]');
+   await theme.click();
+   await page.getByRole("option",{name:"Slate"}).click();
+   assert.equal(await page.locator("html").getAttribute("data-theme"),"slate");
+   const mode=page.locator('[role="combobox"][id$="-mode"]');
+   await mode.click();
+   await page.getByRole("option",{name:"深色"}).click();
+   assert.ok(await page.locator("html").evaluate(el=>el.classList.contains("dark")));
+   if(shell){
+     await page.keyboard.press("Escape");
+     await theme.waitFor({state:"detached"});
+     await page.keyboard.press("Control+,");
+     await theme.waitFor();
+     assert.match(await theme.innerText(),/Slate/);
+   }
+   await page.locator('footer').getByRole("button",{name:"退出登录"}).click();
    const retry=page.getByText("重试退出清理",{exact:true});
    await retry.waitFor();
-   assert.equal(await page.locator(".workspace").count(),0);
+   assert.equal(await page.locator("[data-profile-trigger]").count(),0);
    assert.equal(history.at(-2).code,"UNAVAILABLE");
    assert.equal(history.at(-2).stored,true);
    assert.equal(history.at(-1).epoch,null);
-   await page.screenshot({path:out+"/cleanup-"+early+".png"});
+
    await retry.click();
    await page.locator("#email").waitFor();
    assert.deepEqual(history.slice(-4).map(r=>r.name),["pa_logout","pa_session_get","pa_session_get","pa_logout"]);
@@ -89,11 +150,11 @@ for(const early of [true,false]){
    assert.equal(history.at(-1).epoch,history.at(-3).next);
    assert.notEqual(history.at(-1).epoch,history.at(-4).epoch);
    assert.equal(history.at(-1).stored,false);
-   assert.deepEqual(await page.evaluate(()=>[...new Set(window.topics)].sort()),workspace?["pa-changed","pa-selected","pa-text"]:["pa-changed"]);
+   assert.deepEqual(await page.evaluate(()=>[...new Set(window.topics)].sort()),workspace||shell?["pa-changed","pa-selected","pa-text"]:["pa-changed"]);
    assert.deepEqual(issues,[]);
-   assert.equal(new Set(history.map(r=>r.name)).size,workspace?17:7);
+   assert.equal(new Set(history.map(r=>r.name)).size,workspace?17:shell?8:7);
    await port.finish();
-   console.log(early?"early":"late",paired?"Windows PaIpc":"synthetic",workspace?17:7,"commands PASS, denied cleanup, 2 null-epoch reads, 1 explicit retry");
+   console.log(early?"early":"late",paired?"Windows PaIpc":"synthetic",workspace?17:shell?8:7,"commands PASS, denied cleanup, 2 null-epoch reads, 1 explicit retry");
  } finally {await ctx.close();port.close();}
 }
 } finally {await browser.close();await server.close();}
@@ -143,6 +204,7 @@ function simulatedPort(){
       case "pa_session_get":reply.data=session;break;
       case "pa_login_begin":reply.data=data("L1");break;
       case "pa_login_finish":session=data("L2");stored=true;reply.data=session;break;
+      case "pa_messages_get":reply.data={items:[],nextCursor:null};break;
       case "pa_snapshot_get":reply.data={seq:"1",mainChatId:"main",tasks:[],nextCursor:null};break;
       case "pa_capabilities_get":reply.data={...data("M1"),taskId:body.taskId};break;
       case "pa_usage_get":reply.data=data("U1");break;
@@ -188,6 +250,7 @@ async function verifyWorkspace(page,history) {
    await main.locator(".pending-files button").first().click();
    await main.locator(".pending-files button").last().click();
    await main.locator(".pending-files>div").waitFor({state:"detached"});
+   if(page.viewportSize().width<768)await page.locator("[data-mobile-header] button").last().click();
    await page.click('a[href="#/library"]');
    await page.locator(".library .file-chip").nth(1).waitFor();
    await page.locator(".library .file-chip").filter({hasText:"fts5.md"}).click();
@@ -202,9 +265,9 @@ async function verifyWorkspace(page,history) {
    await main.locator("textarea").fill("本地占用反例");
    assert.equal(await main.locator('button[type=submit]').isEnabled(),false);
    await main.locator(".message[data-origin=user]").filter({hasText:"受控询问"}).locator(".open-source-task").click();
-   await page.locator("aside").getByRole("button",{name:"暂停",exact:true}).click();
-   await page.locator("aside").getByText("查询原请求").click();
-   await page.locator("aside").getByText("查询原请求").waitFor();
+   await page.locator(".task-workspace").getByRole("button",{name:"暂停",exact:true}).click();
+   await page.locator(".task-workspace").getByText("查询原请求").click();
+   await page.locator(".task-workspace").getByText("查询原请求").waitFor();
    assert.equal(history.filter(r=>r.name==="pa_input_submit").length,1);
    assert.equal(history.filter(r=>r.name==="pa_input_get").length,1);
 }

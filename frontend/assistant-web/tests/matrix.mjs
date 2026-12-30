@@ -9,8 +9,9 @@ const bundle=readdirSync(root+"/assets").find(file=>/^workspace-.*\.js$/.test(fi
 assert(bundle);
 const cases=JSON.parse(readFileSync("docs/contract-v1.examples.json","utf8")).cases;
 const fixture=id=>cases.find(c=>c.caseId===id).response.data;
-const out=resolve(".scratch/visual",new Date().toISOString().replaceAll(":","-"));
-mkdirSync(out,{recursive:true});
+// Optional one-sided regression artifacts only. Visual sign-off is tracked separately.
+const out=process.argv.includes("--screenshots") ? resolve(".scratch/visual",new Date().toISOString().replaceAll(":","-")) : null;
+if(out)mkdirSync(out,{recursive:true});
 const browser=await chromium.launch({executablePath:process.env.B1_HEADLESS,headless:true});
 const server=await preview({configFile:false,root:resolve('.scratch'),build:{outDir:root},preview:{host:"127.0.0.1",port:1422}});
 const url=server.resolvedUrls.local[0];
@@ -65,7 +66,7 @@ try {
     return {v,requestId,epoch,ok:true,data:value};
   });
   await page.evaluate(async({bundle,sample})=>{
-    document.querySelector("#root").hidden=true;
+    document.querySelector("#root").remove();
     const {mount}=await import("/assets/"+bundle);
     const node=document.body.appendChild(document.createElement("div"));
     mount(node,{send:window.readCase,listen:async()=>()=>{}},{epoch:"e1",periods:{month:sample,days14:sample}});
@@ -78,8 +79,9 @@ try {
     assert(await page.evaluate(async font=>(await document.fonts.load('16px "' + font + '"')).length>0,font));
   async function capture(view) {
     await page.evaluate(()=>document.fonts.ready);
-    await page.screenshot({path:out+"/"+tag+"-"+view+".png",animations:"disabled"});
-    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll(".workspace,main.workspace-main,.workspace main,.chat-panel,.usage-dashboard,.library")].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.scrollWidth,n.clientWidth]));
+    if(out)await page.screenshot({path:out+"/"+tag+"-"+view+".png",animations:"disabled"});
+
+    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll(".pa-route,main,.chat-panel,.usage-dashboard,.library")].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.scrollWidth,n.clientWidth]));
     assert.deepEqual(overflow,[],tag+" "+view+" "+JSON.stringify(overflow));
     assert.deepEqual(issues,[]);
     count++;
@@ -105,13 +107,19 @@ try {
   await page.locator(".usage-dashboard [role=group]").last().locator("button").last().click();
   await page.locator(".usage-task button").click();
   await page.locator("aside textarea").waitFor();
-  assert.equal(await page.locator(".chat-page").isVisible(),width>=768);
+  const usable=await page.locator(".pa-route").evaluate(el=>el.clientWidth);
+  assert.equal(await page.locator(".chat-page").isVisible(),width>=768 && usable>=721);
+  assert.ok((await page.locator(".task-workspace textarea").boundingBox()).width>100);
   await capture("tasks");
   await page.click("aside > button");
   await page.locator(".composer textarea").fill(locale==="en"?"Keep the original files":"保留原始文件");
   await page.locator(".composer button[type=button]").click();
   await page.locator(".pending-files>div").nth(1).waitFor();
   await capture("draft");
+  const openRail=async()=>{
+    if(width<768)await page.locator("[data-mobile-header] button").last().click();
+  };
+  await openRail();
   await page.click('a[href="#/library"]');
   await page.locator(".library .file-chip").nth(1).click();
   await page.getByText("第三天：盐田海鲜粥").waitFor();
@@ -135,13 +143,17 @@ try {
   await page.keyboard.press("Escape");
   await page.locator("[role=dialog]").waitFor({state:"hidden"});
   assert.notEqual(await page.evaluate(()=>getComputedStyle(document.body).pointerEvents),"none");
-  await page.click(".account-link");
-  await page.locator("footer button").first().click();
+  await openRail();
+  await page.locator("[data-profile-trigger]").click();
+  await page.getByRole("menuitem",{name:locale==="en"?"Settings":"设置"}).click();
+  await page.locator('[role="combobox"][id$="-language"]').waitFor();
+  await capture("settings");
+  await page.locator("footer button").nth(1).click();
   await page.locator("#email").waitFor();
   assert.deepEqual(issues,[]);
   console.log(tag,"PASS",count);
   await ctx.close();
  }
- assert.equal(count,160);
- console.log(out);
+ assert.equal(count,192);
+ console.log("DOM checks",count);
 } finally {await browser.close();await server.close();}

@@ -22,6 +22,12 @@ try {
     return route.abort();
   });
   await page.goto(url);
+  const locked=page.locator("#locked-email");
+  await locked.waitFor();
+  assert.equal(await locked.isDisabled(),true);
+  assert.equal(await page.locator("form button[type=submit]").isDisabled(),true);
+  const box=await locked.boundingBox();
+  assert.deepEqual([box.width,box.height],[320,32]);
   const fonts = await page.evaluate(async () => {
     const faces = [...document.fonts].filter(f => /Funnel Sans|Petrona|IBM Plex Mono/.test(f.family));
     await Promise.all(faces.map(f => f.load()));

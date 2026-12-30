@@ -34,3 +34,12 @@ void i18n.use(detector).use(initReactI18next).init({
   supportedLngs: ["en", "zh-CN"], fallbackLng: "en", defaultNS: "common",
   interpolation: { escapeValue: false }, initAsync: false,
 });
+
+export const SUPPORTED_LANGUAGES = ["zh-CN","en"] as const;
+export type SupportedLanguage = typeof SUPPORTED_LANGUAGES[number];
+export const LANGUAGE_LABELS = {en:"English","zh-CN":"简体中文"};
+export function selectAppLanguage(value:string) {
+  if(value!=="en" && value!=="zh-CN") return;
+  void i18n.changeLanguage(value);
+  try {localStorage.setItem("flowy-language",value);} catch { /* ephemeral */ }
+}

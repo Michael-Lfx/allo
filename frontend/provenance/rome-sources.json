@@ -579,32 +579,32 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/LoginPage.tsx",
     "target": "frontend/assistant-web/src/auth/LoginPage.tsx",
-    "changes": "Replace password form with email and masked single-use code",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "changes": "Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects",
+    "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/ProfileMenu.tsx",
     "target": "frontend/assistant-web/src/shell/ProfileMenu.tsx",
-    "changes": "Local profile and settings link only",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "changes": "PA profile, settings and session logout. Omit unsupported Rome account switching and device grants.",
+    "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RomeShellLayout.tsx",
     "target": "frontend/assistant-web/src/shell/FlowyShellLayout.tsx",
-    "changes": "Replace dashboard routes with PA identity-scoped navigation",
+    "changes": "PA route and session lifecycle host for original RomeShellLayout",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/pages/SettingsDialog.tsx",
+    "source": "packages/web/src/pages/SettingsTabPage.tsx",
     "target": "frontend/assistant-web/src/shell/SettingsDialog.tsx",
-    "changes": "Keep appearance, shortcuts and account controls",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "changes": "General page and unchanged appearance selectors with PA theme, locale, scale and account. No cloud-only settings.",
+    "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
   {
@@ -902,5 +902,189 @@
     "license": "MIT",
     "changes": "Local CSS imports and explicit PA sources instead of scanning mock bundles",
     "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/auth-screen.tsx",
+    "target": "frontend/assistant-web/src/components/auth-screen.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/logo/index.tsx",
+    "target": "frontend/assistant-web/src/components/logo/index.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/language-switcher.tsx",
+    "target": "frontend/assistant-web/src/components/language-switcher.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/settings-group.tsx",
+    "target": "frontend/assistant-web/src/components/settings-group.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ui/mobile-backdrop.tsx",
+    "target": "frontend/assistant-web/src/components/ui/mobile-backdrop.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/slot.tsx",
+    "target": "frontend/assistant-web/src/components/slot.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-pane-resize.ts",
+    "target": "frontend/assistant-web/src/hooks/use-pane-resize.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-media-query.ts",
+    "target": "frontend/assistant-web/src/hooks/use-media-query.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-desktop.ts",
+    "target": "frontend/assistant-web/src/hooks/use-desktop.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-chat-list-width.ts",
+    "target": "frontend/assistant-web/src/hooks/use-chat-list-width.ts",
+    "changes": "Local geometry preferences and SSR maximum width fallback",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-coarse-pointer.ts",
+    "target": "frontend/assistant-web/src/hooks/use-coarse-pointer.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/use-chat-peek.ts",
+    "target": "frontend/assistant-web/src/shell/use-chat-peek.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/use-swipe-sidebar.ts",
+    "target": "frontend/assistant-web/src/shell/use-swipe-sidebar.ts",
+    "changes": "Local media query import and narrow optional event targets for TypeScript",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/ChatListEdge.tsx",
+    "target": "frontend/assistant-web/src/shell/ChatListEdge.tsx",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/media-query.ts",
+    "target": "frontend/assistant-web/src/lib/media-query.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/platform.ts",
+    "target": "frontend/assistant-web/src/lib/platform.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/sidebar-shared.ts",
+    "target": "frontend/assistant-web/src/shell/sidebar-shared.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/stored-preference.ts",
+    "target": "frontend/assistant-web/src/lib/stored-preference.ts",
+    "changes": "Restrict storage to PA sidebar geometry",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RomeShellLayout.tsx",
+    "target": "frontend/assistant-web/src/shell/RomeShellLayout.tsx",
+    "changes": "Preserve original browser rail, responsive drawer, resize, peek and shortcuts. PA routes and session instead of Electron, cloud, upgrade and voice services.",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/AppGrid.tsx",
+    "target": "frontend/assistant-web/src/shell/AppGrid.tsx",
+    "changes": "Original labelled and compact rail tiles with authorized PA routes and peek",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RecentChats.tsx",
+    "target": "frontend/assistant-web/src/shell/RecentChats.tsx",
+    "changes": "Original header and scroll viewport, main chat and PA snapshot task targets only",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/chat-search-shortcut.ts",
+    "target": "frontend/assistant-web/src/lib/chat-search-shortcut.ts",
+    "changes": "Local kit and PA imports",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/ChatSearchDialog.tsx",
+    "target": "frontend/assistant-web/src/shell/ChatSearchDialog.tsx",
+    "changes": "Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
   }
 ]

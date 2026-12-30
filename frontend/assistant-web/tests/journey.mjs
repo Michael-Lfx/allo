@@ -107,7 +107,7 @@ try {
     return {...header,ok:true,data};
   });
   await page.evaluate(async bundle=>{
-    document.querySelector("#root").hidden=true;
+    document.querySelector("#root").remove();
     const {mount}=await import("/assets/"+bundle);
     const topics=new Map();
     window.activeListeners=()=>[...topics].map(([topic,set])=>[topic,set.size]);
@@ -135,7 +135,7 @@ try {
       {v:1,kind,seq:String(seq),epoch:"e1",taskId:null,turnId:null}),[kind,++seq]);
   }
   const main=page.locator(".chat-page");
-  const side=page.locator("aside");
+  const side=page.locator(".task-workspace");
   async function send(panel,text) {
     const input=panel.locator("textarea");
     await input.fill(text);
@@ -148,8 +148,11 @@ try {
   if(briefMode) {
     tasks[0]={...tasks[0],state:"waiting",waiting:{...question,kind:"information"}};
     await change();
-    const open=()=>page.click('nav a[href="#/apps/morning-brief"]');
-    const back=()=>page.click('nav a[href="#/"]');
+    const openRail=async()=>{
+      if(width<768)await page.locator("[data-mobile-header] button").last().click();
+    };
+    const open=()=>openRail().then(()=>page.click('nav a[href="#/apps/morning-brief"]'));
+    const back=()=>openRail().then(()=>page.click('nav a[href="#/"]'));
     for(let i=0;i<2;i++) {
       await open();
       await page.locator(".mb-empty").waitFor();
@@ -266,6 +269,7 @@ try {
   await change("session");
   await main.getByText("主聊原件").waitFor();
   for (const [index,panel,id] of [[1,side,"task-file"],[0,main,"main-file"],[2,main,"msg-2"]]) {
+    if(width<768)await page.locator("[data-mobile-header] button").last().click();
     await page.click('a[href="#/library"]');
     const damaged=page.locator(".library section").nth(3);
     await damaged.getByText(/原件副本不可用/).waitFor();
@@ -286,7 +290,7 @@ try {
   await visibility("hidden");
   await page.locator(".file-body").waitFor({state:"detached"});
   assert.equal(await page.locator(".message").count(),0);
-  assert.equal(await page.locator(".workspace").count(),0);
+  assert.equal(await page.locator("[data-profile-trigger]").count(),0);
   epoch="guest";
   await visibility("visible");
   await page.locator("#email").waitFor();

@@ -9,6 +9,17 @@ import "./workspace.css";
 
 export function Workspace({app}:{app:SessionController}) {
   const {i18n} = useTranslation();
+  useEffect(()=>{
+    const media=matchMedia("(prefers-color-scheme: dark)");
+    const update=()=>{
+      try {
+        const mode=localStorage.getItem("flowy-theme");
+        if(mode!=="light" && mode!=="dark") document.documentElement.classList.toggle("dark",media.matches);
+      } catch { /* Keep the session preference. */ }
+    };
+    media.addEventListener("change",update);
+    return ()=>media.removeEventListener("change",update);
+  },[]);
   const [hidden,setHidden]=useState(()=>document.visibilityState!=="visible");
   useEffect(()=>{ document.documentElement.lang = i18n.resolvedLanguage ?? "en"; },[i18n.resolvedLanguage]);
   useEffect(()=>{

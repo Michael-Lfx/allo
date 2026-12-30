@@ -120,5 +120,31 @@
   "linkedUnavailable": "原件副本不可用",
   "continueSource": "继续查找原消息",
   "missingSource": "当前分页中未找到原消息。",
-  "openTask": "打开任务"
+  "openTask": "打开任务",
+  "nav": {
+    "chatList": "对话列表",
+    "openSidebar": "打开侧边栏",
+    "closeSidebar": "关闭侧边栏",
+    "expandSidebar": "展开侧边栏",
+    "expandSidebarShortcut": "展开侧边栏（{{shortcut}}）",
+    "collapseSidebar": "收起侧边栏",
+    "collapseSidebarShortcut": "收起侧边栏（{{shortcut}}）",
+    "settings": "设置"
+  },
+  "profile": {
+    "signOut": "退出登录",
+    "menuLabel": "账户"
+  },
+  "language": {
+    "label": "语言"
+  },
+  "sidebar": {
+    "hideNames": "隐藏名称",
+    "showNames": "显示名称",
+    "resizeChatList": "调整对话列表宽度",
+    "search": "搜索",
+    "searchScope": "搜索页面与任务标题",
+    "clear": "清除",
+    "noResult": "没有匹配的结果"
+  }
 }

@@ -1,3 +1,4 @@
+import { LoginPage } from "./auth/LoginPage";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { InfoDialog, Moon, Sun } from "@flowy/design-system";
@@ -24,15 +25,11 @@ function App() {
   }
   const { t, i18n } = useTranslation("common");
   const language = i18n.resolvedLanguage === "zh-CN" ? "zh-CN" : "en";
-  function setLanguage(value: string) {
-    void i18n.changeLanguage(value);
-    try { localStorage.setItem("flowy-language", value); } catch { /* In-memory only. */ }
-  }
-  const alternate = language === "en" ? "zh-CN" : "en";
   useEffect(() => { document.documentElement.lang = language; }, [language]);
 
   return (
-    <main className="locked-shell">
+    <>
+      <LoginPage />
       <div className="preferences">
         <button aria-label={t("shell.palette")} onClick={() => changeTheme(theme === "ember" ? "slate" : "ember", dark)}>
           {theme === "ember" ? "Ember" : "Slate"}
@@ -41,16 +38,7 @@ function App() {
           {dark ? <Moon size={17} /> : <Sun size={17} />}
         </button>
       </div>
-      <button className="language" lang={alternate} onClick={() => setLanguage(alternate)}>
-        {alternate === "en" ? "English" : "简体中文"}
-      </button>
-      <section>
-        <svg aria-hidden="true" viewBox="0 0 80 80" width="80" fill="none"
-          stroke="currentColor" strokeWidth="8" strokeLinecap="round">
-          <path d="M14 37C32 37 23 15 47 15H65M14 51C39 51 31 29 49 29H60M14 65C47 65 41 43 53 43" />
-        </svg>
-        <h1>{t("appName")}</h1>
-        <p>{t("shell.locked")}</p>
+      <section className="runtime-status">
         <InfoDialog title={t("shell.details")} description={t("shell.description")} closeLabel={t("shell.close")}>
           <dl>
             <dt>{t("shell.environment")}</dt>
@@ -58,7 +46,7 @@ function App() {
           </dl>
         </InfoDialog>
       </section>
-    </main>
+    </>
   );
 }
 

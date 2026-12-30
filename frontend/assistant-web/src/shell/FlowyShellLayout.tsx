@@ -1,14 +1,14 @@
 import { lazy, Suspense, useRef, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { Sun, BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvider,
+import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { TimestampProvider, UiScaleProvider,
   type UiScalePreference } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import { FileContext } from "../files/OutputsPanel";
 import { FileView } from "../files/FileView";
 import { ProjectDashboard } from "../usage-dashboard/ProjectDashboard";
 import { Library } from "../library/Library";
-import { ProfileMenu } from "./ProfileMenu";
+import { RomeShellLayout } from "./RomeShellLayout";
 import { FreeGrid } from "./FreeGrid";
 import { SettingsDialog } from "./SettingsDialog";
 
@@ -73,16 +73,8 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
   if (!session?.profile) return null;
   return <TimestampProvider locale={i18n.resolvedLanguage}>
     <UiScaleProvider scale={scale}>
-      <div className="workspace">
-        <nav>
-          <strong>Flowy PA</strong>
-          <NavLink to="/" end><MessageCircle/>{t(workspace?"chat":"overview")}</NavLink>
-          {workspace && <NavLink to="/library"><BookOpen/>{t("library")}</NavLink>}
-          {app.briefPort && <NavLink to="/apps/morning-brief"><Sun/>{t("brief")}</NavLink>}
-          <NavLink to="/usage"><ChartColumn/>{t("usage")}</NavLink>
-          <ProfileMenu name={session.profile.displayName}/>
-        </nav>
-        <main>
+      <RomeShellLayout key={session.epoch} app={app}>
+        <div className="pa-route min-w-0 flex-1 overflow-auto">
           <FileContext.Provider value={app}>
           {files && <FileView files={files}/>}
           <Routes>
@@ -94,7 +86,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
             </article>}/>
             {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
             <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
-            <Route path="/settings" element={<SettingsDialog app={app} scale={scale} onScale={value=>{
+            <Route path="/settings/*" element={<SettingsDialog app={app} scale={scale} onScale={value=>{
               setScale(value);
               try { localStorage.setItem("flowy-ui-scale",value); } catch { /* ephemeral */ }
             }}/>}/>
@@ -103,8 +95,8 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
             <Route path="*" element={<Navigate to="/" replace/>}/>
           </Routes>
           </FileContext.Provider>
-        </main>
-      </div>
+        </div>
+      </RomeShellLayout>
     </UiScaleProvider>
   </TimestampProvider>;
 }

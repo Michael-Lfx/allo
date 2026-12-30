@@ -1,8 +1,12 @@
 # Flowy PA 前端 · 00 / 00A / 03
 
-> [全量迁入与验收](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-VISUAL.md) · [文件清单](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-SOURCE-FILES.tsv) · [#877](https://github.com/Michael-Lfx/allo/issues/877)。第 0 批全量迁入 Rome `7a2e7456b` 前端文件，直接沿用 React UI/UX，再替换业务数据和后端调用，补齐 PA 独有状态。T 编号用于接线和业务验收。按组件来源、DOM、计算样式及行为验证，取消截图门槛。独立复验人待指定。
+> [全量迁入与验收](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-VISUAL.md) · [文件清单](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-SOURCE-FILES.tsv) · [#877](https://github.com/Michael-Lfx/allo/issues/877)。第 0 批全量迁入 Rome `7a2e7456b` 前端文件，直接沿用 React UI/UX，再替换业务数据和后端调用，补齐 PA 独有状态。T 编号用于接线和业务验收。工程验证覆盖组件来源、DOM、计算样式及行为，逐页视觉验收另见 #881。独立复验人待指定。
 
-**第 1 批作者自检**　`ui/rome-01-kit` 已接入 Rome 组件库原始导出、全局 CSS、主题和本地字体。正式入口与隔离预览共用 `@flowy/design-system/styles.css`。组件在工作区内按来源映射维护，`frontend/rome` 的 2,108 项基线不变。原版 Dialog 与 Sheet 恢复 Shadow DOM 滚动处理，Calendar 使用上游锁定的 react-day-picker 9.14.0。保留 Markdown 图表配色适配，KaTeX 字体独立输出。静态主题与原版 `buildThemeCss` 输出逐字核对。
+**第 2 批工程候选**　`ui/rome-02-shell` 从 `f2b6a0437` 接入 V01、V02、V09。基线目录 2,108 项不变，[W09](provenance/README.md) 共登记 136 项。原版 AuthScreen、FieldGroup、语言选择器承载 PA 邮箱与掩码验证码。正式入口在 00A 会签前禁用输入与提交，保留运行信息和偏好控件。隔离预览经 SessionController 进入原版浏览器外壳，沿用导航轨、拖拽、悬停、移动抽屉、头像菜单和通用设置。侧栏只列 PA 路由和已授权任务，Ctrl+K 搜索页面与任务标题。设备、云账号切换、应用商店、升级和语音未启用。Tauri 使用原生标题栏。
+
+**验证**　首跑 `bun test frontend/checks/rome-shell.test.ts` 三项失败，接入后通过。先执行 `bun run check:frontend` 和 `bun run build:workspace-preview`，沿用下方 Playwright 环境，执行 `bun run test:rome-kit`、`bun run test:rome-shell`、`bun run test:identity`、`bun run test:matrix`、`bun run test:journey`。覆盖宽度 360、767、768、1280，双语、双主题、明暗共 32 组，每组 6 个 DOM 状态。768px 窗口展开侧栏后工作区仅 305px，旧双栏导致任务输入宽度为 0。参照 Rome `pages/free/use-free-cells.ts` 的 721px 阈值按内容宽度切换，保留窄屏单栏。192 次检查通过。工程结果不计作 [#881](https://github.com/Michael-Lfx/allo/issues/881) 逐页视觉验收，独立复验人待指定。
+
+**第 1 批作者自检（历史）**　`ui/rome-01-kit` 已接入 Rome 组件库原始导出、全局 CSS、主题和本地字体。正式入口与隔离预览共用 `@flowy/design-system/styles.css`。组件在工作区内按来源映射维护，`frontend/rome` 的 2,108 项基线不变。原版 Dialog 与 Sheet 恢复 Shadow DOM 滚动处理，Calendar 使用上游锁定的 react-day-picker 9.14.0。保留 Markdown 图表配色适配，KaTeX 字体独立输出。静态主题与原版 `buildThemeCss` 输出逐字核对。
 
 首跑 `bun test frontend/checks/rome-kit.test.ts` 三项失败（全局入口、主题输出、字体缺口），复跑三项通过。运行 `bun run check:frontend` 后，按现有浏览器测试约定配置 `B1_PLAYWRIGHT`（外部 Playwright 模块路径）及可选 `B1_HEADLESS`（浏览器路径），执行 `bun run test:rome-kit`。检查四种模式持久化、原版按钮尺寸与颜色、图标、键盘弹窗及焦点返回、14 个本地字体和外部请求。正式入口仍为锁定外壳，登录、导航和设置归第 2 批，独立复验人待指定。
 
@@ -19,7 +23,7 @@
 | `bun run build` | 检查源码边界并生成 `frontend/assistant-web/dist/`，校验实际模块和发布资源 |
 | `bun run preview` | 构建后从 `http://127.0.0.1:1421` 查看本地静态包 |
 
-入口保持锁定。可切换中英文、Ember / Slate 和明暗模式，刷新后保留偏好。字体随包提供，中文字形使用系统回退。打开运行信息，按 Escape 关闭并恢复焦点。尚未接入登录、模型或业务命令。
+入口保持锁定。可切换中英文、Ember / Slate 和明暗模式，刷新后保留偏好。字体随包提供，中文字形使用系统回退。打开运行信息，按 Escape 关闭并恢复焦点。正式登录、模型和业务命令未启用。
 
 参见[执行计划](PLAN.md)。应用按功能归档，组件库分为 components、theme 和 markdown。W09 独立扫描三个包的 src，排除逐项列出的自研文件和单独核验的字体。迁入 Rome 的源码按用途存放，在 [JSON 清单](provenance/rome-sources.json) 登记。仓根运行 `bun frontend/checks/provenance.ts --print > frontend/provenance/README.md` 更新明细，检查只读。字体另见[来源表](provenance/fonts.json)及 [NOTICE](../NOTICE)。
 

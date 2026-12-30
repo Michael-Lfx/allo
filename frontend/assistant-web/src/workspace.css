@@ -1,68 +1,7 @@
-.identity {
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-  padding: 1.25rem;
-  background: radial-gradient(ellipse at top, var(--surface), var(--background) 72%);
-}
-.identity-card {
-  width: min(22rem, 100%);
-  min-width: 0;
-  text-align: center;
-}
-.identity-card > svg { color: var(--primary); margin: auto; }
-.identity h1, .workspace h1 {
-  font: 400 2rem/1.2 "Petrona", var(--rome-font-sans);
-  letter-spacing: -.035em;
-  margin: .75rem 0 1.5rem;
-}
-.identity-form { display: grid; gap: .9rem; }
-.identity-form label { font-size: .9rem; text-align: left; color: var(--muted-foreground); }
-.identity-form [data-slot=input-otp-group] { margin: auto; }
-.identity-form [role=alert] { color: var(--destructive-fg); }
-.identity-form button, .identity-form input { min-height: 2.75rem; }
-.workspace {
-  display: grid;
-  grid-template-columns: 14rem minmax(0,1fr);
-  height: 100dvh;
-  background: var(--chat-canvas);
-}
-.workspace nav {
-  display: flex;
-  flex-direction: column;
-  background: var(--app-canvas);
-  padding: 1rem;
-  gap: .25rem;
-  border-right: 1px solid var(--border);
-}
-.workspace nav strong { font: 400 1.5rem "Petrona", serif; margin: .75rem .6rem 1.25rem; }
-.workspace nav a {
-  display: flex;
-  align-items: center;
-  gap: .65rem;
-  color: var(--muted-foreground);
-  padding: .65rem;
-  border-radius: .65rem;
-  font-size: .93rem;
-}
-.workspace nav svg { width: 1.12rem; height: 1.12rem; flex: none; }
-.workspace nav a.active, .workspace nav a:hover { background: var(--surface-muted); color: var(--foreground); }
-.account-link { margin-top: auto; }
-.account-link span:nth-child(2) { flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.initial {
-  display: grid;
-  place-items: center;
-  width: 1.9rem;
-  height: 1.9rem;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  border-radius: 50%;
-}
-.workspace main { min-width: 0; overflow: auto; }
-.workspace article { max-width: 52rem; padding: clamp(1.5rem,5vw,4rem); margin: auto; }
-.workspace output { font: 400 2rem "IBM Plex Mono",monospace; overflow-wrap: anywhere; }
-.workspace h2 { margin-top: 2rem; font-weight: 600; }
-.workspace article > p, .preferences-dialog p { color: var(--muted-foreground); }
+.pa-route article { max-width: 52rem; padding: clamp(1.5rem,5vw,4rem); margin: auto; }
+.pa-route output { font: 400 2rem "IBM Plex Mono",monospace; overflow-wrap: anywhere; }
+.pa-route h2 { margin-top: 2rem; font-weight: 600; }
+.pa-route article > p, .preferences-dialog p { color: var(--muted-foreground); }
 .preferences-dialog {
   width: min(92vw,26rem);
   padding: 1.5rem;
@@ -84,15 +23,6 @@
   border-radius: .45rem;
 }
 .preferences-dialog p { font-size: .875rem; margin: .8rem 0; overflow-wrap: anywhere; }
-@media (width < 768px) {
-  .workspace { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-  .workspace nav { grid-row: 2; flex-direction: row; justify-content: space-around; padding: .4rem; }
-  .workspace nav a { flex-direction: column; font-size: .75rem; padding: .45rem; }
-  .workspace nav strong, .account-link span:nth-child(2), .workspace nav .account-link svg { display: none; }
-  .workspace main { grid-row: 1; }
-  .account-link { margin: 0; justify-content: center; }
-}
-
 .chat-page, .chat-panel { display:flex; flex-direction:column; min-height:0; height:100%; }
 .chat-context { display:flex; justify-content:space-between; padding:.8rem 1rem; color:var(--muted-foreground); font-size:.85rem; }
 .chat-panel { width:min(100%,50rem); margin:auto; padding:0 1rem; }
@@ -130,6 +60,13 @@
 .task-facts button { margin:.65rem .35rem 0 0; }
 .task-facts p { white-space:pre-wrap; overflow-wrap:anywhere; }
 .question-card { border-top:1px solid var(--border); margin-top:.65rem; padding-top:.65rem; }
+/* Rome use-free-cells COMPACT_WIDTH. Measure usable width after the rail. */
+.pa-route { container: pa-content / inline-size; }
+@container pa-content (width < 721px) {
+  .free-grid[data-open=true] { grid-template-columns:minmax(0,1fr); }
+  .free-grid[data-open=true] .chat-page { display:none; }
+  .task-workspace { border:none; }
+}
 @media (width < 768px) {
   .free-grid[data-open=true] { grid-template-columns:minmax(0,1fr); }
   .free-grid[data-open=true] .chat-page { display:none; }
