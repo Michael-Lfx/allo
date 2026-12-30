@@ -4,6 +4,8 @@
 >
 > **改动边界**　只替换业务数据和后端调用。沿用原版 JSX、DOM、样式层叠、图标、文案层级、尺寸、动效、交互和断点。不得另写近似外壳、改单列导航、重排工具条或以全局覆盖模拟原版。安全、授权与真实状态仍按 PA 契约执行。缺少对应状态时按[逐页验收](FRONTEND-VISUAL.md)单列，未找到可复用的原组件或插槽就登记缺口，不自行设计。
 
+**第 2 批工程状态**　[ui/rome-02-shell · 2b2b0a3d2](https://github.com/Michael-Lfx/allo/blob/2b2b0a3d2e3fc530883d597634bcde204399c6c0/frontend/README.md) 已接入受限登录页，隔离预览已验证 V01、V02、V09。真实认证待 00A，逐页证据和独立签收归 [#881](https://github.com/Michael-Lfx/allo/issues/881)。详见[进度快照](FRONTEND-VISUAL.md)。
+
 > **先全量迁入前端文件，再接 Flowy 数据和后端，最后补齐 PA 状态。** 直接复用 Rome 原版 React UI/UX，不重写页面。以 [逐路径清单](FRONTEND-SOURCE-FILES.tsv) 和 [八批计划与验收](FRONTEND-VISUAL.md) 为准。以下移除、禁用、延后等约束只适用于 PA 运行时。上游文件统一保留并追踪。
 
 > **定位与基线**　本文是面向 Flowy PA 前端的全量架构、业务主流程与 UI 迁移方案，与后端包裁决 [CRATES.md](CRATES.md) 对偶。Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）是本次前端迁移的唯一基线。源码盘点、文件提取和 W09 来源核验均使用该提交。逐文件来源、耦合标记与依赖核查见配套索引 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md)。

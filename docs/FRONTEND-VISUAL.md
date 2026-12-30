@@ -6,9 +6,9 @@
 
 ## 进度快照
 
-**第 0 批源码和第 1 批共享组件、主题与全局样式已由作者核验。** 直接沿用原版 React 页面、组件树、样式和交互，禁止重写展示层。按逐页截图、像素差异、源码、DOM、CSS 和行为联合验收。此前 160 张 Flowy 单侧截图只作布局回归，不能记为已对照。独立复验人待指定，已签收 0/8 批、0/11 组。
+**第 0、1 批已有作者核验，第 2 批工程候选已通过本地回归，逐页验收另由 #881 跟踪。** 直接沿用原版 React 页面、组件树、样式和交互，禁止重写展示层。按逐页截图、像素差异、源码、DOM、CSS 和行为联合验收。此前 160 张 Flowy 单侧截图只作布局回归，不能记为已对照。独立复验人待指定，已签收 0/8 批、0/11 组。
 
-**当前进度**　`ui/rome-00-baseline` 基于 `main-latest@22908dcbf` 和已发布的 `b360c09e6`。[原始导入 6ed138e20](https://github.com/Michael-Lfx/allo/commit/6ed138e20361f23d5dc8274ca5a7ff71f31aac8c) 与 [校验候选 3cb188bec](https://github.com/Michael-Lfx/allo/commit/3cb188bec7ba42b431e07c07689392d3eddc6da5) 已推送。2,108/2,108 个文件与 Rome 基线的路径、模式和 Git blob 一致，缺失、多出、修改均为 0。未重写 React，PA 正式入口尚未切换。
+**当前进度**　`ui/rome-00-baseline` 基于 `main-latest@22908dcbf` 和已发布的 `b360c09e6`。[原始导入 6ed138e20](https://github.com/Michael-Lfx/allo/commit/6ed138e20361f23d5dc8274ca5a7ff71f31aac8c) 与 [校验候选 3cb188bec](https://github.com/Michael-Lfx/allo/commit/3cb188bec7ba42b431e07c07689392d3eddc6da5) 已推送。2,108/2,108 个文件与 Rome 基线的路径、模式和 Git blob 一致，缺失、多出、修改均为 0。未重写 React，第 0 批当时未切换正式入口。
 
 **复跑**　空目录首败 `Missing Rome file DESIGN.md`。导入后运行 `bun frontend/checks/rome.ts` 通过。对候选执行 `git ls-tree -rz HEAD -- frontend/rome`，去除前缀后与清单及原仓固定树逐行核对。前端冻结安装、类型检查与 Vite 构建通过，PA 测试 159 通过、2 项 Rust 联调跳过、0 失败。上游测试随源码保留，未计入 PA 测试。推送检查中 Rust 工作区 452 通过、14 忽略，Clippy 和 Windows 发布构建通过。宿主校验确认嵌入当前 PA 产物，原版页面接入待验。
 
@@ -21,9 +21,15 @@
 
 **第 1 批 · 作者核验通过，待独立复验**　[ui/rome-01-kit · f2b6a0437](https://github.com/Michael-Lfx/allo/commit/f2b6a04378824e715ee27909dcc8be53473a6b56) 从第 0 批候选继续。正式入口与隔离预览共用原版组件库导出和全局样式。恢复 Dialog、Sheet 的滚动处理及 Calendar，保留 PA 本地资源与 Markdown 适配。原始 2,108 项零改动。[W09 来源表](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/README.md) 共 113 项，[本地字体](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/fonts.json) 覆盖原版声明的三个字体家族、14 个拉丁字重与字形组合，中文沿用系统回退。
 
-**第 1 批复跑**　全局入口、主题输出与字体覆盖首跑 3 项失败，补齐后 3 项通过。原版 `buildThemeCss` 输出逐字匹配。PA 前端 162 通过、2 项 Rust 联调跳过、0 失败。正式构建和隔离预览通过，预览有大于 500 kB 的分块提示。Windows 发布构建和宿主资源核对通过。[浏览器检查](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/assistant-web/tests/rome-kit.mjs) 在生产构建上验证 Ember / Slate 明暗四种组合、刷新持久化、按钮计算样式（高 32px、字号 14px、圆角 10px）、图标、键盘弹窗与焦点返回。14 个字体全部加载，零外部请求。复跑方式见[前端说明](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/README.md)。正式入口仍为锁定外壳，页面与真实业务尚未验收。
+**第 1 批复跑**　全局入口、主题输出与字体覆盖首跑 3 项失败，补齐后 3 项通过。原版 `buildThemeCss` 输出逐字匹配。PA 前端 162 通过、2 项 Rust 联调跳过、0 失败。正式构建和隔离预览通过，预览有大于 500 kB 的分块提示。Windows 发布构建和宿主资源核对通过。[浏览器检查](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/assistant-web/tests/rome-kit.mjs) 在生产构建上验证 Ember / Slate 明暗四种组合、刷新持久化、按钮计算样式（高 32px、字号 14px、圆角 10px）、图标、键盘弹窗与焦点返回。14 个字体全部加载，零外部请求。复跑方式见[前端说明](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/README.md)。第 1 批当时为锁定外壳，页面与真实业务尚未验收。
 
-**下一步**　先在未经改写的 Rome 中采集 V01、V02、V09 基准。复现下方 V01 输入框尺寸首败，保留当前候选实图与差异图。再按同一输入接回原版登录、外壳和设置，逐页复跑。
+**第 2 批工程候选**　[ui/rome-02-shell · 2b2b0a3d2](https://github.com/Michael-Lfx/allo/commit/2b2b0a3d2e3fc530883d597634bcde204399c6c0) 从 `f2b6a0437` 继续，和 [#881](https://github.com/Michael-Lfx/allo/issues/881) 的 `feat/pa-rome-ui-parity` 分开。原始树 2,108 项不变，[W09 来源表](https://github.com/Michael-Lfx/allo/blob/2b2b0a3d2e3fc530883d597634bcde204399c6c0/frontend/provenance/README.md) 共 136 项。正式入口已显示 Rome AuthScreen，保留 PA 运行信息与偏好控件。00A 待会签，真实认证未启用，邮箱输入和发送均禁用。
+
+隔离预览通过 PA 会话控制器串起邮箱、掩码验证码、RomeShellLayout、导航轨、可调整宽度的侧栏、手机抽屉、头像菜单和通用设置。Ctrl+K 仅查 PA 页面与当前任务标题。主题、语言、明暗、界面大小使用本地偏好。Tauri 保留系统标题栏。Rome 的云账号、设备授权、升级、语音和商店未接入。
+
+**工程复验**　V01 / V02 / V09 源码首跑 3 项失败，接入后通过。1280px 窗口首字段由 352×44 恢复为 320×32。768px 窗口曾因侧栏占位把任务输入框挤至 0px，按 Rome 721px 的工作区阈值修复。双主题 × 明暗 × 中英 × 4 个宽度共 32 组，192 次 DOM 检查通过。前端 165 通过、2 项 Rust 联调跳过，模拟登录、退出清理、主聊任务和晨报旅程通过。Windows 发布构建与宿主资源检查通过。预览构建仍有大分块提示。[复跑命令](https://github.com/Michael-Lfx/allo/blob/2b2b0a3d2e3fc530883d597634bcde204399c6c0/frontend/README.md) 仅记录工程结果，未执行真实登录或逐页像素比对。独立复验人待指定。
+
+**下一步**　在 #881 保留 V01 原版与旧候选首败，按 v5 对照 V01 登录、V02 外壳和 V09 设置。协调两个分支的差异后再合入，逐页签收仍开放。
 
 ### 全量迁入范围
 
