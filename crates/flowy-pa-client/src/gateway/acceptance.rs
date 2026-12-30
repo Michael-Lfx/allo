@@ -56,13 +56,19 @@ pub(super) fn call_shape(
     if let Some(rpi_ai::Message::ToolResult(result)) = context.messages.last()
         && result.tool_name == "execute_action"
         && !result.is_error
+        && history::first_page(context, &result.tool_call_id)
         && let Ok(page) = serde_json::from_str::<Value>(
             &rpi_ai::Content::text_only(&result.content, ""),
         )
-        && let Some(id) = page["items"][0]["messageId"].as_str()
-        && uuid::Uuid::parse_str(id).is_ok_and(|id| id.get_version_num() == 7)
     {
-        outcome["historyHead"] = json!(id);
+        if page == json!({"items":[],"nextCursor":null}) {
+            outcome["historyEmpty"] = json!(true);
+        } else if let Some(id) = page["items"][0]["messageId"].as_str()
+            && uuid::Uuid::parse_str(id)
+                .is_ok_and(|id| id.get_version_num() == 7)
+        {
+            outcome["historyHead"] = json!(id);
+        }
     }
     for item in &message.content {
         let rpi_ai::Content::ToolCall(call) = item else {
@@ -178,11 +184,25 @@ fn leap_answer_distinguishes_numbers_and_negation() {
     }
 }
 
+mod audit;
 mod brief;
 mod documents;
+mod history;
 mod network;
 mod reminder;
 mod statement;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires a prior isolated Main trial and read-only billing authorization"]
+async fn live_trial_audit() -> Check<()> {
+    audit::check().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires an isolated approved account for a paid Main history query"]
+async fn live_history() -> Check<()> {
+    history::verify().await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Requires an isolated approved account for four paid Main inputs"]
@@ -321,7 +341,7 @@ impl Window {
         // otherwise unambiguous revision ambiguous. Keep its evidence.
         let trial = matches!(
             scenario,
-            "pair" | "revision" | "brief" | "network" | "reminder"
+            "pair" | "revision" | "brief" | "network" | "reminder" | "history"
         )
         .then(uuid::Uuid::now_v7);
         let mut workspace = gate.store.root().to_owned();
@@ -376,19 +396,11 @@ impl Window {
         let input = json!({"inputId":key,"taskId":null,"expectedRevision":null,"kind":"message","text":text,"uploadIds":uploads,"waitId":null});
         println!("live_intent {}", json!({"id":key}));
         let attempt = self.ipc.pa_input_submit(req(&self.epoch, input)).await;
-        let receipt = data(
-            self.ipc
-                .pa_input_get(req(&self.epoch, json!({"inputId":key})))
-                .await,
-        )?;
-        if receipt["intake"] != "accepted" || receipt["messageId"] != key {
-            return Err("input not confirmed");
-        }
-        println!(
-            "live_input {}",
-            json!({"id":key,"reply":attempt.is_ok_and(|v|v["ok"]==true),"lookup":receipt["intake"]})
-        );
-        Ok(())
+        let query = self
+            .ipc
+            .pa_input_get(req(&self.epoch, json!({"inputId":key})))
+            .await;
+        audit::confirm_input(key, attempt, query)
     }
 
     fn snapshot(&self) -> Check<Snapshot> {

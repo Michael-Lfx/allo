@@ -10,7 +10,7 @@ fn key() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-async fn history(w: &Window) -> Check<Value> {
+pub(super) async fn history(w: &Window) -> Check<Value> {
     data(
         w.ipc
             .pa_brief_history(req(&w.epoch, json!({"cursor":null})))
@@ -424,6 +424,14 @@ pub(super) async fn verify() -> Check<()> {
         "live_scenario {}",
         json!({"scenario":"brief","ok":run.is_ok(),"checks":checks})
     );
+    settle(w, vec![original, main, lookup_input], run).await
+}
+
+pub(super) async fn settle(
+    w: Window,
+    mut keys: Vec<String>,
+    run: Check<()>,
+) -> Check<()> {
     // Failed private jobs may have been charged. Resolve every reserved Work
     // against the original durable ledger, including those absent from history.
     let gateway = w.gateway.clone();
@@ -447,7 +455,6 @@ pub(super) async fn verify() -> Check<()> {
             "live_brief_reservations {}",
             json!({"idle":idle,"reserved":committed})
         );
-        let mut keys = vec![original, main, lookup_input];
         keys.extend(
             committed
                 .into_iter()
