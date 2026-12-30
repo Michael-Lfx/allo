@@ -30,6 +30,8 @@ const prefix="pa_workspace_case=";
 export function workspaceProjections(output:string) {
   const rows=new Map<Case,ReturnType<typeof decode>>();
   const seen:string[]=[];
+  // The Rust test repeats task attribution in both task completion orders.
+  const repeated = new Set<Case>(["UC08B", "UC08C"]);
   for(const line of output.split(/\r?\n/)) {
     if (!line.startsWith(prefix)) continue;
     verify(!/private-credential|private-reference|local@example\.test|restricted details|access[_-]?token|refresh[_-]?token/i.test(line),"redaction");
@@ -38,7 +40,9 @@ export function workspaceProjections(output:string) {
     catch {throw Error("P1 malformed workspace record");}
     verify(typeof raw?.caseId==="string","case name");
     const key:Case=raw.caseId==="F4-DRAFT"?"F4":raw.caseId;
-    verify(Object.hasOwn(names,key) && names[key]===raw.command && !rows.has(key),"case list");
+    const prior = rows.get(key);
+    verify(Object.hasOwn(names,key) && names[key]===raw.command &&
+      (!prior || repeated.delete(key)),"case list");
     try {rows.set(key,decode(names[key],raw.response));}
     catch {throw Error("P1 invalid workspace response "+key);}
     if (Object.hasOwn(usageRequests,key)) {
@@ -46,9 +50,11 @@ export function workspaceProjections(output:string) {
       const {epoch,requestId} = raw.response;
       const reply = currentReply(names[key],raw.response,{epoch,requestId,body},epoch,requestId);
       verify(reply?.ok && isDeepStrictEqual(reply.data,raw.response.data),key+" usage detail");
+      if (prior) verify(prior.ok && isDeepStrictEqual(prior.data,reply.data),key+" task order");
     }
     seen.push(raw.caseId);
   }
+  verify(!repeated.size,"both task orders");
   for(const key of Object.keys(names) as Case[])verify(rows.has(key),key);
   function data<K extends Case>(key:K):Data<K> {
     const row=rows.get(key)!;
