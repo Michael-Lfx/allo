@@ -31,7 +31,7 @@ export function InfoDialog({ title, description, closeLabel, children }: InfoDia
 
 export { InputOTP, InputOTPGroup, InputOTPSlot, REGEXP_ONLY_DIGITS } from "./components/input-otp";
 export { BookOpen, ChartColumn, MessageCircle, Settings, LogOut, ArrowRight, Mail, ChevronLeft } from "lucide-react";
-export { ArrowUp } from "lucide-react";
+export { ArrowUp, Paperclip, FileText, File, FileCode, FileSpreadsheet, FileArchive, FileImage, FileJson, FileVideo, FileAudio } from "lucide-react";
 export { Menu, ChevronsLeft, ChevronsRight, PanelLeftClose, PanelLeftOpen, Palette, Monitor,
   Languages, UserRound, Search, X } from "lucide-react";
 export { Kbd } from "./components/kbd";

@@ -245,11 +245,11 @@ async function verifyWorkspace(page,history) {
    await page.locator("aside .message[data-origin=forward]").first().waitFor();
    assert.equal(await page.locator("aside .file-chip,aside .open-source-task").count(),0);
    await page.click("aside > button");
-   await main.locator(".composer button[type=button]").click();
-   await main.locator(".pending-files>div").waitFor();
+   await main.locator(".composer button[data-attach]").click();
+   await main.locator(".pending-files>li").waitFor();
    await main.locator(".pending-files button").first().click();
    await main.locator(".pending-files button").last().click();
-   await main.locator(".pending-files>div").waitFor({state:"detached"});
+   await main.locator(".pending-files>li").waitFor({state:"detached"});
    if(page.viewportSize().width<768)await page.locator("[data-mobile-header] button").last().click();
    await page.click('a[href="#/library"]');
    await page.locator(".library .file-chip").nth(1).waitFor();

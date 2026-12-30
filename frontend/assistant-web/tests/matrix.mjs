@@ -113,8 +113,8 @@ try {
   await capture("tasks");
   await page.click("aside > button");
   await page.locator(".composer textarea").fill(locale==="en"?"Keep the original files":"保留原始文件");
-  await page.locator(".composer button[type=button]").click();
-  await page.locator(".pending-files>div").nth(1).waitFor();
+  await page.locator(".composer button[data-attach]").click();
+  await page.locator(".pending-files>li").nth(1).waitFor();
   await capture("draft");
   const openRail=async()=>{
     if(width<768)await page.locator("[data-mobile-header] button").last().click();
