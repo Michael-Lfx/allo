@@ -2,7 +2,7 @@ import { memo } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@flowy/design-system";
 import { OutputsPanel } from "../files/OutputsPanel";
-import { Markdown } from "@flowy/design-system/markdown";
+import { ChatMarkdown } from "./ChatMarkdown";
 import type { Message } from "../assistant-api/decode";
 import { UserMessageBubble } from "./UserMessageBubble";
 import { ChatBubble } from "./ChatBubble";
@@ -14,10 +14,7 @@ export function AgentEntry({ text, messageId, createdAt }: { text: string; messa
   return (
     <ConciergeBubble side="start" anchorId={messageId} createdAt={createdAt} copyText={text}>
       <ChatBubble tone="received" data-concierge-bubble>
-        <Markdown className="min-w-0 text-foreground" compact={false} preserveSoftBreaks
-          complete={messageId !== undefined} inert controls={false}>
-          {text}
-        </Markdown>
+        <ChatMarkdown text={text} complete={messageId !== undefined} />
       </ChatBubble>
     </ConciergeBubble>
   );

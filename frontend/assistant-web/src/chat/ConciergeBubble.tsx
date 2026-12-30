@@ -68,7 +68,7 @@ export const ConciergeBubble = memo(function ConciergeBubble({
           // widen the transcript.
           <div
             className={cn(
-              "absolute top-[min(50%,1.25rem)] -translate-y-1/2",
+              "pointer-events-none absolute top-[min(50%,1.25rem)] -translate-y-1/2",
               side === "start" ? "left-0" : "right-0",
             )}
           >
