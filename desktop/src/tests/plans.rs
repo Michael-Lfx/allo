@@ -38,7 +38,7 @@ fn application_commands_use_the_real_login_and_local_calendar() {
         expected["epoch"] = epoch.clone();
         assert_eq!(reply, expected);
         println!(
-            "app_command {}",
+            "\napp_command {}",
             json!({"caseId": id, "command": command,"response":reply})
         );
     }

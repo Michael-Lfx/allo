@@ -99,10 +99,11 @@ export function webAssets(root) {
 function verifyWorkspace() {
   run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
   run("cargo", "fmt", "--all", "--", "--check");
-  for (const cmd of ["check", "test", "clippy"]) {
-    run("cargo", cmd, "--workspace", "--locked", "--all-targets",
-      ...(cmd === "clippy" ? ["--", "-D", "warnings"] : []));
-  }
+  const workspace = ["--workspace", "--locked", "--all-targets"];
+  run("cargo", "check", ...workspace);
+  // Each case drives its own concurrent runtimes. Keep unrelated cases off its clock.
+  run("cargo", "test", ...workspace, "--", "--test-threads=1");
+  run("cargo", "clippy", ...workspace, "--", "-D", "warnings");
 }
 
 // Tauri parses the HTML and inserts CSP nonces. Compare the other attributes,
