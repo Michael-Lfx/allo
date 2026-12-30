@@ -285,6 +285,13 @@ async fn main_location_is_task_specific_and_survives_reopen() {
         w.chat(n).await;
     }
     drop(w);
+    let closed =
+        crate::gateway::routing_tests::closed_snapshot(&root.join("local"))
+            .await;
+    assert_eq!(closed.tasks.len(), 2);
+    for prior in [&left, &right] {
+        assert!(closed.tasks.iter().any(|t| prior["taskId"] == t.id));
+    }
     let w = open(root, access.clone()).await;
     let (edited, parent) = w
         .send("请按原来的位置重新读取，更新这份结果。", Some(&right))
