@@ -181,7 +181,14 @@ fn leap_answer_distinguishes_numbers_and_negation() {
 mod brief;
 mod documents;
 mod network;
+mod reminder;
 mod statement;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Requires an isolated approved account for four paid Main inputs"]
+async fn live_reminder() -> Check<()> {
+    reminder::verify().await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Requires an isolated approved account for a paid morning brief test"]
@@ -312,9 +319,11 @@ impl Window {
         let id = epoch.as_str().ok_or("missing epoch")?.to_owned();
         // A previous commission with the same subject would make an
         // otherwise unambiguous revision ambiguous. Keep its evidence.
-        let trial =
-            matches!(scenario, "pair" | "revision" | "brief" | "network")
-                .then(uuid::Uuid::now_v7);
+        let trial = matches!(
+            scenario,
+            "pair" | "revision" | "brief" | "network" | "reminder"
+        )
+        .then(uuid::Uuid::now_v7);
         let mut workspace = gate.store.root().to_owned();
         if let Some(trial) = trial {
             workspace.push(trial.to_string());

@@ -11,6 +11,8 @@ use flowy_morning_brief::{Brief, run::Silence};
 use jiff::Timestamp;
 use serde::Deserialize;
 
+pub(super) mod reminders;
+
 fn cursor(epoch: &str, table: &str, key: &str) -> String {
     let boundary = Sha256::digest(json!([epoch, table, key]).to_string());
     format!("{boundary:x}.{key}")

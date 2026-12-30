@@ -1001,6 +1001,7 @@ impl Gateway {
                         context,
                         message,
                         tokens.min(model.max_tokens),
+                        run.as_ref().map(|(session, _)| session.as_str()),
                     );
                     #[cfg(test)]
                     let outcome = if binding.request_limit.is_some() {
@@ -1202,10 +1203,17 @@ fn completed_outcome(
     context: &Context,
     message: &AssistantMessage,
     limit: u64,
+    session: Option<&str>,
 ) -> Value {
+    // Main can narrow to just say after a decision. A report can have the
+    // same tools, so use the bound session when it is available.
+    let main = session.map_or_else(
+        || context.tools.iter().any(|t| t.name == "chat_start"),
+        |session| session.starts_with("chat/"),
+    );
     let lane = if context.tools.iter().any(|t| matches!(t.name.as_str(),"write"|"edit")) {
         "work"
-    } else if context.tools.iter().any(|t| t.name == "chat_start") {
+    } else if main {
         "main"
     } else if context.tools.is_empty() && context.messages.iter().any(|m| {
         matches!(m, rpi_ai::Message::ToolResult(t) if t.tool_name == "execute_action")
@@ -1359,7 +1367,7 @@ mod tests {
         let message =
             AssistantMessage::empty(model.api, model.provider, model.id, 0);
         assert_eq!(
-            completed_outcome(&context, &message, OUTPUT_LIMIT)["lane"],
+            completed_outcome(&context, &message, OUTPUT_LIMIT, None)["lane"],
             "work"
         );
     }

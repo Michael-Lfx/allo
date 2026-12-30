@@ -2,6 +2,7 @@ use super::*;
 use rpi_agent::stream_fn;
 use rpi_ai::{Content, Message};
 
+mod reminders;
 mod window;
 
 const READ: &str = "morning-brief:history";

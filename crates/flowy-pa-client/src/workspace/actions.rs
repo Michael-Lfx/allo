@@ -11,6 +11,7 @@ impl Workspace {
         gate: &Arc<SessionGate>,
         running: &Arc<Running>,
     ) -> Result<(), Failure> {
+        plans::reminders::wire(gate, running)?;
         let gate = Arc::downgrade(gate);
         let binding = Arc::downgrade(running);
         running

@@ -4,6 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use crate::concierge::reminders;
 use futures_util::future::BoxFuture;
 use rpi_agent::{
     AgentContext, AgentEmitter, AgentError, AgentEvent, AgentLoopConfig,
@@ -95,6 +96,8 @@ impl AgentTool for LocalTool {
     }
 
     fn prepare_arguments(&self, mut args: Value) -> Result<Value, AgentError> {
+        reminders::validate(&self.schema.name, &args)
+            .map_err(AgentError::Tool)?;
         if let Handler::Application(actions, _) = &self.call {
             actions
                 .validate(&self.schema.name, &args)
@@ -216,7 +219,9 @@ impl AgentEmitter for Turn {
                 );
                 // A review tool enqueues a decision immediately. Reject a mixed
                 // batch here, before Pi dispatches even its first tool.
-                self.report && multiple
+                multiple && (self.report || message.content.iter().any(|b| {
+                    matches!(b, Content::ToolCall(c) if reminders::writes(&c.name) || c.name=="search_routine")
+                }))
             }
             AgentEvent::ToolExecutionEnd {
                 is_error,
@@ -274,6 +279,30 @@ fn config(
         get_api_key: None,
         prepare_next_turn: None,
         after_tool_results: Some(Arc::new(|ctx| {
+            // A lookup can only narrow a target. A write (even unconfirmed)
+            // leaves just the public reply, never a second attempt.
+            if let Some(result) = ctx.tool_results.iter().find(|t| {
+                reminders::writes(&t.tool_name)
+                    || t.tool_name == "search_routine"
+            }) {
+                let lookup =
+                    result.tool_name == "search_routine" && !result.is_error;
+                let mut context = ctx.context.clone();
+                context.tools.retain(|tool| {
+                    match tool.schema().name.as_str() {
+                        "say" => true,
+                        "update_routine" | "delete_routine" => lookup,
+                        _ => false,
+                    }
+                });
+                return Box::pin(async move {
+                    Some(rpi_agent::AgentLoopTurnUpdate {
+                        context: Some(context),
+                        model: None,
+                        thinking_level: None,
+                    })
+                });
+            }
             // A successful show_file seals this revision. The next turn still
             // has to summarize it; exposing write again can only lose the result.
             let sealed = ctx.tool_results.iter().any(|t| {
@@ -610,6 +639,8 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    mod reminder_guard;
+
     use super::*;
     use rpi_ai::{
         event_stream::create_assistant_message_event_stream,

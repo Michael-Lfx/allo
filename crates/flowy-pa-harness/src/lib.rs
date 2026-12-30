@@ -20,6 +20,7 @@ pub use chat::application::{
     NoticeBatch,
 };
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
+pub use concierge::reminders::{ReminderRequest, ReminderResolver, Reminders};
 pub use grants::{
     ApprovedAction, Depth, Operation, WebRead, WebResolver, WorkResolver,
 };
@@ -61,6 +62,7 @@ struct Inner {
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
     applications: std::sync::OnceLock<ApplicationResolver>,
+    reminders: std::sync::OnceLock<ReminderResolver>,
     resolve_work: std::sync::OnceLock<WorkResolver>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
@@ -171,6 +173,7 @@ impl Harness {
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
+            reminders: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),
