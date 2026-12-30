@@ -1,6 +1,6 @@
 # Rome 前端全量迁移方案 · main-latest v5
 
-> **v5 · 1:1 高保真移植**　以固定提交实际运行的 Rome 为准。独立分支 `feat/pa-rome-ui-parity` 承接第 1 批 `f2b6a0437`。UI 专项 Epic 负责逐页对照和独立签收，[#877](https://github.com/Michael-Lfx/allo/issues/877) 保留前端工程、业务和回归记录，[#878](https://github.com/Michael-Lfx/allo/issues/878) 提供后端与桌面契约。旧版的简化设计和取消截图条款失效。
+> **v6 · 批量迁移与代码验证**　按固定提交的源码和依赖关系划分批次。独立分支 `feat/pa-rome-ui-parity` 承接第 1 批 `f2b6a0437`。[#881](https://github.com/Michael-Lfx/allo/issues/881) 负责批次检查和独立签收，[#877](https://github.com/Michael-Lfx/allo/issues/877) 保留前端工程、业务和回归记录，[#878](https://github.com/Michael-Lfx/allo/issues/878) 提供后端与桌面契约。
 >
 > **改动边界**　只替换业务数据和后端调用。沿用原版 JSX、DOM、样式层叠、图标、文案层级、尺寸、动效、交互和断点。不得另写近似外壳、改单列导航、重排工具条或以全局覆盖模拟原版。安全、授权与真实状态仍按 PA 契约执行。缺少对应状态时按[逐页验收](FRONTEND-VISUAL.md)单列，未找到可复用的原组件或插槽就登记缺口，不自行设计。
 
@@ -114,7 +114,7 @@ flowchart TD
 
 ## 三、按业务闭环组织的 01–09 实施顺序
 
-01–09 用于追踪业务能力和任务书。视觉交付按第 0–7 批推进，V01–V11 分别登记。业务测试通过不自动勾选视觉验收。
+01–09 用于追踪业务能力和任务书。前端交付按第 0–7 批推进，V01–V11 分别登记代码入口、测试命令和复验结论。
 
 不改变 [WORK-ORDERS.md](WORK-ORDERS.md) 原有任务单号（`00 / 00A / 03 / 12 / 13 / U2 / 32`）和职责分工，将前端实施细化为 **9 个按真实用户旅程递增的可运行里程碑**，每步交付真实可操作的产品结果：
 
@@ -252,7 +252,7 @@ frontend/
 - 前端提供只读校验命令，集成负责人接入 CI。用缺少许可、SHA 偏离决策 1、迁入文件漏登或目标路径失效的反例验证检查会失败。检查时比对 Markdown 明细，不自动改写。W09 的离线运行、包体与桌面交互另验。
 - 提炼上游 `scripts/check-token-contract.mjs` / `check-tailwind-policy.mjs` 进入前端 CI，拦截硬编码色值与漏配语义令牌。
 - 仅在 `import.meta.env.DEV` 下提供样本画廊读取 [contract-v1.examples.json](contract-v1.examples.json)，生产构建静态剔除（B1）。
-- 按 [逐页验收方法](FRONTEND-VISUAL.md) 检查 React 来源、导入链、DOM、计算样式、布局和行为。每页、每状态必须提交 Rome 原图、Flowy 实图、差异图和同条件复跑记录。未解释差异为零且非作者复验通过才可签收。PA 扩展状态与真实窗口另验。
+- 按[批次验收方法](FRONTEND-VISUAL.md)运行 `bun run test:migration`。核对来源、导入链、DOM、交互、状态和跨端契约，记录命令、断言、首败及复跑。PA 扩展状态与正式窗口另验。
 
 ---
 
