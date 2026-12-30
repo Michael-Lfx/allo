@@ -6,7 +6,7 @@
 
 ## 进度快照
 
-**第 0 批已完成源码迁入与作者核验，待独立复验。接下来接入原版组件、Flowy 数据和后端，最后补齐缺失状态。** 直接沿用原版 React 页面、组件树、样式和交互，禁止重写展示层。按源码、DOM、CSS 和行为验收，取消截图与像素比对要求。独立复验人待指定，已签收 0/8 批、0/11 组。
+**第 0 批源码和第 1 批共享组件、主题与全局样式已由作者核验。** 直接沿用原版 React 页面、组件树、样式和交互，禁止重写展示层。按源码、DOM、CSS 和行为验收，取消截图与像素比对要求。独立复验人待指定，已签收 0/8 批、0/11 组。
 
 **当前进度**　`ui/rome-00-baseline` 基于 `main-latest@22908dcbf` 和已发布的 `b360c09e6`。[原始导入 6ed138e20](https://github.com/Michael-Lfx/allo/commit/6ed138e20361f23d5dc8274ca5a7ff71f31aac8c) 与 [校验候选 3cb188bec](https://github.com/Michael-Lfx/allo/commit/3cb188bec7ba42b431e07c07689392d3eddc6da5) 已推送。2,108/2,108 个文件与 Rome 基线的路径、模式和 Git blob 一致，缺失、多出、修改均为 0。未重写 React，PA 正式入口尚未切换。
 
@@ -16,10 +16,14 @@
 |---|---|---|
 | 远端开发候选 | [b360c09e6](https://github.com/Michael-Lfx/allo/commit/b360c09e67a5ed9d54589e13c4a0955075db91dc) 已有 Bun + Vite 6、三个前端包、桥接、解码及业务预览。历史 B1 161 项通过，W09 登记 108 项 | [#879](https://github.com/Michael-Lfx/allo/pull/879) 和 [#880](https://github.com/Michael-Lfx/allo/pull/880) 均为业务草稿，未合并 |
 | 本地开发快照 | `02c07566a` 消息分页、`145e4d36c` 用量时区及 45 个暂存文件。上次本地 B1 171 项通过，W09 登记 134 项 | 未推送，不能归入远端候选或独立复验结果 |
-| UI/UX | 原版登录、空主聊、双栏任务已启动，三处 DOM 尺寸差异见下文 | 原版组件接线、计算样式和交互复验待完成 |
+| UI/UX | 原版登录、空主聊、双栏任务已启动，三处 DOM 尺寸差异见下文 | 原版页面接线、逐场景计算样式和交互复验待完成 |
 | 集成 | Windows 账号与任务命令配对、晨报四场景已有受控验证 | `main-latest` 保护未开启，00A 待会签，正式登录、真实 B2、正式窗口和非作者复验待完成。后端协同 [#878](https://github.com/Michael-Lfx/allo/issues/878) |
 
-**下一步**　第 1 批接入原版共享组件、Ember / Slate、字体和样式，验证正式入口依赖、DOM 与计算样式。继续登记独立复验。
+**第 1 批 · 作者核验通过，待独立复验**　[ui/rome-01-kit · f2b6a0437](https://github.com/Michael-Lfx/allo/commit/f2b6a04378824e715ee27909dcc8be53473a6b56) 从第 0 批候选继续。正式入口与隔离预览共用原版组件库导出和全局样式。恢复 Dialog、Sheet 的滚动处理及 Calendar，保留 PA 本地资源与 Markdown 适配。原始 2,108 项零改动。[W09 来源表](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/README.md) 共 113 项，[本地字体](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/fonts.json) 覆盖原版声明的三个字体家族、14 个拉丁字重与字形组合，中文沿用系统回退。
+
+**第 1 批复跑**　全局入口、主题输出与字体覆盖首跑 3 项失败，补齐后 3 项通过。原版 `buildThemeCss` 输出逐字匹配。PA 前端 162 通过、2 项 Rust 联调跳过、0 失败。正式构建和隔离预览通过，预览有大于 500 kB 的分块提示。Windows 发布构建和宿主资源核对通过。[浏览器检查](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/assistant-web/tests/rome-kit.mjs) 在生产构建上验证 Ember / Slate 明暗四种组合、刷新持久化、按钮计算样式（高 32px、字号 14px、圆角 10px）、图标、键盘弹窗与焦点返回。14 个字体全部加载，零外部请求。复跑方式见[前端说明](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/README.md)。正式入口仍为锁定外壳，页面与真实业务尚未验收。
+
+**下一步**　第 2 批接入 V01 登录、V02 外壳和 V09 设置，验证导航、顶栏、头像菜单和响应式布局。
 
 ### 全量迁入范围
 
@@ -97,6 +101,7 @@ Windows Chromium 151.0.7922.34、1280×800、DPR 1、Ember 浅色、简体中文
 
 | 组 / 状态 / 环境 | 上游与候选 SHA / 文件映射 | DOM 与 CSS 差异 | 交互、PA 扩展及复跑 | 作者 / 非作者 / 结论 |
 |---|---|---|---|---|
+| 第 1 批共享组件 / Chromium | 7a2e7456b → f2b6a0437 | 四种模式按钮 32/14/10px（高/字号/圆角） | `bun run test:rome-kit` 通过，页面另验 | ccyting17 / 待指定 / 未签收 |
 | 待逐状态登记 | 原始树已核验，待关联运行时组件 | 待测 | 待执行 | runcyt / 待指定 / 未签收 |
 
 #877 分别汇总文件覆盖、运行时接入、状态补齐、行为复验及独立签收。所有适用页面和入口均须登记，新增入口顺延编号。
