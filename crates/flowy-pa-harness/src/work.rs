@@ -700,7 +700,6 @@ fn execute(
             let asset = if let Some(a) =
                 t.staged.iter().find(|a| a.name == path)
             {
-                assets::open(&host.root, a)?;
                 a.clone()
             } else {
                 // Only the known pre-write failure is recoverable. Never
@@ -722,7 +721,26 @@ fn execute(
                 drop(db);
                 a
             };
-            Ok(json!({"status":"ok","data":{"source":asset.name,"asset":asset.id}}).to_string())
+            if asset.task != key || asset.revision != rev {
+                return Err("snapshot does not belong to this revision".into());
+            }
+            // A single assistant turn may show the same file more than once.
+            let document = if t.staged.is_empty() {
+                host.document_reference(&asset)?
+            } else {
+                assets::open(&host.root, &asset)?;
+                None
+            };
+            if !current_work(&*host.store()?, key, rev)?
+                .staged
+                .contains(&asset)
+            {
+                return Err("snapshot changed during review".into());
+            }
+            Ok(json!({"status":"ok","data":{
+                "source":asset.name,"asset":asset.id,"document":document
+            }})
+            .to_string())
         }
         "execute_action" => super::grants::propose(host, key, rev, args),
         _ => Err("unknown action".into()),
@@ -936,6 +954,63 @@ mod tests {
                 text
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sealed_receipt_never_reads_a_sibling_or_a_prior_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let harness = isolated(root.path());
+        let host = &harness.inner;
+        let name = "evidence.md";
+        let show =
+            json!({"action_name":"core:show_file","json_args":{"path":name}});
+        let mut task = Task::first("parent", "Evidence", "Check the table");
+        task.status = "running".into();
+        task.received = 1;
+        let text = "this task only";
+        assets::write(&host.root, &task.id, 1, name, text).unwrap();
+        let install = |t: &Task| {
+            let mut db = host.store().unwrap();
+            db.save(t).unwrap();
+            db.active.insert(t.id.clone(), CancellationToken::new());
+        };
+        let read = |t: &Task| {
+            execute(host, &t.id, t.revision, "execute_action", &show, None)
+        };
+        install(&task);
+        let receipt: Value =
+            serde_json::from_str(&read(&task).unwrap()).unwrap();
+        assert_eq!(receipt["data"]["document"], text);
+        let again: Value = serde_json::from_str(&read(&task).unwrap()).unwrap();
+        assert_eq!(again["data"]["asset"], receipt["data"]["asset"]);
+        assert!(
+            !again.to_string().contains(text),
+            "duplicate document in one turn"
+        );
+        task = host.store().unwrap().task(&task.id).unwrap();
+        assert_eq!(task.staged.len(), 1);
+        let mut other = Task::first("other", "Other", "Check another table");
+        other.status = "running".into();
+        other.received = 1;
+        other.staged = task.staged.clone();
+        install(&other);
+        assert!(read(&other).is_err(), "accepted a foreign snapshot");
+        task.revision = 2;
+        task.received = 2;
+        install(&task);
+        assert!(read(&task).is_err(), "accepted an old snapshot");
+        let large = "X".repeat(assets::EDIT_BYTES + 1);
+        assets::write(&host.root, &task.id, 2, name, &large).unwrap();
+        task.staged.clear();
+        install(&task);
+        let receipt: Value =
+            serde_json::from_str(&read(&task).unwrap()).unwrap();
+        assert_eq!(receipt["data"].get("document"), Some(&Value::Null));
+        assert_eq!(
+            receipt["data"]["asset"],
+            host.store().unwrap().task(&task.id).unwrap().staged[0].id
+        );
+        assert!(!receipt.to_string().contains("XXXXX"));
     }
 
     #[tokio::test]

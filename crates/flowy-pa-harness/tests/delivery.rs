@@ -1460,15 +1460,60 @@ async fn request_in_main_before_old_work_finishes_owns_the_next_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reported_gap_returns_to_same_task_once_before_publication() {
-    review_gap(false).await;
+    review_gap(ReviewGap::Reported).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn still_incomplete_after_two_corrections_is_not_done() {
-    review_gap(true).await;
+    review_gap(ReviewGap::Persistent).await;
 }
 
-async fn review_gap(exhaust: bool) {
+#[derive(Clone, Copy)]
+enum ReviewGap {
+    Reported,
+    Persistent,
+    Sealed,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_discrepancy_in_the_sealed_text_goes_back_to_the_same_task() {
+    review_gap(ReviewGap::Sealed).await;
+}
+
+fn inspect_edited_copy(ctx: &Context) -> Content {
+    const BODY: &str =
+        "<p>共三天</p><p>第一天：南山。</p><p>第二天：盐田。</p>";
+    match last_tool(ctx) {
+        None => make_file(None, "shenzhen.html", &BODY.replace("三天", "两天")),
+        Some(tool) => match tool.tool_name.as_str() {
+            "write" => Content::tool_call(
+                "count",
+                "edit",
+                json!({"edits":[{
+                    "old_string":"共两天","new_string":"共三天"
+                }]}),
+            ),
+            "edit" => make_file(Some("write"), "shenzhen.html", BODY),
+            "execute_action" => {
+                assert!(ctx.tools.is_empty());
+                let receipt: Value = serde_json::from_str(&Content::text_only(
+                    &tool.content,
+                    "",
+                ))
+                .unwrap();
+                if receipt["data"]["document"] == BODY {
+                    Content::text("还缺第三天。")
+                } else {
+                    Content::text(WORK_REPLY)
+                }
+            }
+            name => panic!("unexpected inspection step {name}"),
+        },
+    }
+}
+
+async fn review_gap(scenario: ReviewGap) {
+    let exhaust = matches!(scenario, ReviewGap::Persistent);
     const GAP: &str = "还缺第三天。";
     let (_dir, root, trace) =
         Trace::new(if exhaust { "incomplete-" } else { "send-back-" });
@@ -1529,6 +1574,8 @@ async fn review_gap(exhaust: bool) {
             }
         } else if !exhaust && input.contains("请补齐第三天。") {
             make_file(last, "shenzhen.html", HTML)
+        } else if matches!(scenario, ReviewGap::Sealed) {
+            inspect_edited_copy(ctx)
         } else {
             match last {
                 Some("execute_action") => Content::text(GAP),
@@ -1544,7 +1591,11 @@ async fn review_gap(exhaust: bool) {
     let id = trace.submit(&h, TRAVEL);
     if !exhaust {
         let pending = trace
-            .wait(&h, "first review before correction", |_| {
+            .wait(&h, "first review before correction", |s| {
+                assert!(
+                    s.messages.iter().all(|m| m.assets.is_empty()),
+                    "released a contradictory draft"
+                );
                 first_review.entered()
             })
             .await;
