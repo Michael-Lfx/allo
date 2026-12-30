@@ -4,6 +4,7 @@ import { Button } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
+import { ConciergeQuickBar } from "./ConciergeQuickBar";
 import { ConciergeComposer } from "./ConciergeComposer";
 import { ErrorEventView } from "./ErrorEventView";
 import { PendingUploadsList } from "../files/PendingUploadsList";
@@ -39,8 +40,14 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
   },[attempt,app,taskId,chat,files]);
   const hidden=taskId!==null && (!task || !actions(task).includes("message") || queue.answered(bindTask(task,"message")));
   const disabled=hidden || app.features(taskId)?.text.state!=="available";
-  const tray=<PendingUploadsList files={files} target={taskId} busy={busy}/>;
-  return <div data-chat-floor className="pointer-events-none sticky bottom-0 z-10 shrink-0 px-3 md:px-6 max-md:pointer-events-auto max-md:bg-chat-canvas pb-[calc(var(--rome-safe-area-bottom)+1rem)] md:pb-[calc(var(--rome-safe-area-bottom)+1.5rem)]">
+  const tray=<>
+    {!upload && uploadIds.length>0 && files.view.selectionError?.target!==taskId &&
+      <p role="alert" className="mb-1 px-1 text-ui text-destructive">{t("files.UNAVAILABLE")}</p>}
+    <PendingUploadsList files={files} target={taskId} busy={busy}/>
+  </>;
+  const padding=taskId===null ? "pb-[calc(var(--rome-safe-area-bottom)+0.5rem)]"
+    : "pb-[calc(var(--rome-safe-area-bottom)+1rem)] md:pb-[calc(var(--rome-safe-area-bottom)+1.5rem)]";
+  return <div data-chat-floor className={"pointer-events-none sticky bottom-0 z-10 shrink-0 px-3 md:px-6 max-md:pointer-events-auto max-md:bg-chat-canvas "+padding}>
     <div className="compose-area group/composer pointer-events-auto relative mx-auto max-w-5xl" {...drop.handlers}>
       {drop.over && <DropOverlay/>}
       {hidden && tray}
@@ -63,6 +70,7 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
         void queue.submit(task ? {...bindTask(task,"message",text),uploadIds} :
           {kind:"message",text,taskId:null,expectedRevision:null,uploadIds,waitId:null});
       }}>{tray}</ConciergeComposer>}
+      {taskId===null && <ConciergeQuickBar app={app}/>}
     </div>
   </div>;
 }

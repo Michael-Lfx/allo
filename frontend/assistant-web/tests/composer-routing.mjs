@@ -19,6 +19,17 @@ try {
   await page.addScriptTag({ content: output.find(item => item.isEntry).code });
   const field = page.locator("textarea");
   await field.fill("main draft");
+  const bar = page.locator("[data-concierge-quick-bar]");
+  assert.equal(await bar.count(), 1, "show main chat quick bar");
+  assert.equal(await bar.locator("a").getAttribute("href"), "#/library");
+  const tasks = bar.locator("[data-quick-tasks]");
+  assert.equal(await tasks.getAttribute("aria-expanded"), "false");
+  await tasks.click();
+  await page.locator(".task-list button").click();
+  assert.equal(await page.evaluate(() => window.selected), "task");
+  assert.equal(await tasks.getAttribute("aria-expanded"), "false");
+  assert.equal(await field.inputValue(), "main draft");
+  await field.focus();
   assert.equal(await page.locator("form[data-chat-composer-box] .pending-files > li").count(), 2);
   assert.equal(await page.locator("[data-attach] svg.lucide-paperclip").count(), 1);
   await page.locator("[data-attach]").click();
@@ -34,6 +45,7 @@ try {
   await page.locator("[data-chat-composer-toolbar]").waitFor({state:"attached"});
   assert.equal(await field.inputValue(), "");
   assert.equal(await page.locator("[data-attach], .pending-files").count(), 0);
+  assert.equal(await bar.count(), 0);
   await field.fill("task draft");
   await page.evaluate(() => window.show(null));
   await page.locator("[data-attach]").waitFor();
@@ -46,5 +58,12 @@ try {
   await page.evaluate(() => window.show("task"));
   await page.locator("[data-chat-composer-toolbar]").waitFor({state:"attached"});
   assert.equal(await field.inputValue(), "task draft");
+  await page.evaluate(() => { window.revoked = true; window.show(null); });
+  await bar.waitFor();
+  assert.equal(await page.locator("[data-attach]").count(), 0);
+  assert.match(await page.locator("form [role=alert]").innerText(), /files.UNAVAILABLE/);
+  assert.equal(await page.locator("button[type=submit]").isDisabled(), true);
+  await field.press("Enter");
+  assert.equal(await page.evaluate(() => window.events.length), 4);
   console.log("V04 attachment controls, capability gate and per-target drafts passed");
 } finally { await browser.close(); }
