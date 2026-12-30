@@ -1649,4 +1649,24 @@ mod tests {
         let v = assert_diag(&r, "reply_checked", true);
         assert_eq!(v["observed_link_match"], json!(true));
     }
+
+    #[test]
+    fn static_html_inline_temperatures_match_without_crossing_boundaries() {
+        let inline = crate::client::static_html(
+            "<body><p>深圳 多云 <span>21</span><small>℃</small> \
+             <span>17</span>~<span>24</span><sup>°</sup><span>C</span></p>\
+             </body>",
+        )
+        .unwrap();
+        let got = extract_temperatures(&inline);
+        assert!([21, 17, 24].iter().all(|t| got.contains(t)));
+        let separated = crate::client::static_html(
+            "<body><p>21</p><p>℃</p><table><tr><td>18</td><td>℃</td></tr>\
+             </table><p><span>19</span><br><small>℃</small></p>\
+             <p><span>20</span><span hidden>x</span><small>℃</small></p>\
+             <p><span>2</span><span>5</span><small>℃</small></p></body>",
+        )
+        .unwrap();
+        assert_eq!(extract_temperatures(&separated), HashSet::from([5]));
+    }
 }
