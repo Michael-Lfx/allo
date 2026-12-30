@@ -17,7 +17,7 @@ export function CopyMessageButton({
 }) {
   const { t } = useTranslation();
   const { copiedText, copy } = useCopyFeedback();
-  const copied = copiedText !== null;
+  const copied = copiedText === text;
 
   return (
     <IconButton

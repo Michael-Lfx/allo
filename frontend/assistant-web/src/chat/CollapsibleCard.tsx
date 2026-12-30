@@ -44,6 +44,7 @@ export interface CollapsibleSectionProps extends Omit<ComponentProps<"div">, "ti
   title: ReactNode;
   /** What the header shows at its inline end, if anything. */
   meta?: ReactNode;
+  action?: ReactNode;
   bodyClassName?: string;
   children?: ReactNode;
 }
@@ -57,6 +58,7 @@ export function CollapsibleSection({
   onOpenChange,
   title,
   meta,
+  action,
   bodyClassName,
   children,
   ...props
@@ -78,7 +80,7 @@ export function CollapsibleSection({
             data-collapse-marker
             className={cn(
               "size-3.5 shrink-0 text-subtle-foreground transition-transform duration-200 motion-reduce:transition-none",
-              open ? "-rotate-90" : "rotate-180",
+              open ? "rotate-270" : "rotate-180",
             )}
             aria-hidden
           />
@@ -86,6 +88,7 @@ export function CollapsibleSection({
         </div>
         {meta}
       </button>
+      {action}
       <div id={bodyId} hidden={!open} className={cn("border-t border-border", bodyClassName)}>
         {children}
       </div>

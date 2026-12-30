@@ -8,7 +8,23 @@ import { useCopyFeedback } from "./use-copy-feedback";
 
 export const CompleteMessage = createContext(false);
 
-export function ChatCodeBlock({ children }: ComponentProps<"pre">) {
+export const ChatCodeBlockStateContext = createContext<Map<string, boolean> | null>(null);
+export const CodeMessage = createContext<{ messageId?: string; text: string }>({ text: "" });
+
+function fenceStart(text: string, language: string | undefined, source: string | null) {
+  if (source === null) return;
+  let found: number | undefined;
+  for (const match of text.matchAll(/^ {0,3}(?:\x60{3,}|~{3,})[ \t]*([^\s]*)[^\n]*\n/gm)) {
+    if ((match[1] || undefined) !== language || !text.startsWith(source, match.index + match[0].length)) continue;
+    if (found !== undefined) return;
+    found = match.index;
+  }
+  return found;
+}
+
+export function ChatCodeBlock({ children, node }: ComponentProps<"pre"> & {
+  node?: { position?: { start?: { offset?: number } } };
+}) {
   const { t } = useTranslation();
   const complete = useContext(CompleteMessage);
   const { copy, copiedText } = useCopyFeedback();
@@ -18,19 +34,28 @@ export function ChatCodeBlock({ children }: ComponentProps<"pre">) {
     children?: unknown;
   }>(children) ? children : null;
   const language = /(?:^|\s)language-([^\s]+)/.exec(code?.props.className ?? "")?.[1];
-  const [open, setOpen] = useState(language !== "element_pick");
+  const saved = useContext(ChatCodeBlockStateContext);
   // Keep diagrams and other special fences as inert source. Streamdown adds
   // one terminating newline to the code element, including unlabelled fences.
   const source = typeof code?.props.children === "string"
     ? code.props.children.replace(/\n$/, "")
     : null;
+  const {messageId, text} = useContext(CodeMessage);
+  // Sanitized previews can omit source positions. Recover a unique opening
+  // fence from the plain source, never share state between ambiguous matches.
+  const offset = node?.position?.start?.offset ?? fenceStart(text, language, source);
+  const key = messageId && offset !== undefined ? messageId + ":" + offset : undefined;
+  const [open, setOpen] = useState(() => (key ? saved?.get(key) : undefined) ?? (language !== "element_pick"));
   const copied = copiedText !== null && copiedText === source;
 
   return (
     <CollapsibleCard className="min-w-0" data-chat-code-block={language === "mermaid" ? "mermaid" : "code"}>
       <CollapsibleSection
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={next => {
+          if (key) saved?.set(key, next);
+          setOpen(next);
+        }}
         title={<span className="truncate text-aux text-muted-foreground">{language ?? t("message.code", "Code")}</span>}
         bodyClassName="relative"
         className="group/code relative [&>button]:pr-9"

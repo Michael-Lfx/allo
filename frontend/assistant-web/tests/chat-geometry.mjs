@@ -50,7 +50,61 @@ try {
     if (hasTouch) assert.equal(await page.locator("[data-concierge-quick-bar]").isVisible(),false);
     await box.locator("textarea").blur();
     assert.deepEqual(await box.boundingBox(), before);
+
+    // Long/short message width rhythm, consecutive same-sender grouping, rich bubble padding & zero overflow.
+    const submit = async text => {
+      await box.locator("textarea").fill(text);
+      await box.locator("button[type=submit]").click();
+    };
+    const longToken = "https://example.invalid/" + "a".repeat(120);
+    await submit("Short");
+    await page.locator('.chat-page [data-origin="user"]').first().waitFor();
+    await submit(longToken);
+    await page.locator('.chat-page [data-origin="user"]').nth(1).waitFor();
+    await submit("[markdown]");
+    const richReply = page.locator('.chat-page [data-origin="main"]').last();
+    await richReply.locator('[data-chat-code-block="code"]').waitFor();
+
+    // Consecutive user messages share one group while main reply starts a separate group.
+    assert.equal(await page.locator('.chat-page [data-concierge-group="user"]').count(), 1);
+    assert.equal(await page.locator('.chat-page [data-concierge-group="main"]').count(), 1);
+
+    // Scroller owns concierge-header-clear so messages scroll cleanly under the floating header.
+    const scrollerMetrics = await page.locator(".chat-page [data-chat-scroller]").evaluate(el => {
+      const style = getComputedStyle(el);
+      return {
+        paddingTop: parseFloat(style.paddingTop),
+        scrollPaddingTop: parseFloat(style.scrollPaddingTop),
+        overflows: el.scrollWidth > el.clientWidth + 1,
+      };
+    });
+    assert.ok(scrollerMetrics.paddingTop >= 96, `scroller paddingTop (${scrollerMetrics.paddingTop}) clears header`);
+    assert.ok(scrollerMetrics.scrollPaddingTop >= 96, `scroller scrollPaddingTop (${scrollerMetrics.scrollPaddingTop}) clears header`);
+    assert.equal(scrollerMetrics.overflows, false, "scroller must not overflow horizontally");
+
+    // Short vs long bubble width rhythm & cap (<= min(90% transcript, 672px)).
+    const transcriptBox = await page.locator(".chat-page [data-concierge-transcript]").boundingBox();
+    const shortBox = await page.locator('.chat-page [data-origin="user"]').nth(0).locator("[data-chat-bubble]").boundingBox();
+    const longBox = await page.locator('.chat-page [data-origin="user"]').nth(1).locator("[data-chat-bubble]").boundingBox();
+    assert.ok(shortBox.width < longBox.width, `short (${shortBox.width}) < long (${longBox.width})`);
+    assert.ok(longBox.width <= Math.min(transcriptBox.width * 0.9, 672) + 1,
+      `long bubble (${longBox.width}) respects 90% / 2xl cap`);
+
+    // Rich structured bubble takes roomier padding than a plain short reply.
+    const shortPad = await page.locator('.chat-page [data-origin="user"]').nth(0).locator("[data-chat-bubble]")
+      .evaluate(el => parseFloat(getComputedStyle(el).paddingLeft));
+    const richPad = await richReply.locator("[data-chat-bubble]")
+      .evaluate(el => parseFloat(getComputedStyle(el).paddingLeft));
+    assert.ok(richPad > shortPad, `rich bubble padding (${richPad}) > plain bubble (${shortPad})`);
+
+    // Zero horizontal overflow across chat panel and every bubble.
+    const overflows = await page.evaluate(() => [
+      ...document.querySelectorAll(".chat-panel, [data-chat-scroller], [data-chat-bubble]"),
+    ].filter(el => el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth]));
+    assert.deepEqual(overflows, [], "no horizontal overflow in chat geometry");
+
     assert.deepEqual(errors, []);
+    console.log("V03 chat geometry & rhythm passed", { hasTouch });
     await page.close();
   }
 } finally {

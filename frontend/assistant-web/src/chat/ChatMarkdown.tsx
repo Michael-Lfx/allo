@@ -1,7 +1,7 @@
 import type { ComponentPropsWithoutRef } from "react";
 import { Markdown } from "@flowy/design-system/markdown";
 import { cn } from "@flowy/design-system";
-import { ChatCodeBlock, CompleteMessage } from "./ChatCodeBlock";
+import { ChatCodeBlock, CompleteMessage, CodeMessage } from "./ChatCodeBlock";
 type ChatInlineCodeProps = ComponentPropsWithoutRef<"code"> & { node?: unknown };
 
 const HEX_COLOR_LITERAL = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i;
@@ -24,21 +24,23 @@ function ChatInlineCode({ children, className, node: _node, ...props }: ChatInli
   );
 }
 
-export function ChatMarkdown({ text, complete }: { text: string; complete: boolean }) {
+export function ChatMarkdown({ text, complete, messageId }: { messageId?: string; text: string; complete: boolean }) {
   return (
-    <CompleteMessage.Provider value={complete}>
-      <Markdown
-        className="rome-markdown-message min-w-0 text-foreground"
-        compact={false}
-        preserveSoftBreaks
-        complete={complete}
-        inert
-        controls={false}
-        inlineCodeComponent={ChatInlineCode}
-        preComponent={ChatCodeBlock}
-      >
-        {text}
-      </Markdown>
-    </CompleteMessage.Provider>
+    <CodeMessage.Provider value={{messageId, text}}>
+      <CompleteMessage.Provider value={complete}>
+        <Markdown
+          className="rome-markdown-message min-w-0 text-foreground"
+          compact={false}
+          preserveSoftBreaks
+          complete={complete}
+          inert
+          controls={false}
+          inlineCodeComponent={ChatInlineCode}
+          preComponent={ChatCodeBlock}
+        >
+          {text}
+        </Markdown>
+      </CompleteMessage.Provider>
+    </CodeMessage.Provider>
   );
 }

@@ -10,11 +10,11 @@ import { ConciergeBubble } from "./ConciergeBubble";
 
 const GUARDIAN_BUBBLE_GAP = "mt-4";
 
-export function AgentEntry({ text, messageId, createdAt }: { text: string; messageId?: string; createdAt?: string }) {
+export function AgentEntry({ text, messageId, createdAt, streaming = !messageId }: { streaming?: boolean; text: string; messageId?: string; createdAt?: string }) {
   return (
-    <ConciergeBubble side="start" anchorId={messageId} createdAt={createdAt} copyText={text}>
-      <ChatBubble tone="received" data-concierge-bubble>
-        <ChatMarkdown text={text} complete={messageId !== undefined} />
+    <ConciergeBubble side="start" anchorId={streaming ? undefined : messageId} createdAt={streaming ? undefined : createdAt} copyText={text}>
+      <ChatBubble tone="received" data-concierge-bubble data-chat-streaming={streaming || undefined}>
+        <ChatMarkdown text={text} messageId={messageId} complete={!streaming} />
       </ChatBubble>
     </ConciergeBubble>
   );

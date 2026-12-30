@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
 import { AgentEntry } from "../src/chat/ConciergeGroup";
+import { ChatCodeBlockStateContext } from "../src/chat/ChatCodeBlock";
+import { CollapsibleCard, CollapsibleSection } from "../src/chat/CollapsibleCard";
+import { ProviderOutageNotice } from "../src/chat/ProviderOutageNotice";
 import "../src/i18n";
 
 function render(text: string, live = false) {
@@ -34,4 +38,58 @@ test("V03 a live fence stays readable without offering a partial copy", () => {
   expect(html).toContain("partial");
   expect(html).toContain("data-chat-code-block");
   expect(html).not.toContain("data-copy-code");
+});
+
+test("V03 preserves code fence disclosure state across streaming-to-finalized transition per message and offset", () => {
+  const disclosure = new Map<string, boolean>([["m-stream:0", false]]);
+  const md = ["```js", "const a = 1;", "```", "", "```ts", "const b = 2;", "```"].join("\n");
+  const liveHtml = renderToStaticMarkup(createElement(
+    ChatCodeBlockStateContext.Provider,
+    { value: disclosure },
+    createElement(AgentEntry, { messageId: "m-stream", text: md, streaming: true }),
+  ));
+  expect(liveHtml).toContain("data-chat-streaming");
+  expect(liveHtml).not.toContain("data-bubble-toolbar");
+  expect(liveHtml.match(/aria-expanded="false"/g)).toHaveLength(1);
+  expect(liveHtml.match(/aria-expanded="true"/g)).toHaveLength(1);
+  expect(liveHtml).not.toContain("data-copy-code");
+
+  const finalHtml = renderToStaticMarkup(createElement(
+    ChatCodeBlockStateContext.Provider,
+    { value: disclosure },
+    createElement(AgentEntry, { messageId: "m-stream", createdAt: "2026-03-01T10:00:00Z", text: md }),
+  ));
+  expect(finalHtml).not.toContain("data-chat-streaming");
+  expect(finalHtml).toContain("data-bubble-toolbar");
+  expect(finalHtml.match(/aria-expanded="false"/g)).toHaveLength(1);
+  expect(finalHtml.match(/aria-expanded="true"/g)).toHaveLength(1);
+  expect(finalHtml.match(/data-copy-code/g)).toHaveLength(1);
+});
+
+test("V03 CollapsibleCard rotates chevron 90deg clockwise and mounts action outside the toggle button", () => {
+  const html = renderToStaticMarkup(createElement(
+    CollapsibleCard,
+    null,
+    createElement(CollapsibleSection, {
+      open: true,
+      onOpenChange: () => {},
+      title: "js",
+      action: createElement("button", { type: "button", "data-test-action": "" }, "Copy"),
+    }, "code body"),
+  ));
+  expect(html).toContain("data-test-action");
+  expect(html).not.toContain("-rotate-90");
+  // The action button sits outside the disclosure toggle button.
+  const toggleMatch = html.match(/<button[^>]*aria-expanded="true"[^>]*>[\s\S]*?<\/button>/);
+  expect(toggleMatch).not.toBeNull();
+  expect(toggleMatch![0]).not.toContain("data-test-action");
+});
+
+test("V03 ProviderOutageNotice and CopyMessageButton preserve alert styling and text-scoped copy isolation", () => {
+  const html = renderToStaticMarkup(createElement(ProviderOutageNotice, { retry: () => {} }));
+  expect(html).toContain('role="alert"');
+  expect(html).toContain("data-provider-outage");
+  expect(html).toContain("text-muted-foreground");
+  const copySource = readFileSync("frontend/assistant-web/src/chat/CopyMessageButton.tsx", "utf8");
+  expect(copySource).toContain("copiedText === text");
 });
