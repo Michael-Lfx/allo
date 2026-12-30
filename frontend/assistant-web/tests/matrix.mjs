@@ -112,9 +112,21 @@ try {
   assert.ok((await page.locator(".task-workspace textarea").boundingBox()).width>100);
   await capture("tasks");
   await page.click("aside > button");
+  // Check the actual workspace CSS at every breakpoint, including after closing a task.
+  const bubble=page.locator(".chat-page [data-chat-bubble]").first();
+  await bubble.waitFor();
+  const dimensions=await bubble.evaluate(node=>{
+    const style=getComputedStyle(node);
+    return {radius:parseFloat(style.borderTopLeftRadius),overflows:node.scrollWidth>node.clientWidth+1};
+  });
+  assert.ok(dimensions.radius>0 && !dimensions.overflows,tag+" bubble "+JSON.stringify(dimensions));
   await page.locator(".composer textarea").fill(locale==="en"?"Keep the original files":"保留原始文件");
   await page.locator(".composer button[data-attach]").click();
   await page.locator(".pending-files>li").nth(1).waitFor();
+  const composer=page.locator(".chat-page .composer");
+  assert.ok((await composer.locator("textarea").boundingBox()).width>100,tag+" main composer");
+  assert.equal(await composer.locator("ul.pending-files>li").count(),2);
+  assert.equal(await composer.locator("textarea").inputValue(),locale==="en"?"Keep the original files":"保留原始文件");
   await capture("draft");
   const openRail=async()=>{
     if(width<768)await page.locator("[data-mobile-header] button").last().click();
