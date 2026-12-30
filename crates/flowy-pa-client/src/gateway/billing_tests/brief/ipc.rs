@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 mod account;
+mod scheduled;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn swapped_private_work_cannot_charge_either_copy_even_for_the_same_owner()

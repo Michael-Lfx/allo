@@ -2,6 +2,8 @@ use super::*;
 use crate::due::schedule::{self, Effect, Mode, Notification, Plan, Purpose};
 use jiff::Timestamp;
 
+mod paging;
+
 fn reminder(id: &str, at: Timestamp) -> Plan {
     let date = at.in_tz("UTC").unwrap().datetime();
     Plan {

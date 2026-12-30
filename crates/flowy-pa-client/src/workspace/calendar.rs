@@ -1,25 +1,31 @@
-//! Drive at most one page from the existing workspace observer. Slow native
-//! notification and catalog work cannot stall event delivery or other inputs.
+//! One workspace observer drives both kinds of plans. Only a brief can
+//! wait on a model grant, so fixed reminders must not join that work.
 use super::*;
 use crate::due::{
     BriefWork, Grant, WorkInput, WorkResult,
-    schedule::{self, Notifications},
+    schedule::{self, Kind, Notifications},
 };
 use jiff::Timestamp;
-use tokio::{task::JoinHandle, time::Instant};
+use tokio::task::JoinHandle;
+
+#[derive(Default)]
+struct Pass {
+    second: Option<i64>,
+    job: Option<JoinHandle<()>>,
+}
 
 pub(super) struct Calendar {
-    next: Instant,
     since: Timestamp,
-    pending: Option<JoinHandle<Option<String>>>,
+    fixed: Pass,
+    briefs: Pass,
 }
 
 impl Calendar {
     pub(super) fn new() -> Self {
         Self {
-            next: Instant::now(),
             since: Timestamp::now(),
-            pending: None,
+            fixed: Pass::default(),
+            briefs: Pass::default(),
         }
     }
 
@@ -28,39 +34,47 @@ impl Calendar {
         gate: &Arc<SessionGate>,
         running: &Arc<Running>,
     ) {
-        if Instant::now() < self.next
-            || self.pending.as_ref().is_some_and(|job| !job.is_finished())
-        {
-            return;
-        }
-        let mut cursor = match self.pending.take() {
-            Some(job) => job.await.ok().flatten(),
-            None => None,
-        };
-        self.next = Instant::now() + Duration::from_secs(1);
-        let gate = gate.clone();
-        let running = running.clone();
-        let since = self.since;
-        self.pending = Some(tokio::task::spawn_blocking(move || {
-            let work = ActiveWork {
-                gate: &gate,
-                running: &running,
-            };
-            Handle::current().block_on(running.pending.check(&work));
-            let now = Timestamp::now();
-            let result = Handle::current().block_on(schedule::wake(
-                &running.harness,
-                &work,
-                &gate.workspace,
-                &mut cursor,
-                now,
-                since,
-            ));
-            if result.is_err() {
-                eprintln!("Flowy could not check every scheduled item");
+        let second = Timestamp::now().as_second();
+        for (pass, kind) in [
+            (&mut self.fixed, Kind::Fixed),
+            (&mut self.briefs, Kind::Brief),
+        ] {
+            if pass.second == Some(second)
+                || pass.job.as_ref().is_some_and(|job| !job.is_finished())
+            {
+                continue;
             }
-            cursor
-        }));
+            if let Some(job) = pass.job.take()
+                && job.await.is_err()
+            {
+                eprintln!("Flowy schedule check was interrupted");
+            }
+            pass.second = Some(second);
+            let gate = gate.clone();
+            let running = running.clone();
+            let since = self.since;
+            pass.job = Some(tokio::task::spawn_blocking(move || {
+                let work = ActiveWork {
+                    gate: &gate,
+                    running: &running,
+                };
+                let runtime = Handle::current();
+                if kind == Kind::Brief {
+                    runtime.block_on(running.pending.check(&work));
+                }
+                let result = runtime.block_on(schedule::scan(
+                    &running.harness,
+                    &work,
+                    &gate.workspace,
+                    since,
+                    kind,
+                    Timestamp::now,
+                ));
+                if result.is_err() {
+                    eprintln!("Flowy could not check every scheduled item");
+                }
+            }));
+        }
     }
 }
 
@@ -70,6 +84,15 @@ pub(super) struct ActiveWork<'a> {
 }
 
 impl BriefWork for ActiveWork<'_> {
+    fn reminder_revoked(&self) -> bool {
+        self.running.gateway.is_revoked()
+    }
+
+    fn reminder_grant(&self) -> Option<Grant> {
+        self.gate.background(self.running).ok()?;
+        self.running.work.reminder_grant()
+    }
+
     fn current(&self) -> Option<Grant> {
         self.gate.background(self.running).ok()?;
         self.running.work.current()

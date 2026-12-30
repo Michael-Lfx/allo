@@ -11,6 +11,7 @@ use std::{
 
 mod crash;
 mod database;
+mod reminders;
 
 const OWNER: &str = "local-workspace";
 

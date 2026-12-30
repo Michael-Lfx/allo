@@ -157,15 +157,25 @@ impl WorkspaceWork {
 }
 
 impl BriefWork for WorkspaceWork {
-    fn current(&self) -> Option<Grant> {
+    fn reminder_revoked(&self) -> bool {
+        self.gateway.is_revoked()
+    }
+
+    fn reminder_grant(&self) -> Option<Grant> {
         self.gateway.check_owner().ok()?;
+        Some(Grant {
+            owner: self.gateway.owner().to_owned(),
+            generation: self.generation.clone(),
+        })
+    }
+
+    fn current(&self) -> Option<Grant> {
+        let mut grant = self.reminder_grant()?;
         // Disabling and enabling again must not reinstate an in-flight grant.
         let (_, revision) =
             self.settings.transaction(super::read_settings).ok()?;
-        Some(Grant {
-            owner: self.gateway.owner().to_owned(),
-            generation: format!("{}-{revision}", self.generation),
-        })
+        grant.generation = format!("{}-{revision}", self.generation);
+        Some(grant)
     }
 
     async fn start(&self, input: WorkInput) -> WorkResult {

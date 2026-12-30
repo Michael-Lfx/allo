@@ -103,6 +103,33 @@ impl Harness {
         notice(&self.inner.store()?.db, key)
     }
 
+    /// The trusted host binds both namespaces. A local receipt and its
+    /// publication share a transaction, even for existing operation keys.
+    /// The callback must only use its arguments and lock-free revocation flags.
+    pub fn publish_notices<T>(
+        &self,
+        records: &str,
+        channel: &str,
+        record: impl FnOnce(&AppTx<'_>, &mut NoticeBatch<'_>) -> Outcome<T>,
+    ) -> Outcome<T> {
+        valid(channel)?;
+        if channel.contains('/') {
+            return Err("ambiguous publication namespace".into());
+        }
+        let app = self.app_store(records)?;
+        let mut store = self.inner.store()?;
+        app.commit(&self.inner, &mut store, |tx| {
+            let mut batch = NoticeBatch {
+                db: tx.db,
+                channel,
+                writes: 0,
+                inserted: 0,
+            };
+            let output = record(tx, &mut batch)?;
+            Ok((output, batch.inserted))
+        })
+    }
+
     /// Only the trusted host binds a namespace. The application receives AppTx.
     pub fn app_store(&self, namespace: &str) -> Outcome<AppStore> {
         valid(namespace)?;
@@ -110,6 +137,34 @@ impl Harness {
             inner: Arc::downgrade(&self.inner),
             namespace: namespace.to_owned(),
         })
+    }
+}
+
+pub struct NoticeBatch<'a> {
+    db: &'a Connection,
+    channel: &'a str,
+    writes: usize,
+    inserted: u64,
+}
+
+impl NoticeBatch<'_> {
+    fn key(&self, id: &str) -> Outcome<String> {
+        valid(id)?;
+        Ok(format!("{}/{id}", self.channel))
+    }
+
+    pub fn get(&self, id: &str) -> Outcome<Option<Message>> {
+        notice(self.db, &self.key(id)?)
+    }
+
+    pub fn publish(&mut self, id: &str, text: &str) -> Outcome<String> {
+        if self.writes == 32 {
+            return Err("publication page full".into());
+        }
+        self.writes += 1;
+        let (id, inserted) = insert_notice(self.db, &self.key(id)?, text)?;
+        self.inserted += u64::from(inserted);
+        Ok(id)
     }
 }
 
@@ -128,7 +183,7 @@ impl AppStore {
     ) -> Outcome<T> {
         let inner = live(&self.inner)?;
         let mut store = inner.store()?;
-        self.commit(&inner, &mut store, |app| op(app).map(|v| (v, false)))
+        self.commit(&inner, &mut store, |app| op(app).map(|v| (v, 0)))
     }
 
     /// Revalidate outside the store lock. Bind the check to this connection's
@@ -158,7 +213,7 @@ impl AppStore {
         }
         self.commit(&inner, &mut store, |app| {
             let (id, inserted) = insert_notice(app.db, &key, text)?;
-            Ok((record(app, &id)?, inserted))
+            Ok((record(app, &id)?, u64::from(inserted)))
         })
         .map(Some)
     }
@@ -167,7 +222,7 @@ impl AppStore {
         &self,
         inner: &Inner,
         store: &mut Store,
-        op: impl FnOnce(&AppTx<'_>) -> Outcome<(T, bool)>,
+        op: impl FnOnce(&AppTx<'_>) -> Outcome<(T, u64)>,
     ) -> Outcome<T> {
         let before = store.db.total_changes();
         let result = (|| {
@@ -182,9 +237,9 @@ impl AppStore {
             tx.commit().map_err(err)?;
             Ok(result)
         })();
-        // SQLite counts even rolled-back writes. Only one newly committed
-        // notice belongs to the public workspace cursor.
-        let public = u64::from(matches!(&result, Ok((_, true))));
+        // SQLite also counts rolled-back writes. Only committed new notices
+        // advance the public cursor, once each.
+        let public = result.as_ref().map_or(0, |(_, inserted)| *inserted);
         store.private_changes.set(
             store.private_changes.get() + (store.db.total_changes() - before)
                 - public,

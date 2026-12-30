@@ -6,6 +6,15 @@ pub use production::{BriefUsage, WorkspaceWork};
 pub trait BriefWork: Send + Sync {
     /// The current verified workspace binding, independent of window visibility.
     fn current(&self) -> Option<Grant>;
+    /// A fixed reminder needs the original login, not a paid application grant.
+    fn reminder_grant(&self) -> Option<Grant> {
+        self.current()
+    }
+    /// Called under the local transaction lock. Never acquire a session lock
+    /// or perform any I/O here.
+    fn reminder_revoked(&self) -> bool {
+        false
+    }
     /// Finish any blocking route checks before revalidating the operation.
     fn prepare(&self) -> impl Future<Output = bool> + Send {
         std::future::ready(true)

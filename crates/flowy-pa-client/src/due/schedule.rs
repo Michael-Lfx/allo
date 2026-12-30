@@ -6,6 +6,8 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 
+mod local;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Purpose {
     Once { text: String },
@@ -173,30 +175,50 @@ pub fn save(
     plan: Plan,
     expected: u64,
 ) -> Result<Schedule, String> {
-    plan.parse()?;
+    h.app_store(SPACE)?
+        .transaction(|tx| save_in(tx, plan, expected))
+}
+
+#[cfg(test)]
+pub(crate) fn create_plans(
+    h: &Harness,
+    plans: Vec<Plan>,
+) -> Result<(), String> {
     h.app_store(SPACE)?.transaction(|tx| {
-        let old = tx.get(&key(&plan.id))?.map(|s| decode(&s)).transpose()?;
-        if expected != old.as_ref().map_or(0, |p| p.revision) {
-            return Err("schedule changed".into());
+        for plan in plans {
+            save_in(tx, plan, 0)?;
         }
-        if let Some(previous) = old.as_ref()
-            && (previous.plan.mode == Mode::Cancelled
-                || std::mem::discriminant(&previous.plan.purpose)
-                    != std::mem::discriminant(&plan.purpose))
-        {
-            return Err("retired schedule".into());
-        }
-        let saved = Schedule {
-            plan,
-            revision: expected
-                .checked_add(1)
-                .ok_or("schedule version exhausted")?,
-            last: old.as_ref().and_then(|p| p.last.clone()),
-            outcome: old.and_then(|p| p.outcome),
-        };
-        write(tx, &saved)?;
-        Ok(saved)
+        Ok(())
     })
+}
+
+fn save_in(
+    tx: &flowy_pa_harness::AppTx<'_>,
+    plan: Plan,
+    expected: u64,
+) -> Result<Schedule, String> {
+    plan.parse()?;
+    let old = tx.get(&key(&plan.id))?.map(|s| decode(&s)).transpose()?;
+    if expected != old.as_ref().map_or(0, |p| p.revision) {
+        return Err("schedule changed".into());
+    }
+    if let Some(previous) = old.as_ref()
+        && (previous.plan.mode == Mode::Cancelled
+            || std::mem::discriminant(&previous.plan.purpose)
+                != std::mem::discriminant(&plan.purpose))
+    {
+        return Err("retired schedule".into());
+    }
+    let saved = Schedule {
+        plan,
+        revision: expected
+            .checked_add(1)
+            .ok_or("schedule version exhausted")?,
+        last: old.as_ref().and_then(|p| p.last.clone()),
+        outcome: old.and_then(|p| p.outcome),
+    };
+    write(tx, &saved)?;
+    Ok(saved)
 }
 
 pub fn load(h: &Harness, id: &str) -> Result<Schedule, String> {
@@ -280,8 +302,7 @@ pub(super) fn notify_once(
     Ok(result)
 }
 
-/// One bounded pass for the existing workspace watcher. Reuse the cursor only
-/// for the current authorized workspace, starting at None after reopening.
+/// One bounded pass for callers driving the cursor themselves.
 pub async fn wake(
     h: &Harness,
     work: &impl super::BriefWork,
@@ -290,45 +311,174 @@ pub async fn wake(
     now: Timestamp,
     authorized_since: Timestamp,
 ) -> Result<(), String> {
-    let Some(grant) = work.current() else {
+    let Some(fixed) = work.reminder_grant() else {
         *before = None;
         return Ok(());
     };
-    let rows = page_rows(h, before.as_deref())?;
-    // Advance by the stored key even when the last record cannot be decoded.
-    *before = rows
-        .last()
-        .filter(|_| rows.len() == PAGE_SIZE)
-        .and_then(|(k, _)| k.strip_prefix("plan/"))
-        .map(str::to_owned);
-    let mut failure = None;
-    let mut plans = Vec::with_capacity(rows.len());
-    for row in rows {
-        match read_row(row) {
-            Ok(saved) => plans.push(saved),
-            Err(error) => {
-                failure.get_or_insert(error);
+    // A mixed page cannot adopt a new login between the two snapshots.
+    let brief = work.current();
+    if work.reminder_grant().as_ref() != Some(&fixed) {
+        *before = None;
+        return Ok(());
+    }
+    let mut page = Batch::read(h, before, |_| true)?;
+    page.plans
+        .sort_by_key(|p| matches!(p.plan.purpose, Purpose::DailyBrief));
+    page.process(h, work, notifications, now, authorized_since, |kind| {
+        match kind {
+            Kind::Fixed => Some(&fixed),
+            Kind::Brief => brief.as_ref(),
+        }
+    })
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Fixed,
+    Brief,
+}
+
+impl Kind {
+    fn of(purpose: &Purpose) -> Self {
+        match purpose {
+            Purpose::Once { .. } => Self::Fixed,
+            Purpose::DailyBrief => Self::Brief,
+        }
+    }
+
+    fn grant(self, work: &impl super::BriefWork) -> Option<super::Grant> {
+        match self {
+            Self::Fixed => work.reminder_grant(),
+            Self::Brief => work.current(),
+        }
+    }
+}
+
+struct Batch {
+    plans: Vec<Schedule>,
+    failure: Option<String>,
+}
+
+impl Batch {
+    fn read(
+        h: &Harness,
+        before: &mut Option<String>,
+        include: impl Fn(&Purpose) -> bool,
+    ) -> Result<Self, String> {
+        let rows = page_rows(h, before.as_deref())?;
+        // Even a damaged record at a page boundary must advance the cursor.
+        *before = rows
+            .last()
+            .filter(|_| rows.len() == PAGE_SIZE)
+            .and_then(|(k, _)| k.strip_prefix("plan/"))
+            .map(str::to_owned);
+        let mut failure = None;
+        let mut plans = Vec::with_capacity(rows.len());
+        for row in rows {
+            match read_row(row) {
+                Ok(saved) if include(&saved.plan.purpose) => plans.push(saved),
+                Ok(_) => {}
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
         }
+        Ok(Self { plans, failure })
     }
-    // Never make fixed reminders wait for a brief on the same page.
-    plans.sort_by_key(|p| matches!(p.plan.purpose, Purpose::DailyBrief));
-    for saved in plans {
-        if let Err(error) = check_bound(
-            h,
-            work,
-            notifications,
-            &saved,
-            now,
-            authorized_since,
-            &grant,
-        )
-        .await
+
+    async fn process<'a>(
+        mut self,
+        h: &Harness,
+        work: &impl super::BriefWork,
+        notifications: &impl Notifications,
+        now: Timestamp,
+        authorized_since: Timestamp,
+        binding: impl Fn(Kind) -> Option<&'a super::Grant>,
+    ) -> Result<(), String> {
+        if let Some(grant) = binding(Kind::Fixed)
+            && let Err(error) = local::publish(h, work, grant, &self.plans, now)
         {
-            failure.get_or_insert(error);
+            self.failure.get_or_insert(error);
+        }
+        for saved in self.plans {
+            if local::applies(&saved) {
+                continue;
+            }
+            let Some(grant) = binding(Kind::of(&saved.plan.purpose)) else {
+                continue;
+            };
+            if let Err(error) = check_bound(
+                h,
+                work,
+                notifications,
+                &saved,
+                now,
+                authorized_since,
+                grant,
+            )
+            .await
+            {
+                self.failure.get_or_insert(error);
+            }
+        }
+        self.failure.map_or(Ok(()), Err)
+    }
+}
+
+/// Sample each page when it is read. Fixed reminders read one page ahead
+/// before issuing synchronous writes. Paid work never queues ahead of a
+/// catalog wait. Dispatch rechecks both the saved version and the grant.
+pub(crate) async fn scan(
+    h: &Harness,
+    work: &impl super::BriefWork,
+    notifications: &impl Notifications,
+    authorized_since: Timestamp,
+    kind: Kind,
+    mut now: impl FnMut() -> Timestamp,
+) -> Result<(), String> {
+    let Some(grant) = kind.grant(work) else {
+        return Ok(());
+    };
+    let mut before = None;
+    let mut result = Ok(());
+    let mut pending: Option<(Batch, Timestamp)> = None;
+    loop {
+        let next = Batch::read(h, &mut before, |p| Kind::of(p) == kind);
+        let at = now();
+        if let Some((page, stamp)) = pending.take() {
+            result = result.and(
+                page.process(
+                    h,
+                    work,
+                    notifications,
+                    stamp,
+                    authorized_since,
+                    |_| Some(&grant),
+                )
+                .await,
+            );
+        }
+        let page = next?;
+        if kind == Kind::Fixed && before.is_some() {
+            pending = Some((page, at));
+        } else {
+            result = result.and(
+                page.process(
+                    h,
+                    work,
+                    notifications,
+                    at,
+                    authorized_since,
+                    |_| Some(&grant),
+                )
+                .await,
+            );
+        }
+        if before.is_none() || kind.grant(work).as_ref() != Some(&grant) {
+            return result;
         }
     }
-    failure.map_or(Ok(()), Err)
 }
 
 pub async fn check(
@@ -339,9 +489,20 @@ pub async fn check(
     now: Timestamp,
     authorized_since: Timestamp,
 ) -> Result<Check, String> {
-    let Some(grant) = work.current() else {
+    let Some(grant) = Kind::of(&saved.plan.purpose).grant(work) else {
         return Ok(Check::Idle);
     };
+    if local::applies(saved) {
+        return Ok(local::publish(
+            h,
+            work,
+            &grant,
+            std::slice::from_ref(saved),
+            now,
+        )?
+        .pop()
+        .unwrap_or(Check::Idle));
+    }
     check_bound(h, work, notifications, saved, now, authorized_since, &grant)
         .await
 }
@@ -364,8 +525,10 @@ async fn check_bound(
         When::Missed(period) => (period, true),
     };
     let day = period.day.to_string();
-    let current =
-        || Ok::<_, String>(work.current().as_ref() == Some(grant) && latest()?);
+    let kind = Kind::of(&plan.purpose);
+    let current = || {
+        Ok::<_, String>(kind.grant(work).as_ref() == Some(grant) && latest()?)
+    };
     if !current()? {
         return Ok(Check::Idle);
     }
@@ -458,7 +621,7 @@ async fn check_bound(
             }
         }
     };
-    if work.current().as_ref() != Some(grant) {
+    if kind.grant(work).as_ref() != Some(grant) {
         return Ok(Check::Pending);
     }
     h.app_store(SPACE)?.transaction(|tx| {
