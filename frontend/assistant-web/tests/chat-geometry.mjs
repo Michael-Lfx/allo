@@ -42,6 +42,9 @@ try {
     const before = await box.boundingBox();
     assert.equal(before.width, chat.width - (hasTouch ? 24 : 48));
     await box.locator("textarea").fill("Draft");
+    // The phone hides the quick bar while typing, then restores it on blur.
+    if (hasTouch) assert.equal(await page.locator("[data-concierge-quick-bar]").isVisible(),false);
+    await box.locator("textarea").blur();
     assert.deepEqual(await box.boundingBox(), before);
     assert.deepEqual(errors, []);
     await page.close();

@@ -1190,5 +1190,45 @@
     "changes": "Use PA exact version reference and source jump without path actions",
     "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatCodeBlock.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatCodeBlock.tsx",
+    "changes": "Render inert message content and collapsible code with local copy controls",
+    "tests": "frontend/assistant-web/tests/chat-history.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatMarkdown.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatMarkdown.tsx",
+    "changes": "Render inert message content and collapsible code with local copy controls",
+    "tests": "frontend/assistant-web/tests/chat-history.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/CollapsibleCard.tsx",
+    "target": "frontend/assistant-web/src/chat/CollapsibleCard.tsx",
+    "changes": "Render inert message content and collapsible code with local copy controls",
+    "tests": "frontend/assistant-web/tests/chat-history.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/ConciergeHeaderStatus.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeHeaderStatus.tsx",
+    "changes": "Show the PA identity without synthetic activity",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/ConciergeQuickBar.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeQuickBar.tsx",
+    "changes": "Bind text availability, library and task selection",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
   }
 ]
