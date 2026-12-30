@@ -125,6 +125,21 @@ impl Site {
                         "text/html",
                         "<body><p>Second Report 2026-12-02</p></body>",
                     ),
+                    "/inline-html" => (
+                        "200 OK",
+                        "text/html",
+                        "<body><p><span>21</span><small>℃</small></p><p><em><strong>Deep</strong>Grid</em> <strong>v<span>1</span>.<span>2</span></strong> <em>December</em> <strong>29</strong>, 2026</p><p><em>Hello</em> <strong>world</strong>!</p></body>",
+                    ),
+                    "/inline-plain" => (
+                        "200 OK",
+                        "text/plain",
+                        "21℃\nDeepGrid v1.2 December 29, 2026\nHello world!",
+                    ),
+                    "/boundary-html" => (
+                        "200 OK",
+                        "text/html",
+                        "<body><p>21</p><p>℃</p><table><tr><td>18</td><td>℃</td></tr><tr><td>https://a.test</td><td>/x</td></tr></table><p><span>19</span><br><small>℃</small></p><p><span>20</span><span hidden>secret</span><small>℃</small></p><p><span>https://b.test</span><script>x()</script><span>/y</span></p><p><span>17</span><span>24</span></p></body>",
+                    ),
                     url if url.starts_with("/search?q=fallback") => {
                         let list = format!("{hit_rate}\n{hit_a}\n{hit_b}");
                         let response = format!(
@@ -1050,4 +1065,32 @@ async fn privacy_opt_out_and_server_rejections_offer_no_retry_bypass() {
         assert_eq!(err, Err("web access denied".to_owned()));
     }
     assert!(site.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn inline_html_preserves_inline_text_without_merging_boundaries() {
+    let (site, token) = (Site::serve().await, CancellationToken::new());
+    let tools = site.tools();
+    let inline_url = site.base.join("inline-html").unwrap();
+    let inline = tools.fetch(inline_url.as_str(), &token).await.unwrap();
+    let plain = tools
+        .fetch(site.base.join("inline-plain").unwrap().as_str(), &token)
+        .await
+        .unwrap();
+    assert_eq!(
+        (inline.original_url.as_str(), inline.final_url.as_str()),
+        (inline_url.as_str(), inline_url.as_str())
+    );
+    assert!(!inline.truncated);
+    assert_eq!(inline.text, plain.text);
+    let boundary = tools
+        .fetch(site.base.join("boundary-html").unwrap().as_str(), &token)
+        .await
+        .unwrap();
+    assert_eq!(
+        boundary.text,
+        "21\n℃\n18\n℃\nhttps://a.test\n/x\n19\n℃\n20\n℃\nhttps://b.test\n/y\n17 24"
+    );
+    assert!(!boundary.text.contains("secret"));
+    assert!(!boundary.text.contains("x()"));
 }
