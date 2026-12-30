@@ -282,12 +282,75 @@ fn push_inline_text(
     *space = trail;
 }
 
+#[derive(Default)]
+struct PreBlock {
+    buf: String,
+    brk: bool,
+    line_has_content: bool,
+}
+
+impl PreBlock {
+    fn push_text(&mut self, text: &str) {
+        let text = if text.contains('\r') {
+            std::borrow::Cow::Owned(
+                text.replace("\r\n", "\n").replace('\r', "\n"),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        if text.is_empty() {
+            return;
+        }
+        if self.brk && !text.starts_with('\n') && self.line_has_content {
+            self.buf.push('\n');
+            self.line_has_content = false;
+        }
+        self.buf.push_str(&text);
+        self.brk = false;
+        if let Some((_, tail)) = text.rsplit_once('\n') {
+            self.line_has_content = tail.chars().any(|c| !c.is_whitespace());
+        } else {
+            self.line_has_content |= text.chars().any(|c| !c.is_whitespace());
+        }
+    }
+
+    fn push_br(&mut self) {
+        self.buf.push('\n');
+        self.brk = false;
+        self.line_has_content = false;
+    }
+
+    fn flush(&mut self, out: &mut String) {
+        if let (Some(first), Some(last)) = (
+            self.buf.find(|c: char| !c.is_whitespace()),
+            self.buf.rfind(|c: char| !c.is_whitespace()),
+        ) {
+            let start = self.buf[..first].rfind('\n').map_or(0, |idx| idx + 1);
+            let end = self.buf[last..]
+                .find('\n')
+                .map_or(self.buf.len(), |off| last + off);
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&self.buf[start..end]);
+        }
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.brk = false;
+        self.line_has_content = false;
+    }
+}
+
 // Only inert text from the selected snapshot reaches the caller. There is no webview,
 // URL loading, CSS execution or navigation.
 pub(crate) fn static_html(html: &str) -> Result<String, String> {
     let doc = scraper::Html::parse_document(html);
-    let (mut out, mut body_depth, mut brk, mut space) =
-        (String::new(), 0_usize, false, false);
+    let (mut out, mut pre) = (String::new(), PreBlock::default());
+    let (mut body_depth, mut pre_depth) = (0_usize, 0_usize);
+    let (mut brk, mut space) = (false, false);
     let mut cursor = Some((doc.tree.root(), true));
     while let Some((node, open)) = cursor {
         if open {
@@ -296,19 +359,43 @@ pub(crate) fn static_html(html: &str) -> Result<String, String> {
                 if ignored_html_element(el) {
                     descend = false;
                     if body_depth > 0 {
-                        (brk, space) = (true, false);
+                        if pre_depth > 0 {
+                            pre.brk = true;
+                        } else {
+                            (brk, space) = (true, false);
+                        }
                     }
                 } else {
                     body_depth += usize::from(el.name() == "body");
-                    if body_depth > 0 && !INLINE_HTML_TAGS.contains(&el.name())
-                    {
-                        (brk, space) = (true, false);
+                    if pre_depth > 0 {
+                        if body_depth > 0 && el.name() == "br" {
+                            pre.push_br();
+                        } else if body_depth > 0
+                            && !INLINE_HTML_TAGS.contains(&el.name())
+                        {
+                            pre.brk = true;
+                        }
+                        pre_depth += usize::from(el.name() == "pre");
+                    } else {
+                        if body_depth > 0
+                            && !INLINE_HTML_TAGS.contains(&el.name())
+                        {
+                            (brk, space) = (true, false);
+                        }
+                        if el.name() == "pre" {
+                            pre_depth = 1;
+                            pre.clear();
+                        }
                     }
                 }
             } else if body_depth > 0
                 && let Some(text) = node.value().as_text()
             {
-                push_inline_text(&mut out, text, &mut brk, &mut space);
+                if pre_depth > 0 {
+                    pre.push_text(text);
+                } else {
+                    push_inline_text(&mut out, text, &mut brk, &mut space);
+                }
             }
             cursor = if descend {
                 node.first_child()
@@ -321,7 +408,26 @@ pub(crate) fn static_html(html: &str) -> Result<String, String> {
             if let Some(el) = node.value().as_element()
                 && !ignored_html_element(el)
             {
-                if body_depth > 0 && !INLINE_HTML_TAGS.contains(&el.name()) {
+                if pre_depth > 0 {
+                    if el.name() == "pre" {
+                        pre_depth -= 1;
+                        if pre_depth == 0 {
+                            pre.flush(&mut out);
+                            if body_depth > 0 {
+                                (brk, space) = (true, false);
+                            }
+                        } else if body_depth > 0 {
+                            pre.brk = true;
+                        }
+                    } else if body_depth > 0
+                        && el.name() != "br"
+                        && !INLINE_HTML_TAGS.contains(&el.name())
+                    {
+                        pre.brk = true;
+                    }
+                } else if body_depth > 0
+                    && !INLINE_HTML_TAGS.contains(&el.name())
+                {
                     (brk, space) = (true, false);
                 }
                 body_depth =
@@ -497,5 +603,63 @@ mod tests {
             "</span>".repeat(256)
         );
         assert_eq!(super::static_html(&deep).unwrap(), "21℃");
+    }
+
+    #[test]
+    fn static_html_preserves_preformatted_code_and_excludes_hidden() {
+        let html = concat!(
+            "<title>skip</title><body>",
+            "<p><span>21</span><small>℃</small></p>",
+            "<pre><code>\n",
+            "  <span>fn</span> <span>demo</span>() {\n",
+            "    <span>let</span> x = <span>1</span>;\n",
+            "\n",
+            "    <span>a</span><br>    <span>b</span>\n",
+            "    <span>left</span><span hidden>secret</span>",
+            "<span>right</span>\n",
+            "    <span>u</span><span aria-hidden='true'>h</span>",
+            "<span>v</span>\n",
+            "    <span>p</span><script>evil()</script>",
+            "<style>.s{}</style><span>q</span>\n",
+            "  }\n",
+            "</code></pre>",
+            "<pre><div>  d1</div><div>  d2</div></pre>",
+            "<p><span>17</span><span>24</span></p></body>",
+        );
+        assert_eq!(
+            super::static_html(html).unwrap(),
+            concat!(
+                "21℃\n",
+                "  fn demo() {\n",
+                "    let x = 1;\n",
+                "\n",
+                "    a\n",
+                "    b\n",
+                "    left\n",
+                "right\n",
+                "    u\n",
+                "v\n",
+                "    p\n",
+                "q\n",
+                "  }\n",
+                "  d1\n",
+                "  d2\n",
+                "17 24",
+            )
+        );
+        assert_eq!(
+            super::static_html(
+                "<body><p>ok</p><pre>  \n  </pre><p>end</p></body>"
+            )
+            .unwrap(),
+            "ok\nend"
+        );
+        for blank in [
+            "<body><pre>   \n\t\n  </pre></body>",
+            "<body><pre><code>  </code><br><span>\t</span></pre></body>",
+            "<body><pre><span hidden>secret</span>  \n </pre></body>",
+        ] {
+            assert!(super::static_html(blank).is_err(), "{blank}");
+        }
     }
 }
