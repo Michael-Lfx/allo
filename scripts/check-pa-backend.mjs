@@ -180,6 +180,7 @@ if (import.meta.main) {
       }
       const web = required.includes("frontend") ? verifyFrontend() : null;
       verifyWorkspace();
+      if (web) run(process.execPath, "run", "check:ipc");
       if (required.includes(desktop)) exe = buildDesktop(web);
       else console.log("Desktop unavailable: backend libraries only");
     }
