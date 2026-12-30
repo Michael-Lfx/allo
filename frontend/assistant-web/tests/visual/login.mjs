@@ -11,6 +11,9 @@ if (!/^[a-f0-9]{40}$/.test(sha) || !/^\d+$/.test(attempt)) throw Error("Expected
 const defaults = {viewport:{width:1280,height:800}, deviceScaleFactor:1, locale:"zh-CN",
   colorScheme:"light", timezoneId:"Asia/Shanghai", serviceWorkers:"block"};
 const clock = "2026-12-30T02:00:00Z";
+// Repaint the complete frame on both sides. Partial damage during submit
+// otherwise changes antialiasing at the composited form's rounded edges.
+const chromiumArgs = ["--disable-partial-raster","--disable-partial-swap","--disable-gpu"];
 const view = process.argv[7] ?? "V01";
 const states = {V01:"signed-out",V02:"shell",V03:"empty-chat",V04:"draft",V09:"settings"};
 const history = view === "history" || view === "history-matrix";
@@ -80,6 +83,10 @@ async function capture(browser, port, isRome, config, themeName) {
     if (history) {
       await page.getByText("保留原始文件",{exact:true}).first().waitFor();
       await page.locator("pre").filter({hasText:"const n = 3;"}).first().waitFor();
+      // Rome paints a plain <pre> before the lazy Shiki worker returns.
+      // Wait for the fixture's actual token, without styling the candidate.
+      if (isRome) await page.locator('pre.language-js code span[style*="--shiki-dark:"]')
+        .filter({hasText:/^const$/}).waitFor();
     } else if (matrix || view === "V03" || view === "V04") {
       await page.getByRole("heading", {name:config.locale === "en" ? "What should we get done?" : "今天要做点什么?",exact:true}).waitFor({timeout:12000});
       const field = page.locator("textarea:visible");
@@ -119,11 +126,12 @@ async function capture(browser, port, isRome, config, themeName) {
       await field.evaluate(node => node.blur());
     }
     if (state === "failure") {
-      await page.locator("textarea:visible").press("Enter");
+      const field = page.locator("textarea:visible");
+      await field.press("Enter");
       const status = isRome ? page.getByText(/发送消息失败|Failed to send message/) :
         page.getByRole("button",{name:/查询原请求|Check original request/});
       await status.waitFor();
-      await page.locator("textarea:visible").evaluate(node => node.blur());
+      await field.evaluate(node => node.blur());
     }
     if (state === "V03" || state === "V04") {
       const field = page.locator("textarea:visible");
@@ -171,6 +179,7 @@ function record(browser,config,theme,view,rome,flowy) {
       attached:"Type draft and select both same-name Markdown documents",
       failure:"Press Enter with both attachments and abort the send at the transport boundary",
     })[view] : view === "V04" ? "Type the recorded draft in main composer and blur" : view === "V09" ? "Rome /settings; PA Ctrl+, after isolated login" : signedIn ? state : "Navigate directly to signed-out page without interacting",
+    chromiumArgs,
     rome:{sha:"7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",...rome.meta},
     flowy:{sha,...flowy.meta}, attribution:"pending",
   });
@@ -183,7 +192,7 @@ function record(browser,config,theme,view,rome,flowy) {
 const cell = process.env.B1_VISUAL_CELL;
 if (cell && (!matrix || !/^(ember|slate)-(light|dark)-(en|zh-CN)-(360|767|768|1280)x800-1$/.test(cell)))
   throw Error("Invalid matrix cell");
-const browser = await chromium.launch({headless:true, executablePath:process.env.B1_HEADLESS});
+const browser = await chromium.launch({headless:true, args:chromiumArgs, executablePath:process.env.B1_HEADLESS});
 try {
   for (const theme of matrix ? ["ember","slate"] : ["ember"])
   for (const colorScheme of matrix ? ["light","dark"] : ["light"])
