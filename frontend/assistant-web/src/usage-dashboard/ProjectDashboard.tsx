@@ -4,7 +4,7 @@ import {useTranslation} from "react-i18next";
 import {Button} from "@flowy/design-system";
 import {BarChart,Bar,Cell,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import type {SessionController} from "../assistant-api/session";
-import {DetailContext,full,type Period,type Usage} from "./model";
+import {DetailContext,useUsageDetail,full,type Period,type Usage} from "./model";
 import {figures,localDay,series,shares} from "./metrics";
 import {UsageSummaryView} from "./UsageSummaryView";
 
@@ -72,9 +72,15 @@ export function ProjectDashboard({app}:{app:SessionController}) {
   const selected=remote && result?.epoch===epoch && result?.period===period?result:undefined;
   const totals=period==="month"?usage:data?.totals??selected?.value;
   const current=latestBalance(usage,balance && balance.epoch===epoch?balance.value:undefined)??selected?.value;
-  const timeZone=(selected?.value??usage)?.timeZone??null;
+  const daily=useUsageDetail(app,period,"trend",!data);
+  const tasks=useUsageDetail(app,period,"tasks",!data)?.taskUsage;
+  const days=daily?.trend?.days??[];
+  const timeZone=(daily??selected?.value??usage)?.timeZone??null;
   const today=localDay(new Date().toISOString(),timeZone);
-  const points=data?series(data.keys,data[metric],today):[];
+  const values=days.map(d=>metric==="spent"?d.spent:d.totalTokens);
+  const points=data?series(data.keys,data[metric],today):
+    series(days.map(d=>d.day),Object.fromEntries(days.map((d,i)=>[d.day,values[i].value])),today)
+      .map((point,i)=>({...point,state:values[i].state}));
   const parts=data?shares(data.sources.map(s=>full(s.spent)),data.complete):null;
 
   const empty=<p className="text-ui text-subtle-foreground">{t("empty")}</p>;
@@ -96,7 +102,8 @@ export function ProjectDashboard({app}:{app:SessionController}) {
           <header className={panelHeaderClassName+" flex-wrap"}>
             <div>
               <h2 className={sectionTitleClassName}>{t("trend")}</h2>
-              <div className={sectionSubtitleClassName}>{t(metric==="spent"?"charged":"called")} · {timeZone??"—"}</div>
+              <div className={sectionSubtitleClassName}>{t(metric==="spent"?"charged":"called")} · {timeZone??"—"}
+                {days.length>0 && <div>{days[0].day} – {days[days.length-1].day}</div>}</div>
             </div>
             <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("trend")}>
               {(["spent","tokens"] as const).map(key=><Button key={key} size="sm" variant="outline"
@@ -116,13 +123,13 @@ export function ProjectDashboard({app}:{app:SessionController}) {
                   tickFormatter={key=>points.find(p=>p.key===key)?.today?t("today"):key} minTickGap={22}/>
                 <YAxis axisLine={false} tickLine={false} tickMargin={8} width={52} allowDecimals={false}
                   domain={[0,"auto"]} tick={AUXILIARY_CHART_TEXT} tickFormatter={value=>axisNumberFormat.format(value)}/>
-                <Tooltip isAnimationActive={false} cursor={{fill:"var(--surface-hover)",radius:4}}
+                <Tooltip filterNull={false} isAnimationActive={false} cursor={{fill:"var(--surface-hover)",radius:4}}
                   wrapperStyle={{outline:"none",zIndex:10}} content={({active,payload})=>{
                     const point=payload?.[0]?.payload;
-                    if(!active || point?.exact==null)return null;
+                    if(!active || !point)return null;
                     return <div className="pointer-events-none rounded-8 border border-border bg-popover px-2 py-1 text-aux whitespace-nowrap text-popover-foreground shadow-4" role="status">
                       <div className="mb-1 text-aux text-muted-foreground">{point.key}</div>
-                      <span className="font-mono text-popover-foreground">{point.exact}</span>
+                      <span className="font-mono text-popover-foreground">{point.exact??t("unknown")}</span>{point.state==="partial" && " · "+t("partial")}
                     </div>;
                   }}/>
                 <Bar dataKey="y" name={t(metric)} fill="var(--primary)" radius={[3,3,2,2]} isAnimationActive={false}>
@@ -148,7 +155,23 @@ export function ProjectDashboard({app}:{app:SessionController}) {
       </section>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("local")}</h2>
-        {data?.tasks.length?data.tasks.map(row=>{
+        {tasks?<div className="usage-scroll">
+          <table>
+            <caption className="text-left text-aux text-subtle-foreground">{t("called")}</caption>
+            <thead><tr>{["task","calls","spent","share"].map(key=><th key={key}>{t(key)}</th>)}</tr></thead>
+            <tbody>{[...tasks.items,{...tasks.unassigned,taskId:null,sharePercent:null}].map(row=>{
+              const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
+              return <tr key={JSON.stringify(row.taskId)}>
+                <th scope="row">{task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
+                  {task.title} · {task.taskId}</Button>:row.taskId??t("other")}</th>
+                {[row.calls,row.spent].map(({state,value},i)=><td key={i}>
+                  {value??t("unknown")}{state==="partial" && " · "+t("partial")}
+                </td>)}
+                <td>{row.sharePercent===null?"—":row.sharePercent+"%"}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>:data?.tasks.length?data.tasks.map(row=>{
           const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
           return <div className="usage-task" key={row.taskId??"unmapped"}>
             {task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
