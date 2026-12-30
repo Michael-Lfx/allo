@@ -1,6 +1,6 @@
 # Rome 前端全量文件与来源索引 · main-latest v3
 
-**当前清单见 [FRONTEND-SOURCE-FILES.tsv](FRONTEND-SOURCE-FILES.tsv)，已登记 2,093 条路径。** 取自 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`，范围、存放、复核及状态补齐见 [全量迁入计划](FRONTEND-VISUAL.md)。迁入前按依赖和资源引用补漏，迁入后逐项登记 W09 实际目标、许可、修改和验证证据。
+**当前清单见 [FRONTEND-SOURCE-FILES.tsv](FRONTEND-SOURCE-FILES.tsv)，已迁入并逐项核验 2,108 条路径。** 取自 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`，范围、存放、复核及状态补齐见 [全量迁入计划](FRONTEND-VISUAL.md)。原始目标统一为 `frontend/rome/<rome_path>`，模式与内容零差异。第 1 批起逐项登记 W09 运行时目标、许可、修改和验证证据。
 
 > **下文为旧版业务适配分析，保留供定位耦合使用。** 全部前端文件均纳入，包括原表中标记不迁、删除、移除或暂缓的文件。以下分类和数量不再用于选取文件或确定完成度。依赖启用以 v4 运行时规则为准。
 
