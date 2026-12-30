@@ -1,4 +1,6 @@
-# Rome 前端全量迁移方案 · main-latest v2
+# Rome 前端全量迁移方案 · main-latest v3
+
+> **视觉交付按 [八批进度与逐页验收表](FRONTEND-VISUAL.md) 执行。** 保留原版 JSX、DOM、样式与交互，只替换业务数据和后端调用，禁止自行重新设计。原先的简化页面与 160 张单侧截图仅供回归。逐页对照和非作者签收尚未完成。
 
 > **定位与基线**　本文是面向 Flowy PA 前端的全量架构、业务主流程与 UI 迁移方案，与后端包裁决 [CRATES.md](CRATES.md) 对偶。Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）是本次前端迁移的唯一基线。源码盘点、文件提取和 W09 来源核验均使用该提交。逐文件来源、耦合标记与依赖核查见配套索引 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md)。
 >
@@ -55,13 +57,13 @@ flowchart TD
 
 ### 2.1 Rome → Flowy 业务模型映射（保留 / 替换 / 删除边界）
 
-核对上游 [`TaskList.tsx#L466-L477`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/concierge/TaskList.tsx#L466-L477)（以 `task.chat.id` 打开会话并含 `CheckRow` 与 `ended/needs_you` 枚举）、[`TaskChatCard.tsx#L256-L289`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/TaskChatCard.tsx#L256-L289)（用 `liveRunning ?? session?.running` 推断任务状态）及 [`FreeGrid.tsx#L540`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/free/FreeGrid.tsx#L540) 后，明确如下替换与删除边界：
+核对上游 [`TaskList.tsx#L466-L477`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/concierge/TaskList.tsx#L466-L477)（以 `task.chat.id` 打开会话并含 `CheckRow` 的业务绑定与 `ended/needs_you` 枚举）、[`TaskChatCard.tsx#L256-L289`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/TaskChatCard.tsx#L256-L289)（用 `liveRunning ?? session?.running` 推断任务状态）及 [`FreeGrid.tsx#L540`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/free/FreeGrid.tsx#L540) 后，明确如下替换与删除边界：
 
 | 业务域 | 保留的 Rome UI/交互壳 | 替换为 Flowy 权威模型（IPC v1） | 必须删除的 Rome 原有逻辑 |
 |---|---|---|---|
 | **发送、草稿与重试** | `ChatComposer` / `ConciergeComposer` 输入框、IME 组字、拖拽粘贴、本地草稿恢复 | 每次逻辑提交生成 UUIDv7 `inputId` → `pa_input_submit`；丢包走 `pa_input_get(inputId)`；`INPUT_CONFLICT` 保留草稿并明示原键事实 | 删除 `chat-api.ts` 发送/重试逻辑、OpenCode 纯文本/提及分支、`geminiRevision`、`ModelSelectorMenu`、任何自动重放写动作 |
 | **主聊多任务创建与关联** | 主聊消息组 `ConciergeGroup`、内嵌任务卡 `TaskChatCard`、行内 `TaskLink` | 主聊委托 `Message(origin=user)` 经 `Receipt.links[]` 与 `Task.sourceId` 关联 A/B 多任务；进度查询走只读快照或 Main 问答 | 删除把多任务绑定到单一子会话 ID 的假设；删除 `chat-view.ts` / `parse-entries.ts` 中按原文子串吞错或整组删错逻辑 |
-| **任务列表与任务会话身份** | `TaskList` 视觉行与菜单入口、`FreeGrid` + `ToolWorkspace` 右侧分栏 | **统一以 `Task.taskId` 作为任务会话唯一身份**；列表消费 `Workspace.tasks`；右侧分栏消费 `pa_messages_get({ taskId })` 与 `pa_input_submit({ taskId, expectedRevision })` | **彻底删除** `task.chat.id` 跳转、`CheckRow` 定时检查行、`ended`/`needs_you` 状态推导、`useChatSessions` 轮询与本地 `pending` 猜态 |
+| **任务列表与任务会话身份** | `TaskList` 视觉行与菜单入口、`FreeGrid` + `ToolWorkspace` 右侧分栏 | **统一以 `Task.taskId` 作为任务会话唯一身份**；列表消费 `Workspace.tasks`；右侧分栏消费 `pa_messages_get({ taskId })` 与 `pa_input_submit({ taskId, expectedRevision })` | **彻底删除** `task.chat.id` 跳转、`CheckRow` 的定时检查绑定、`ended`/`needs_you` 状态推导、`useChatSessions` 轮询与本地 `pending` 猜态 |
 | **任务进度与修订版本** | `TaskChatCard` 紧凑卡片与等待区布局、`ConciergeHeaderStatus` 状态条 | 严格区分三项权威字段：**`Task.state`**（8 态）、**`revision`**（最新要求版本）与 **`received`**（Work 实收版本）；`revision > received` 明示“修改已受理，待任务实收” | **彻底删除** `TaskChatCard` 监听会话 `liveRunning`/`session.running` 判断完成与否的逻辑；禁止用 `finished` 等同于“已交付新版” |
 | **审批与待答交互** | `QuestionCard`、`ApprovalCard`、`SettledCard` 视觉卡片 | 只读 `Task.waiting = { waitId, kind: information \| approval, prompt }`；提交必带 `waitId` 与显式 `kind = message \| approve \| decline` | 删除 `WidgetHostContext` 自动赋权、`SecretAccessCard` 与跨问题默认放行逻辑 |
 | **消息来源与内部隐藏** | `ChatBubble`、`UserMessageBubble`、`ConciergeBubble` | 按公开 `Message.origin`（`user / main / work / forward / report / notice`）区分主聊、任务、转达与回报来源 | 删除 `ThinkingBlock`、`ToolCallView`、`ToolUseBlock`、`ToolResultBlock`、`TraceJsonView`、`AiToolsCard` |
@@ -106,23 +108,27 @@ flowchart TD
 
 ## 三、按业务闭环组织的 01–09 实施顺序
 
+01–09 用于追踪业务能力和任务书。视觉交付按第 0–7 批推进，V01–V11 分别登记。业务测试通过不自动勾选视觉验收。
+
 不改变 [WORK-ORDERS.md](WORK-ORDERS.md) 原有任务单号（`00 / 00A / 03 / 12 / 13 / U2 / 32`）和职责分工，将前端实施细化为 **9 个按真实用户旅程递增的可运行里程碑**，每步交付真实可操作的产品结果：
 
 | 实施顺序 | 对应任务单 | 迁移与建设内容 | 本步可运行交付目标 | 对应门禁与验收 |
 |---|---|---|---|---|
 | **01** | `00` + `00A` + `03` | 仓根 Bun 工作区、Vite 6 构建（适配 Tauri v2）、三层包边界（`design-system`/`desktop-bridge`/`assistant-web`）、B1 静态导入门禁、`@rome-os/ui` 61 核心文件 + 5 本地扩展、`Ember` / `Slate` 双主题、本地 `.woff2` 字体与 OFL 许可、`i18next` 双语骨架、00A（A/M/E/U）Zod 解码红灯测试 | **独立启动**　无后端可运行开发壳，两套主题均可切换深浅色，支持中英文，字体可离线加载，00A 样本解码通过 | B1、PV01、PV04、W09（来源与字体） |
-| **02** | `03` | `AuthGate`、`LoginPage`（邮箱 + `input-otp` 验证码）、精简 `FlowyShellLayout`、`ProfileMenu`、`SettingsDialog`（外观/语言/账号）、`desktop-bridge` 接 Tauri `pa_session_*` 与 `epoch` 拦截器、`QueryClient` 切号清缓存 | **正常登录进入产品**：未登录锁门，登录后进空主界面，登出/切号/重登隔离正确 | PV02–03、W01/02/06 |
+| **02** | `03` | `AuthGate`、`LoginPage`（邮箱 + `input-otp` 验证码）、原版 `RomeShellLayout`、`ProfileMenu`、`SettingsDialog`（外观/语言/账号）、`desktop-bridge` 接 Tauri `pa_session_*` 与 `epoch` 拦截器、`QueryClient` 切号清缓存 | **正常登录进入产品**：未登录锁门，登录后进空主界面，登出/切号/重登隔离正确 | PV02–03、W01/02/06 |
 | **03** | `12` | 主聊 `Chat` / `MessageList` / `ConciergeTranscript` / `ConciergeGroup` / `ChatBubble`、`Streamdown` 三层 Markdown/代码块渲染、`ChatComposer` + `use-composed-input`（中文 IME 组字）、`pa_input_submit/get` + `pa_messages_get` + `pa-text` 流式预览、移除内部思考/工具原始块与 PV07 吞错过滤 | **完成一次真实对话**：主聊发消息、流式渲染、重挂不重复提交、错误单次清晰展示 | IN01/02、PV07 |
 | **04** | `12` | `TaskList`（改读 `Workspace.tasks`）、`TaskChatCard`（改读 `Task.state`/`revision`/`received`）、`FreeGrid` + `ToolWorkspace` 右侧分栏以 `taskId` 挂载独立任务会话、`QuestionCard`、`ApprovalCard`、任务状态 8 态动作约束 | **完成一次真实委托**：主聊交办单任务 → 任务卡与列表可见 → 右侧打开独立任务会话并响应等待/审批 | TC01（单任务）、TC02、PV05–06 |
 | **05** | `13` | `PendingUploadsList` / `FileChip` / `DropOverlay` / `use-file-drop-area` 接 `pa_upload_*` 与 `pa-selected`。主聊回显 `report` 成果。`FilePreview` 按决策 4 提供 2 MiB 只读预览，图片须有受控接口 | **打通单任务完整交付**　带附件交办单任务 → 主聊与侧栏收到成果 → 从原委托预览正文，另验系统打开原件 | AT01/02、FS01、W09（HTML 安全） |
 | **06** | `12` + `13` | 多任务并发视图（`sourceId` + `links[]`）、主聊在途问答与实收进度、仅对 B 定向改稿（`expectedRevision` 与 `revision > received` 展示）、A 独立交付、`ProviderFailureCard` / `ErrorEventView` 异常隔离、1.2 节统一恢复流水线（掉末帧/关窗重挂/退出重启） | **打通双任务完整旅程**：完整跑通 A/B 双任务并发交办 → 仅改 B → A 独立交付 → 重启恢复 | B2、TC01/03、PV08、W03–05 |
-| **07** | `13` | 新建 `assistant-web/src/library/` 资料库页面（`pa_library_get` 分页与按名搜索）、同名分列、三入口版本精确绑定（原委托 `Task.latest`→v2、修订消息→v2、历史首稿→v1）、缺件/变动/超限提示 | **支持成果管理与回溯**：跨重启与换号核对所有历史版本、上传原件与公开发布成品 | LIB01、B2（首稿再改对照） |
-| **08** | `U2` | 引入 `recharts` 与 `usage.json`、从 `ProjectDashboard.tsx` / `UsageSummaryView.tsx` 抽取总览卡、趋势图与表格进 `assistant-web/src/usage-dashboard/`，对接 `pa_usage_get` 与分页归因 | **对账与消费展示**：头像进入用量中心，个人余额/趋势/Token 命中率/来源/本机任务归因精确无串号 | UC01–09、PV11 |
-| **09** | `32` | 在 `flowy_apps/morning-brief/frontend/` 参考 `example_apps/morning-brief` 建设正式晨报前端，静态挂载导航与自有 `morning-brief-api.ts` 具名 IPC | **内置应用完整接入**：空历史、真实材料生成、来源回跳、查历史零推理、切号与期次对账 | MB01–07、ACT01、PV12、UC10 |
+| **07** | `13` | 按 V08 适配 `assistant-web/src/library/` 资料库页面（`pa_library_get` 分页与按名搜索）、同名分列、三入口版本精确绑定（原委托 `Task.latest`→v2、修订消息→v2、历史首稿→v1）、缺件/变动/超限提示 | **支持成果管理与回溯**：跨重启与换号核对所有历史版本、上传原件与公开发布成品 | LIB01、B2（首稿再改对照） |
+| **08** | `U2` | 引入 `recharts` 与 `usage.json`、从 `ProjectDashboard.tsx` / `UsageSummaryView.tsx` 按 V10 复用原版总览卡、趋势图与表格进 `assistant-web/src/usage-dashboard/`，对接 `pa_usage_get` 与分页归因 | **对账与消费展示**：头像进入用量中心，个人余额/趋势/Token 命中率/来源/本机任务归因精确无串号 | UC01–09、PV11 |
+| **09** | `32` | 在 `flowy_apps/morning-brief/frontend/` 由应用负责人按 `example_apps/morning-brief` 原版移植正式晨报前端，静态挂载导航与自有 `morning-brief-api.ts` 具名 IPC | **内置应用完整接入**：空历史、真实材料生成、来源回跳、查历史零推理、切号与期次对账 | MB01–07、ACT01、PV12、UC10 |
 
 ---
 
 ## 四、全量规模、迁移比例与目标三层物理架构
+
+以下为初筛估算。沿原版页面重新追溯全部可见依赖，文件数不设上限。实际来源以 W09 登记为准。
 
 ### 4.1 Rome 前端真实包边界与迁移比例（`7a2e7456b`）
 
@@ -163,13 +169,13 @@ frontend/
 └── assistant-web/                 # Flowy PA 产品应用（禁止直接导入 Tauri，禁止读取凭据）
     └── src/
         ├── assistant-api/         # A/M/E/U 与 P1 DTO 的 Zod 严格解码器、错误分类映射、只读 Query hooks
-        ├── shell/                 # AuthGate、极简 FlowyShellLayout、ProfileMenu、PageShell
+        ├── shell/                 # AuthGate、RomeShellLayout、ProfileMenu、PageShell
         ├── auth/                  # LoginPage（邮箱 + input-otp 验证码）、登出锁屏
         ├── chat/                  # 主聊 + 右侧任务分栏（FreeGrid/ToolWorkspace 改造）、Composer、任务卡/等待卡/审批卡/异常卡
-        ├── library/               # 自建：资料库聚合列表（pa_library_get）、搜索、按任务/版本区分、回原委托
+        ├── library/               # V08 资料库聚合列表（pa_library_get）、搜索、按任务/版本区分、回原委托
         ├── reader/                # 静态文件阅读器（FilePreview 改造 + HTML CSP 安全壳 + 2 MiB 边界）
         ├── usage-dashboard/       # 用量总览、趋势图、推理来源、本机归因与明细（源自 ProjectDashboard）
-        ├── settings/              # 精简设置弹窗（账号、外观双主题、双语、诊断导出）
+        ├── settings/              # 原版设置弹窗（账号、外观双主题、双语、诊断导出）
         └── i18n/                  # i18next 同步初始化 + 清洗后的 en / zh-CN 词条
 ```
 
@@ -182,8 +188,8 @@ frontend/
 ## 五、UI 与工程迁移 12 项细则（支撑 01–09 实施）
 
 ### 1. 整体页面布局、导航与侧边栏
-- **移除**：[`RomeShellLayout.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/RomeShellLayout.tsx) 中的 `RecentChats` 多话题列表、`AppGrid`、`RecentAppsRail`、`ChatSearchDialog`、`DesktopTitlebar`（Electron）、`UpgradeIndicator`、`SwitchRomeItem`、`use-swipe-sidebar`、`use-chat-peek`。
-- **重构**：保留 1px `border-strong` 区域分隔、36px 行高（`--row-h`）、12px 导航圆角与左下角 `ProfileMenu`。左侧收敛为单列导航：**主聊（含在途任务入口）**、**资料库**、**晨报（顺序 09）**；头像菜单进入 **用量与积分**、**设置**、**退出登录**。
+- 以 `RomeShellLayout` 和 `PageShell` 为准，逐状态还原 `RecentChats`、`AppGrid`、`RecentAppsRail`、`ChatSearchDialog`、`DesktopTitlebar`、`ProfileMenu` 及原有菜单、手势和预览。只替换 Electron、网络和业务绑定，保留原始宽度、行高、分隔、位置、动效和折叠逻辑。
+- PA 入口映射到原有控件。不得自行合并侧栏、另排菜单或删减可见区域。权限和能力受限时复用原版对应状态，缺状态时登记差异并保持未验收。
 - **双栏工作区**：改造 `FreePage` / `FreeGrid` / `ToolWorkspace`，主聊常驻左侧，点击任务卡/原委托在右侧分栏展开独立任务会话（绑定 `taskId`）或静态文件阅读器，窄屏（`<768px`）切为单栏叠加返回。
 
 ### 2. 基础 UI 组件库（逐组件归类）
@@ -203,13 +209,13 @@ frontend/
 ### 3. CSS、设计变量、颜色与间距
 - 迁入时保留已有 `--rome-*` 定义和 `var()` 引用，避免批量改名导致字体、间距或圆角失效。优先复用语义变量，新增 Flowy 专属变量使用 `--flowy-*`。包名、存储键和可见品牌文案改用 Flowy，保留来源记录和许可中的 Rome 名称。
 - **完整保留语义令牌层**：沿用 [`DESIGN.md`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/DESIGN.md) 与 [`packages/ui/src/styles.css`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/ui/src/styles.css)（957 行，Tailwind CSS v4 `@theme inline`）定义的 4px 栅格间距、控件高度、同心圆角、7 个字体角色与语义色组；组件禁止写原始色值或色阶，聚焦态统一使用完整轮廓公式。
-- **`globals.css`（1,223 行）裁剪**：保留 `.prose` 重映射、`[data-chat-code-block]`、`.rome-live-caret`、`[data-chat-bubble]:has(...)`、`.rome-bubble-on-primary`、`[data-task-link]` 与聊天微动效；删除 `rome-mascot-*`、`voice-input-*`、`rome-upgrade-row`、`rome-advanced-easter-egg-*`、iOS safe-area 兼容及 `@rome-os/rome-web-components` / `@rome-os/node-ui` 样式导入。
+- `globals.css` 保留原版层叠顺序、选择器、断点、聊天排版和动效。隔离外部服务时保留相关可见样式，逐页验证。
 
 ### 4. 字体、图标、静态资源与许可
 - **字体本地化（顺序 01 必做）**　主界面使用 `Funnel Sans`，长文使用 `Petrona`，代码和等宽数字使用 `IBM Plex Mono`。按[来源索引 §5.3](FRONTEND-INVENTORY.md) 将三款字体的 `.woff2` 文件随应用打包，可通过 `@fontsource/*` 引入。在仓根 `NOTICE` 和来源表登记 **SIL OFL 1.1** 许可。移除上游 [`index.html`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/index.html) 的 Google Fonts 样式表和预连接。W09 验收时确认三款字体在离线环境下均能加载，字体加载过程零外部请求。
-- 中文回退到系统字体栈。系统字体缺少 `500` 字重时，辅以颜色、间距与字号区分界面层级。
-- **图标收口**：统一使用 `lucide-react`（ISC License），替换迁移范围内仅存的 3 处 `@radix-ui/react-icons`（`shell/RomeShellLayout.tsx`、`shell/builtin-nav.ts`、`components/chat/entries/TaskChatCard.tsx`）后彻底移除该包。
-- **静态资源（`packages/web/public/`，96 文件）**：`service-icons/`（70）、`provider-logos/`（5）、`trace-icons/`（5）、`assets/guides/`（2）与 Rome PWA 图标清单（6）全部不迁；`builtin-icons/`（8）由 `lucide-react` 或 Flowy 自有图标替代。
+- 固定原版中文回退、字号、字重和行高。缺字重时先排查字体加载与系统环境。
+- 按原位置使用 `lucide-react` 和 `@radix-ui/react-icons`，核对路径、描边与尺寸。
+- 逐项核实 `packages/web/public/` 的 96 个资源，保留可见资产并登记许可。品牌文案变化按字段复核。
 
 ### 5. Ember / Slate 主题与深浅色模式
 - 复用 [`lib/themes.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/themes.ts) + [`lib/theme.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/theme.ts) + [`hooks/use-theme.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/use-theme.tsx) + `index.html` 首屏防闪烁内联脚本（保留 `@import`/`url()` 注入防护）。
@@ -221,8 +227,8 @@ frontend/
 
 ### 7. 路由与页面组织
 将 [`App.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/App.tsx) 原有 30 页 / 35+ 路由收敛为 6 个桌面入口（建议 `HashRouter` 或受控路由）：
-- `/login`（改造 `LoginPage`）、`/`（主聊 + 右侧任务/阅读分栏）、`/library`（新建资料库）、`/usage`（用量中心）、`/settings`（覆盖式 `SettingsDialog`）、`/apps/morning-brief`（顺序 09 晨报）。
-- 明确不迁入的 25 个上游页面明细见 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md) 第 4.1 节。
+- `/login`（改造 `LoginPage`）、`/`（主聊 + 右侧任务/阅读分栏）、`/library`（V08 待核实整页）、`/usage`（用量中心）、`/settings`（覆盖式 `SettingsDialog`）、`/apps/morning-brief`（顺序 09 晨报）。
+- 第 4.1 节的 25 个上游页面按业务范围初筛。V08、V10 先核实原版整页依据，仅有组件时不得自行拼版或签收。
 
 ### 8. 状态管理、Hooks 与通信层替换
 - **移除 `zustand`**（上游仅用于不迁入的 `file-browser` 目录编辑器）；沿用 **`@tanstack/react-query`（仅只读查询）+ 精简 React Context + 自定义 Hooks**。
@@ -244,14 +250,14 @@ frontend/
 - **P0 必留**：`react` (19)、`react-dom` (19)、`react-router-dom` (7)、`@tanstack/react-query` (5)、`zod` (4)、`i18next`、`react-i18next`、`i18next-browser-languagedetector`、`tailwindcss` (4)、`@tailwindcss/postcss`、`@tailwindcss/typography`、`class-variance-authority`、`clsx`、`tailwind-merge`、15 个 `@radix-ui/react-*` 原语、`lucide-react`、`sonner`、`input-otp`；仅 `desktop-bridge` 新增 `@tauri-apps/api`。
 - **P1 必留**：`streamdown`、`@streamdown/code`、`@streamdown/math`、`@streamdown/cjk`、`katex`、`pele`、`react-medium-image-zoom`、`date-fns`。
 - **P2 延后**　`recharts` (3)。**按需评估**　`cmdk`、`react-day-picker`、`@tanstack/react-form`、`motion`。首版暂缓 DOCX / XLSX 内嵌预览，不引入 `docx-preview` 或 SheetJS `xlsx`。
-- **明确移除（12 项）**：`@rome/api-types`、`@rome-os/node-ui`、`@rome-os/rome-web-components`、`@a2ui/react`、`@a2ui/web_core`、`@novnc/novnc`、`@monaco-editor/react`、`monaco-editor`、`zustand`、`ajv`、`@radix-ui/react-icons`、`opencc-js`。
+- **明确移除（11 项）**：`@rome/api-types`、`@rome-os/node-ui`、`@rome-os/rome-web-components`、`@a2ui/react`、`@a2ui/web_core`、`@novnc/novnc`、`@monaco-editor/react`、`monaco-editor`、`zustand`、`ajv`、`opencc-js`。
 
 ### 12. UI 视觉验收与 CI 静态门禁
 - **W09 来源校验（顺序 01 起）**　[来源索引](FRONTEND-INVENTORY.md) 保留上游盘点。首次迁入时，前端按实际文件维护 JSON 清单，记录上游完整 SHA、源路径、目标路径、改动、测试和许可。Markdown 中的实际迁入明细由该清单生成，避免双写。
 - 前端提供只读校验命令，集成负责人接入 CI。用缺少许可、SHA 偏离决策 1、迁入文件漏登或目标路径失效的反例验证检查会失败。检查时比对 Markdown 明细，不自动改写。W09 的离线运行、包体与桌面交互另验。
 - 提炼上游 `scripts/check-token-contract.mjs` / `check-tailwind-policy.mjs` 进入前端 CI，拦截硬编码色值与漏配语义令牌。
 - 仅在 `import.meta.env.DEV` 下提供样本画廊读取 [contract-v1.examples.json](contract-v1.examples.json)，生产构建静态剔除（B1）。
-- 对 **5 个核心视图**（登录门、主聊+任务双栏、输入框+草稿、资料库+静态阅读器、用量中心）按 **`Ember`/`Slate` × Light/Dark × `zh-CN`/`en` × 宽窗（1280px）/窄窗（768px）** 建立基准截图与布局不变量验收。
+- 按 [V01–V11](FRONTEND-VISUAL.md) 每状态从 1 对、8 对扩到 32 对。提交原图、候选图、叠图、差异图与交互证据。可比区域逐像素零差异，业务字段例外逐项复核。正式窗口、真实业务与非作者签收另验。
 
 ---
 

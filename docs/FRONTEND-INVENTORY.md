@@ -1,4 +1,6 @@
-# Rome 前端逐文件迁移与来源索引 · main-latest v1
+# Rome 前端逐文件迁移与来源索引 · main-latest v2
+
+> **按 [逐页对照表](FRONTEND-VISUAL.md) 复核来源。** 下表为初次业务筛选统计。改造只替换数据和后端调用。沿原版渲染树复查曾排除的 shell、样式、图标和交互依赖，实际迁入同步登记 W09。
 
 > **基准提交**：Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）。
 >
@@ -14,7 +16,7 @@
 | `packages/web/src` (`rome-web`) | 1133 | 706 | 427 | 115 | 170 | 421 | 128,386 |
 | **合计（核心 UI 生产代码）** | **1259** | **769** | **490** | **176** | **170** | **423** | **137,323** |
 
-> **说明**：`packages/web/src` 的 115 个“保留”文件中包含 36 个 `components/ui/*` 薄 re-export 文件（每文件 1 行）；迁入后消费者直接导入 `frontend/design-system/`，净需维护的上游迁入文件为 **310 个**（`ui` 61 + `web` 249）。另有 `packages/web/public` 96 个静态资源文件全部替换为 Flowy 自有资源与 `lucide-react` 图标。
+> **说明**：`packages/web/src` 的 115 个“保留”文件中包含 36 个 `components/ui/*` 薄 re-export 文件（每文件 1 行）；迁入后消费者直接导入 `frontend/design-system/`，初估净需维护的上游迁入文件为 **310 个**（`ui` 61 + `web` 249）。另有 `packages/web/public` 96 个静态资源文件逐项核对可见用途与许可，保留原图形与尺寸。
 
 ## 二、`packages/ui/src` 全部 63 个生产文件清单
 
@@ -88,7 +90,7 @@
 
 ## 三、`packages/web/src` 进入迁移范围的 285 个生产文件清单
 
-耦合标记为源码静态实测结果：`fetch`（HTTP 请求）、`WS/SSE`（实时事件流）、`Electron`（`window.rome` 预加载桥）、`api-types`（`@rome/api-types`）、`Provider`（[PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 扫描正则命中）、`radix-icons`（需改用 `lucide-react`）。
+耦合标记为源码静态实测结果：`fetch`（HTTP 请求）、`WS/SSE`（实时事件流）、`Electron`（`window.rome` 预加载桥）、`api-types`（`@rome/api-types`）、`Provider`（[PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 扫描正则命中）、`radix-icons`（按原图标保留）。
 
 ### P0 · 入口、壳层、认证与设置（43 文件：保留 11 / 改造 32，共 8,652 行）
 
@@ -96,47 +98,47 @@
 |---|---:|---|---|---|---|---|
 | [`App.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/App.tsx) | 227 | 改造 | `assistant-web` | P0 | — | 去 analytics/公共分享/25+非首版路由，保留核心 Provider 与路由 |
 | [`components/auth-screen.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/auth-screen.tsx) | 83 | 改造 | `assistant-web/auth` | P0 | — | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
-| [`components/backend-unreachable.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/backend-unreachable.tsx) | 25 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`components/backend-unreachable.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/backend-unreachable.tsx) | 25 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`components/guardian-timestamp-provider.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/guardian-timestamp-provider.tsx) | 17 | 改造 | `assistant-web` | P0 | — | 改按 Flowy 命名，区分展示/计划/服务端统计三类时区 |
 | [`components/language-switcher.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/language-switcher.tsx) | 42 | 保留 | `assistant-web/settings` | P0 | — | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`components/profile-names.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/profile-names.tsx) | 129 | 改造 | `assistant-web/auth` | P0 | fetch | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
 | [`components/settings-group.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/settings-group.tsx) | 66 | 保留 | `assistant-web/settings` | P0 | — | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`components/shortcuts-group.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/shortcuts-group.tsx) | 268 | 保留 | `assistant-web/settings` | P0 | Electron | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
-| [`components/slot.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/slot.tsx) | 112 | 保留 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`components/slot.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/slot.tsx) | 112 | 保留 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`entry.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/entry.tsx) | 4 | 改造 | `assistant-web` | P0 | — | 去 analytics/公共分享/25+非首版路由，保留核心 Provider 与路由 |
 | [`env.d.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/env.d.ts) | 17 | 改造 | `assistant-web` | P0 | — | 去 analytics/公共分享/25+非首版路由，保留核心 Provider 与路由 |
-| [`globals.css`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/globals.css) | 1223 | 保留 | `design-system / assistant-web` | P0 | — | 裁剪 Rome 专有动画与 iOS 兼容，保留语义与聊天样式 |
+| [`globals.css`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/globals.css) | 1223 | 保留 | `design-system / assistant-web` | P0 | — | 保留原版层叠、断点、动效与聊天样式 |
 | [`hooks/theme-context.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/theme-context.ts) | 14 | 保留 | `design-system / assistant-web` | P0 | — | 保留双主题注入机制，更名存储键并收敛主题数 |
 | [`hooks/use-settings-back.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/use-settings-back.ts) | 44 | 改造 | `assistant-web/settings` | P0 | — | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`hooks/use-settings-backdrop.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/use-settings-backdrop.ts) | 63 | 改造 | `assistant-web/settings` | P0 | — | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`hooks/use-settings.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/use-settings.ts) | 32 | 改造 | `assistant-web/settings` | P0 | fetch | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`hooks/use-theme.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/hooks/use-theme.tsx) | 94 | 保留 | `design-system / assistant-web` | P0 | — | 保留双主题注入机制，更名存储键并收敛主题数 |
 | [`lib/account-parts.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/account-parts.ts) | 128 | 改造 | `assistant-web/auth` | P0 | api-types | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
-| [`lib/api-error.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/api-error.ts) | 24 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/api-error.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/api-error.ts) | 24 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`lib/auth-routing.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/auth-routing.ts) | 192 | 改造 | `assistant-web/auth` | P0 | WS/SSE, api-types, Provider | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
 | [`lib/auth-state.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/auth-state.ts) | 93 | 改造 | `assistant-web/auth` | P0 | fetch, api-types | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
-| [`lib/first-read.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/first-read.ts) | 8 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/first-read.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/first-read.ts) | 8 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`lib/guardian-timezone.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/guardian-timezone.ts) | 35 | 改造 | `assistant-web` | P0 | fetch | 改按 Flowy 命名，区分展示/计划/服务端统计三类时区 |
-| [`lib/internal-href.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/internal-href.ts) | 58 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
-| [`lib/lazy-with-reload.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/lazy-with-reload.ts) | 167 | 改造 | `assistant-web/shell` | P0 | fetch | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
-| [`lib/page-title.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/page-title.ts) | 114 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
-| [`lib/query-client.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/query-client.ts) | 51 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/internal-href.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/internal-href.ts) | 58 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/lazy-with-reload.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/lazy-with-reload.ts) | 167 | 改造 | `assistant-web/shell` | P0 | fetch | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/page-title.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/page-title.ts) | 114 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/query-client.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/query-client.ts) | 51 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`lib/theme.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/theme.ts) | 221 | 保留 | `design-system / assistant-web` | P0 | — | 保留双主题注入机制，更名存储键并收敛主题数 |
 | [`lib/themes.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/themes.ts) | 1245 | 保留 | `design-system / assistant-web` | P0 | — | 保留双主题注入机制，更名存储键并收敛主题数 |
-| [`lib/visual-viewport.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/visual-viewport.ts) | 98 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`lib/visual-viewport.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/visual-viewport.ts) | 98 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`main.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/main.tsx) | 59 | 改造 | `assistant-web` | P0 | — | 去 analytics/公共分享/25+非首版路由，保留核心 Provider 与路由 |
 | [`pages/LoginPage.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/LoginPage.tsx) | 398 | 改造 | `assistant-web/auth` | P0 | fetch, Electron | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
 | [`pages/SettingsDialog.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/SettingsDialog.tsx) | 137 | 改造 | `assistant-web/settings` | P0 | — | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`pages/SettingsPage.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/SettingsPage.tsx) | 7 | 改造 | `assistant-web/settings` | P0 | — | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
 | [`pages/SettingsTabPage.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/SettingsTabPage.tsx) | 1577 | 改造 | `assistant-web/settings` | P0 | fetch, Electron, api-types, Provider | 仅保留通用/外观/语言/账号，去供应商档位与上游订阅 |
-| [`pages/settings-flat.css`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/settings-flat.css) | 37 | 保留 | `design-system / assistant-web` | P0 | — | 裁剪 Rome 专有动画与 iOS 兼容，保留语义与聊天样式 |
+| [`pages/settings-flat.css`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/pages/settings-flat.css) | 37 | 保留 | `design-system / assistant-web` | P0 | — | 保留原版层叠、断点、动效与聊天样式 |
 | [`shell/AuthGate.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/AuthGate.tsx) | 80 | 改造 | `assistant-web/auth` | P0 | — | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
-| [`shell/PageShell.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/PageShell.tsx) | 84 | 保留 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`shell/PageShell.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/PageShell.tsx) | 84 | 保留 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 | [`shell/ProfileMenu.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/ProfileMenu.tsx) | 390 | 改造 | `assistant-web/auth` | P0 | fetch, Electron | 对接 pa_session_get/login/logout 与 epoch 代际锁屏 |
-| [`shell/RomeShellLayout.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/RomeShellLayout.tsx) | 818 | 改造 | `assistant-web/shell` | P0 | WS/SSE, Electron, api-types, radix-icons | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
-| [`shell/builtin-nav.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/builtin-nav.ts) | 73 | 改造 | `assistant-web/shell` | P0 | radix-icons | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
-| [`shell/sidebar-shared.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/sidebar-shared.ts) | 41 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
-| [`shell/use-history-nav.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/use-history-nav.ts) | 57 | 改造 | `assistant-web/shell` | P0 | — | 重构极简导航壳层，QueryClient 禁写重试且切号清空缓存 |
+| [`shell/RomeShellLayout.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/RomeShellLayout.tsx) | 818 | 改造 | `assistant-web/shell` | P0 | WS/SSE, Electron, api-types, radix-icons | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
+| [`shell/builtin-nav.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/builtin-nav.ts) | 73 | 改造 | `assistant-web/shell` | P0 | radix-icons | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
+| [`shell/sidebar-shared.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/sidebar-shared.ts) | 41 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
+| [`shell/use-history-nav.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/shell/use-history-nav.ts) | 57 | 改造 | `assistant-web/shell` | P0 | — | 保留原版外壳布局及交互，QueryClient 禁写重试且切号清空缓存 |
 
 ### P0 · 基础 UI 薄转接与本地扩展（components/ui 及通用组件）（46 文件：保留 46 / 改造 0，共 718 行）
 
@@ -279,8 +281,8 @@
 | [`components/chat/entries/TextBlock.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/TextBlock.tsx) | 100 | 保留 | `assistant-web/chat` | P1 | — | 纯展示块保留或轻改 |
 | [`components/chat/entries/index.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/index.ts) | 17 | 改造 | `assistant-web/chat` | P1 | — | 纯展示块保留或轻改 |
 | [`components/chat/entries/live-task-cards.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/live-task-cards.tsx) | 41 | 改造 | `assistant-web/chat` | P1 | api-types | 只读 Rust Task/waiting 投影，绑定 waitId 与任务跳转 |
-| [`components/chat/entries/parse-entries.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/parse-entries.ts) | 37 | 改造 | `assistant-web/chat` | P1 | api-types | 重写为 Message.origin 投影渲染，拆除整组吞错与子串过滤 |
-| [`components/chat/entries/render.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/render.tsx) | 587 | 改造 | `assistant-web/chat` | P1 | — | 重写为 Message.origin 投影渲染，拆除整组吞错与子串过滤 |
+| [`components/chat/entries/parse-entries.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/parse-entries.ts) | 37 | 改造 | `assistant-web/chat` | P1 | api-types | 保留原版结构，绑定 Message.origin 投影，拆除整组吞错与子串过滤 |
+| [`components/chat/entries/render.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/entries/render.tsx) | 587 | 改造 | `assistant-web/chat` | P1 | — | 保留原版结构，绑定 Message.origin 投影，拆除整组吞错与子串过滤 |
 | [`components/chat/message-actions.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/message-actions.tsx) | 14 | 改造 | `assistant-web/chat` | P1 | — | 主聊与右侧任务会话分栏，数据换接 IPC v1 与 pa-changed/pa-text |
 | [`components/chat/reply/QuotedReply.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/reply/QuotedReply.tsx) | 60 | 改造 | `assistant-web/chat` | P1 | api-types | 按需保留引用回复/行内任务链接交互，改为指向 Flowy taskId |
 | [`components/chat/reply/ReplyBar.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/components/chat/reply/ReplyBar.tsx) | 218 | 改造 | `assistant-web/chat` | P1 | — | 按需保留引用回复/行内任务链接交互，改为指向 Flowy taskId |
@@ -410,7 +412,7 @@
 | [`lib/useContainerBelowWidth.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/useContainerBelowWidth.ts) | 49 | 保留 | `design-system / assistant-web` | P0/P1 | — | 纯函数/工具模块，直接复用 |
 | [`lib/utils.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/utils.ts) | 1 | 保留 | `design-system / assistant-web` | P0/P1 | — | 纯函数/工具模块，直接复用 |
 
-## 四、`packages/web/src` 明确不迁入的 421 个生产文件汇总
+## 四、`packages/web/src` 初筛排除、待复核视觉依赖的 421 个生产文件汇总
 
 以下模块均不引入 Flowy PA 首版依赖与制品，禁止通过隐藏按钮或空接口兼容。Provider 专项 15 个不迁入文件明细另见 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md)。
 
@@ -434,7 +436,7 @@
 | components/setup（非首版整目录） | 2 | 738 | `components/setup/setup-renderer.tsx`、`components/setup/use-setup.ts` |
 | components/visitor-chat（非首版整目录） | 2 | 530 | `components/visitor-chat/VisitorChat.tsx`、`components/visitor-chat/use-visitor-chat.ts` |
 
-### 4.1 明确不迁入的 25 个上游页面（`packages/web/src/pages/`）
+### 4.1 初筛排除、待复核视觉依赖的 25 个上游页面（`packages/web/src/pages/`）
 
 `ActivityHeader.tsx`、`AppDetailPage.tsx`、`AppEmbeddedPage.tsx`、`AppFullPage.tsx`、`AppInstallConfirmPage.tsx`、`AppRemixConfirmPage.tsx`、`AppsIndexPage.tsx`、`AssistantsPage.tsx`、`CallbackPage.tsx`、`ConnectAccountPage.tsx`、`ConnectPage.tsx`、`ConnectionDetailPage.tsx`、`DesktopPage.tsx`、`DeviceActivityPage.tsx`、`DeviceConnectPage.tsx`、`JoinPage.tsx`、`MemoryPage.tsx`、`OnboardPage.tsx`、`ProjectsPage.tsx`、`RoutineDetailPage.tsx`、`RoutinesPage.tsx`、`SessionsOverview.tsx`、`SessionsPage.tsx`、`SessionsTrendChart.tsx`、`share/* (SharePage / PublicFreeGrid / PublicProjectsWidget / ShareBranding)`。
 
@@ -449,7 +451,7 @@
 | `@monaco-editor/react` | `^4.7.0` | 2 | 0 | MIT | **移除** | 工作区文件在线编辑器，Flowy 只读预览不迁 |
 | `@novnc/novnc` | `1.7.0` | 2 | 0 | MPL-2.0 | **移除** | 远程桌面 VNC，首版不迁 |
 | `@radix-ui/react-dialog` | `1.1.15` | 2 | 2 | MIT | **P0 必留** | 全工作区须严格锁定单一版本（防 dismissable-layer 双实例锁死点击） |
-| `@radix-ui/react-icons` | `^1.3.2` | 12 | 0 | MIT | **移除** | 迁移范围仅 3 处使用，统一替换为 lucide-react |
+| `@radix-ui/react-icons` | `^1.3.2` | 12 | 0 | MIT | **按原版保留** | 初筛命中 3 处，按页面核验 |
 | `@rome-os/node-ui` | `workspace:*` | 6 | 0 | MIT | **移除** | 本机节点监控 UI，P4 牧马人前无消费者 |
 | `@rome-os/rome-web-components` | `workspace:*` | 6 | 0 | MIT | **移除** | 新闻卡片/链接预览片段，首版不迁 |
 | `@rome-os/ui` | `workspace:*` | 114 | 2 | MIT | **迁入自持** | 提取 61/63 核心文件构成仓内 frontend/design-system/ |
@@ -467,7 +469,7 @@
 | `i18next-browser-languagedetector` | `^8.2.1` | 1 | 0 | MIT | **P0 必留** | 浏览器/系统语言自动识别 |
 | `input-otp` | `^1.4.2` | 0 | 1 | MIT | **P0 必留** | 邮箱验证码输入组件（pa_login_finish） |
 | `katex` | `^0.16.27` | 0 | 1 | MIT | **P1 必留** | Markdown 数学公式渲染（按需懒加载） |
-| `lucide-react` | `^0.468.0` | 159 | 9 | ISC | **P0 必留** | 全站统一图标库 |
+| `lucide-react` | `^0.468.0` | 159 | 9 | ISC | **P0 必留** | 保留原版使用位置 |
 | `monaco-editor` | `^0.55.1` | 0 | 0 | MIT | **移除** | 体积大（>5MB），静态阅读改用轻量等宽只读视图 |
 | `motion` | `^12.38.0` | 2 | 0 | MIT | **按需评估** | 上游仅 2 处生产引用，可用纯 CSS 过渡替代以减包 |
 | `pele` | `^1.8.0` | 0 | 1 | MIT | **P1 必留** | @rome-os/ui/diagram-renderer 消费的 Mermaid 无头渲染库 |
