@@ -1,5 +1,5 @@
 // Start the pinned Rome web server and isolated Flowy Vite dev server on loopback.
-// node login.mjs <rome-port> <flowy-port> <candidate-sha> <evidence-root> <attempt> [V01|V02|V09]
+// node login.mjs <rome-port> <flowy-port> <candidate-sha> <evidence-root> <attempt> [V01|V02|V03|V04|V09]
 import {createRequire} from "node:module";
 import {mkdirSync, readFileSync} from "node:fs";
 import {join} from "node:path";
@@ -11,8 +11,8 @@ const config = {viewport:{width:1280,height:800}, deviceScaleFactor:1, locale:"z
   colorScheme:"light", timezoneId:"Asia/Shanghai", serviceWorkers:"block"};
 const clock = "2026-12-30T02:00:00Z";
 const view = process.argv[7] ?? "V01";
-const state = {V01:"signed-out",V02:"shell",V09:"settings"}[view];
-if (!["V01","V02","V09"].includes(view)) throw Error("Unknown view");
+const state = {V01:"signed-out",V02:"shell",V03:"empty-chat",V04:"draft",V09:"settings"}[view];
+if (!["V01","V02","V03","V04","V09"].includes(view)) throw Error("Unknown view");
 const signedIn = view !== "V01";
 // Replace only the blocked Google Fonts service response, using the same
 // vendored WOFF2 files as the isolated candidate. Never edit upstream DOM.
@@ -62,6 +62,16 @@ async function capture(browser, port, isRome) {
     }
     const ready = isRome ? page.getByText("主对话",{exact:true}) : page.locator("[data-profile-trigger]");
     await ready.first().waitFor({timeout:12000});
+    if (view === "V03" || view === "V04") {
+      await page.getByRole("heading", {name:"今天要做点什么?",exact:true}).waitFor({timeout:12000});
+      const field = page.locator("textarea:visible");
+      await field.waitFor({timeout:12000});
+      if (view === "V04") {
+        await field.fill("保留原始文件");
+        if (await field.inputValue() !== "保留原始文件") throw Error("Draft missing");
+      }
+      await field.evaluate(node => node.blur());
+    }
     if (view === "V09") {
       if (isRome) await page.goto(origin + "/settings");
       else await page.keyboard.press("Control+,");
@@ -76,7 +86,7 @@ async function capture(browser, port, isRome) {
     lang:document.documentElement.lang,
     theme:document.documentElement.dataset.theme,
     fonts:[...document.fonts].filter(font => font.status === "loaded").map(font => font.family),
-    fields:[...document.querySelectorAll("input, label, h1, button")].map(node => {
+    fields:[...document.querySelectorAll("input, label, h1, button, textarea, [data-chat-composer-box]")].map(node => {
       const {fontFamily,fontSize,lineHeight,padding,borderRadius,color} = getComputedStyle(node);
       return {tag:node.tagName,id:node.id,rect:node.getBoundingClientRect().toJSON(),
         fontFamily,fontSize,lineHeight,padding,borderRadius,color};
@@ -101,7 +111,7 @@ try {
   mkdirSync(parent, {recursive:true});
   const stats = save(join(parent,attempt), rome.png, flowy.png, {
     config,clock,version:browser.version(),responses,fixture:signedIn ? "PA isolated preview A1" : "PA isolated preview L3",fontSource:"Shared local WOFF2 service fixture",
-    action:view === "V09" ? "Rome /settings; PA Ctrl+, after isolated login" : signedIn ? state : "Navigate directly to signed-out page without interacting",
+    action:view === "V04" ? "Type 保留原始文件 in main composer and blur" : view === "V09" ? "Rome /settings; PA Ctrl+, after isolated login" : signedIn ? state : "Navigate directly to signed-out page without interacting",
     rome:{sha:"7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",...rome.meta},
     flowy:{sha,...flowy.meta}, attribution:"pending",
   });
