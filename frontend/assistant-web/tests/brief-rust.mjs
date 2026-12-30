@@ -40,7 +40,8 @@ async function check(mode,browser,url) {
     queue=queue.then(()=>{write(command,request);return frame();});
     return queue;
   }
-  const page=await browser.newPage({locale:"zh-CN",viewport:{width:mode==="payer"?360:1280,height:840}});
+  const width=mode==="payer"?360:1280;
+  const page=await browser.newPage({locale:"zh-CN",viewport:{width,height:840}});
   const errors=[],writes=[],lookups=[],usage=[];
   page.on("pageerror",e=>errors.push(e.message));
   page.setDefaultTimeout(10000);
@@ -78,8 +79,11 @@ async function check(mode,browser,url) {
       const {mount}=await import("/assets/"+file);
       mount(document.body.appendChild(document.createElement("div")),{send:window.host,listen:async()=>()=>{}});
     },bundle);
-    const open=()=>page.click('nav a[href="#/apps/morning-brief"]');
-    const back=()=>page.click('nav a[href="#/"]');
+    const openRail=async()=>{
+      if(width<768)await page.locator("[data-mobile-header] button").last().click();
+    };
+    const open=()=>openRail().then(()=>page.click('nav a[href="#/apps/morning-brief"]'));
+    const back=()=>openRail().then(()=>page.click('nav a[href="#/"]'));
     const items=page.locator(".mb-issue");
     await open();
     if(billing){
