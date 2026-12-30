@@ -231,41 +231,107 @@ fn read(h: &Harness, parent: &str, key: &str) -> Result<Update, String> {
     })
 }
 
+const IGNORED_HTML_TAGS: &[&str] = &[
+    "script", "style", "template", "iframe", "object", "noscript", "svg",
+    "canvas",
+];
+const INLINE_HTML_TAGS: &[&str] = &[
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em",
+    "font", "i", "ins", "kbd", "mark", "q", "s", "samp", "small", "span",
+    "strong", "sub", "sup", "time", "u", "var",
+];
+
+fn ignored_html_element(el: &scraper::node::Element) -> bool {
+    IGNORED_HTML_TAGS.contains(&el.name())
+        || el.attr("hidden").is_some()
+        || el.attr("aria-hidden") == Some("true")
+}
+
+fn push_inline_text(
+    out: &mut String,
+    text: &str,
+    brk: &mut bool,
+    space: &mut bool,
+) {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        if !out.is_empty() && !*brk {
+            *space = true;
+        }
+        return;
+    };
+    let lead = text.chars().next().is_some_and(char::is_whitespace);
+    let trail = text.chars().next_back().is_some_and(char::is_whitespace);
+    if !out.is_empty() {
+        if *brk {
+            out.push('\n');
+        } else if *space
+            || lead
+            || (out.as_bytes().last().is_some_and(u8::is_ascii_digit)
+                && first.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        {
+            out.push(' ');
+        }
+    }
+    out.push_str(first);
+    for word in words {
+        out.push(' ');
+        out.push_str(word);
+    }
+    *brk = false;
+    *space = trail;
+}
+
 // Only inert text from the selected snapshot reaches the caller. There is no webview,
 // URL loading, CSS execution or navigation.
 pub(crate) fn static_html(html: &str) -> Result<String, String> {
     let doc = scraper::Html::parse_document(html);
-    let mut out = String::new();
-    for node in doc.tree.nodes() {
-        let Some(text) = node.value().as_text() else {
-            continue;
-        };
-        let mut body = false;
-        let hidden = node
-            .ancestors()
-            .filter_map(|p| p.value().as_element())
-            .any(|el| {
-                body |= el.name() == "body";
-                matches!(
-                    el.name(),
-                    "script"
-                        | "style"
-                        | "template"
-                        | "iframe"
-                        | "object"
-                        | "noscript"
-                        | "svg"
-                        | "canvas"
-                ) || el.attr("hidden").is_some()
-                    || el.attr("aria-hidden") == Some("true")
-            });
-        if hidden || !body || text.trim().is_empty() {
-            continue;
+    let (mut out, mut body_depth, mut brk, mut space) =
+        (String::new(), 0_usize, false, false);
+    let mut cursor = Some((doc.tree.root(), true));
+    while let Some((node, open)) = cursor {
+        if open {
+            let mut descend = true;
+            if let Some(el) = node.value().as_element() {
+                if ignored_html_element(el) {
+                    descend = false;
+                    if body_depth > 0 {
+                        (brk, space) = (true, false);
+                    }
+                } else {
+                    body_depth += usize::from(el.name() == "body");
+                    if body_depth > 0 && !INLINE_HTML_TAGS.contains(&el.name())
+                    {
+                        (brk, space) = (true, false);
+                    }
+                }
+            } else if body_depth > 0
+                && let Some(text) = node.value().as_text()
+            {
+                push_inline_text(&mut out, text, &mut brk, &mut space);
+            }
+            cursor = if descend {
+                node.first_child()
+                    .map(|c| (c, true))
+                    .or(Some((node, false)))
+            } else {
+                Some((node, false))
+            };
+        } else {
+            if let Some(el) = node.value().as_element()
+                && !ignored_html_element(el)
+            {
+                if body_depth > 0 && !INLINE_HTML_TAGS.contains(&el.name()) {
+                    (brk, space) = (true, false);
+                }
+                body_depth =
+                    body_depth.saturating_sub(usize::from(el.name() == "body"));
+            }
+            cursor = node
+                .next_sibling()
+                .map(|s| (s, true))
+                .or_else(|| node.parent().map(|p| (p, false)));
         }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(text.trim());
     }
     if out.is_empty() {
         return Err("empty static document".to_owned());
@@ -394,5 +460,42 @@ mod tests {
         assert!(
             super::static_html("<body><script>only()</script></body>").is_err()
         );
+    }
+
+    #[test]
+    fn static_html_preserves_inline_boundaries_and_breaks_blocks() {
+        let inline = "<body><p><span>21</span><small>℃</small></p>\
+            <p><span>21</span> <small>℃</small></p>\
+            <p><em><strong>Deep</strong>Grid</em> \
+            <strong>v<span>1</span>.<span>2</span></strong> \
+            on <em>December</em> <strong>29</strong>, 2026 \
+            (<span>2026</span>-<em>12</em>-<span>29</span>)</p>\
+            <p><em>Hello</em> <strong>world</strong>! \
+            <em>Keep </em><strong>space</strong></p>\
+            <p><span>17</span><span>24</span></p></body>";
+        assert_eq!(
+            super::static_html(inline).unwrap(),
+            "21℃\n21 ℃\nDeepGrid v1.2 on December 29, 2026 (2026-12-29)\n\
+             Hello world! Keep space\n17 24"
+        );
+        let separated = "<body><p>21</p><p>℃</p>\
+            <table><tr><td>18</td><td>℃</td></tr>\
+            <tr><td>https://a.test</td><td>/x</td></tr></table>\
+            <p><span>19</span><br><small>℃</small></p>\
+            <p><span>20</span><span hidden>secret</span><small>℃</small></p>\
+            <p><span>22</span><span aria-hidden='true'>x</span><small>℃</small></p>\
+            <p><span>https://b.test</span><script>x()</script><span>/y</span></p>\
+            <p><span>23</span><x-slot></x-slot><small>℃</small></p></body>";
+        assert_eq!(
+            super::static_html(separated).unwrap(),
+            "21\n℃\n18\n℃\nhttps://a.test\n/x\n19\n℃\n20\n℃\n22\n℃\n\
+             https://b.test\n/y\n23\n℃"
+        );
+        let deep = format!(
+            "<body>{}21{}<small>℃</small></body>",
+            "<span>".repeat(256),
+            "</span>".repeat(256)
+        );
+        assert_eq!(super::static_html(&deep).unwrap(), "21℃");
     }
 }
