@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Dialog, DialogTitle, DialogDescription } from "@flowy/design-system";
 import type { FileStore } from "../assistant-api/files";
@@ -7,7 +7,18 @@ import { FilePreview } from "./FilePreview";
 export function FileView({files}:{files:FileStore}) {
   const {t}=useTranslation();
   const {reading,readError,loading}=useSyncExternalStore(files.subscribe,()=>files.view,()=>files.view);
-  if (!reading && !readError && !loading) return null;
+  const open=Boolean(reading || readError || loading);
+  // A shared dialog has no Radix trigger. Keep the exact version's button through loading.
+  const trigger=useRef<HTMLElement|null>(null);
+  useLayoutEffect(()=>{
+    if (open) {
+      trigger.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    } else {
+      if (trigger.current?.isConnected) trigger.current.focus({preventScroll:true});
+      trigger.current=null;
+    }
+  },[open]);
+  if (!open) return null;
   const title=reading?.name??t("files.preview");
   const close=()=>files.dismiss();
   return <Dialog open onClose={close} ariaLabel={title} className="preferences-dialog file-view">
