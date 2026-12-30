@@ -54,7 +54,7 @@ const amounts = z.object({ calls:metric, spent:metric });
 const taskUsage = z.object({
   items: z.array(amounts.extend({
     taskId:id, sharePercent:z.string().regex(/^(?:100|[1-9]?[0-9])$/).nullable(),
-  })).max(16),
+  }).refine(item => item.sharePercent === null || item.spent.state === "complete")).max(16),
   unassigned: amounts,
 }).refine(({items}) => new Set(items.map(item => item.taskId)).size === items.length);
 const usage = z.object({
@@ -62,7 +62,8 @@ const usage = z.object({
   scope: z.literal("personal"), period: z.enum(["month","days14","all"]),
   timeZone: id.nullable(), asOf: z.iso.datetime({offset: true}).nullable(),
   balance: metric, spent: metric, inputTokens: metric, outputTokens: metric, cachedTokens: metric,
-});
+}).refine(({period, trend}) =>
+  period !== "days14" || trend?.from == null || trend.days.length === 14);
 
 export function totalTokens({inputTokens, outputTokens}: z.output<typeof usage>) {
   if (inputTokens.state !== "complete" || outputTokens.state !== "complete") return null;

@@ -31,3 +31,20 @@ test("UC07 show only complete personal credit shares",()=>{
   expect(shares(["0","0"],true)).toBeNull();
   expect(percent(1n,3n)).toBe("33.33%");
 });
+
+import samples from "../../../docs/contract-v1.examples.json";
+import {decode} from "../src/assistant-api/decode";
+
+test("UC05A rejects a continuous days14 series missing its final day",()=>{
+  const {command,response}=structuredClone(samples.usageTrendCases.find(c=>c.caseId==="UC05A")!);
+  expect(decode(command,response).ok).toBe(true);
+  response.data.trend.days.pop();
+  expect(()=>decode(command,response)).toThrow();
+});
+
+test("UC08C rejects a share on partial task spending",()=>{
+  const {command,response}=structuredClone(samples.usageTaskCases.find(c=>c.caseId==="UC08C")!);
+  expect(decode(command,response).ok).toBe(true);
+  response.data.taskUsage.items[0].sharePercent="30";
+  expect(()=>decode(command,response)).toThrow();
+});
