@@ -26,5 +26,7 @@
   "at": "As of",
   "period": "Period",
   "source": "Source",
+  "task": "Task",
+  "calls": "Calls",
   "view": "View task"
 }
