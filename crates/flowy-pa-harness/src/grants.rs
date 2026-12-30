@@ -185,20 +185,25 @@ pub(super) fn execute(
     current.received = current.revision;
     db.save(&current)?;
     drop(db);
-    if token.is_cancelled() || !(grant.authorize)(&pending.request) {
-        return Ok(());
-    }
-    let result = (grant.execute)(&pending.request);
+    let allowed = !token.is_cancelled() && (grant.authorize)(&pending.request);
+    // Authorization can block while the workspace closes. Only a skipped
+    // executor proves that the reserved operation had no effect.
+    let result = (allowed && !token.is_cancelled())
+        .then(|| (grant.execute)(&pending.request));
     let db = host.store()?;
     let mut current = db.task(&task.id)?;
-    if result.is_ok()
-        && !token.is_cancelled()
-        && current.status == "unknown"
+    if current.status == "unknown"
         && current.revision == task.revision
         && current.private_action == task.private_action
     {
-        current.status = "done".into();
-        current.private_action = None;
+        match result {
+            None => current.status = "interrupted".into(),
+            Some(Ok(())) if !token.is_cancelled() => {
+                current.status = "done".into();
+                current.private_action = None;
+            }
+            _ => return Ok(()),
+        }
         db.save(&current)?;
     }
     Ok(())

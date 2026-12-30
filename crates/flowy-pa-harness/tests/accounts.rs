@@ -2212,9 +2212,9 @@ fn controlled_action(
                 && op.fee == "0.00"
         }),
         execute: Arc::new(move |op| {
+            calls.fetch_add(1, Ordering::SeqCst);
             assert!(live.load(Ordering::SeqCst));
             assert!(uuid::Uuid::parse_str(&op.wait_id).is_ok());
-            calls.fetch_add(1, Ordering::SeqCst);
             if lost {
                 Err("outcome unconfirmed".into())
             } else {
@@ -2222,6 +2222,82 @@ fn controlled_action(
             }
         }),
     }
+}
+
+async fn withheld_at_reservation(close: bool) {
+    let dir = directory();
+    let start = || open(dir.path(), FIRST, question_stream("example:notify"));
+    let h = Arc::new(start().unwrap());
+    let view = Arc::downgrade(&h);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut action = controlled_action("first", &enabled, &calls, false);
+    let check = action.authorize;
+    let reserved = Arc::new(Notify::new());
+    let reached = reserved.clone();
+    let (release, resume) = std::sync::mpsc::channel();
+    let resume = std::sync::Mutex::new(resume);
+    action.authorize = Arc::new(move |op| {
+        let state = view.upgrade().unwrap().snapshot().unwrap();
+        if state.tasks.iter().any(|t| {
+            t.id == op.task_id
+                && t.revision == op.revision
+                && t.status == "unknown"
+        }) {
+            reached.notify_one();
+            resume.lock().unwrap().recv_timeout(LIMIT).unwrap();
+        }
+        check(op)
+    });
+    h.register_action(action).unwrap();
+    h.submit("请求受控通知").unwrap();
+    let state = settled_task(&h).await;
+    let t = &state.tasks[0];
+    let mut yes = control(t, "approve");
+    yes.wait_id = Some(t.waiting.as_ref().unwrap().wait_id.clone());
+    h.input_submit(yes.clone()).unwrap();
+    timeout(LIMIT, reserved.notified()).await.unwrap();
+    if close {
+        drop(h);
+        release.send(()).unwrap();
+    } else {
+        enabled.store(false, Ordering::SeqCst);
+        release.send(()).unwrap();
+        observe(&h, |s| s.tasks[0].status == "interrupted").await;
+        drop(h);
+    }
+    let h = timeout(LIMIT, async {
+        loop {
+            if let Ok(h) = start() {
+                break h;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    enabled.store(true, Ordering::SeqCst);
+    h.register_action(controlled_action("first", &enabled, &calls, false))
+        .unwrap();
+    h.input_submit(yes.clone()).unwrap();
+    yes.input_id = uuid::Uuid::now_v7().to_string();
+    assert!(h.input_submit(yes).is_err());
+    let state = h.snapshot().unwrap();
+    assert_eq!(state.tasks[0].status, "interrupted");
+    h.input_submit(control(&state.tasks[0], "stop")).unwrap();
+    assert_eq!(h.snapshot().unwrap().tasks[0].status, "stopped");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn authorization_withdrawn_at_reservation_has_no_effect() {
+    withheld_at_reservation(false).await;
+}
+
+#[tokio::test]
+async fn workspace_closed_at_reservation_has_no_effect() {
+    withheld_at_reservation(true).await;
 }
 
 #[tokio::test]
