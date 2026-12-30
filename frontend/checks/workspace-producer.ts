@@ -8,10 +8,16 @@ const usageRequests = {
   UC08A:{period:"days14", detail:"tasks"}, UC08B:{period:"month", detail:"tasks"},
   UC08C:{period:"month", detail:"tasks"},
 } as const;
-const names={
+const scenarios={
+  "CC01-limit":"pa_messages_get", "CC01-full":"pa_snapshot_get", "CC02-next":"pa_snapshot_get",
+  "CC02-remounted":"pa_snapshot_get", "CC02-receipt":"pa_input_get",
+  "CC02-progress":"pa_messages_get", "CC02-after":"pa_snapshot_get",
   "message-task":"pa_snapshot_get", "message-main":"pa_messages_get", "message-work":"pa_messages_get",
   UC05A:"pa_usage_get", UC05B:"pa_usage_get", UC08A:"pa_usage_get",
   UC08B:"pa_usage_get", UC08C:"pa_usage_get",
+} as const;
+const names={
+  ...scenarios,
   F1:"pa_upload_select",F2:"pa_upload_accept",F3:"pa_upload_get",F4:"pa_upload_cancel",
   F5:"pa_input_submit",F6:"pa_messages_get",F7:"pa_library_get",F8:"pa_upload_open",
   B1:"pa_input_submit",B2:"pa_input_get",B3:"pa_input_submit","B3-STALE":"pa_input_submit",
@@ -26,13 +32,15 @@ type Data<K extends Case>=ReturnType<(typeof success)[(typeof names)[K]]["parse"
 function verify(ok:unknown,what:string):asserts ok {
   if(!ok)throw Error("P1 workspace projection mismatch "+what);
 }
-const prefix="pa_workspace_case=";
+const workspacePrefix="pa_workspace_case=";
+const scenarioPrefix="pa_scenario_case=";
 export function workspaceProjections(output:string) {
   const rows=new Map<Case,ReturnType<typeof decode>>();
   const seen:string[]=[];
   // The Rust test repeats task attribution in both task completion orders.
   const repeated = new Set<Case>(["UC08B", "UC08C"]);
   for(const line of output.split(/\r?\n/)) {
+    const prefix = line.startsWith(scenarioPrefix) ? scenarioPrefix : workspacePrefix;
     if (!line.startsWith(prefix)) continue;
     verify(!/private-credential|private-reference|local@example\.test|restricted details|access[_-]?token|refresh[_-]?token/i.test(line),"redaction");
     let raw;
@@ -41,7 +49,8 @@ export function workspaceProjections(output:string) {
     verify(typeof raw?.caseId==="string","case name");
     const key:Case=raw.caseId==="F4-DRAFT"?"F4":raw.caseId;
     const prior = rows.get(key);
-    verify(Object.hasOwn(names,key) && names[key]===raw.command &&
+    verify(Object.hasOwn(names,key) && (prefix === scenarioPrefix) === Object.hasOwn(scenarios,key) &&
+      names[key]===raw.command &&
       (!prior || repeated.delete(key)),"case list");
     try {rows.set(key,decode(names[key],raw.response));}
     catch {throw Error("P1 invalid workspace response "+key);}
@@ -118,5 +127,18 @@ export function workspaceProjections(output:string) {
     main.text === work.text && !main.assets.length && !work.assets.length &&
     data("message-task").tasks.some(item => item.taskId === work.taskId && item.sourceId === work.replyTo &&
       item.state === "finished" && item.received === item.revision && !item.latest), "message delivery");
+  const initial = data("CC01-full").tasks;
+  const next = data("CC02-next").tasks;
+  const receipt = data("CC02-receipt");
+  const fifth = next.find(item => item.sourceId === receipt.messageId);
+  verify(data("CC01-limit").items.length && initial.length === 4 && next.length === 5 &&
+    initial.every(item => next.some(row => row.taskId === item.taskId)) &&
+    next.every(item => item.state === "running" && item.received === "1"), "CC01/02 capacity");
+  verify(fifth && !initial.some(item => item.taskId === fifth.taskId) &&
+    receipt.intake === "accepted" && receipt.links.length === 1 && receipt.links[0].taskId === fifth.taskId &&
+    data("CC02-remounted").tasks.some(item => isDeepStrictEqual(item,fifth)) &&
+    data("CC02-progress").items.length &&
+    data("CC02-after").tasks.some(item => item.taskId === fifth.taskId && item.state === "running"),
+    "CC02 remounted task");
   return seen.sort();
 }

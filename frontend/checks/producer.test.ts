@@ -18,3 +18,9 @@ test("workspace producer cannot substitute P0, missing, malformed or repeated ro
     expect(()=>workspaceProjections(log)).toThrow(/P1/);
   }
 });
+
+test("scenario records cannot replace workspace records or carry malformed data",()=>{
+  expect(()=>workspaceProjections("pa_scenario_case={")).toThrow(/malformed/);
+  expect(()=>workspaceProjections('pa_scenario_case={"caseId":"F1","command":"pa_upload_select"}')).toThrow(/case list/);
+  expect(()=>workspaceProjections('pa_workspace_case={"caseId":"CC01-full","command":"pa_snapshot_get"}')).toThrow(/case list/);
+});
