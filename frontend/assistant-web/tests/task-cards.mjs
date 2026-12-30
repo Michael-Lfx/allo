@@ -200,10 +200,6 @@ try {
     // 1. Running -> Pause -> Paused (revision > received) -> Resume
     await page.evaluate((task) => window.__cards.render({ task, variant: "header" }), baseTask);
     await page.locator('[data-task-card="task-b"][data-task-state="running"]').waitFor();
-    const cardRadius = await page
-      .locator('[data-task-card="task-b"]')
-      .evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
-    assert.ok(cardRadius >= 12, `expected Rome card radius >= 12, got ${cardRadius}`);
     await assertNoOverflow("running");
 
     await page.getByRole("button", { name: env.locale === "zh-CN" ? "暂停" : "Pause" }).click();

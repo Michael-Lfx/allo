@@ -23,6 +23,7 @@
     "test:brief:rust": "node frontend/assistant-web/tests/brief-rust.mjs",
     "test:brief": "node frontend/assistant-web/tests/journey.mjs --brief",
     "test:journey": "node frontend/assistant-web/tests/journey.mjs",
+    "test:migration": "node frontend/checks/migration.mjs",
     "test:matrix": "node frontend/assistant-web/tests/matrix.mjs",
     "check:ipc": "bun frontend/checks/producer.ts",
     "check:frontend": "bun install --frozen-lockfile && bun frontend/checks/rome.ts && bun frontend/checks/provenance.ts && bun run test:frontend && bun run typecheck && bun run build"

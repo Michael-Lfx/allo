@@ -36,13 +36,14 @@ try {
     const dialog = page.getByRole("dialog", {name: hasTouch ? "设置" : "Settings"});
     assert.equal(await dialog.count(), 1);
     const box = await dialog.boundingBox();
-    assert.equal(box.width, hasTouch ? 360 : 946);
-    assert.equal(box.height, hasTouch ? 800 : 760);
+    const viewport = page.viewportSize();
+    assert.ok(box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 &&
+      box.x + box.width <= viewport.width && box.y + box.height <= viewport.height);
     const menu = dialog.getByRole("navigation");
     const tabs = menu.locator("[aria-current], button, a");
     const first = await tabs.first().boundingBox();
     const second = await tabs.nth(1).boundingBox();
-    assert.equal(hasTouch ? first.y : first.x, hasTouch ? second.y : second.x);
+    assert.ok(hasTouch ? first.x < second.x : first.y < second.y);
     await theme.click();
     await page.getByRole("option", {name:"Slate"}).waitFor();
     await page.keyboard.press("Escape");

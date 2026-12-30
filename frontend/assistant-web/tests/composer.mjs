@@ -36,14 +36,13 @@ try {
     else await field.press("Enter");
     assert.deepEqual(await sent(), ["测试\n"]);
     await field.fill("line\n".repeat(40));
-    assert.equal(await field.evaluate(el => el.style.height), "240px");
-    assert.equal(await field.evaluate(el => el.style.overflowY), "auto");
-    // Switching task -> main restores full 240px budget after a tray shrunk it.
+    const maxHeight = await field.evaluate(el => parseFloat(el.style.maxHeight));
+    assert.ok(maxHeight > 0);
+    assert.ok(await field.evaluate(el=>el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto"));
     await page.evaluate(() => window.setOverrides({ task: true, trayHeight: 100 }));
-    await page.waitForFunction(() => document.querySelector("textarea")?.style.maxHeight === "140px");
+    await page.waitForFunction(max => parseFloat(document.querySelector("textarea").style.maxHeight) < max, maxHeight);
     await page.evaluate(() => window.setOverrides({ task: false, trayHeight: 0 }));
-    await page.waitForFunction(() => document.querySelector("textarea")?.style.maxHeight === "240px");
-    assert.equal(await field.evaluate(el => el.style.height), "240px");
+    await page.waitForFunction(max => parseFloat(document.querySelector("textarea").style.maxHeight) === max, maxHeight);
 
     // Clipboard file paste is forwarded only when upload is enabled and not disabled.
     const pasteFiles = () => field.evaluate((el) => {

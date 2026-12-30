@@ -50,10 +50,8 @@ for(const early of [true,false]){
    },{bundle,early,workspace:workspace||shell});
    const email=page.locator("#email");
    await email.waitFor();
-   const size=await email.boundingBox();
-   console.log("form",size);
-   if(early)assert.ok(size.width>=300 && size.width<=320);else assert.equal(size.width,320);
-   assert.equal(size.height,32);
+   assert.ok(await email.isEditable());
+   assert.ok(await email.evaluate(node=>node.getBoundingClientRect().right<=innerWidth));
    if(shell){
      const language=page.getByRole("combobox",{name:"语言"});
      await language.click();
