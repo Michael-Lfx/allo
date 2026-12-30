@@ -1,4 +1,5 @@
-import { request, type Port } from "@flowy/desktop-bridge";
+import type { BriefPort, Source } from "@flowy/morning-brief";
+import { briefCommands, request, type Port } from "@flowy/desktop-bridge";
 import { QueryClient } from "@tanstack/react-query";
 import { currentReply, notification, success } from "./decode";
 import type { z } from "zod";
@@ -128,8 +129,36 @@ export class SessionController {
     void chat.start();
     return chat;
   }
+  private brief?:{epoch:string;port:BriefPort};
+  get briefPort() {
+    return this.view.session?.state==="signedIn" && this.epoch===this.brief?.epoch && !this.exiting
+      ? this.brief?.port : undefined;
+  }
+  private bindBrief(epoch:string) {
+    if (this.brief?.epoch===epoch) return;
+    const port:BriefPort={send:async (name,envelope)=>{
+      if (this.briefPort!==port || envelope.epoch!==epoch ||
+          (name!=="pa_usage_get" && !briefCommands.includes(name))) throw Error("Invalid app request");
+      return this.port.send(name,envelope);
+    }};
+    this.brief={epoch,port};
+  }
+  async openBriefSource(source:Source,active:()=>boolean) {
+    const gen=this.generation;
+    if (!this.briefPort || !active()) throw Error("Inactive brief");
+    const snapshot=await this.snapshotPages();
+    const task=snapshot?.tasks.find(row=>row.taskId===source.taskId);
+    if (gen!==this.generation || !active() || !this.briefPort || !snapshot || BigInt(snapshot.seq)<this.high ||
+        task?.state!=="waiting" || task.revision!==source.revision || task.waiting?.waitId!==source.waitId)
+      throw Error("Stale brief source");
+    this.high=BigInt(snapshot.seq);
+    this.anchor=undefined;
+    this.targetTask=task.taskId;
+    this.publish({...this.view,snapshot});
+  }
   private confirm(session:Data<"pa_session_get">) {
     if (this.phase==="p1" && session.state==="signedIn") {
+      this.bindBrief(session.epoch);
       this.files=new FileStore(this.port,session.epoch,()=>void this.start());
       this.inputs = new InputQueue(this.port,session.epoch,()=>void this.start(),intent=>{
         if (intent.uploadIds.length && (this.features(intent.taskId)?.upload.state!=="available" ||
@@ -258,7 +287,7 @@ export class SessionController {
     this.stop(true);
   }
   stop(preserve=false) {
-    if (!preserve) this.saved=undefined;
+    if (!preserve) { this.saved=undefined; this.brief=undefined; }
     ++this.generation;
     this.release?.();
     this.release = undefined;

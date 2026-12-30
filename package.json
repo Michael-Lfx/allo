@@ -7,16 +7,19 @@
   "workspaces": [
     "frontend/design-system",
     "frontend/desktop-bridge",
-    "frontend/assistant-web"
+    "frontend/assistant-web",
+    "flowy_apps/morning-brief/frontend"
   ],
   "scripts": {
     "dev": "bun --bun vite frontend/assistant-web",
     "build": "bun --bun vite build frontend/assistant-web",
     "preview": "bun --bun vite preview frontend/assistant-web",
     "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
-    "test:frontend": "bun test ./frontend/",
+    "test:frontend": "bun test ./frontend/ ./flowy_apps/morning-brief/frontend/",
     "build:workspace-preview": "bun frontend/checks/candidate.ts",
     "test:identity": "node frontend/assistant-web/tests/identity.mjs",
+    "test:brief:rust": "node frontend/assistant-web/tests/brief-rust.mjs",
+    "test:brief": "node frontend/assistant-web/tests/journey.mjs --brief",
     "test:journey": "node frontend/assistant-web/tests/journey.mjs",
     "test:matrix": "node frontend/assistant-web/tests/matrix.mjs",
     "check:ipc": "bun frontend/checks/producer.ts",

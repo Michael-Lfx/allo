@@ -509,3 +509,60 @@ test("LIB01 unreadable task A cannot conceal an exact task B upload",async()=>{
   expect((await app.locateUpload("b",uploadId,new AbortController().signal).next()).value).toEqual({taskId});
   app.stop();
 });
+
+test("MB01 only authenticated app commands cross the bridge", () => {
+  const calls:string[]=[];
+  const port:Port={send:async c=>calls.push(c),listen:async()=>()=>{}};
+  const names=["pa_schedules_get","pa_schedule_save","pa_brief_history","pa_brief_settings_get",
+    "pa_brief_settings_save","pa_brief_generate","pa_brief_get"] as const;
+  for(const name of names) {
+    expect(()=>request(port,name,null,{})).toThrow();
+    request(port,name,"e1",{});
+  }
+  expect(()=>request(port,"pa_brief_delete" as Command,"e1",{})).toThrow();
+  expect(calls).toEqual([...names]);
+});
+
+test("MB02 session port preserves ids, blocks unrelated writes and expires with the account",async()=>{
+  const {app,port,replies,calls}=harness();
+  const guestApp=new SessionController(port,"p0");
+  await guestApp.start();
+  expect(guestApp.briefPort).toBeUndefined();
+  guestApp.stop();
+  await app.start();
+  const bridge=app.briefPort!;
+  const envelope={v:1 as const,epoch:"e1",requestId:"original",body:{inputId:"retained"}};
+  const send=port.send;
+  port.send=async (name,value)=>name==="pa_brief_generate"?value:send(name,value);
+  expect(await bridge.send("pa_brief_generate",envelope)).toBe(envelope);
+  await expect(bridge.send("pa_logout" as never,envelope)).rejects.toThrow();
+  await expect(bridge.send("pa_brief_get",{...envelope,epoch:"old"})).rejects.toThrow();
+  await app.start();
+  expect(app.briefPort).toBe(bridge);
+  replies.pa_session_get=()=>({...data("A1"),epoch:"new"});
+  await app.start();
+  const count=calls.length;
+  await expect(bridge.send("pa_brief_history",envelope)).rejects.toThrow();
+  expect(calls.length).toBe(count);
+  app.stop();
+});
+
+test("MB01 historical sources need the latest matching waiting task, revision and question",async()=>{
+  const {app,replies}=harness();
+  const source={taskId:"task",waitId:"w",prompt:"question",revision:"2"};
+  const task={...data("D2").tasks[0],taskId:"task",revision:"2",latest:null,
+    state:"waiting",waiting:{...source,kind:"information"}};
+  replies.pa_snapshot_get=()=>({...snapshot,tasks:[task]});
+  await app.start();
+  for(const mismatch of [{taskId:"other"},{waitId:"old"},{revision:"1"}])
+    await expect(app.openBriefSource({...source,...mismatch},()=>true)).rejects.toThrow();
+  await expect(app.openBriefSource(source,()=>false)).rejects.toThrow();
+  expect(app.targetTask).toBeUndefined();
+  await app.openBriefSource(source,()=>true);
+  expect(app.targetTask).toBe("task");
+  app.selectTask();
+  task.state="finished";
+  await expect(app.openBriefSource(source,()=>true)).rejects.toThrow();
+  expect(app.targetTask).toBeUndefined();
+  app.stop();
+});

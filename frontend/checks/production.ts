@@ -11,10 +11,11 @@ function reject(reason: string): never {
 export function checkModule(id: string, root: string, importers: string[] = []) {
   if (id.startsWith("\0")) return; // Rollup virtual helpers
   const path = relative(root, id.split("?")[0]).replaceAll("\\", "/");
-  const target = /^frontend\/([^/]+)\//.exec(path)?.[1];
+  const app = "flowy_apps/morning-brief/frontend/";
+  const target = path.startsWith(app) ? "morning-brief" : /^frontend\/([^/]+)\//.exec(path)?.[1];
   for (const importer of importers) {
     const parent = relative(root, importer).replaceAll("\\", "/");
-    const layer = /^frontend\/([^/]+)\//.exec(parent)?.[1];
+    const layer = parent.startsWith(app) ? "morning-brief" : /^frontend\/([^/]+)\//.exec(parent)?.[1];
     if (layer && layer !== "desktop-bridge" && path.includes("/@tauri-apps/")) {
       reject(parent + " imports Tauri through " + path);
     }
@@ -32,6 +33,7 @@ export function checkModule(id: string, root: string, importers: string[] = []) 
     return;
   }
   if (path === "frontend/assistant-web/index.html") return;
+  if (path.startsWith(app) && /^[\w-]+\.(tsx?|css)$/.test(path.slice(app.length))) return;
   if (!/^frontend\/(assistant-web|desktop-bridge|design-system)\/src\//.test(path)) {
     reject("unregistered module " + path);
   }

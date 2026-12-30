@@ -8,7 +8,7 @@ export type Layer = (typeof packages)[number];
 // Keep both manifests and imports explicit. Unknown aliases and package internals fail closed.
 const allowed: Record<Layer, string[]> = {
   "assistant-web": [
-    "@flowy/design-system/markdown", "@flowy/design-system/markdown.css",
+    "@flowy/morning-brief", "@flowy/design-system/markdown", "@flowy/design-system/markdown.css",
     "react-router-dom", "@tanstack/react-query",
     "i18next", "react-i18next", "i18next-browser-languagedetector",
     "react", "react-dom", "react-dom/client", "@flowy/design-system",

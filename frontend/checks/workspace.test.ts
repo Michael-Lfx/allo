@@ -5,12 +5,13 @@ import { resolve } from "node:path";
 const manifest = (file: string) =>
   existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 
-test("B1: the root owns exactly the three private PA workspaces", () => {
+test("B1: the root owns exactly the three PA packages and registered morning brief", () => {
   const root = manifest("package.json");
   expect(root.workspaces ?? []).toEqual([
     "frontend/design-system",
     "frontend/desktop-bridge",
     "frontend/assistant-web",
+    "flowy_apps/morning-brief/frontend",
   ]);
   expect(root.private).toBe(true);
   for (const dir of root.workspaces) {

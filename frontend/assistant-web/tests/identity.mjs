@@ -57,6 +57,7 @@ for(const early of [true,false]){
    else {
      await page.getByText("暂无任务").waitFor();
      assert.equal(await page.locator('a[href="#/library"]').count(),0);
+     assert.equal(await page.locator('a[href="#/apps/morning-brief"]').count(),0);
    }
    await page.click('a[href="#/usage"]');
    await page.getByText("0",{exact:true}).waitFor();

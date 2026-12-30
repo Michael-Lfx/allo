@@ -1,7 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useRef, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
-import { BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvider,
+import { Sun, BookOpen, ChartColumn, MessageCircle, TimestampProvider, UiScaleProvider,
   type UiScalePreference } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import { FileContext } from "../files/OutputsPanel";
@@ -11,6 +11,28 @@ import { Library } from "../library/Library";
 import { ProfileMenu } from "./ProfileMenu";
 import { FreeGrid } from "./FreeGrid";
 import { SettingsDialog } from "./SettingsDialog";
+
+const MorningBrief = lazy(async()=>({default:(await import("@flowy/morning-brief")).MorningBriefApp}));
+
+function BriefPage({app,epoch}:{app:SessionController;epoch:string}) {
+  const navigate=useNavigate();
+  const active=useRef(false);
+  useEffect(()=>{
+    active.current=true;
+    return ()=>{active.current=false;};
+  },[]);
+  const port=app.briefPort;
+  if (!port) return null;
+  const current=()=>active.current && port===app.briefPort;
+  return <Suspense fallback={<progress/>}>
+    <MorningBrief key={epoch} port={port} epoch={epoch}
+      onSessionInvalid={()=>{ if(current()) void app.start(); }}
+      openSource={async source=>{
+        await app.openBriefSource(source,current);
+        if(current()) navigate("/");
+      }}/>
+  </Suspense>;
+}
 
 function initialScale():UiScalePreference {
   try {
@@ -56,6 +78,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           <strong>Flowy PA</strong>
           <NavLink to="/" end><MessageCircle/>{t(workspace?"chat":"overview")}</NavLink>
           {workspace && <NavLink to="/library"><BookOpen/>{t("library")}</NavLink>}
+          {app.briefPort && <NavLink to="/apps/morning-brief"><Sun/>{t("brief")}</NavLink>}
           <NavLink to="/usage"><ChartColumn/>{t("usage")}</NavLink>
           <ProfileMenu name={session.profile.displayName}/>
         </nav>
@@ -69,6 +92,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
               <h2>{t("tasks")}</h2>
               <p>{app.view.snapshot?.tasks.length===0?t("empty"):t("unconfirmed")}</p>
             </article>}/>
+            {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
             <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
             <Route path="/settings" element={<SettingsDialog app={app} scale={scale} onScale={value=>{
               setScale(value);

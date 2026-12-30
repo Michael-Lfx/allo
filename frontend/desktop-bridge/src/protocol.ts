@@ -1,4 +1,6 @@
-export const commands = ["pa_session_get","pa_login_begin","pa_login_finish","pa_logout",
+export const briefCommands = ["pa_schedules_get","pa_schedule_save","pa_brief_history",
+  "pa_brief_settings_get","pa_brief_settings_save","pa_brief_generate","pa_brief_get"] as const;
+export const commands = [...briefCommands,"pa_session_get","pa_login_begin","pa_login_finish","pa_logout",
   "pa_input_submit","pa_input_get","pa_messages_get",
   "pa_upload_select","pa_upload_accept","pa_upload_cancel","pa_upload_get","pa_upload_open",
   "pa_library_get","pa_asset_open",

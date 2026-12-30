@@ -20,6 +20,13 @@ try {
   const page=await ctx.newPage();
   const errors=[],writes=[],lookups=[],opened=[],messages=[],tasks=[],receipts=new Map();
   const [a,b]=fixture("D2").data.tasks;
+  const briefs=[],generations=[],queries=[];
+  const briefMode=process.argv.includes("--brief");
+  const question={taskId:a.taskId,revision:"1",waitId:"w1",prompt:"请确认收件人"};
+  function publishBrief(messageId,text) {
+    briefs.unshift({messageId,text,period:"2026-12-01",sources:[question]});
+    post(messageId,null,"main",text);
+  }
   const original=fixture("D4").data.ref;
   const revised=fixture("D3").data.ref;
   const publishedA=a.latest;
@@ -41,6 +48,16 @@ try {
     if(name!=="pa_session_get" && echo!==epoch) errors.push("old epoch "+name);
     let data;
     switch(name) {
+      case "pa_brief_settings_get":data={enabled:true,revision:"1"};break;
+      case "pa_schedules_get":data={items:[],nextCursor:null};break;
+      case "pa_brief_history":data={items:briefs,nextCursor:null};break;
+      case "pa_brief_generate":
+        generations.push(body.inputId);
+        publishBrief("page-brief","页面晨报");
+        throw Error("lost publication reply");
+      case "pa_brief_get":
+        queries.push(body.inputId);
+        data={inputId:body.inputId,state:"published",brief:briefs[0]};break;
       case "pa_session_get":data=epoch==="e1"?fixture("A1").data:fixture("L3").data;break;
       case "pa_capabilities_get":data={...fixture("M1").data,taskId:body.taskId};break;
       case "pa_usage_get":data=fixture("U1").data;break;
@@ -59,13 +76,14 @@ try {
         const {taskId,text,inputId}=body;
         const messageId="msg-"+writes.length;
         const links=[];
-        if(taskId===null && writes.length<=2) {
+        if(taskId===null && writes.length<=(briefMode?1:2)) {
           const selected=writes.length===1?a:b;
           const task={...selected,sourceId:messageId,revision:"1",received:"1",state:"running",latest:null};
           tasks.push(task);
           links.push({taskId:task.taskId,revision:"1",received:"1"});
         }
         post(messageId,taskId,"user",text);
+        if (briefMode && writes.length===2) publishBrief("main-brief","主聊晨报");
         if (writes.length===3) post("leap",null,"main","闰年二月有 29 天。");
         if (writes.length===4) post("progress",null,"main","两项均在运行，已实收第一版。");
         if (writes.length===5) {
@@ -127,6 +145,63 @@ try {
   const second="做一份深圳三日游静态 HTML，每天标地点、餐食和交通";
   await send(main,first);
   await main.getByText(first,{exact:true}).waitFor();
+  if(briefMode) {
+    tasks[0]={...tasks[0],state:"waiting",waiting:{...question,kind:"information"}};
+    await change();
+    const open=()=>page.click('nav a[href="#/apps/morning-brief"]');
+    const back=()=>page.click('nav a[href="#/"]');
+    for(let i=0;i<2;i++) {
+      await open();
+      await page.locator(".mb-empty").waitFor();
+      assert.equal(await page.locator("nav").evaluate(n=>n.scrollWidth>n.clientWidth+1),false);
+      await back();
+    }
+    assert.equal(generations.length,0);
+    await open();
+    await page.getByRole("button",{name:"生成晨报",exact:true}).click();
+    if(width===360)await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+5000)));
+    await page.getByText("确认生成",{exact:true}).click();
+    if(width===360) {
+      await page.getByText(/生成结果待核实/).waitFor();
+      await back();
+      assert.equal(queries.length,0);
+      await open();
+      await page.clock.resume();
+    }
+    await page.locator('[data-message-id="page-brief"]').waitFor();
+    await page.getByText("晨报已发布到主聊。",{exact:true}).waitFor();
+    assert.equal(generations.length,1);
+    assert.deepEqual(queries,generations);
+    await back();
+    await send(main,"请主动再生成一份晨报");
+    await main.getByText("主聊晨报",{exact:true}).waitFor();
+    await open();
+    const issues=page.locator(".mb-issue");
+    await issues.nth(1).waitFor({state:"attached"});
+    assert.deepEqual(await issues.evaluateAll(rows=>rows.map(r=>r.dataset.messageId)),["main-brief","page-brief"]);
+    const link=issues.first().getByText("查看来源 1");
+    tasks[0].waiting.waitId="w2";seq++;
+    await link.click();
+    await page.getByText(/无法打开原任务/).waitFor();
+    assert.equal(await side.count(),0);
+    tasks[0].waiting.waitId="w1";seq++;
+    await link.click();
+    await side.waitFor();
+    assert.equal(await side.getAttribute("aria-label"),a.title);
+    assert.equal(generations.length,1);
+    assert.equal(writes.length,2);
+    await open();
+    await issues.first().waitFor();
+    epoch="guest";
+    await change("session");
+    await page.locator("#email").waitFor();
+    assert.equal(await issues.count(),0);
+    assert.equal(await page.locator('a[href="#/apps/morning-brief"]').count(),0);
+    assert.deepEqual(errors,[]);
+    console.log(width,"MB01–03 simulated host PASS, empty twice, original key, newest first, stale rejected, task opened");
+    await ctx.close();
+    continue;
+  }
   await send(main,second);
   const source=i=>main.locator('[data-chat-card-message="msg-'+i+'"]');
   await source(2).waitFor();

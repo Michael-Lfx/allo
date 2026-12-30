@@ -17,12 +17,23 @@
         "vite": "6.4.6",
       },
     },
+    "flowy_apps/morning-brief/frontend": {
+      "name": "@flowy/morning-brief",
+      "version": "0.1.0",
+      "peerDependencies": {
+        "react": "19.2.8",
+        "react-dom": "19.2.8",
+        "uuid": "14.0.3",
+        "zod": "4.6.7",
+      },
+    },
     "frontend/assistant-web": {
       "name": "@flowy/assistant-web",
       "version": "0.0.0",
       "dependencies": {
         "@flowy/design-system": "workspace:*",
         "@flowy/desktop-bridge": "workspace:*",
+        "@flowy/morning-brief": "workspace:*",
         "@tanstack/react-query": "5",
         "i18next": "26.7.2",
         "i18next-browser-languagedetector": "8.3.2",
@@ -193,6 +204,8 @@
     "@flowy/design-system": ["@flowy/design-system@workspace:frontend/design-system"],
 
     "@flowy/desktop-bridge": ["@flowy/desktop-bridge@workspace:frontend/desktop-bridge"],
+
+    "@flowy/morning-brief": ["@flowy/morning-brief@workspace:flowy_apps/morning-brief/frontend"],
 
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "https://registry.npmmirror.com/@jridgewell/gen-mapping/-/gen-mapping-0.3.13.tgz", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 

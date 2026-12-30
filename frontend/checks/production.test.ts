@@ -48,3 +48,14 @@ test("B1 blocks the synthetic login preview even if its module names disappear",
   for (const marker of ["demo@example.invalid","<synthetic-otp>","Offline contract preview"])
     expect(()=>checkAsset("assets/entry.js",marker,emitted)).toThrow("B1-FE-04");
 });
+
+test("B1: the registered brief is isolated from Tauri, host internals and test fixtures",()=>{
+  const root=process.cwd();
+  const app=resolve("flowy_apps/morning-brief/frontend/index.tsx");
+  const shell=resolve("frontend/assistant-web/src/shell/FlowyShellLayout.tsx");
+  checkModule(app,root,[shell]);
+  for(const id of ["node_modules/@tauri-apps/api/core.js","frontend/desktop-bridge/src/index.ts",
+    "flowy_apps/morning-brief/frontend/morning-brief-api.test.ts","flowy_apps/morning-brief/backend/lib.rs"])
+    expect(()=>checkModule(resolve(id),root,[app])).toThrow("B1-FE-04");
+  expect(()=>checkModule(app,root,[resolve("frontend/design-system/src/index.tsx")])).toThrow();
+});

@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "dependencies": {
+    "@flowy/morning-brief": "workspace:*",
     "@flowy/design-system": "workspace:*",
     "@flowy/desktop-bridge": "workspace:*",
     "@tanstack/react-query": "5",

@@ -1,7 +1,7 @@
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { commands, type Port } from "./protocol";
-export { request, type Port, type Command, type Envelope } from "./protocol";
+export { briefCommands, request, type Port, type Command, type Envelope } from "./protocol";
 
 export const desktop: Port = {
   async send(command, request) {
