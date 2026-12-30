@@ -1,10 +1,11 @@
-import {useState, useEffect, useId} from "react";
+import {useState, useRef, useId} from "react";
 import {useTranslation} from "react-i18next";
 import {useNavigate} from "react-router-dom";
 import {SUPPORTED_LANGUAGES, LANGUAGE_LABELS, selectAppLanguage, type SupportedLanguage} from "../i18n";
 import {SettingsGroup} from "../components/settings-group";
+import "./settings-flat.css";
 import type {SessionController} from "../assistant-api/session";
-import {Page, Measure, Section, FormRows, FormRow, FormRowIcon, FormRowHeading, FormRowLabel, FormRowControl,
+import {Dialog, DialogTitle, IconButton, ScrollArea, X, cn, Page, Measure, Section, FormRows, FormRow, FormRowIcon, FormRowHeading, FormRowLabel, FormRowControl,
  Select,SelectTrigger, SelectValue, SelectContent, SelectItem, Sun, Moon, Monitor, Languages, Palette, Button,
  type UiScalePreference, LogOut} from "@flowy/design-system";
 
@@ -17,31 +18,71 @@ export function SettingsDialog({app,scale,onScale}:ScaleProps & {app:SessionCont
   const navigate=useNavigate();
   const close=()=>navigate("/",{replace:true});
   const profile=app.view.session?.profile;
-  useEffect(()=>{
-    const handle=(event:KeyboardEvent)=>{
-      if(event.key==="Escape" && !event.defaultPrevented && !document.querySelector('[role="listbox"]')) navigate("/",{replace:true});
-    };
-    window.addEventListener("keydown",handle);
-    return ()=>window.removeEventListener("keydown",handle);
-  },[navigate]);
+  const section = useRef<HTMLDivElement>(null);
+  const [account, setAccount] = useState(false);
+  const tabs = [t("appearance.title"), t("common:profile.menuLabel")];
   return (
-    <Page>
-    <Measure>
-      <Section className="gap-8">
-          <SettingsGroup title={t("title")}>
-            <p>{profile?.displayName} · {profile?.plan ?? "—"}</p>
-          </SettingsGroup>
-        <SettingsGroup title={t("appearance.title")}>
-          <AppearanceRows scale={scale} onScale={onScale}/>
-        </SettingsGroup>
-          <footer className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={()=>navigate("/usage")}>{t("usage:title")}</Button>
-            <Button variant="outline" disabled={app.view.busy} onClick={()=>void app.logout()}><LogOut/>{t("logout")}</Button>
-            <Button onClick={close}>{t("common:shell.close")}</Button>
-          </footer>
-      </Section>
-    </Measure>
-    </Page>
+    <Dialog open onClose={close} size="lg" data-settings-flat="" data-fills-viewport initialFocusRef={section}
+      aria-describedby={undefined}
+      className="flex h-[min(760px,calc(100dvh-2rem))] max-w-[946px] flex-col overflow-hidden p-0 max-sm:h-dvh max-sm:rounded-none sm:w-[calc(100vw-2rem)] sm:flex-row"
+    >
+      <div className="flex shrink-0 flex-col gap-3 border-border p-3 max-sm:border-b sm:w-52 sm:border-r">
+        <DialogTitle className="flex h-8 items-center px-2 text-section">
+          {t("title")}
+        </DialogTitle>
+        <nav aria-label={t("title")} className="overflow-x-auto">
+          <ul className="flex gap-1 sm:flex-col">
+            {tabs.map((tab, index) => {
+              const active = account === (index === 1);
+              return (
+                <li key={tab}>
+                  <button type="button" onClick={() => setAccount(index === 1)}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex h-8 w-full items-center rounded-8 px-2 text-ui whitespace-nowrap transition-colors duration-150",
+                      active
+                        ? "bg-accent text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                    )}
+                  >
+                    {tab}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-app-canvas">
+        <div className="flex h-12 shrink-0 items-center px-4 max-sm:hidden sm:h-14 sm:px-6 sm:pr-12 lg:pl-8">
+          <h2 className="truncate text-title text-foreground">{tabs[account ? 1 : 0]}</h2>
+        </div>
+        <ScrollArea className="min-h-0 flex-1" viewportRef={section} viewportProps={{ tabIndex: -1 }}
+          viewportClassName="sm:[&>div>[data-slot=page]]:pt-0">
+          <Page>
+            <Measure>
+              <Section className="gap-8">
+                {account ? (
+                  <SettingsGroup title={profile?.displayName} className="wrap-anywhere">
+                    <p>{profile?.plan ?? "—"}</p>
+                  </SettingsGroup>
+                ) : (
+                  <AppearanceRows scale={scale} onScale={onScale}/>
+                )}
+                <footer className="flex flex-wrap gap-2">
+                  <Button variant="outline" onClick={()=>navigate("/usage")}>{t("usage:title")}</Button>
+                  <Button variant="outline" disabled={app.view.busy} onClick={()=>void app.logout()}><LogOut/>{t("logout")}</Button>
+                </footer>
+              </Section>
+            </Measure>
+          </Page>
+        </ScrollArea>
+      </div>
+      <IconButton label={t("common:shell.close")} size="sm"
+        className="absolute top-7 right-4 -mr-[var(--control-action-offset-sm)] -translate-y-1/2 sm:right-5 lg:right-7"
+        onClick={close} icon={<X aria-hidden />}
+      />
+    </Dialog>
   );
 }
 
