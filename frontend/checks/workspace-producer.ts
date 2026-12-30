@@ -9,6 +9,7 @@ const usageRequests = {
   UC08C:{period:"month", detail:"tasks"},
 } as const;
 const names={
+  "message-task":"pa_snapshot_get", "message-main":"pa_messages_get", "message-work":"pa_messages_get",
   UC05A:"pa_usage_get", UC05B:"pa_usage_get", UC08A:"pa_usage_get",
   UC08B:"pa_usage_get", UC08C:"pa_usage_get",
   F1:"pa_upload_select",F2:"pa_upload_accept",F3:"pa_upload_get",F4:"pa_upload_cancel",
@@ -105,5 +106,11 @@ export function workspaceProjections(output:string) {
   verify(restored.inputId===busy.inputId && restored.intake==="accepted" &&
     restored.links[0]?.taskId===asset.taskId && restored.messageId===asset.parentId &&
     error("B3-RESTART","INPUT_CONFLICT","accepted").inputId===busy.inputId,"restart");
+  const work = data("message-work").items.find(item => item.origin === "work" && item.turnId);
+  const main = data("message-main").items.find(item => item.origin === "report" && item.turnId === work?.turnId);
+  verify(work?.taskId && main && main.taskId === null && main.replyTo === work.replyTo &&
+    main.text === work.text && !main.assets.length && !work.assets.length &&
+    data("message-task").tasks.some(item => item.taskId === work.taskId && item.sourceId === work.replyTo &&
+      item.state === "finished" && item.received === item.revision && !item.latest), "message delivery");
   return seen.sort();
 }
