@@ -107,6 +107,12 @@ Message = `{messageId,taskId,turnId,replyTo,origin,text,uploadIds,assets,created
 - 趋势请求成功时，U 增添 `trend = {from,days:[{day,spent,totalTokens}]}`。from 与 day 是统计时区的 YYYY-MM-DD 日期。区间从 from 到 asOf 当日，按日升序连续排列。month 从当月 1 日开始，days14 含当日与此前 13 天。all 暂只展示可证的近 14 天，已知期间小计标 partial，界面标注实际范围。无法确认日界时 from 为 null、days 为空数组。余额始终取当前值。
 - 每日两项独立沿用 U 的三态十进制指标。spent 按个人扣款日，缺日保留 unknown。totalTokens 按调用日取输入加输出，缓存不重复加。分页未齐时只显示已加载小计，没有该日证据就保留未知。只有完整确认的空结果可以显示零。切号、重登或切换周期后丢弃旧包，读取不启动模型或恢复任务。共同样本见 `usageTrendCases`，验 UC04–06、UC09。
 
+### P2 本机任务用量
+
+- 在用量页按需发送 `pa_usage_get` 的 `{period,detail:"tasks"}`。周期同趋势。仅接受这两个字段，不能指定身份、任务或调用编号。普通、趋势和单份晨报请求保持原形。切号、重新登录、关闭页面、切换周期或明细种类后丢弃旧包。
+- 成功时 U 增添 `taskUsage = {items:[{taskId,calls,spent,sharePercent}],unassigned:{calls,spent}}`。两项指标沿用 U 三态十进制值。只用当前工作区公开 taskId 回到任务，不能按标题合并。个人支出按调用日核对个人明细，U 的消费按扣款日统计，不用两者互补。主聊、别处的调用及无法证实的关联留在未归属，不分摊给任务。应用视图与任务视图不得相加。
+- 只查当前登录身份在本机最近 16 笔任务尝试的回执。超界、冲突、金额缺证或未归属时只给已核部分，不能假设完整。任务至少有一条可关联的调用才出现。仅在全部归属明确、同范围金额完整且有至少两个正额任务时提供 sharePercent，取整后的百分数字符串，其余为 null。不要用 Token 替代。读取不执行任务，不启动模型。共同样本见 `usageTaskCases` 的 UC08A–C。
+
 ### P3 晨报个人用量
 
 - 仅在用户点选某份晨报的用量时调用已有 `pa_usage_get`。普通请求 `{period}` 维持 U 原形。定向请求为 `{period,briefMessageId}`，period 取 month、days14 或 all，第二项只能取该份 Brief 的 messageId。拒绝空值、额外字段和客户端提供的身份、工作或调用凭证。应用停用时返回 FORBIDDEN，历史记录不存在时返回 NOT_FOUND。沿用 usage 和 session 错误范围。

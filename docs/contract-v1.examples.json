@@ -1388,6 +1388,232 @@
       }
     }
   ],
+  "usageTaskCases": [
+    {
+      "caseId": "UC08A",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC08A",
+        "epoch": "usage-window",
+        "body": {
+          "period": "days14",
+          "detail": "tasks"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC08A",
+        "epoch": "usage-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "days14",
+          "timeZone": "+08:00",
+          "asOf": "2028-03-01T15:22:01+08:00",
+          "balance": {
+            "state": "complete",
+            "value": "120"
+          },
+          "spent": {
+            "state": "complete",
+            "value": "20"
+          },
+          "inputTokens": {
+            "state": "complete",
+            "value": "7"
+          },
+          "outputTokens": {
+            "state": "complete",
+            "value": "2"
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "taskUsage": {
+            "items": [],
+            "unassigned": {
+              "calls": {
+                "state": "partial",
+                "value": "2"
+              },
+              "spent": {
+                "state": "partial",
+                "value": "20"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "caseId": "UC08B",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC08B",
+        "epoch": "usage-window",
+        "body": {
+          "period": "month",
+          "detail": "tasks"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC08B",
+        "epoch": "usage-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "month",
+          "timeZone": "+00:00",
+          "asOf": "2028-03-01T12:00:00Z",
+          "balance": {
+            "state": "complete",
+            "value": "120"
+          },
+          "spent": {
+            "state": "complete",
+            "value": "15"
+          },
+          "inputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "outputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "taskUsage": {
+            "items": [
+              {
+                "taskId": "00000000-0000-7000-8000-00000000000a",
+                "calls": {
+                  "state": "complete",
+                  "value": "2"
+                },
+                "spent": {
+                  "state": "complete",
+                  "value": "6"
+                },
+                "sharePercent": "30"
+              },
+              {
+                "taskId": "00000000-0000-7000-8000-00000000000b",
+                "calls": {
+                  "state": "complete",
+                  "value": "2"
+                },
+                "spent": {
+                  "state": "complete",
+                  "value": "14"
+                },
+                "sharePercent": "70"
+              }
+            ],
+            "unassigned": {
+              "calls": {
+                "state": "complete",
+                "value": "0"
+              },
+              "spent": {
+                "state": "complete",
+                "value": "0"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "caseId": "UC08C",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC08C",
+        "epoch": "usage-window",
+        "body": {
+          "period": "month",
+          "detail": "tasks"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC08C",
+        "epoch": "usage-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "month",
+          "timeZone": "+00:00",
+          "asOf": "2028-03-01T12:00:00Z",
+          "balance": {
+            "state": "complete",
+            "value": "120"
+          },
+          "spent": {
+            "state": "complete",
+            "value": "15"
+          },
+          "inputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "outputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "taskUsage": {
+            "items": [
+              {
+                "taskId": "00000000-0000-7000-8000-00000000000a",
+                "calls": {
+                  "state": "partial",
+                  "value": "2"
+                },
+                "spent": {
+                  "state": "partial",
+                  "value": "6"
+                },
+                "sharePercent": null
+              },
+              {
+                "taskId": "00000000-0000-7000-8000-00000000000b",
+                "calls": {
+                  "state": "partial",
+                  "value": "2"
+                },
+                "spent": {
+                  "state": "partial",
+                  "value": "14"
+                },
+                "sharePercent": null
+              }
+            ],
+            "unassigned": {
+              "calls": {
+                "state": "partial",
+                "value": "1"
+              },
+              "spent": {
+                "state": "partial",
+                "value": "3"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "usageTrendCases": [
     {
       "caseId": "UC05A",

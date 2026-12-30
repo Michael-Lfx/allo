@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) mod application;
 mod dialogue;
+mod task_attempts;
 pub(super) mod turn;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

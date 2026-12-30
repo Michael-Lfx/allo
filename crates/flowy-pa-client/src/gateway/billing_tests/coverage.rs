@@ -203,6 +203,36 @@ fn attempt(owner: &str, key: &str, turn: &str) -> AttemptRef {
 }
 
 #[test]
+fn a_turn_claimed_by_two_tasks_is_unassigned_before_any_receipt_read() {
+    let (_home, listener, gateway) = account_with_local_billing(1);
+    let sources =
+        [format!("work/{}/1", fresh()), format!("work/{}/1", fresh())];
+    let shared = fresh();
+    install(
+        &gateway,
+        Arc::new(move |owner, key| Ok(vec![attempt(owner, key, &shared)])),
+    );
+    let (_, breakdown) = read(
+        &gateway,
+        listener,
+        &sources,
+        json!({"balance":120}),
+        trend(Some(6)),
+        vec![json!({"total":1,"list":[row(41,6)]})],
+        vec![],
+    )
+    .unwrap();
+    assert!(
+        breakdown
+            .groups
+            .iter()
+            .all(|g| g.calls == 0 && g.percent.is_none())
+    );
+    assert_eq!(breakdown.unassigned.calls, 1);
+    assert!(!breakdown.complete);
+}
+
+#[test]
 fn separate_turns_cannot_both_establish_the_same_call_even_in_one_group() {
     for collided in [false, true] {
         let (_home, listener, gateway) = account_with_local_billing(1);
@@ -268,6 +298,12 @@ fn separate_turns_cannot_both_establish_the_same_call_even_in_one_group() {
         } else {
             assert!(details.complete);
             assert_eq!((one.percent, two.percent), (Some(30), Some(70)));
+            let truncated = details.tasks(&sources, false);
+            for item in truncated["items"].as_array().unwrap() {
+                assert!(item["sharePercent"].is_null());
+                assert_eq!(item["spent"]["state"], "partial");
+            }
+            assert_eq!(truncated["unassigned"]["calls"]["state"], "unknown");
         }
     }
 }

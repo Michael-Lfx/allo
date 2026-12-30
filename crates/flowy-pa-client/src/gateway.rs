@@ -92,6 +92,7 @@ fn failure_class(detail: &str) -> &'static str {
 }
 const SESSION_CHANGED: &str = "account unavailable or changed";
 const REQUEST_LIMIT: usize = 120;
+pub(crate) const ATTRIBUTION_LIMIT: usize = 16;
 const OUTPUT_LIMIT: u64 = 8192;
 const DOCUMENT_LIMIT: u64 = 16384;
 

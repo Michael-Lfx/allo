@@ -102,6 +102,51 @@ async fn the_billing_calendar_separates_debits_from_calls_and_keeps_gaps() {
     emit("UC05A", "pa_usage_get", &reply);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_usage_does_not_guess_a_local_title_or_open_an_empty_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = catalog::signed_in(root.path(), &account, false).await;
+    let body = json!({"period":"days14","detail":"tasks"});
+    for key in ["taskId", "owner", "turnId", "briefMessageId", "inputId"] {
+        for outside in [true, false] {
+            let mut envelope = request(&epoch, body.clone());
+            if outside {
+                envelope[key] = json!("untrusted");
+            } else {
+                envelope["body"][key] = json!("untrusted");
+            }
+            let reply = send_query(&pa, &account, envelope, vec![]).await;
+            assert_eq!(reply["error"]["code"], "INVALID_INPUT");
+        }
+    }
+    let mut replies = daily();
+    replies[3]["list"][0]["credit_consumed"] = json!(6);
+    replies[3]["list"][1]["credit_consumed"] = json!(14);
+    let reply = query(&pa, &account, &epoch, body.clone(), replies).await;
+    let view = data(reply.clone());
+    assert_eq!(
+        view["taskUsage"],
+        json!({"items":[],"unassigned":{
+            "calls":{"state":"partial","value":"2"},
+            "spent":{"state":"partial","value":"20"}
+        }})
+    );
+    assert!(view.get("trend").is_none());
+    assert!(
+        pa.gate
+            .running(epoch.as_str().unwrap())
+            .is_ok_and(|v| v.is_none())
+    );
+    assert!(
+        account
+            .accept()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    check_contract("UC08A", &body, &reply);
+    emit("UC08A", "pa_usage_get", &reply);
+}
+
 #[tokio::test]
 async fn no_account_reads_for_an_out_of_scope_field_on_the_trend_envelope() {
     let root = tempfile::tempdir().unwrap();
@@ -158,10 +203,9 @@ fn check_contract(case: &str, body: &Value, reply: &Value) {
         "../../../../../docs/contract-v1.examples.json"
     ))
     .unwrap();
-    let expected = samples["usageTrendCases"]
-        .as_array()
-        .unwrap()
+    let expected = ["usageTrendCases", "usageTaskCases"]
         .iter()
+        .flat_map(|key| samples[*key].as_array().unwrap())
         .find(|sample| sample["caseId"] == case)
         .unwrap();
     assert_eq!(expected["command"], "pa_usage_get");
@@ -290,10 +334,16 @@ async fn a_second_call_page_can_complete_the_day_but_cannot_change_the_debit() {
 
 #[tokio::test]
 async fn a_late_usage_page_cannot_follow_a_new_login_into_the_same_window() {
+    for detail in ["trend", "tasks"] {
+        reject_late_page(detail).await;
+    }
+}
+
+async fn reject_late_page(detail: &str) {
     let root = tempfile::tempdir().unwrap();
     let account = TcpListener::bind("127.0.0.1:0").unwrap();
     let (pa, epoch) = catalog::signed_in(root.path(), &account, false).await;
-    let old = request(&epoch, json!({"period":"days14","detail":"trend"}));
+    let old = request(&epoch, json!({"period":"days14","detail":detail}));
     let pending = {
         let pa = pa.clone();
         tokio::spawn(async move { pa.pa_usage_get(old).await.unwrap() })

@@ -353,6 +353,39 @@ pub struct CallGroup {
 }
 
 impl Breakdown {
+    pub(crate) fn tasks(
+        &self,
+        ids: &[String],
+        scanned: bool,
+    ) -> serde_json::Value {
+        let complete = scanned && self.complete;
+        let values = |group: &CallGroup| {
+            let calls = i64::try_from(group.calls)
+                .ok()
+                .filter(|&n| complete || n > 0);
+            let spent = if calls == Some(0) {
+                Some(0)
+            } else {
+                group.personal.as_ref().and_then(|n| n.parse().ok())
+            };
+            serde_json::json!({"calls":Metric::new(calls,complete),"spent":Metric::new(spent,complete)})
+        };
+        let items: Vec<_> = ids
+            .iter()
+            .zip(&self.groups)
+            .filter(|(_, g)| g.calls > 0)
+            .map(|(id, g)| {
+                let mut item = values(g);
+                item["taskId"] = serde_json::json!(id);
+                item["sharePercent"] = serde_json::json!(
+                    g.percent.filter(|_| complete).map(|n| n.to_string())
+                );
+                item
+            })
+            .collect();
+        serde_json::json!({"items":items,"unassigned":values(&self.unassigned)})
+    }
+
     pub(crate) fn detail(&self, message_id: &str) -> serde_json::Value {
         let group = self.groups.first().filter(|entry| entry.calls > 0);
         let calls = group.and_then(|g| i64::try_from(g.calls).ok());

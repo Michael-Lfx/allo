@@ -573,7 +573,8 @@ impl Command {
             Self::Usage => {
                 let brief = body.get("briefMessageId");
                 let trend = body["detail"] == "trend";
-                if fields != 1 + usize::from(brief.is_some() || trend)
+                let tasks = body["detail"] == "tasks";
+                if fields != 1 + usize::from(brief.is_some() || trend || tasks)
                     || body.get("period").is_none()
                 {
                     return Err(Failure::InvalidInput);
@@ -584,6 +585,9 @@ impl Command {
                     "all" => Period::All,
                     _ => return Err(Failure::Unsupported),
                 };
+                if tasks {
+                    return workspace.task_usage(gate, epoch, period);
+                }
                 if let Some(message) = brief {
                     return workspace.brief_usage(
                         gate,

@@ -24,6 +24,7 @@ mod calendar;
 mod locations;
 mod plans;
 mod sources;
+mod usage;
 
 pub(crate) struct Running {
     pub(crate) gateway: Gateway,

@@ -240,6 +240,13 @@ async fn independent_work_revisions_keep_their_routes_in_both_orders() {
         )
         .await;
         closed_snapshot(workspace.path()).await;
+        super::billing_tests::tasks::check_reopened(
+            workspace.path(),
+            [&a_id, &b_id],
+            [&a[0], &a[1], &b[0], &b[1]],
+        )
+        .await;
+        closed_snapshot(workspace.path()).await;
         let (_auth3, listener3, other) =
             super::routing_tests::account_with_local_billing(2);
         let _workspace = crate::client::open_account_harness(
@@ -827,6 +834,13 @@ async fn a_tool_continuation_keeps_the_fallback_and_report_uses_main() {
     assert_eq!(saved[0].inference, saved[1].inference);
     assert_ne!(saved[1].inference, saved[2].inference);
     drop(harness);
+    closed_snapshot(workspace.path()).await;
+    super::billing_tests::tasks::check_report_and_late_receipt(
+        workspace.path(),
+        &task,
+        [&work[0], &work[1], &work[2], &report],
+    )
+    .await;
     for uid in [1, 2] {
         closed_snapshot(workspace.path()).await;
         let (_auth, listener, reopened) =
