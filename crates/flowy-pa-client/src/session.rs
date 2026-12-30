@@ -7,6 +7,7 @@ use flowy_account::{
     normalize_email,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -32,6 +33,7 @@ struct State {
     active: Option<Session>,
     challenge: Option<Challenge>,
     checking: bool,
+    denied_credential: Option<[u8; 32]>,
     pending_cleanup: bool,
 }
 
@@ -80,6 +82,7 @@ impl SessionGate {
                 active: None,
                 challenge: None,
                 checking: false,
+                denied_credential: None,
                 pending_cleanup: false,
             }),
             exchange: Mutex::new(()),
@@ -122,6 +125,7 @@ impl SessionGate {
 
     fn replace(&self, state: &mut State, active: Option<Session>) {
         state.login = Uuid::now_v7();
+        state.denied_credential = None;
         if let Some(running) = state.running.take() {
             running.gateway.revoke();
         }
@@ -144,7 +148,7 @@ impl SessionGate {
     ) -> Result<Value, Failure> {
         let _exchange =
             self.exchange.lock().map_err(|_| Failure::Unavailable)?;
-        let (generation, cached) = {
+        let (generation, login, cached, credential) = {
             let mut state = self.lock(epoch)?;
             if state.pending_cleanup {
                 return Ok(state.view("signedOut"));
@@ -156,17 +160,34 @@ impl SessionGate {
                 }
                 return Ok(state.view("signedOut"));
             };
+            let credential = Sha256::digest(&cached.access_token).into();
+            if state.denied_credential == Some(credential) {
+                return Ok(state.view("reauthRequired"));
+            }
             state.checking = true;
-            (state.epoch.clone(), cached)
+            (state.epoch.clone(), state.login, cached, credential)
         };
         let result = self.auth.confirm_session(
             cached.access_token.clone(),
             &cached.email,
             cached.user_id,
         );
-        let mut state = self.lock(Some(&generation))?;
+        let mut state = self.lock(None)?;
+        let closed = state.epoch != generation;
+        let denied = matches!(
+            result,
+            Err(AuthError::AuthRequired | AuthError::SessionExpired)
+        );
+        // Closing a window retires its reply, but cannot undo a denial
+        // of the same login. A changed login or cache owns its own check.
+        if state.login != login || (closed && !denied) {
+            return Err(Failure::StaleEpoch);
+        }
         state.checking = false;
         if self.store.load().as_ref() != Some(&cached) {
+            if closed {
+                return Err(Failure::StaleEpoch);
+            }
             self.replace(&mut state, None);
             return Ok(state.view("reauthRequired"));
         }
@@ -183,20 +204,21 @@ impl SessionGate {
                 }
                 self.signed_in(state)
             }
-            Err(error) => {
+            Err(_) => {
                 if state.active.is_some() {
                     self.replace(&mut state, None);
                 }
-                Ok(state.view(
-                    if matches!(
-                        error,
-                        AuthError::AuthRequired | AuthError::SessionExpired
-                    ) {
-                        "reauthRequired"
-                    } else {
-                        "unverified"
-                    },
-                ))
+                if denied {
+                    state.denied_credential = Some(credential);
+                }
+                if closed {
+                    return Err(Failure::StaleEpoch);
+                }
+                Ok(state.view(if denied {
+                    "reauthRequired"
+                } else {
+                    "unverified"
+                }))
             }
         }
     }
