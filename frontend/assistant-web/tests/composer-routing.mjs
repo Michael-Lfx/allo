@@ -1,3 +1,4 @@
+import tailwind from "@tailwindcss/postcss";
 import { build } from "vite";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -7,6 +8,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT);
 const entry = resolve("frontend/assistant-web/tests/composer-routing-entry.mjs").replaceAll("\\", "/");
 const { output } = await build({
   configFile: false,
+  css: { postcss: { plugins: [tailwind()] } },
   logLevel: "error",
   esbuild: { jsx: "automatic" },
   define: { "process.env.NODE_ENV": JSON.stringify("production") },
@@ -16,7 +18,9 @@ const browser = await chromium.launch({ executablePath: process.env.B1_HEADLESS 
 try {
   const page = await browser.newPage();
   await page.setContent('<div id="root"></div>');
+  // Include production utilities so the decorative blur cannot capture clicks.
   await page.addScriptTag({ content: output.find(item => item.isEntry).code });
+  assert.equal(await page.locator("[data-slot=progressive-blur]").evaluate(el => getComputedStyle(el).pointerEvents), "none");
   const field = page.locator("textarea");
   await field.fill("main draft");
   const bar = page.locator("[data-concierge-quick-bar]");

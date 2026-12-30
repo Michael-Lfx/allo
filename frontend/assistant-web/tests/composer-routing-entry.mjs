@@ -1,3 +1,4 @@
+import "@flowy/design-system/styles.css";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatComposer } from "../src/chat/ChatComposer";
