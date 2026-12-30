@@ -1,0 +1,1223 @@
+@import "tailwindcss" source(none);
+@import "./news.css";
+/* The design-system CSS canon — semantic token vocabulary (`@theme inline`),
+   the `@custom-variant` set (dark + Radix `data-*` shorthands), and base-layer
+   element defaults. This file supplies the host-owned theme values through
+   `src/lib/themes.ts` and the dashboard-specific shell CSS. */
+@import "./styles.css";
+@import "./node.css";
+/* The kit's Markdown stylesheet (Streamdown + KaTeX + the Shiki/diagram
+   overrides). Kept out of the canon above so app bundles that render no prose
+   don't carry it — the dashboard does, so it opts in here. */
+@import "../markdown/markdown.css";
+/* Recorded apps ship their own Shadow DOM styles. Their compiled bundles
+   must not contribute utility classes to the dashboard stylesheet. */
+@source "../../../assistant-web/src";
+@plugin "@tailwindcss/typography";
+
+/* ════════════════════════ THEME CONTRACT ════════════════════════
+   The token *vocabulary* — the `@theme inline` block that turns each semantic
+   token into a Tailwind utility (`--color-primary` → `bg-primary`) — lives in
+   `@rome-os/ui/styles.css` (imported above). `src/lib/themes.ts` owns the
+   theme-specific *values*.
+
+   A theme is a palette plus a mapping. It supplies a literal for EVERY
+   primitive on the canonical scale (`--neutral-500`, `--red-400`,
+   `--orange-300` — the same set of names under every theme), and it says which
+   primitive each semantic token reads, in two halves: a light mapping and a
+   dark one. Those blocks are NOT written here — `buildThemeCss` resolves each
+   mapping to the selected palette literal, then injects the generated blocks
+   into a `<style id="rome-theme-tokens">` at runtime (see `injectThemeCss` in
+   `src/lib/theme.ts`).
+
+   Components read only the semantic names (via the kit's utilities or
+   var(--token)); switching the `data-theme` attribute swaps both the palette
+   and resolved semantic values. The mode axis is the orthogonal `.dark` class,
+   whose source mapping points at the deep end of the same ramps.
+   Within a theme, the dark block (specificity 0,2,0) always beats its light
+   block (0,1,0); blocks for different themes are mutually exclusive, so order is
+   irrelevant.
+
+   index.html seeds data-theme + .dark before first paint and replays the active
+   theme's cached CSS for a flash-free load; lib/theme.ts → applyThemeName /
+   applyTheme set them at runtime. To add a theme: append a ThemeDefinition in
+   `src/lib/themes.ts`. No CSS and no component changes — third-party app shadow
+   roots inherit the tokens automatically. */
+
+/* Wire @tailwindcss/typography's color variables to Rome's semantic tokens so
+   prose elements with their own color rules (blockquotes, borders, bullets,
+   captions, links, table borders) follow the active theme + mode instead of
+   leaking the plugin's slate defaults. Every token below is mode-aware, so
+   prose needs no `dark:prose-invert` — light/dark flips with the tokens. */
+.prose {
+  --tw-prose-body: var(--foreground);
+  --tw-prose-headings: var(--foreground);
+  --tw-prose-lead: var(--muted-foreground);
+  --tw-prose-links: var(--primary-text);
+  --tw-prose-bold: var(--foreground);
+  --tw-prose-counters: var(--muted-foreground);
+  --tw-prose-bullets: var(--muted-foreground);
+  --tw-prose-hr: var(--border);
+  --tw-prose-quotes: var(--muted-foreground);
+  --tw-prose-quote-borders: var(--border);
+  --tw-prose-captions: var(--muted-foreground);
+  --tw-prose-code: var(--foreground);
+  --tw-prose-pre-code: var(--foreground);
+  --tw-prose-pre-bg: var(--surface-muted);
+  --tw-prose-th-borders: var(--border);
+  --tw-prose-td-borders: var(--border);
+}
+
+/* Chat wraps the shared Markdown cards in its own collapsible card. The
+   wrapper keeps the prose rhythm; the nested Streamdown card hands its frame
+   to the wrapper and goes flush inside it, and its language label, which the
+   wrapper's header already says, goes away. */
+.rome-markdown [data-chat-code-block="code"] {
+  margin-block: var(--markdown-code-block-space-block);
+}
+
+.rome-markdown [data-chat-code-block="mermaid"] {
+  margin-block: var(--markdown-media-space-block);
+}
+
+.rome-markdown
+  [data-chat-code-block]
+  :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"]) {
+  margin-block: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+
+/* The canvas keeps its own `--background`, for the reason markdown.css gives,
+   and reaches the wrapper's edges, which clip it to their corners. */
+.rome-markdown [data-chat-code-block] [data-streamdown="mermaid-block"] > :last-child {
+  border: 0;
+  border-radius: 0;
+}
+
+.rome-markdown > [data-chat-code-block] + :not([data-streamdown^="heading-"]) {
+  margin-block-start: 0;
+}
+
+.rome-markdown
+  [data-chat-code-block]
+  :is(
+    [data-streamdown="code-block-header"],
+    [data-streamdown="mermaid-block"] > :first-child
+  ) {
+  display: none;
+}
+
+/* Keep the eyes still at rest. A looping animation makes Chromium rebuild layers between blinks. */
+.rome-mascot-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.rome-mascot[data-alive] .rome-mascot-figure {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: rome-mascot-bob 1.4s ease-in-out infinite;
+}
+
+.rome-mascot[data-alive] .rome-mascot-eyes {
+  animation:
+    rome-mascot-blink 2.2s ease-in-out infinite,
+    rome-mascot-glance 3.6s ease-in-out infinite;
+}
+
+/* A press: a squash and one blink, over whatever it was doing. */
+.rome-mascot[data-poked] {
+  transform-origin: 50% 100%;
+  animation: rome-mascot-squash 420ms ease-out;
+}
+
+.rome-mascot[data-poked] .rome-mascot-eyes {
+  animation: rome-mascot-poke-blink 420ms ease-out;
+}
+
+/* The agent on a voice conversation (VoiceCallHeader) blinks, whatever the
+   call does. */
+@media (prefers-reduced-motion: no-preference) {
+  .voice-call-figure .rome-mascot-eyes {
+    animation: rome-mascot-blink 3.4s ease-in-out infinite;
+  }
+}
+
+/* The call's card grows out of the header's badge, and the badge shrinks back
+   out of the card. `--from-x` and `--from-y` lead to the badge's place. Only
+   `translate`, `scale` and `opacity` move, which the compositor runs by itself:
+   opening the microphone holds the page's main thread for over 100 ms on a Mac,
+   just as the card grows. */
+.voice-call-card {
+  translate: -50% 0;
+  transform-origin: 50% 0;
+  border-radius: var(--rome-radius-16);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .voice-call-card {
+    animation: voice-call-card-grow 420ms cubic-bezier(0.3, 1.12, 0.5, 1);
+  }
+  .voice-call-card > .voice-call-figure {
+    animation: voice-call-figure-grow 420ms cubic-bezier(0.3, 1.12, 0.5, 1);
+  }
+  .voice-call-card-rest {
+    animation: voice-call-rest-in 240ms 200ms ease-out backwards;
+  }
+  .voice-call-badge {
+    animation: voice-call-badge-back 260ms ease-out;
+  }
+}
+/* The badge is 44px wide and the card 264px: a sixth. */
+@keyframes voice-call-card-grow {
+  from {
+    translate: calc(-50% + var(--from-x, 0px)) var(--from-y, 0px);
+    scale: 0.1667;
+  }
+}
+/* At the badge's own size and place, 26px high in its middle, inside the scaled card. */
+@keyframes voice-call-figure-grow {
+  from {
+    translate: 0 70px;
+    scale: 2.05;
+  }
+}
+@keyframes voice-call-rest-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes voice-call-badge-back {
+  from {
+    transform: translateY(2.5rem) scale(3);
+    opacity: 0.4;
+  }
+}
+
+/* A spoken character arriving in the message field (VoiceInputSpokenText). */
+@keyframes voice-input-char-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.voice-input-char-in {
+  animation: voice-input-char-in 280ms ease-out both;
+}
+/* The copy drawn over the field shows its text while voice input is on. */
+.voice-input-previewing::placeholder {
+  color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-input-char-in {
+    animation: none;
+  }
+}
+
+@keyframes rome-mascot-squash {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+
+  30% {
+    transform: scale(1.12, 0.82);
+  }
+
+  60% {
+    transform: scale(0.95, 1.06);
+  }
+}
+
+@keyframes rome-mascot-poke-blink {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+
+  25%,
+  55% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes rome-mascot-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+
+  96% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes rome-mascot-bob {
+  0%,
+  100% {
+    transform: translateY(0) scaleY(1);
+  }
+
+  50% {
+    transform: translateY(-4%) scaleY(1.02);
+  }
+}
+
+@keyframes rome-mascot-glance {
+  0%,
+  35%,
+  100% {
+    translate: 0 0;
+  }
+
+  45%,
+  60% {
+    translate: -8% 0;
+  }
+
+  70%,
+  85% {
+    translate: 6% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rome-mascot-eyes,
+  .rome-mascot[data-alive] .rome-mascot-figure,
+  .rome-mascot[data-alive] .rome-mascot-eyes,
+  .rome-mascot[data-poked],
+  .rome-mascot[data-poked] .rome-mascot-eyes {
+    animation: none;
+  }
+}
+
+@keyframes rome-activity-pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.4;
+    transform: scale(1.4);
+  }
+}
+
+@keyframes rome-activity-breathe {
+
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes rome-activity-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rome-empty-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+    filter: blur(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.rome-empty-rise {
+  animation: rome-empty-rise 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rome-empty-rise {
+    animation: none;
+  }
+}
+
+/* The sidebar's unread count on a row icon's corner, in the `unread` pair. */
+[data-concierge-unread] {
+  --row-count-font-size: 0.5rem;
+  --row-count-line-height: calc(11 / 8);
+  --row-count-px: 0.125rem;
+  --row-count-fg: var(--unread-foreground);
+  font-size: var(--row-count-font-size);
+  line-height: var(--row-count-line-height);
+  color: var(--row-count-fg);
+}
+
+/* The initial of a chat's owner in the chat list, on the tint of their hue. */
+[data-chat-owner-initial="tinted"] {
+  background-color: oklch(0.92 0.05 var(--owner-hue));
+  color: oklch(0.42 0.1 var(--owner-hue));
+}
+
+.dark [data-chat-owner-initial="tinted"] {
+  background-color: oklch(0.34 0.06 var(--owner-hue));
+  color: oklch(0.88 0.07 var(--owner-hue));
+}
+
+.rome-sidebar-icon {
+  transform-origin: center;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rome-sidebar-icon[data-motion="tilt"] {
+    transition: transform 150ms ease-out;
+  }
+
+  .rome-sidebar-link:is(:hover, :focus-visible) .rome-sidebar-icon[data-motion="tilt"] {
+    transform: rotate(-8deg);
+  }
+}
+
+/* The sidebar's upgrade row: a light tint of the theme's success green, with
+   ink from the same hue taken most of the way to the text color, so it clears
+   AA on the tint in every theme and mode (themes-contrast.test.ts measures it). */
+.rome-upgrade-row {
+  background-color: color-mix(in oklab, var(--success) 15%, transparent);
+  color: color-mix(in oklab, var(--success) 60%, var(--foreground));
+}
+
+.dark .rome-upgrade-row {
+  background-color: color-mix(in oklab, var(--success) 20%, transparent);
+}
+
+button.rome-upgrade-row:hover {
+  background-color: color-mix(in oklab, var(--success) 22%, transparent);
+}
+
+.dark button.rome-upgrade-row:hover {
+  background-color: color-mix(in oklab, var(--success) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rome-sidebar-icon {
+    will-change: auto;
+  }
+}
+
+/* Live caret: pulsing dot riding the tail of the streaming assistant bubble
+   (chat MessageList). A pseudo-element because markdown owns the real DOM —
+   the dot must sit inline after the last rendered character. Lists get the
+   dot on their last item; after the list box it would drop to its own line.
+   Targets `.rome-markdown` (the Markdown root) — the message body no longer
+   uses @tailwindcss/typography's `.prose` wrapper since the Streamdown swap. */
+.rome-live-caret .rome-markdown > :last-child:not(ul, ol)::after,
+.rome-live-caret .rome-markdown > :is(ul, ol):last-child > li:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 0.45em;
+  height: 0.45em;
+  margin-left: 0.35em;
+  border-radius: var(--rome-radius-full);
+  background: var(--info);
+  animation: rome-activity-breathe 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .rome-live-caret .rome-markdown > :last-child:not(ul, ol)::after,
+  .rome-live-caret .rome-markdown > :is(ul, ol):last-child > li:last-child::after {
+    animation: none;
+  }
+}
+
+/* Rich message (chat ChatBubble): text with a heading, a list, a table or a
+   code block reads as structured content, and gets more room inside its
+   bubble than a one-line reply does. Keyed on the rendered content, so every
+   bubble decides it the same way, wherever it renders. */
+[data-chat-bubble]:has(
+    .rome-markdown
+      :is(
+        [data-streamdown^="heading-"],
+        [data-streamdown="ordered-list"],
+        [data-streamdown="unordered-list"],
+        [data-streamdown="table-wrapper"],
+        [data-streamdown="code-block"],
+        [data-chat-code-block]
+      )
+  ) {
+  padding: var(--rome-space-4) var(--rome-space-5);
+}
+
+/* Sent bubble (chat ChatBubble): the content sits on the primary fill, so the
+   color tokens markdown reads are re-mapped onto the primary foreground for
+   the bubble's children. The bubble itself keeps the real `--primary` for its
+   own fill. */
+.rome-bubble-on-primary > * {
+  --foreground: var(--primary-foreground);
+  --muted-foreground: color-mix(in oklab, var(--primary-foreground) 75%, transparent);
+  --primary: var(--primary-foreground);
+  --primary-text: var(--primary-foreground);
+  --muted: color-mix(in oklab, var(--primary-foreground) 18%, transparent);
+  --border: color-mix(in oklab, var(--primary-foreground) 30%, transparent);
+  --border-strong: color-mix(in oklab, var(--primary-foreground) 45%, transparent);
+}
+
+/* The remap gives a link the text's own color on the primary fill, so there
+   the underline is what marks it, at full strength in the text's color rather
+   than the faint prose-link underline. */
+.rome-bubble-on-primary a {
+  text-decoration-line: underline;
+  text-decoration-color: currentColor;
+}
+
+/* A fenced block inside the sent bubble keeps the page's light `--surface` for
+   its card (the remap above leaves `--surface` and the Streamdown frame's
+   tokens alone), so the remapped white ink reads near-white on that card: the
+   language label, a fence no highlighter covers, and the action buttons all
+   disappear. The ink tokens a surface carries (`--surface-foreground` and
+   `--surface-muted-foreground`) are theme-scoped and never remapped, so they
+   restore the card's own ink in both halves of every theme. `color` is set
+   outright because the markdown root's `text-foreground` already resolved the
+   remapped token there and flows down as a computed value; borders are
+   re-mixed from the surface ink the way the remap mixes from the primary's,
+   and `--muted` (the action buttons' hover tint, the highlight skeleton)
+   returns to the surface's own. */
+.rome-bubble-on-primary [data-chat-code-block] {
+  color: var(--surface-foreground);
+  --foreground: var(--surface-foreground);
+  --muted-foreground: var(--surface-muted-foreground);
+  --muted: var(--surface-muted);
+  --border: color-mix(in oklab, var(--surface-foreground) 15%, transparent);
+  --border-strong: color-mix(in oklab, var(--surface-foreground) 25%, transparent);
+}
+
+/* Typing bubble (chat TypingBubble): three dots rising in turn while the agent
+   works and has no text to show. Under reduced motion the dots rest. */
+.rome-typing-dot {
+  animation: rome-typing-dot 1.2s ease-in-out infinite;
+}
+
+.rome-typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.rome-typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes rome-typing-dot {
+
+  0%,
+  60%,
+  100% {
+    opacity: 0.4;
+    transform: translateY(0);
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+/* The status line in the typing bubble fades in each time it changes. */
+.rome-status-fade {
+  animation: rome-status-fade 0.2s ease-out;
+}
+
+@keyframes rome-status-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+/* The sidebar's running mark. It rotates the HTML box that holds the icon,
+   not the SVG: Chrome runs a transform animation on an SVG on the main thread,
+   which paints and layerizes the whole page on every display frame. On an
+   HTML box the compositor runs it and the main thread stays idle. */
+.rome-status-spin {
+  animation: rome-status-spin 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rome-status-spin {
+    animation: none;
+  }
+}
+
+@keyframes rome-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .rome-typing-dot,
+  .rome-status-fade,
+  .rome-status-spin {
+    animation: none;
+  }
+}
+
+/* A task link in the Concierge's message (TaskLink.tsx): the inline code's
+   tint, so it reads as a word in the sentence. The fill sits on the whole
+   link, behind its mark and name, as on iOS. The link is an inline box with
+   horizontal padding only, so it never makes the line taller, and a chip that
+   starts a line has its fill start flush with the text under it; the mark sits
+   inside the padding. Only the 14px mark carries colour. A status change
+   flashes the tint once. */
+[data-task-link] {
+  display: inline;
+  position: relative;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: break-word;
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+  @apply px-1;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  @apply rounded-4;
+  transition: background-color 120ms ease;
+}
+
+[data-task-link]:hover {
+  background-color: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+
+/* The mark sits in the padding before the name's first character, out of the
+   text flow: Safari lets a line break after an inline block whatever
+   `white-space` says, which would leave the mark alone at the end of a line.
+   The font's ascent is 1em, so this top ends the mark 2px below the baseline. */
+[data-task-link-mark] {
+  position: absolute;
+  top: calc(1em - 12px);
+  @apply left-1;
+}
+
+[data-task-link-name] {
+  padding-left: calc(14px + var(--rome-space-1));
+}
+
+[data-task-link-mark] > * {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+[data-task-link][data-flash] {
+  animation: rome-task-link-flash 700ms ease-out;
+}
+
+@keyframes rome-task-link-flash {
+  from {
+    background-color: color-mix(in oklab, var(--foreground) 22%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-task-link][data-flash] {
+    animation: none;
+  }
+}
+
+/* Pending user bubble (chat UserMessage): the normal bubble, breathing while
+   the agent has not taken the input in yet. The delay keeps an input the agent
+   picks up at once from blinking. Under reduced motion it rests dimmed, so the
+   state still reads. */
+.rome-bubble-pending {
+  animation: rome-bubble-breathe 1.8s ease-in-out 0.6s infinite;
+}
+
+@keyframes rome-bubble-breathe {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .rome-bubble-pending {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+/* Arriving bubble (chat ConciergeTranscript): a bubble that comes in
+   while the chat is open fades and rises into place. A batch steps in 60ms
+   apart, three steps at most. Under reduced motion it appears in place. */
+[data-arrival] {
+  animation: rome-bubble-enter 180ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+[data-arrival="1"] {
+  animation-delay: 60ms;
+}
+
+[data-arrival="2"] {
+  animation-delay: 120ms;
+}
+
+@keyframes rome-bubble-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  [data-arrival] {
+    animation: none;
+  }
+}
+
+@keyframes rome-sheet-rise {
+  from {
+    transform: translateY(100%);
+  }
+
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes rome-backdrop-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.rome-sheet-rise {
+  animation: rome-sheet-rise 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.rome-backdrop-fade {
+  animation: rome-backdrop-fade 200ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .rome-sheet-rise,
+  .rome-backdrop-fade {
+    animation: none;
+  }
+}
+
+@keyframes rome-advanced-easter-egg-backdrop {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes rome-advanced-easter-egg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+    filter: blur(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes rome-advanced-easter-egg-sheen {
+  0% {
+    background-position: -150% 0;
+  }
+
+  100% {
+    background-position: 250% 0;
+  }
+}
+
+@keyframes rome-advanced-easter-egg-pulse {
+
+  0%,
+  100% {
+    opacity: 0.55;
+    box-shadow: 0 0 0 0 rgba(252, 211, 77, 0.45);
+  }
+
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0 4px rgba(252, 211, 77, 0);
+  }
+}
+
+.rome-advanced-easter-egg-backdrop {
+  animation: rome-advanced-easter-egg-backdrop 320ms ease-out;
+}
+
+.rome-advanced-easter-egg {
+  animation: rome-advanced-easter-egg-enter 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.rome-advanced-easter-egg-art {
+  background: linear-gradient(100deg,
+      rgb(228 228 231 / 0.92) 0%,
+      rgb(228 228 231 / 0.92) 38%,
+      rgb(252 211 77 / 0.95) 50%,
+      rgb(228 228 231 / 0.92) 62%,
+      rgb(228 228 231 / 0.92) 100%);
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: rome-advanced-easter-egg-sheen 7s linear infinite;
+}
+
+.rome-advanced-easter-egg-dot {
+  animation: rome-advanced-easter-egg-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .rome-advanced-easter-egg-backdrop,
+  .rome-advanced-easter-egg,
+  .rome-advanced-easter-egg-art,
+  .rome-advanced-easter-egg-dot {
+    animation: none;
+  }
+
+  .rome-advanced-easter-egg-art {
+    background: none;
+    -webkit-text-fill-color: rgb(228 228 231 / 0.92);
+    color: rgb(228 228 231 / 0.92);
+  }
+}
+
+/* Element defaults shared with every kit consumer (border color, body paint,
+   cursor affordances, touch behavior) come from `@rome-os/ui/styles.css`; only
+   dashboard-specific base rules live here. */
+@layer base {
+  :root {
+    /* Mobile shell geometry when the page is rendered edge-to-edge (for
+       example inside the iOS app's WKWebView). Indirect the system env() values so
+       layout tests can exercise real, non-zero safe-area geometry. */
+    --rome-safe-area-top: env(safe-area-inset-top);
+    --rome-safe-area-inset-bottom: env(safe-area-inset-bottom);
+    /* An open keyboard covers the home indicator, but iOS keeps reporting its
+       inset. lib/visual-viewport.ts publishes the covered height inline on
+       <html>, and only the inset still showing above it pads the page. */
+    --rome-keyboard-height: 0px;
+    --rome-safe-area-bottom: max(
+      0px,
+      var(--rome-safe-area-inset-bottom) - var(--rome-keyboard-height)
+    );
+    --rome-mobile-header-height: calc(3rem + var(--rome-safe-area-top));
+    /* Equal insets around the icon keep both text columns at x=48. A link
+       subtracts its transparent border from the same content inset. */
+    --row-px: var(--row-px-md);
+    --row-link-px: calc(var(--row-px) - 1px);
+    --row-icon-gap: var(--row-px);
+    --row-text-offset: calc(var(--row-px) + var(--rome-size-16) + var(--row-icon-gap));
+    /* The gap between rows. */
+    --row-gap: 0.125rem;
+    /* Child rows clear the folder's guide while their text keeps the parent
+       column. */
+    --row-child-ml: calc(var(--row-px) + var(--rome-space-3));
+    --row-child-pl: calc(var(--row-text-offset) - var(--row-child-ml) - 1px);
+    --row-load-ml: calc(var(--row-text-offset) - 1px);
+    --row-child-rename-ml: calc(var(--row-child-pl) - var(--rome-space-1));
+    /* The selected child's marker on the guide: 3px wide, inset from the row's
+       top and bottom, centred on the guide. */
+    --row-indicator-inset: var(--row-py-md);
+    --row-indicator-mr: 0.125rem;
+    /* The trailing glyph keeps the same inset as the leading icon. */
+    --row-trail-mr: var(--row-px-sm);
+    /* One knob for every sidebar row's height: 2.25rem (36px). A compact list
+       would set 2rem (32px) here. */
+    --row-h: var(--rome-size-36);
+    /* A Concierge chat's floating header, centred on the sidebar's 56px top bar. */
+    --control-header-pt: 0.375rem;
+    /* A Concierge chat's floating header: the mascot's badge, the name tag
+       under it, the status capsule under that, and the gaps around them. The
+       messages start below it. */
+    --rome-concierge-header-height: 6.25rem;
+    /* How far a Concierge chat's messages start below the top of their
+       column: the header, plus the phone's safe area, where the header
+       reaches the top of the screen. */
+    --rome-concierge-header-offset: var(--rome-concierge-header-height);
+    /* The screen height not covered by an on-screen keyboard. lib/visual-viewport.ts
+       overrides this inline on <html>; the fallback serves browsers without
+       `visualViewport`. A page sized to the screen reads this rather than
+       `100dvh`, which iOS keeps at full height under the keyboard. */
+    --rome-viewport-height: 100dvh;
+    --rome-mobile-content-height: calc(
+      var(--rome-viewport-height) - var(--rome-mobile-header-height)
+    );
+  }
+
+  html,
+  body {
+    /* Stop the document from rubber-banding past its own ends. Inner scrollers
+       already set `overscroll-contain`, but the page's own viewport scroller
+       still bounced on iOS because nothing constrained it. Both elements carry the rule: which
+       one defines the viewport scroller depends on the route's overflow.
+
+       Deliberately ungated: scoping it to an app shell would leave mobile
+       Safari, which has the same bug, still bouncing. The cost is that ordinary mobile browsers lose native
+       pull-to-refresh and desktop loses its rubber-band. Both are the app-like
+       tradeoff we want: the dashboard refetches on its own, so a gesture whose
+       only effect is reloading the bundle is not worth preserving. */
+    overscroll-behavior-y: none;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    /* Reserve the document scrollbar's track even on pages short enough not to
+       need one. Without it a tall route and a short route offer different
+       usable widths, so navigating between them shifts the content column. */
+    scrollbar-gutter: stable;
+  }
+
+  /* A page that fills the viewport and scrolls inside itself, such as a chat,
+     never scrolls the document, so the reserved track would only stand as an
+     empty strip down its right edge wherever scrollbars take space. */
+  html:has([data-fills-viewport]) {
+    scrollbar-gutter: auto;
+  }
+
+  /* react-remove-scroll, under every Radix overlay, hides the body's overflow
+     and adds the scrollbar's width as a body margin so content does not widen
+     when the track disappears. The gutter reserved above keeps the track, so
+     that margin is pure shift. Both declarations are `!important`; this one
+     wins because a layered important declaration beats an unlayered one, and
+     the library injects its rule unlayered. */
+  body[data-scroll-locked] {
+    margin-right: 0 !important;
+  }
+
+  /* Default routes use normal document flow and document scrolling. */
+  body {
+    min-height: var(--rome-viewport-height);
+  }
+}
+
+@utility pb-safe {
+  padding-bottom: var(--rome-safe-area-bottom);
+}
+
+@utility pt-safe {
+  padding-top: var(--rome-safe-area-top);
+}
+
+/* A scroller under a Concierge chat's floating header: its content starts
+   below the header, and a scroll to an element stops below it too. */
+@utility concierge-header-clear {
+  padding-top: var(--rome-concierge-header-offset);
+  scroll-padding-top: var(--rome-concierge-header-offset);
+}
+
+@media (width < 48rem) {
+  :root {
+    --rome-concierge-header-offset: calc(
+      var(--rome-concierge-header-height) + var(--rome-safe-area-top)
+    );
+  }
+}
+
+/* Opt-in utilities for dashboard list rows on touch devices: reveal an action
+   whose visual style depends on group-hover, and hold a row tall enough to tap.
+   Pair `touch-show` with the `group-hover:...` classes on the same element.
+
+   The control-level counterpart, `touch-target`, lives in `@rome-os/ui/styles.css`
+   instead — a published component documents it, so app bundles need it too. */
+@media (hover: none) {
+  .touch-show {
+    opacity: 1 !important;
+  }
+
+  .touch-row,
+  .touch-action-item {
+    min-height: 44px;
+  }
+}
+
+@keyframes widget-in {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+
+@utility animate-widget-in {
+  animation: widget-in 0.25s ease-out;
+}
+
+/* shadcn shimmer utility for live status text. */
+@property --shimmer-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 20deg;
+}
+
+@property --shimmer-image {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --shimmer-text-fill {
+  syntax: "*";
+  inherits: false;
+}
+
+@theme inline {
+  /* Status colour for a running chat (the sidebar spinner). Only the host
+     gets the utility: `--running` is not in the app token contract. */
+  --color-running: var(--running);
+  /* The sidebar's unread count, one red in every theme. Host-only, like
+     `--running`. */
+  --color-unread: var(--unread);
+  --color-unread-foreground: var(--unread-foreground);
+
+  @keyframes tw-shimmer {
+    from {
+      background-position: 100% 0;
+    }
+
+    to {
+      background-position: 0 0;
+    }
+  }
+}
+
+@utility shimmer {
+  --_spread: var(--shimmer-spread, calc(3ch + 40px));
+  --_base: currentColor;
+  --_highlight: var(
+    --shimmer-color,
+    oklch(from currentColor l c h / calc(alpha * 0.2))
+  );
+
+  background-image: var(
+    --shimmer-image,
+    linear-gradient(
+      calc(90deg + var(--shimmer-angle)),
+      var(--_base) calc(50% - var(--_spread)),
+      color-mix(in oklch, var(--_highlight), var(--_base) 50%)
+        calc(50% - var(--_spread) * 0.5),
+      var(--_highlight) 50%,
+      color-mix(in oklch, var(--_highlight), var(--_base) 50%)
+        calc(50% + var(--_spread) * 0.5),
+      var(--_base) calc(50% + var(--_spread))
+    )
+  );
+  background-repeat: no-repeat;
+  background-size: calc(200% + var(--_spread) * 2) 100%;
+  background-position: 0 0;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: var(--shimmer-text-fill, transparent);
+  animation: tw-shimmer var(--shimmer-duration, 2s) linear infinite;
+
+  @variant dark {
+    --_highlight: var(
+      --shimmer-color,
+      oklch(from currentColor max(0.8, calc(l + 0.4)) c h / calc(alpha + 0.4))
+    );
+  }
+
+  &:where([dir="rtl"], [dir="rtl"] *) {
+    animation-direction: reverse;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+/* Electron desktop shell — class added by packages/desktop preload.
+   Pure-web users never see `.is-electron`, so these rules are a no-op
+   in the browser build (functions like a media query for "running inside
+   the Mac app").
+
+   Drag-region model: `-webkit-app-region` is inherited (Chromium 152+,
+   Electron 44+), and every element whose value is not `none` adds its own
+   box to the window's drag mask, in document order, a later box winning
+   over an earlier one. z-index and pointer-events play no part. So any
+   interactive element that lives inside a drag region would otherwise be
+   eaten by window-drag. We pre-emptively mark every interactive primitive
+   `no-drag` site-wide; the titlebar rule below then makes the title bar
+   (shell/DesktopTitlebar.tsx) drag, which leaves clickable children punched
+   out. A layer placed over the bar after its buttons inherits drag and
+   covers them again, so it opts out with `initial`: an explicit `none`
+   acts as `no-drag` (a Chromium legacy quirk) and would cut the bar's drag
+   area instead. `[data-no-drag]` is an escape hatch for non-semantic
+   clickable wrappers (e.g. Radix `asChild` rendering a `<div>`). */
+html.is-electron
+  :where(
+    button,
+    a,
+    input,
+    textarea,
+    select,
+    label,
+    [role="button"],
+    [role="link"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="switch"],
+    [role="checkbox"],
+    [role="combobox"],
+    [contenteditable="true"],
+    [data-no-drag]
+  ) {
+  -webkit-app-region: no-drag;
+}
+html.is-electron [data-app-titlebar] {
+  -webkit-app-region: drag;
+}
+/* The width of the window buttons the system draws over the title bar's right
+   end, as the Windows app does (the Window Controls Overlay), and 0 where it
+   draws none. The bar's last box ends clear of them: an empty trailing slot is
+   their width, and a panel's header keeps its own width and pads its content. */
+html.is-electron {
+  --rome-window-controls-width: calc(
+    100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
+  );
+}
+html.is-electron [data-titlebar-end]:has(> :empty) {
+  padding-right: var(--rome-window-controls-width);
+}
+html.is-electron [data-titlebar-end] > * > * {
+  padding-right: max(0.5rem, var(--rome-window-controls-width));
+}
+/* A Concierge chat's mascot hangs from the title bar and drags the window like
+   it, below the bar too. The layer it hangs in spans the page's bar and comes
+   after its buttons, so it takes no part, or it would cover them; only the
+   badge drags. Its messages start under the status capsule, which
+   reaches less far below the bar than the floating header does. */
+html.is-electron [data-titlebar-mascot] {
+  -webkit-app-region: initial;
+}
+html.is-electron [data-app-titlebar] [data-concierge-header-badge] {
+  -webkit-app-region: drag;
+}
+@media (width >= 48rem) {
+  html.is-electron {
+    --rome-concierge-header-offset: 5rem;
+  }
+}
+
+/* Set for ~900ms on the question a timeline dot jumped to. Every user bubble
+   carries the same tint, so without a confirmation you cannot tell whether the
+   jump landed where you meant. Attribute-scoped, so it can only ever affect a
+   row the rail explicitly marked. */
+[data-timeline-anchor] {
+  border-radius: var(--rome-radius-12);
+  transition: background 300ms ease-out;
+}
+[data-timeline-landed] {
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+}
+/* A Concierge bubble's anchor is not as wide as the bubble: it takes up to 90%
+   of the column, where the bubble stops at its reading width, and a touch
+   device's details row sits in it. So the anchor draws nothing of its own, and
+   the tint alone would hide behind the bubble. The ring shows around the
+   bubble or card itself, the first thing in its box, so it is exactly as wide. */
+[data-concierge-transcript] [data-timeline-landed] {
+  background: none;
+}
+[data-concierge-transcript] [data-bubble-box] > :first-child {
+  transition-property: color, background-color, border-color, box-shadow;
+  transition-duration: 300ms;
+  transition-timing-function: ease-out;
+}
+[data-concierge-transcript] [data-timeline-landed] > [data-bubble-box] > :first-child {
+  border-radius: var(--rome-radius-16);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+/* Only the persistent message list participates. Unsupported browsers and
+   reduced motion switch in place without a document-wide transition. */
+[data-message-list][data-chain-transition]::view-transition-group(*),
+[data-message-list][data-chain-transition]::view-transition-old(*),
+[data-message-list][data-chain-transition]::view-transition-new(*) {
+  animation-duration: 250ms;
+}
+/* A run of the Concierge's replies to one message sits close: 2px between the
+   bubbles instead of the group's 8px (a quarter of the gap), and the corners
+   where they meet are 4px (ConciergeGroup, reply-drawing.ts). */
+[data-concierge-transcript] [data-join="mid"],
+[data-concierge-transcript] [data-join="last"] {
+  margin-top: calc(var(--rome-space-2) * -0.75);
+}
+[data-concierge-transcript] [data-join="first"] [data-chat-bubble] {
+  border-bottom-left-radius: var(--rome-radius-4);
+}
+[data-concierge-transcript] [data-join="mid"] [data-chat-bubble] {
+  border-top-left-radius: var(--rome-radius-4);
+  border-bottom-left-radius: var(--rome-radius-4);
+}
+[data-concierge-transcript] [data-join="last"] [data-chat-bubble] {
+  border-top-left-radius: var(--rome-radius-4);
+}
+/* A reaction grows in from 0.6, as a tapback does, and fades out
+   (reaction.tsx, MARK_FADE_MS). */
+@keyframes rome-mark-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+[data-reaction] {
+  animation: rome-mark-pop-in 150ms ease-out;
+  transition: opacity 150ms ease-in;
+}
+[data-reaction][data-leaving] {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-reaction] {
+    animation: none;
+    transition: none;
+  }
+}
+
+[data-chat-pending-card]:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--ring) 50%, transparent);
+  outline-offset: -1px;
+}

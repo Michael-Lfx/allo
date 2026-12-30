@@ -2,7 +2,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import type { ReactNode } from "react";
 export { Moon, Sun } from "lucide-react";
 import { Button } from "./components/button";
-export { Button };
+export * from "./components/index";
+export { Calendar } from "./components/calendar";
 
 type InfoDialogProps = {
   title: string;
@@ -28,11 +29,6 @@ export function InfoDialog({ title, description, closeLabel, children }: InfoDia
   );
 }
 
-export { Input } from "./components/input";
 export { InputOTP, InputOTPGroup, InputOTPSlot, REGEXP_ONLY_DIGITS } from "./components/input-otp";
-export { Dialog, DialogTitle, DialogDescription } from "./components/dialog";
-export { TimestampProvider } from "./components/timestamp";
-export { UiScaleProvider, type UiScalePreference } from "./components/ui-scale";
 export { BookOpen, ChartColumn, MessageCircle, Settings, LogOut, ArrowRight, Mail, ChevronLeft } from "lucide-react";
-export { shouldSubmitOnEnter } from "./components/keyboard-submit";
 export { ArrowUp } from "lucide-react";

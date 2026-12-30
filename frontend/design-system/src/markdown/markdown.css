@@ -17,7 +17,6 @@
 
 @import "streamdown/styles.css";
 @import "katex/dist/katex.min.css";
-@reference "../styles.css";
 
 /* These are filesystem paths, not package specifiers. Streamdown and its
    plugins ship Tailwind utility class names in compiled JS, while Tailwind v4

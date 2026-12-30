@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { cn } from "./cn.js";
 import { IconButton } from "./icon-button.js";
 import { AutoPortal } from "./portal.js";
+import { useShadowRootScroll } from "./shadow-scroll.js";
 
 type DialogSize = "sm" | "md" | "lg";
 
@@ -35,6 +36,7 @@ export function Dialog({
   className,
   ...rest
 }: DialogProps) {
+  const contentRef = useShadowRootScroll();
   return (
     <DialogPrimitive.Root
       open={open}
@@ -65,11 +67,12 @@ export function Dialog({
             }
           }}
           className={cn(
-            "fixed left-1/2 top-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2 rounded-16 border border-border bg-surface text-foreground shadow-25 ring-1 ring-foreground/5",
+            "fixed left-1/2 top-1/2 z-50 w-full -translate-x-1/2 -translate-y-1/2 rounded-16 border border-border bg-surface text-foreground shadow-25 ring-1 ring-black/5",
             sizeClasses[size],
             className,
           )}
           {...rest}
+          ref={contentRef}
         >
           {children}
         </DialogPrimitive.Content>

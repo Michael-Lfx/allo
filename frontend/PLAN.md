@@ -2,9 +2,13 @@
 
 > [全量迁入与验收](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-VISUAL.md) · [文件清单](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-SOURCE-FILES.tsv) · [#877](https://github.com/Michael-Lfx/allo/issues/877)。第 0 批全量迁入 Rome `7a2e7456b` 前端文件，直接沿用 React UI/UX，再替换业务数据和后端调用，补齐 PA 独有状态。T 编号用于接线和业务验收。按组件来源、DOM、计算样式及行为验证，取消截图门槛。独立复验人待指定。
 
+**第 1 批作者自检**　`ui/rome-01-kit` 已接入 Rome 组件库原始导出、全局 CSS、主题和本地字体。正式入口与隔离预览共用 `@flowy/design-system/styles.css`。组件在工作区内按来源映射维护，`frontend/rome` 的 2,108 项基线不变。原版 Dialog 与 Sheet 恢复 Shadow DOM 滚动处理，Calendar 使用上游锁定的 react-day-picker 9.14.0。保留 Markdown 图表配色适配，KaTeX 字体独立输出。静态主题与原版 `buildThemeCss` 输出逐字核对。
+
+首跑 `bun test frontend/checks/rome-kit.test.ts` 三项失败（全局入口、主题输出、字体缺口），复跑三项通过。运行 `bun run check:frontend` 后，按现有浏览器测试约定配置 `B1_PLAYWRIGHT`（外部 Playwright 模块路径）及可选 `B1_HEADLESS`（浏览器路径），执行 `bun run test:rome-kit`。检查四种模式持久化、原版按钮尺寸与颜色、图标、键盘弹窗及焦点返回、14 个本地字体和外部请求。正式入口仍为锁定外壳，登录、导航和设置归第 2 批，独立复验人待指定。
+
 **第 0 批作者自检**　[原始提交 6ed138e20](https://github.com/Michael-Lfx/allo/commit/6ed138e20361f23d5dc8274ca5a7ff71f31aac8c) 已按[本地清单](ROME-SOURCE-FILES.tsv)迁入 2,108 个文件。目标为 `frontend/rome/<rome_path>`，路径、模式、Git blob 全部一致。运行 `bun frontend/checks/rome.ts` 只读复查文件内容。首次空目录报 `Missing Rome file DESIGN.md`，导入后通过。两个可执行脚本保留 100755，ASCII 图案字符串保留行尾填充。
 
-原始目录保留 MIT LICENSE 和 5 份录制应用许可说明。上游包管理文件、公开域名配置、模拟数据及测试均为来源材料，不接入 PA 构建或生产服务。PA 测试仅排除该原始树，仍使用根 Bun 锁。原版 React 尚未挂载，动态依赖和发布资源许可随接线继续核查。下一批接入共享样式与组件。独立复验人待指定。
+原始目录保留 MIT LICENSE 和 5 份录制应用许可说明。上游包管理文件、公开域名配置、模拟数据及测试均为来源材料，不接入 PA 构建或生产服务。PA 测试仅排除该原始树，仍使用根 Bun 锁。原版 React 尚未挂载，动态依赖和发布资源许可随接线继续核查。共享样式与组件进度见第 1 批。独立复验人待指定。
 
 本表细化 [迁移方案](https://github.com/Michael-Lfx/allo/blob/8171f2bc88664e8660e08471efee288dfac7b52c/docs/FRONTEND-MIGRATION.md)，保留六项决策。遇到冲突以 [IPC v1](../docs/IPC-CONTRACT.md)、[任务书](../docs/WORK-ORDERS.md) 和 [验收矩阵](../docs/TDD.md) 为准。执行分支 feat/pa-frontend-v2。仅维护根 Bun 清单、锁、TS 配置、NOTICE 与 frontend/。共享样本由双方确认后单写，宿主、Rust、CI、钩子归 #878。
 

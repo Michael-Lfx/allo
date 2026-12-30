@@ -4,7 +4,7 @@
 
 | 来源 | 目标 | 改动 | 测试 | 许可 |
 |---|---|---|---|---|
-| packages/web/src/lib/themes.ts | frontend/design-system/src/theme/themes.css | Extract Ember and Slate as static light/dark CSS | frontend/checks/visual.test.ts | MIT |
+| packages/web/src/lib/themes.ts | frontend/design-system/src/theme/themes.css | Static buildThemeCss output for Ember and Slate, both modes | frontend/checks/rome-kit.test.ts | MIT |
 | packages/ui/src/alert.tsx | frontend/design-system/src/components/alert.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/avatar.tsx | frontend/design-system/src/components/avatar.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/badge.tsx | frontend/design-system/src/components/badge.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
@@ -17,14 +17,14 @@
 | packages/ui/src/command.tsx | frontend/design-system/src/components/command.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/context-menu.tsx | frontend/design-system/src/components/context-menu.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/control-size.ts | frontend/design-system/src/components/control-size.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
-| packages/ui/src/dialog.tsx | frontend/design-system/src/components/dialog.tsx | Document portal without shadow hook and semantic ring color | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/dialog.tsx | frontend/design-system/src/components/dialog.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
 | packages/ui/src/dropdown-menu.tsx | frontend/design-system/src/components/dropdown-menu.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/empty-state.tsx | frontend/design-system/src/components/empty-state.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/field.tsx | frontend/design-system/src/components/field.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/filter-chip-group.tsx | frontend/design-system/src/components/filter-chip-group.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/hover-card.tsx | frontend/design-system/src/components/hover-card.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/icon-button.tsx | frontend/design-system/src/components/icon-button.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
-| packages/ui/src/index.ts | frontend/design-system/src/components/index.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/index.ts | frontend/design-system/src/components/index.ts | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
 | packages/ui/src/input-otp.tsx | frontend/design-system/src/components/input-otp.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/input.tsx | frontend/design-system/src/components/input.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/keyboard-submit.ts | frontend/design-system/src/components/keyboard-submit.ts | Local design system module | frontend/checks/kit.test.ts | MIT |
@@ -42,7 +42,7 @@
 | packages/ui/src/segmented-control.tsx | frontend/design-system/src/components/segmented-control.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/select.tsx | frontend/design-system/src/components/select.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/separator.tsx | frontend/design-system/src/components/separator.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
-| packages/ui/src/sheet.tsx | frontend/design-system/src/components/sheet.tsx | Document portal without shadow hook and semantic ring color | frontend/checks/kit.test.ts | MIT |
+| packages/ui/src/sheet.tsx | frontend/design-system/src/components/sheet.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
 | packages/ui/src/skeleton.tsx | frontend/design-system/src/components/skeleton.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/sonner.tsx | frontend/design-system/src/components/sonner.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
 | packages/ui/src/spinner.tsx | frontend/design-system/src/components/spinner.tsx | Local design system module | frontend/checks/kit.test.ts | MIT |
@@ -112,3 +112,8 @@
 | packages/web/src/components/chat/ProviderOutageNotice.tsx | frontend/assistant-web/src/chat/ProviderOutageNotice.tsx | Refresh only the failed read in this conversation. | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/projects/ProjectDashboard.tsx | frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx | Display personal credits, exact tooltips, source splits and verified local task links only. | frontend/assistant-web/tests/usage.test.ts | MIT |
 | packages/web/src/components/chat/entries/UsageSummaryView.tsx | frontend/assistant-web/src/usage-dashboard/UsageSummaryView.tsx | Use personal balance and non-overlapping prompt and cached token metrics. | frontend/assistant-web/tests/usage.test.ts | MIT |
+| packages/ui/src/calendar.tsx | frontend/design-system/src/components/calendar.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/ui/src/shadow-scroll.ts | frontend/design-system/src/components/shadow-scroll.ts | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web-content/src/news-item/styles.css | frontend/design-system/src/theme/news.css | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
+| packages/rome-node-ui/src/styles.css | frontend/design-system/src/theme/node.css | Point Tailwind at original device components | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web/src/globals.css | frontend/design-system/src/theme/globals.css | Local CSS imports and explicit PA sources instead of scanning mock bundles | frontend/checks/rome-kit.test.ts | MIT |

@@ -2,31 +2,99 @@
   {
     "package": "@fontsource/funnel-sans",
     "version": "6.0.0",
+    "file": "funnel-sans-latin-300-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "575f4618911ed66eb784b083e8fd0446aa09e6d3ee8ea689513afc633ab2380d"
+  },
+  {
+    "package": "@fontsource/funnel-sans",
+    "version": "6.0.0",
     "file": "funnel-sans-latin-400-normal.woff2",
-    "license": "SIL OFL 1.1"
+    "license": "SIL OFL 1.1",
+    "sha256": "7fc790207bf700177facf8a45026687614db039375857aa9281b028770e2e2d3"
   },
   {
     "package": "@fontsource/funnel-sans",
     "version": "6.0.0",
     "file": "funnel-sans-latin-500-normal.woff2",
-    "license": "SIL OFL 1.1"
+    "license": "SIL OFL 1.1",
+    "sha256": "1d20b044b2450dc659a69e1e4a9c03db436f21ac51cbebfc5e4b506dbc1b3a30"
   },
   {
     "package": "@fontsource/funnel-sans",
     "version": "6.0.0",
     "file": "funnel-sans-latin-600-normal.woff2",
-    "license": "SIL OFL 1.1"
+    "license": "SIL OFL 1.1",
+    "sha256": "8c5095ef29c533100072b8a6dca7f5a6f33a7d29d8f7328a98966ec26058d0a3"
+  },
+  {
+    "package": "@fontsource/funnel-sans",
+    "version": "6.0.0",
+    "file": "funnel-sans-latin-700-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "14807d59911d0ec5b175926d10b53e21a4e62430a8a73f2d756e1eb6dc445b02"
   },
   {
     "package": "@fontsource/petrona",
     "version": "6.0.1",
     "file": "petrona-latin-400-normal.woff2",
-    "license": "SIL OFL 1.1"
+    "license": "SIL OFL 1.1",
+    "sha256": "939c64895b51ec58bca60c7328a20327aa5a058c9890d9607688578f55d1f28d"
+  },
+  {
+    "package": "@fontsource/petrona",
+    "version": "6.0.1",
+    "file": "petrona-latin-500-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "39749daa76312f2555844233cdb99338714b23d6839828aca0bc2ebe558e269d"
+  },
+  {
+    "package": "@fontsource/petrona",
+    "version": "6.0.1",
+    "file": "petrona-latin-600-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "0663d94094eb14ff2927ec4947154b5f736c1c19d8b99f3d55033a90b5d4b5b6"
+  },
+  {
+    "package": "@fontsource/petrona",
+    "version": "6.0.1",
+    "file": "petrona-latin-700-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "b2c7eb25f0985212afd772c20bb0d8cbbb735f877d185145725e1450747fe80e"
+  },
+  {
+    "package": "@fontsource/petrona",
+    "version": "6.0.1",
+    "file": "petrona-latin-400-italic.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "7c93b7f0e17a94fbae4f080482353415d247af349d7a704c37b3c5f8cb3831e2"
+  },
+  {
+    "package": "@fontsource/petrona",
+    "version": "6.0.1",
+    "file": "petrona-latin-500-italic.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "a8f4402576ab695836a44680a586bbdc21cd4a25532fb7e50581ab7562a9467d"
   },
   {
     "package": "@fontsource/ibm-plex-mono",
     "version": "6.0.1",
     "file": "ibm-plex-mono-latin-400-normal.woff2",
-    "license": "SIL OFL 1.1"
+    "license": "SIL OFL 1.1",
+    "sha256": "8e78b2a9c6e08d97f5a6b1a8a3d1fd6859ee314e52eb23e5097e108e41128dbc"
+  },
+  {
+    "package": "@fontsource/ibm-plex-mono",
+    "version": "6.0.1",
+    "file": "ibm-plex-mono-latin-500-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "4ae77c15808b998b83d3927645b467fd8e6da04a11394f33477a37dac67a99fd"
+  },
+  {
+    "package": "@fontsource/ibm-plex-mono",
+    "version": "6.0.1",
+    "file": "ibm-plex-mono-latin-600-normal.woff2",
+    "license": "SIL OFL 1.1",
+    "sha256": "a69cf55c9b6637361becbfb6b8815deb7252b7a06a5f10cb8bb73a509a68f0d2"
   }
 ]

@@ -3,8 +3,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/lib/themes.ts",
     "target": "frontend/design-system/src/theme/themes.css",
-    "changes": "Extract Ember and Slate as static light/dark CSS",
-    "tests": "frontend/checks/visual.test.ts",
+    "changes": "Static buildThemeCss output for Ember and Slate, both modes",
+    "tests": "frontend/checks/rome-kit.test.ts",
     "license": "MIT"
   },
   {
@@ -107,8 +107,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/ui/src/dialog.tsx",
     "target": "frontend/design-system/src/components/dialog.tsx",
-    "changes": "Document portal without shadow hook and semantic ring color",
-    "tests": "frontend/checks/kit.test.ts",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts",
     "license": "MIT"
   },
   {
@@ -163,8 +163,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/ui/src/index.ts",
     "target": "frontend/design-system/src/components/index.ts",
-    "changes": "Local design system module",
-    "tests": "frontend/checks/kit.test.ts",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts",
     "license": "MIT"
   },
   {
@@ -307,8 +307,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/ui/src/sheet.tsx",
     "target": "frontend/design-system/src/components/sheet.tsx",
-    "changes": "Document portal without shadow hook and semantic ring color",
-    "tests": "frontend/checks/kit.test.ts",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts",
     "license": "MIT"
   },
   {
@@ -862,5 +862,45 @@
     "changes": "Use personal balance and non-overlapping prompt and cached token metrics.",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/calendar.tsx",
+    "target": "frontend/design-system/src/components/calendar.tsx",
+    "license": "MIT",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/ui/src/shadow-scroll.ts",
+    "target": "frontend/design-system/src/components/shadow-scroll.ts",
+    "license": "MIT",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web-content/src/news-item/styles.css",
+    "target": "frontend/design-system/src/theme/news.css",
+    "license": "MIT",
+    "changes": "Exact Rome original",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/rome-node-ui/src/styles.css",
+    "target": "frontend/design-system/src/theme/node.css",
+    "license": "MIT",
+    "changes": "Point Tailwind at original device components",
+    "tests": "frontend/checks/rome-kit.test.ts"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/globals.css",
+    "target": "frontend/design-system/src/theme/globals.css",
+    "license": "MIT",
+    "changes": "Local CSS imports and explicit PA sources instead of scanning mock bundles",
+    "tests": "frontend/checks/rome-kit.test.ts"
   }
 ]

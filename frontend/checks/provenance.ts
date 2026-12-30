@@ -10,7 +10,7 @@ export function verify(entries: Entry[], files: string[]) {
   if (pending.size !== files.length) throw Error("W09 duplicate scanned file");
   for (const row of entries) {
     if (row.sha !== pin || row.license !== "MIT" || !row.changes.trim() ||
-        !/^packages\/(ui|web)\/src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)+$/.test(row.source) ||
+        !/^packages\/(ui|web|web-content|rome-node-ui)\/src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)+$/.test(row.source) ||
         !/^frontend\/(checks|assistant-web\/tests)\/[\w-]+\.test\.ts$/.test(row.tests) || !existsSync(row.tests) ||
         !pending.delete(row.target)) throw Error("W09 invalid or duplicate source for " + row.target);
   }
@@ -38,11 +38,20 @@ const localFiles = new Set([
   "frontend/assistant-web/src/usage-dashboard/model.ts",
   "frontend/assistant-web/src/usage-dashboard/zh-CN/usage.json",
   "frontend/assistant-web/src/workspace.css",
+  "frontend/design-system/src/fonts/funnel-sans-latin-300-normal.woff2",
   "frontend/design-system/src/fonts/funnel-sans-latin-400-normal.woff2",
   "frontend/design-system/src/fonts/funnel-sans-latin-500-normal.woff2",
   "frontend/design-system/src/fonts/funnel-sans-latin-600-normal.woff2",
-  "frontend/design-system/src/fonts/ibm-plex-mono-latin-400-normal.woff2",
+  "frontend/design-system/src/fonts/funnel-sans-latin-700-normal.woff2",
   "frontend/design-system/src/fonts/petrona-latin-400-normal.woff2",
+  "frontend/design-system/src/fonts/petrona-latin-500-normal.woff2",
+  "frontend/design-system/src/fonts/petrona-latin-600-normal.woff2",
+  "frontend/design-system/src/fonts/petrona-latin-700-normal.woff2",
+  "frontend/design-system/src/fonts/petrona-latin-400-italic.woff2",
+  "frontend/design-system/src/fonts/petrona-latin-500-italic.woff2",
+  "frontend/design-system/src/fonts/ibm-plex-mono-latin-400-normal.woff2",
+  "frontend/design-system/src/fonts/ibm-plex-mono-latin-500-normal.woff2",
+  "frontend/design-system/src/fonts/ibm-plex-mono-latin-600-normal.woff2",
   "frontend/design-system/src/index.tsx",
   "frontend/design-system/src/styles.css",
   "frontend/desktop-bridge/src/index.ts",

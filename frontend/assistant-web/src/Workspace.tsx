@@ -6,7 +6,6 @@ import type { SessionController } from "./assistant-api/session";
 import { AuthGate } from "./auth/AuthGate";
 import { FlowyShellLayout } from "./shell/FlowyShellLayout";
 import "./workspace.css";
-import "@flowy/design-system/markdown.css";
 
 export function Workspace({app}:{app:SessionController}) {
   const {i18n} = useTranslation();
