@@ -11,6 +11,7 @@ pub(super) struct WorkTurn {
 
 struct Prefix {
     revision: u64,
+    chat_only: bool,
     keys: Vec<(String, Option<u64>)>,
 }
 
@@ -18,6 +19,7 @@ impl Prefix {
     fn new(task: &Task) -> Self {
         Self {
             revision: task.revision,
+            chat_only: task.chat_reply.is_some(),
             keys: task
                 .requests
                 .iter()
@@ -27,6 +29,7 @@ impl Prefix {
     }
     fn accepts(&self, next: &Task) -> bool {
         next.received == self.revision
+            && self.chat_only == next.chat_reply.is_some()
             && next.revision.checked_sub(1) == Some(self.revision)
             && next.requests.len() == self.keys.len() + 1
             && next.requests.iter().zip(&self.keys).all(

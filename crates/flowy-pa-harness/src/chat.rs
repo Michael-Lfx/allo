@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) mod application;
 mod dialogue;
+pub(super) mod reply;
 mod task_attempts;
 pub(super) mod turn;
 
@@ -139,6 +140,8 @@ pub struct Task {
     pub feedback: Vec<String>,
     pub requests: Vec<Request>,
     pub report: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) chat_reply: Option<reply::ChatReply>,
     pub staged: Vec<Asset>,
     // Private evidence for an in-flight edit, never a published attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,6 +186,7 @@ impl Task {
             }],
             status: "queued".into(),
             report: None,
+            chat_reply: None,
             staged: vec![],
             revision_base: None,
         }
@@ -229,6 +233,9 @@ impl Task {
             }
             [] => {}
             _ => self.revision_base = None,
+        }
+        if let Some(reply) = &mut self.chat_reply {
+            reply.turn = None;
         }
         self.staged.clear();
         self.revision += 1;
@@ -575,9 +582,20 @@ impl Store {
         task: &Task,
         msg: &Message,
     ) -> Outcome<()> {
+        self.publish(task, msg, None)
+    }
+    fn publish(
+        &mut self,
+        task: &Task,
+        msg: &Message,
+        work: Option<&Message>,
+    ) -> Outcome<()> {
         let tx = self.db.transaction().map_err(err)?;
         persist(&tx, task)?;
         insert(&tx, msg)?;
+        if let Some(copy) = work {
+            insert(&tx, copy)?;
+        }
         tx.commit().map_err(err)
     }
     pub(super) fn attempts(

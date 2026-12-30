@@ -108,6 +108,11 @@ impl AgentTool for LocalTool {
         let invalid = |value: &Value, key: &str| {
             value.get(key).is_some_and(|v| !v.is_boolean())
         };
+        if args.get("reply_in_chat").is_some_and(|v| !v.is_string()) {
+            return Err(AgentError::Tool(
+                "expected a quoted delivery instruction".into(),
+            ));
+        }
         if invalid(&args, "complete")
             || invalid(&args, "uploads_unrelated")
             || invalid(&args, "reread_working_file")
