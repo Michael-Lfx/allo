@@ -29,7 +29,6 @@
 .free-grid > * { min-height:0; min-width:0; }
 .task-list { display:flex; flex-direction:column; width:100%; max-height:min(20rem,45vh); gap:.5rem; overflow:auto; }
 .task-workspace { display:flex; flex-direction:column; border-left:1px solid var(--border); background:var(--surface); }
-.task-workspace h1 { font-size:1.35rem; overflow-wrap:anywhere; }
 /* Rome use-free-cells COMPACT_WIDTH. Measure usable width after the rail. */
 .pa-route { container: pa-content / inline-size; }
 @container pa-content (width < 721px) {

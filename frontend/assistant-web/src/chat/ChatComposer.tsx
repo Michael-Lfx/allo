@@ -90,7 +90,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
     <div
       data-chat-floor
       className={
-        "pointer-events-none sticky bottom-0 z-10 shrink-0 px-3 md:px-6 max-md:pointer-events-auto max-md:bg-chat-canvas " +
+        "pointer-events-none sticky bottom-0 z-10 shrink-0 px-3 @lg/chat:px-6 max-md:pointer-events-auto max-md:bg-chat-canvas " +
         padding
       }
     >

@@ -44,6 +44,11 @@ try {
     const box = page.locator("[data-chat-composer-box]");
     const before = await box.boundingBox();
     assert.ok(before.width > 0 && before.width <= chat.width);
+    const draftInset = await page.locator("[data-chat-floor]").evaluate(floor => {
+      const greeting = floor.parentElement.firstElementChild;
+      return [greeting, floor].map(el => getComputedStyle(el).paddingLeft);
+    });
+    assert.deepEqual(draftInset, chat.width >= 512 ? ["24px", "24px"] : ["12px", "12px"]);
     await box.locator("textarea").fill("Draft");
     // The phone hides the quick bar while typing, then restores it on blur.
     if (hasTouch) assert.equal(await page.locator("[data-concierge-quick-bar]").isVisible(),false);

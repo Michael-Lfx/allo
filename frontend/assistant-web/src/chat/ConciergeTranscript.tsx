@@ -33,7 +33,7 @@ export function ConciergeTranscript({ messages, previews = [] }: {
   const groups = groupMessages(messages);
   const saved = new Set(messages.map(message => message.messageId));
   return (
-    <div className="flex-1 px-3 pt-4 md:px-6">
+    <div className="flex-1 px-3 pt-4 @lg/chat:px-6">
       <div
         data-chat-transcript
         data-concierge-transcript

@@ -15,8 +15,11 @@ interface TaskListProps {
 export function TaskList({tasks,selected,open,variant="quick",onOpenAll}:TaskListProps) {
   const {t}=useTranslation();
   const [expanded,setExpanded]=useState(true);
-  if (!tasks) return <p>{t("unconfirmed")}</p>;
-  if (!tasks.length) return <p>{t("empty")}</p>;
+  if (!tasks?.length) return (
+    <p role="status" className="px-3 py-2 text-ui text-muted-foreground">
+      {tasks ? t("empty") : t("unconfirmed")}
+    </p>
+  );
   const row=(task:Task)=><div key={task.taskId} data-task-list-row={task.taskId}>
     <button type="button" className="flex min-h-12 w-full items-center gap-3 rounded-12 px-3 py-2 text-left hover:bg-surface-hover aria-pressed:bg-surface-muted"
       aria-pressed={selected===task.taskId} onClick={()=>open(task.taskId)}>

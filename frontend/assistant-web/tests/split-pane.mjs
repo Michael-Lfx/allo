@@ -182,6 +182,7 @@ function Harness() {
     ? createElement(
         "div",
         { style: { width: "360px", padding: "8px" }, "data-panel-harness": "" },
+        ...[undefined, []].map(tasks => createElement(TaskList, {tasks, selected:null, open:()=>{}})),
         createElement(TaskList, {
           tasks: [taskA, taskB, extraEnded],
           selected: app.targetTask ?? null,
@@ -420,6 +421,18 @@ try {
     await settle(page);
     assert.ok((await side.boundingBox()).width >= 359, "task workspace never shrinks below 360px");
 
+    const checkInsets = async (pane, expected) => {
+      const values = await pane.locator(".chat-panel").evaluate(panel => {
+        const padding = el => parseFloat(getComputedStyle(el).paddingLeft);
+        const floor = panel.querySelector("[data-chat-floor]");
+        const transcript = panel.querySelector("[data-chat-transcript]").parentElement;
+        return [padding(floor), padding(transcript)];
+      });
+      assert.deepEqual(values, [expected, expected], "chat insets must follow pane resize");
+    };
+    await checkInsets(side, 12);
+    await checkInsets(main, 24);
+
     // Drag far left: clamps to min >= 360px chat pane
     const sepBox3 = await separator.boundingBox();
     await page.mouse.move(sepBox3.x + sepBox3.width / 2, sepBox3.y + sepBox3.height / 2);
@@ -428,6 +441,9 @@ try {
     await page.mouse.up();
     await settle(page);
     assert.ok((await main.boundingBox()).width >= 359, "main chat never shrinks below 360px");
+
+    await checkInsets(main, 12);
+    await checkInsets(side, 24);
 
     // Keyboard resize & Home reset & double-click reset
     await separator.focus();
@@ -470,6 +486,9 @@ try {
     await page.evaluate(() => window.__setPanelCheck(true));
     const panel = page.locator("[data-panel-harness]");
     await panel.waitFor();
+    const statusInsets = await panel.locator(":scope > p").evaluateAll(nodes =>
+      nodes.map(node => parseFloat(getComputedStyle(node).paddingLeft)));
+    assert.deepEqual(statusInsets, [12, 12], "pending and empty states align with list rows");
     assert.equal(await panel.locator('[data-task-list-group="needs_you"] [data-task-list-row="task-b"]').count(), 1);
     assert.equal(await panel.locator('[data-task-list-group="active"] [data-task-list-row="task-a"]').count(), 1);
     assert.equal(await panel.locator('[data-task-list-group="ended"] [data-task-list-row="task-c"]').count(), 1);

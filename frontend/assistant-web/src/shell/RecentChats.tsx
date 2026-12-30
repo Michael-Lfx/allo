@@ -78,7 +78,7 @@ export function RecentChats({
                 <span className="truncate">{task.title}</span>
               </button>
             ))}
-            {!tasks && <p role="status">{t("unconfirmed")}</p>}
+            {!tasks && <p role="status" className="px-[var(--row-px)] py-2 text-ui text-muted-foreground">{t("unconfirmed")}</p>}
           </ScrollArea>
         </div>
       </div>

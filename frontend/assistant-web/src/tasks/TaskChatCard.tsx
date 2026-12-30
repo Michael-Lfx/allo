@@ -188,7 +188,7 @@ export function TaskChatCard({
         "min-w-0 rounded-16 border border-border bg-surface",
         embedded
           ? "w-full max-w-md space-y-3 px-3 py-2 has-[[data-chat-task-open]]:max-w-[min(100%,var(--container-2xl))]"
-          : "mx-3 mb-2 max-h-[42%] shrink-0 space-y-2.5 overflow-y-auto px-4 py-3 md:mx-6",
+          : "mx-3 mb-2 max-h-[42%] shrink-0 space-y-2.5 overflow-y-auto px-4 py-3 @lg/chat:mx-6",
       )}
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">

@@ -136,6 +136,11 @@ for(const early of [true,false]){
    await page.locator('footer').getByRole("button",{name:"退出登录"}).click();
    const retry=page.getByText("重试退出清理",{exact:true});
    await retry.waitFor();
+   const retryGap = await retry.evaluate(button => {
+     const status = button.parentElement.querySelector('[role="status"]');
+     return button.getBoundingClientRect().top - status.getBoundingClientRect().bottom;
+   });
+   assert.ok(retryGap >= 12, "cleanup retry must clear status text, gap " + retryGap);
    assert.equal(await page.locator("[data-profile-trigger]").count(),0);
    assert.equal(history.at(-2).code,"UNAVAILABLE");
    assert.equal(history.at(-2).stored,true);

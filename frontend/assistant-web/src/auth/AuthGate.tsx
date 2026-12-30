@@ -14,7 +14,7 @@ export function AuthGate({ app, children }: { app: SessionController; children?:
   if (login) return <LoginPage app={app} />;
   return (
     <AuthScreen title={t("common:shell.locked")}>
-      <p role="status">
+      <p role="status" className="mb-4 text-ui text-muted-foreground">
         {t(
           error === "logout"
             ? "login.exitFailed"
