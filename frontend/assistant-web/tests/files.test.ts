@@ -154,3 +154,24 @@ test("TC04 old B is historical only and cannot be presented as latest, A stays r
   expect(result.data.tasks[0].latest).toEqual(response.data.tasks[0].latest);
   expect(result.data.tasks[1].latest).toBeNull();
 });
+
+test("LIB01 a failed linked copy remains identifiable without hiding other deliverables",async()=>{
+  const {files,replies,calls}=setup();
+  const failed={...sample("F2").response.data,state:"failed",parseState:"failed"};
+  const items=[{kind:"upload" as const,messageId:"source",ref:failed},
+    {kind:"output" as const,messageId:"report",ref:sample("D3").response.data.ref}];
+  replies.pa_library_get=()=>({items,nextCursor:null});
+  await files.search("");
+  expect(files.view.items).toEqual(items);
+  expect(files.view.searchFailed).toBe(false);
+  replies.pa_asset_open=()=>sample("D3").response.data;
+  await files.open(items[1]!.ref);
+  expect(files.view.reading?.text).toBe(sample("D3").response.data.text);
+  expect(calls).toEqual(["pa_library_get","pa_asset_open"]);
+  for(const state of ["receiving","cancelled","unknown"]) {
+    items[0]!.ref.state=state;
+    await files.search("");
+    expect(files.view.searchFailed).toBe(true);
+    expect(files.view.items).toEqual([]);
+  }
+});

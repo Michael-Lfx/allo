@@ -14,25 +14,32 @@ export function MessageList({chat}:{chat:Transcript}) {
   const app=useContext(FileContext);
   const visited=useRef(new Set<string>());
   const [missing,setMissing]=useState(false);
+  const [paused,setPaused]=useState(false);
   const follow=useRef(true);
   useLayoutEffect(()=>{
-    if (!app?.anchor || chat.taskId!==null || loading) return;
+    if (!app?.anchor || chat.taskId!==app.anchor.taskId || loading || paused) return;
+    const {messageId,uploadId}=app.anchor;
+    const exact=messages.some(m=>m.messageId===messageId &&
+      (!uploadId || (m.origin==="user" && m.uploadIds.includes(uploadId))));
     const target=Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-chat-card-message]")??[])
-      .find(element=>element.dataset.chatCardMessage===app.anchor);
+      .find(element=>exact && element.dataset.chatCardMessage===messageId);
     if(target) {
       follow.current=false;
       target.tabIndex=-1;
       target.focus({preventScroll:true});
       target.scrollIntoView({block:"center"});
       app.anchor=undefined;
-    } else if (!unavailable && next && !visited.current.has(next) && visited.current.size<20) {
+    } else if (unavailable) {
+      visited.current.clear();
+    } else if (next && !visited.current.has(next)) {
+      if (visited.current.size>=20) { setPaused(true); return; }
       visited.current.add(next);
       void chat.refresh(true);
-    } else if (messages.length || unavailable || !next) {
+    } else {
       setMissing(true);
       app.anchor=undefined;
     }
-  },[app,messages,next,loading,unavailable,chat]);
+  },[app,messages,next,loading,unavailable,chat,paused]);
   useLayoutEffect(()=>{
     const node=scroller.current;
     if (node && follow.current) node.scrollTop=node.scrollHeight;
@@ -42,7 +49,8 @@ export function MessageList({chat}:{chat:Transcript}) {
     follow.current=node.scrollHeight-node.scrollTop-node.clientHeight<48;
   }}>
     {missing && <p role="status">{t("missingSource")}</p>}
-    {next && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
+    {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
+    {next && !paused && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
     {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
     <ConciergeTranscript messages={messages}/>
     {previews.map(item=><Markdown key={item.messageId} controls={false}>{item.text}</Markdown>)}

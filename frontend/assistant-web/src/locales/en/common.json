@@ -116,6 +116,8 @@
   "sourceMessage": "Original message",
   "moreFiles": "More files",
   "noFiles": "No matching files",
+  "linkedUnavailable": "Original copy unavailable",
+  "continueSource": "Continue looking for the original message",
   "missingSource": "Could not locate the original message in these pages.",
   "openTask": "Open task"
 }

@@ -183,7 +183,9 @@ async function verifyWorkspace(page,history) {
    await page.locator(".library .file-chip").filter({hasText:"seed.md"}).click();
    await page.locator(".file-body").getByText("Synthetic attachment").waitFor();
    await page.keyboard.press("Escape");
-   await page.click('a[href="#/"]');
+   await page.locator(".library section").filter({hasText:"seed.md"}).getByRole("button",{name:"回原消息"}).click();
+   await main.locator(".message[data-origin=user]:focus").filter({hasText:"SQLite A"}).waitFor();
+   assert.equal(history.filter(r=>r.name==="pa_input_submit").length,0);
    await main.locator("textarea").fill("本地占用反例");
    assert.equal(await main.locator('button[type=submit]').isEnabled(),false);
    await main.locator(".message[data-origin=user]").filter({hasText:"受控询问"}).locator(".open-source-task").click();

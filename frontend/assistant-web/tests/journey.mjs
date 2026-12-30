@@ -45,6 +45,13 @@ try {
       case "pa_capabilities_get":data={...fixture("M1").data,taskId:body.taskId};break;
       case "pa_usage_get":data=fixture("U1").data;break;
       case "pa_snapshot_get":data={mainChatId:"main",seq:String(seq),tasks,nextCursor:null};break;
+      case "pa_library_get":data={items:[
+        {kind:"upload",messageId:"main-file",ref:{...fixture("F2").data,uploadId:"01949000-0000-7000-8000-000000000012"}},
+        {kind:"upload",messageId:"task-file",ref:fixture("F2").data},
+        {kind:"output",messageId:"history",ref:original},
+        {kind:"upload",messageId:"damaged",ref:{...fixture("F2").data,
+          uploadId:"01949000-0000-7000-8000-000000000013",state:"failed",parseState:"failed"}},
+      ],nextCursor:null};break;
       case "pa_messages_get":data={items:messages.filter(item=>item.taskId===body.taskId).reverse(),nextCursor:null};break;
       case "pa_input_submit": {
         console.log(width,"submit",writes.length+1);
@@ -174,6 +181,25 @@ try {
   await change("session");
   await source(2).locator(".file-chip").waitFor();
   assert.equal((await page.evaluate(()=>Object.fromEntries(window.activeListeners())))["pa-changed"],1);
+  // Same name, different uploads. A forwarded copy must never win over the user.
+  post("main-file",null,"user","主聊原件");
+  messages.at(-1).uploadIds=["01949000-0000-7000-8000-000000000012"];
+  post("task-file",b.taskId,"user","任务原件");
+  messages.at(-1).uploadIds=[fixture("F2").data.uploadId];
+  post("main-file",b.taskId,"forward","转交资料");
+  messages.at(-1).uploadIds=["01949000-0000-7000-8000-000000000012"];
+  await change("session");
+  await main.getByText("主聊原件").waitFor();
+  for (const [index,panel,id] of [[1,side,"task-file"],[0,main,"main-file"],[2,main,"msg-2"]]) {
+    await page.click('a[href="#/library"]');
+    const damaged=page.locator(".library section").nth(3);
+    await damaged.getByText(/原件副本不可用/).waitFor();
+    assert.equal(await damaged.locator("button.file-chip").count(),0);
+    if (index===2) await read(page.locator(".library section").nth(2).locator(".file-chip"),fixture("D4").data.text);
+    await page.locator(".library section").nth(index).locator("button").last().click();
+    await panel.locator('[data-chat-card-message="'+id+'"]:focus').waitFor();
+    if (panel===side) await side.locator(":scope > button").click();
+  }
   // Keep a dialog open while the window is hidden. A revoked account must
   // never see that preview, even while the next session read is pending.
   await source(2).locator(".file-chip").click();
@@ -192,7 +218,8 @@ try {
   assert.equal(await page.locator(".file-body").count(),0);
   assert.equal(writes.length,5);
   assert.equal(lookups.length,1);
-  assert.equal(opened.length,4);
+  assert.equal(opened.length,5);
+  assert.deepEqual(opened[3],{parentId:original.parentId,assetId:original.assetId});
   assert.equal(await page.locator(".message").count(),0);
   assert.deepEqual(errors,[]);
   console.log(width,"B2 simulated port PASS",writes.length,"writes",lookups.length,"readback",opened.length,"exact reads including pre-hide dialog");

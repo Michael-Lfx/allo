@@ -446,3 +446,66 @@ test("W05 an unavailable exit probe permits reads only until a new explicit clea
   expect(app.view.session?.state).toBe("signedOut");
   app.stop();
 });
+
+test("LIB01 original lookup skips forwarded copies and wrong uploads, pauses and resumes beyond 20 pages",async()=>{
+  const {app,replies,calls,listeners}=harness();
+  const tasks=data("D2").tasks;
+  replies.pa_snapshot_get=()=>data("D2");
+  await app.start();
+  const count=listeners.size;
+  const uploadId=data("F2").uploadId;
+  const message={messageId:"m",origin:"user",text:"file",uploadIds:[uploadId],assets:[],
+    turnId:null,replyTo:null,createdAt:"2026-01-01T00:00:00Z"};
+  let reads=0;
+  replies.pa_messages_get=()=>{
+    reads++;
+    if (reads<20) return {items:[],nextCursor:String(reads)};
+    if (reads===20) return {items:[{...message,taskId:null,uploadIds:[]}],nextCursor:null};
+    if (reads===21) return {items:[{...message,taskId:tasks[0].taskId,origin:"forward"}],nextCursor:null};
+    return {items:[{...message,taskId:tasks[1].taskId}],nextCursor:null};
+  };
+  const search=app.locateUpload("m",uploadId,new AbortController().signal);
+  expect((await search.next()).done).toBe(false);
+  expect(reads).toBe(20);
+  expect(await search.next()).toEqual({done:true,value:{taskId:tasks[1].taskId}});
+  expect(listeners.size).toBe(count);
+  expect(calls).not.toContain("pa_input_submit");
+  app.stop();
+});
+
+test("LIB01 cancel, identity change and repeated cursor stop original lookup",async()=>{
+  for (const mode of ["cancel","logout","cycle","expired"]) {
+    const {app,replies}=harness();
+    await app.start();
+    const abort=new AbortController();
+    let reads=0;
+    replies.pa_messages_get=()=>{
+      reads++;
+      if(mode==="cancel") abort.abort();
+      if(mode==="logout") app.stop();
+      if(mode==="expired" && reads===2) return {...cases.find((c:{caseId:string})=>c.caseId==="D5").response.error,code:"CURSOR_EXPIRED"};
+      return {items:[],nextCursor:reads===3?null:"same"};
+    };
+    const result=app.locateUpload("m",data("F2").uploadId,abort.signal).next();
+    if(mode==="cycle") await expect(result).rejects.toThrow("Repeated message cursor");
+    else expect((await result).value).toBeUndefined();
+    expect(reads).toBe(mode==="cycle"?2:mode==="expired"?3:1);
+    app.stop();
+  }
+});
+
+test("LIB01 unreadable task A cannot conceal an exact task B upload",async()=>{
+  const {app,replies}=harness();
+  replies.pa_snapshot_get=()=>data("D2");
+  await app.start();
+  const taskId=data("D2").tasks[1].taskId;
+  const uploadId=data("F2").uploadId;
+  let reads=0;
+  replies.pa_messages_get=()=>{
+    if (++reads===2) throw Error("unavailable A");
+    return {items:reads===1?[]:[{messageId:"b",taskId,origin:"user",text:"file",uploadIds:[uploadId],
+      assets:[],turnId:null,replyTo:null,createdAt:"2026-01-01T00:00:00Z"}],nextCursor:null};
+  };
+  expect((await app.locateUpload("b",uploadId,new AbortController().signal).next()).value).toEqual({taskId});
+  app.stop();
+});

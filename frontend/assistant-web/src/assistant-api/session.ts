@@ -40,10 +40,63 @@ export class SessionController {
   targetTask?:string;
   selectTask(id?:string) {
     if (id!==undefined && !this.view.snapshot?.tasks.some(t=>t.taskId===id)) return;
+    this.anchor=undefined;
     this.targetTask=id;
     this.publish({...this.view});
   }
-  anchor?:string;
+  anchor?:{taskId:string|null;messageId:string;uploadId?:string};
+
+  // LibraryItem has no taskId for uploads. Inspect public messages only, without
+  // opening other chats, attaching listeners or retaining unrelated pages.
+  async *locateUpload(messageId:string,uploadId:string,signal:AbortSignal):
+    AsyncGenerator<void,{taskId:string|null}|undefined> {
+    const gen=this.generation;
+    const active=()=>!signal.aborted && gen===this.generation && this.view.session?.state==="signedIn" && !!this.files;
+    const matches=(m:Data<"pa_messages_get">["items"][number])=>
+      m.origin==="user" && m.messageId===messageId && m.uploadIds.includes(uploadId);
+    if (!active() || !this.view.snapshot) return;
+    const targets=[null,...this.view.snapshot.tasks.map(t=>t.taskId)];
+    for (const taskId of targets)
+      if (this.chats.get(taskId)?.view.messages.some(matches)) return {taskId};
+    let pages=0;
+    let failure:Error|undefined;
+    for (const taskId of targets) {
+      let cursor:string|null=null;
+      const seen=new Set<string>();
+      let restarted=false;
+      while (true) {
+        if (!active()) return;
+        if (pages===20) {
+          yield;
+          if (!active()) return;
+          pages=0;
+        }
+        pages++;
+        let page:Data<"pa_messages_get">|undefined;
+        try { page=await this.read("pa_messages_get",{taskId,cursor}); }
+        catch (error) {
+          if (!active()) return;
+          if (!restarted && cursor && error instanceof Error && error.message==="CURSOR_EXPIRED") {
+            restarted=true;
+            seen.clear();
+            cursor=null;
+            // Resume with the first page of this conversation.
+            continue;
+          }
+          failure=error instanceof Error?error:Error("Messages unavailable");
+          break;
+        }
+        if (!active() || !page) return;
+        if (page.items.some(m=>m.taskId!==taskId)) throw Error("Wrong conversation");
+        if (page.items.some(matches)) return {taskId};
+        cursor=page.nextCursor;
+        if (!cursor) break;
+        if (seen.has(cursor)) { failure=Error("Repeated message cursor"); break; }
+        seen.add(cursor);
+      }
+    }
+    if (failure) throw failure;
+  }
   files?:FileStore;
   inputs?:InputQueue;
   private taskFeatures=new Map<string,Data<"pa_capabilities_get">["features"]>();

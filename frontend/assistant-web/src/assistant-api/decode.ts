@@ -89,7 +89,10 @@ const upload=z.object({uploadId:z.uuidv7().lowercase(),name:id,
 const selection=z.object({selectionId:id,name:id});
 export const selected=z.object({v:z.literal(1),epoch:id,selections:z.array(selection)});
 const libraryItem=z.discriminatedUnion("kind",[
-  z.object({kind:z.literal("upload"),messageId:id,ref:upload.refine(u=>u.state==="accepted")}),
+  // The producer retains a failed/failed placeholder when a linked copy is
+  // unavailable. Keep the source link. pa_upload_open still requires accepted.
+  z.object({kind:z.literal("upload"),messageId:id,ref:upload.refine(u=>
+    u.state==="accepted" || (u.state==="failed" && u.parseState==="failed"))}),
   z.object({kind:z.literal("output"),messageId:id,ref:asset}),
 ]);
 const previewText=z.string().refine(text=>text.length<=2097152 && new TextEncoder().encode(text).length<=2097152);
