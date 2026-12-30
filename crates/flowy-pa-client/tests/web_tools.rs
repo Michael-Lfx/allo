@@ -140,6 +140,16 @@ impl Site {
                         "text/html",
                         "<body><p>21</p><p>℃</p><table><tr><td>18</td><td>℃</td></tr><tr><td>https://a.test</td><td>/x</td></tr></table><p><span>19</span><br><small>℃</small></p><p><span>20</span><span hidden>secret</span><small>℃</small></p><p><span>https://b.test</span><script>x()</script><span>/y</span></p><p><span>17</span><span>24</span></p></body>",
                     ),
+                    "/pre-html" => (
+                        "200 OK",
+                        "text/html",
+                        "<body><p><span>21</span><small>℃</small></p><pre><code><span class='kw'>fn</span> <span class='fn'>main</span>() {\n    <span class='kw'>let</span> x = <span>1</span>;\n\n    <span>println!</span>(\"{x}\");<br>    <span>done</span>();\n}<span hidden>secret</span><script>x()</script>\n</code></pre><p>End</p></body>",
+                    ),
+                    "/pre-empty" => (
+                        "200 OK",
+                        "text/html",
+                        "<body><pre>  \n\t<br>  </pre></body>",
+                    ),
                     url if url.starts_with("/search?q=fallback") => {
                         let list = format!("{hit_rate}\n{hit_a}\n{hit_b}");
                         let response = format!(
@@ -1093,4 +1103,37 @@ async fn inline_html_preserves_inline_text_without_merging_boundaries() {
     );
     assert!(!boundary.text.contains("secret"));
     assert!(!boundary.text.contains("x()"));
+}
+
+#[tokio::test]
+async fn preformatted_html_preserves_code_lines_and_rejects_blank_pre() {
+    let (site, token) = (Site::serve().await, CancellationToken::new());
+    let tools = site.tools();
+    let pre_url = site.base.join("pre-html").unwrap();
+    let page = tools.fetch(pre_url.as_str(), &token).await.unwrap();
+    assert_eq!(
+        (page.original_url.as_str(), page.final_url.as_str()),
+        (pre_url.as_str(), pre_url.as_str())
+    );
+    assert!(!page.truncated);
+    assert_eq!(
+        page.text,
+        concat!(
+            "21℃\n",
+            "fn main() {\n",
+            "    let x = 1;\n",
+            "\n",
+            "    println!(\"{x}\");\n",
+            "    done();\n",
+            "}\n",
+            "End",
+        )
+    );
+    assert!(!page.text.contains("secret"));
+    assert!(!page.text.contains("x()"));
+    let empty_url = site.base.join("pre-empty").unwrap();
+    assert_eq!(
+        tools.fetch(empty_url.as_str(), &token).await.err(),
+        Some(WebError::NoBody)
+    );
 }
