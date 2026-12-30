@@ -34,6 +34,10 @@ try {
 
     const header = page.locator("[data-concierge-header]");
     assert.equal(await header.count(),1);
+    if (hasTouch) {
+      const menuLayer = await page.locator("[data-mobile-header]").evaluate(el => Number(getComputedStyle(el).zIndex));
+      assert.ok(menuLayer > await header.evaluate(el => Number(getComputedStyle(el).zIndex)));
+    }
     const viewport = page.viewportSize();
     const chat = await page.locator(".chat-panel").boundingBox();
     assert.equal(chat.x + chat.width, viewport.width);

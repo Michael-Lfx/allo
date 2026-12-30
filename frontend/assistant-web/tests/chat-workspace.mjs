@@ -43,6 +43,7 @@ try {
     const reply = page.locator('.chat-page [data-origin="main"]');
     await reply.locator('[data-streamdown="strong"]').filter({ hasText: "Local" }).waitFor();
     assert.equal(await reply.locator("img,iframe,script,a").count(), 0);
+    assert.equal(await page.locator(".chat-page .output-files:empty:visible").count(),0);
     const bubble = reply.locator("[data-chat-bubble]");
     const fence = reply.locator('[data-chat-code-block="code"]');
     const header = fence.getByRole("button", { name: "js", exact: true });

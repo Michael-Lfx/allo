@@ -55,6 +55,7 @@
 
 .drop-overlay {position:absolute;inset:0;background:var(--background);border:2px dashed var(--ring);pointer-events:none;z-index:1;display:grid;place-items:center;}
 .output-files {display:flex;align-items:center;flex-wrap:wrap;gap:.35rem;font-size:.85rem;overflow-wrap:anywhere;}
+.output-files:empty {display:none;}
 .output-files:not(:empty) {margin-block:.6rem;}
 .file-chip {max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere;}
 .preferences-dialog.file-view {width:min(52rem,94vw);max-width:94vw;overflow-wrap:anywhere;}
