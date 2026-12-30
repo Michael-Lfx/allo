@@ -1,3 +1,4 @@
+import { ChatEdgeBlur } from "./ChatEdgeBlur";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@flowy/design-system";
@@ -48,6 +49,7 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
   const padding=taskId===null ? "pb-[calc(var(--rome-safe-area-bottom)+0.5rem)]"
     : "pb-[calc(var(--rome-safe-area-bottom)+1rem)] md:pb-[calc(var(--rome-safe-area-bottom)+1.5rem)]";
   return <div data-chat-floor className={"pointer-events-none sticky bottom-0 z-10 shrink-0 px-3 md:px-6 max-md:pointer-events-auto max-md:bg-chat-canvas "+padding}>
+    <ChatEdgeBlur edge="bottom" />
     <div className="compose-area group/composer pointer-events-auto relative mx-auto max-w-5xl" {...drop.handlers}>
       {drop.over && <DropOverlay/>}
       {hidden && tray}

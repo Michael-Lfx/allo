@@ -38,6 +38,8 @@
       "checking": "Checking…"
     }
   },
+  "libraryEmpty": "No files yet",
+  "libraryLoading": "Loading files…",
   "library": "Library",
   "usage": "Usage",
   "text": "Text",

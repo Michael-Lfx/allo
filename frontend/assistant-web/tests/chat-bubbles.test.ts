@@ -49,3 +49,10 @@ test("V03 Rome bubble and main empty state only change the design system import"
       read("frontend/rome/packages/web/src/components/chat/"+file).replace("@/lib/utils","@flowy/design-system"));
   }
 });
+
+test("V03 time separators mark the first message, one-hour gaps and day boundaries",()=>{
+  const messages=["2026-03-01T21:30:00","2026-03-01T22:00:00","2026-03-01T23:00:00","2026-03-01T23:59:00","2026-03-02T00:01:00","invalid"]
+    .map((createdAt,i)=>({...request,createdAt,messageId:String(i)}));
+  const html=renderToStaticMarkup(createElement(ConciergeTranscript,{messages}));
+  expect(html.match(/<p [^>]*><time/g)).toHaveLength(3);
+});

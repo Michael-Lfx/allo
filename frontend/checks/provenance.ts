@@ -27,7 +27,6 @@ const localFiles = new Set([
   "frontend/assistant-web/src/assistant-api/task.ts",
   "frontend/assistant-web/src/assistant-api/transcript.ts",
   "frontend/assistant-web/src/i18n.ts",
-  "frontend/assistant-web/src/library/Library.tsx",
   "frontend/assistant-web/src/main.tsx",
   "frontend/assistant-web/src/mount.tsx",
   "frontend/assistant-web/src/reader/static.ts",

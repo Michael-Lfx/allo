@@ -603,7 +603,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsTabPage.tsx",
     "target": "frontend/assistant-web/src/shell/SettingsDialog.tsx",
-    "changes": "General page and unchanged appearance selectors with PA theme, locale, scale and account. No cloud-only settings.",
+    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -1229,6 +1229,38 @@
     "target": "frontend/assistant-web/src/chat/ConciergeQuickBar.tsx",
     "changes": "Bind text availability, library and task selection",
     "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/files-pane.tsx",
+    "target": "frontend/assistant-web/src/library/Library.tsx",
+    "changes": "Adapt search, scroll area and empty states to PA library",
+    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/settings-flat.css",
+    "target": "frontend/assistant-web/src/shell/settings-flat.css",
+    "changes": "Scope flat settings rows to the dialog",
+    "tests": "frontend/assistant-web/tests/settings-dialog.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatEdgeBlur.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatEdgeBlur.tsx",
+    "changes": "Use PA design system and local timestamps",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeTimeSeparator.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeTimeSeparator.tsx",
+    "changes": "Use PA design system and local timestamps",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   }
 ]

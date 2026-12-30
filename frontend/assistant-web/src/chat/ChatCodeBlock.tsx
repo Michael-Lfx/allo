@@ -32,7 +32,8 @@ export function ChatCodeBlock({ children }: ComponentProps<"pre">) {
         open={open}
         onOpenChange={setOpen}
         title={<span className="truncate text-aux text-muted-foreground">{language ?? t("message.code", "Code")}</span>}
-        bodyClassName="relative [&_[data-streamdown=code-block-body]]:pr-8"
+        bodyClassName="relative"
+        className="group/code relative [&>button]:pr-9"
       >
         {open && (code ? cloneElement(code, { "data-block": "true" }) : children)}
         {open && complete && source && (
@@ -41,7 +42,7 @@ export function ChatCodeBlock({ children }: ComponentProps<"pre">) {
             label={copied ? t("message.copied") : t("message.copyCode", "Copy code")}
             icon={copied ? <Check /> : <Copy />}
             size="xs"
-            className="absolute top-1 right-1 bg-surface text-muted-foreground hover:text-foreground"
+            className="absolute bottom-full right-1 -translate-y-0.5 text-muted-foreground hover:text-foreground [@media(hover:hover)]:opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100"
             onClick={() => void copy(source)}
           />
         )}
