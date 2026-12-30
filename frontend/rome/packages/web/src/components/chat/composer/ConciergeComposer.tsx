@@ -1,0 +1,619 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { ArrowUp, Paperclip, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import type {
+  ChatComposerHandle,
+  ChatComposerSendControls,
+  ChatComposerSnapshot,
+} from "@/components/chat/ChatComposer";
+import { useSettings } from "@/hooks/use-settings";
+import { useCoarsePointer } from "@/hooks/use-coarse-pointer";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { DEFAULT_PROJECT_NAME, DEFAULT_REASONING_EFFORT } from "@/lib/chat-constants";
+import { isReasoningEffort } from "@/lib/chat-helpers";
+import { randomUUID } from "@/lib/random-uuid";
+import type { ChatErrorNotice, PendingUpload } from "@/lib/chat-types";
+import { NEW_TOPIC_DRAFT } from "@/lib/chat-draft-storage";
+import { cn } from "@/lib/utils";
+import {
+  clampTextareaHeight,
+  ComposerStreamError,
+  handleFieldKeyDown,
+  pasteFiles,
+  TEXTAREA_MAX_HEIGHT,
+} from "./composer-field";
+import { ReplyBar } from "../reply/ReplyBar";
+import { commentFormField, useReplyDraft } from "../reply/reply-draft";
+import { PendingUploadsList } from "./PendingUploadsList";
+import { uploadsTooLarge, usePendingAttachments } from "./use-pending-attachments";
+import { useFittedPlaceholder } from "./use-fitted-placeholder";
+import { useSlashSkill } from "./use-slash-skill";
+import { SkillCommandChip, type SkillSelection } from "./SkillCommandChip";
+import { SlashSkillMenu } from "./SlashSkillMenu";
+import { useChatDraft, useSaveDraftField } from "./use-chat-draft";
+import { useSlotTap } from "./use-slot-tap";
+import { useVoiceConversation } from "./use-voice-conversation";
+import { PHONE_WIDE } from "@/lib/media-query";
+import { setCallFolded } from "@/lib/voice-conversation/call";
+import type { ConversationStopReason } from "@/lib/voice-conversation/conversation";
+import { spokenInsertion, useVoiceInput } from "./use-voice-input";
+import { VoiceInputButton, VoiceInputNotice, VoiceInputWaveform } from "./VoiceInputControl";
+import { VoiceInputSpokenText } from "./VoiceInputSpokenText";
+import type { DraftComment, ReplyTarget } from "../reply/reply-draft";
+
+export interface ConciergeComposerProps {
+  /** The box look; the floating mount adds its blur and translucency. */
+  boxClassName?: string;
+  /** Whether a turn is running. Sending still works: the next message interrupts. */
+  isStreaming?: boolean;
+  onStop?: () => void;
+  streamError?: string | ChatErrorNotice | null;
+  /** An open topic chat's own name, which the placeholder says it is a message "in". Unset in the main chat. */
+  chatName?: string | null;
+  /** Replaces the default or topic placeholder while a chain is in focus. */
+  placeholder?: string;
+  /** The chat whose draft the field keeps. A topic chat not started yet, one with `startChat`, keeps its draft as the new topic's. */
+  chatId?: string | null;
+  /** What a voice conversation has heard of the guardian and not sent yet, empty once sent. */
+  onVoiceHeard?: (text: string) => void;
+  /** A voice conversation sent the guardian's turn as the message `inputId`. */
+  onVoiceTurn?: (text: string, inputId: string) => void;
+  /** A voice conversation ended on its own, for `reason`. */
+  onVoiceStopped?: (reason: ConversationStopReason) => void;
+  /** The guardian starts a voice conversation. */
+  onVoiceStart?: () => void;
+  /** Creates the chat a draft's voice conversation talks in, and answers its id. */
+  startChat?: () => Promise<string>;
+  /**
+   * True while the host keeps the composer on the page but out of sight, as in
+   * share mode or under a pane: a voice conversation here goes on, and the
+   * shell's line shows it.
+   */
+  voiceControlsHidden?: boolean;
+  /**
+   * A box for plain text only, as a visitor chat's: no files, `/`
+   * skills or voice conversation. Dictation stays, where the person may use it.
+   */
+  textOnly?: boolean;
+  onSend: (
+    snapshot: ChatComposerSnapshot,
+    controls: ChatComposerSendControls,
+  ) => void | Promise<void>;
+}
+
+/**
+ * The Concierge chat's composer: one line of text between a paperclip and Send,
+ * which shows once there is something to send. A voice conversation, started
+ * from the chat's header, has its controls there; the box stays as it is.
+ * The paperclip opens the file picker. The chat's model is in the quick bar
+ * below. It sends what `ChatComposer` sends, so the chat posts its turns the
+ * same way.
+ */
+export const ConciergeComposer = forwardRef<ChatComposerHandle, ConciergeComposerProps>(
+  function ConciergeComposer(
+    {
+      boxClassName,
+      isStreaming = false,
+      onStop,
+      streamError,
+      chatName,
+      placeholder,
+      chatId,
+      onVoiceHeard,
+      onVoiceTurn,
+      onVoiceStopped,
+      onVoiceStart,
+      startChat,
+      voiceControlsHidden = false,
+      textOnly = false,
+      onSend,
+    },
+    ref,
+  ) {
+    const { t } = useTranslation("chat");
+    const replyDraft = useReplyDraft();
+    const { data: settings } = useSettings();
+    const coarsePointer = useCoarsePointer();
+    const phoneWide = useMediaQuery(PHONE_WIDE);
+    // Sent as in every other chat; the server runs a Concierge chat at its own effort.
+    const reasoningEffort = isReasoningEffort(settings?.webchatReasoningEffort)
+      ? settings.webchatReasoningEffort
+      : DEFAULT_REASONING_EFFORT;
+
+    const draft = useChatDraft(chatId ?? (startChat ? NEW_TOPIC_DRAFT : null));
+    const { text: inputText, setText: setInputText, sendEnded, save: saveDraft } = draft;
+    const [draftSkill, setDraftSkill] = useState<SkillSelection | null>(
+      () => draft.saved?.skill ?? null,
+    );
+    const {
+      uploads: pendingUploads,
+      set: setPendingUploads,
+      removeSent: removeSentUploads,
+      inFlight: uploadInFlight,
+      inFlightRef: uploadInFlightRef,
+      progress: uploadProgress,
+      add: addPendingFiles,
+      remove: removePendingUpload,
+      cancel: cancelUpload,
+      track: trackUpload,
+    } = usePendingAttachments(draft.saved?.uploads);
+    useSaveDraftField(saveDraft, "uploads", pendingUploads);
+    useSaveDraftField(saveDraft, "skill", draftSkill);
+    const textareaRef = useRef<HTMLTextAreaElement>(null);
+    // An open topic chat's own name, shortened to fit the box's one line.
+    const namedPlaceholder = useFittedPlaceholder(textareaRef, chatName, (name) =>
+      t("concierge.placeholderIn", { name }),
+    );
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const textareaFocusedAtPressRef = useRef(false);
+    const skillPicker = useSlashSkill({
+      inputText,
+      setInputText,
+      setDraftSkill,
+      textareaRef,
+      uploadInFlightRef,
+    });
+    // The last failed send, so a retry of the same input reuses its inputId.
+    const failedSendRef = useRef<{
+      inputId: string;
+      text: string;
+      uploads: PendingUpload[];
+      skill: SkillSelection | null;
+      /** The comments it carried, as they are sent. */
+      comments: string;
+    } | null>(null);
+
+    const voice = useVoiceInput({
+      textareaRef,
+      value: inputText,
+      setValue: setInputText,
+      notice: draft.notice,
+      setNotice: draft.setNotice,
+      keepDraft: draft.keep,
+      onSend: () => void runSendRef.current(),
+    });
+    const runSendRef = useRef<() => Promise<void>>(async () => {});
+    // The page's voice conversation with the Concierge, as this chat sees it.
+    // Its controls are in the chat's header. Leaving the chat does not end it.
+    const conversation = useVoiceConversation({
+      chatId,
+      onTurn: onVoiceTurn,
+      onStopped: onVoiceStopped,
+      startChat,
+      hidden: voiceControlsHidden,
+      // Words the conversation ended before sending wait in the field, for the
+      // guardian to send or not. They are saved as the draft at once, as the
+      // field may be going away with the chat.
+      onUnsent: (text) => {
+        const next = inputText + spokenInsertion(inputText, text);
+        draft.keep(next);
+        setInputText(next);
+      },
+    });
+    // The guardian's words not sent yet, for the chat to show as they grow.
+    const voiceHeard = conversation.heard;
+    // A composer going away, as when the chat is archived, takes the words with it.
+    useEffect(() => {
+      onVoiceHeard?.(voiceHeard);
+      return () => onVoiceHeard?.("");
+    }, [voiceHeard, onVoiceHeard]);
+    const voiceActiveRef = useRef(false);
+    voiceActiveRef.current = voice.active;
+
+    // Programmatic clears fire no `input` event, so resize on every change.
+    useLayoutEffect(() => {
+      if (textareaRef.current) clampTextareaHeight(textareaRef.current);
+    }, [inputText]);
+
+    const invokeOnSend = useCallback(
+      (snapshot: ChatComposerSnapshot) =>
+        trackUpload(snapshot.uploads, (controls) => onSend(snapshot, controls)),
+      [onSend, trackUpload],
+    );
+
+    const snapshotOf = useCallback(
+      (
+        text: string,
+        uploads: PendingUpload[],
+        inputId?: string,
+        replyTo?: ReplyTarget,
+        skillName?: string,
+        comments?: DraftComment[],
+      ): ChatComposerSnapshot => ({
+        text,
+        uploads,
+        reasoningEffort,
+        // A session keeps its project; the field is only read for a draft.
+        projectPath: DEFAULT_PROJECT_NAME,
+        inputId,
+        replyTo,
+        skillName,
+        comments,
+        // During a voice conversation a message joins the turn Rome is
+        // answering, or waits for it, rather than cutting off what it says.
+        ...(conversation.active ? { priority: "next" as const } : {}),
+      }),
+      [reasoningEffort, conversation.active],
+    );
+
+    const runSend = useCallback(async () => {
+      if (uploadInFlightRef.current || voice.active) return;
+      const text = inputText.trim();
+      const rawText = inputText;
+      const uploads = pendingUploads;
+      const skill = draftSkill;
+      const comments = replyDraft?.comments ?? [];
+      if (!text && uploads.length === 0 && !skill && comments.length === 0) return;
+      if (uploadsTooLarge(uploads)) return;
+      const failed = failedSendRef.current;
+      // An edited comment is a new message, so it takes a new input id.
+      const sentComments = commentFormField(comments);
+      const inputId =
+        failed &&
+        failed.text === text &&
+        failed.uploads === uploads &&
+        failed.skill === skill &&
+        failed.comments === sentComments
+          ? failed.inputId
+          : randomUUID();
+      // Text alone clears at once and comes back on failure. Attachments keep
+      // the text on screen until the server accepts the upload.
+      voice.dismissNotice();
+      conversation.dismissStopped();
+      const clearsOptimistically = uploads.length === 0;
+      const replyTo = replyDraft?.target ?? undefined;
+      // The draft's change count once this send cleared it: a failed send
+      // puts its reply back only if the guardian changed nothing since.
+      let clearedAt: number | undefined;
+      if (clearsOptimistically) {
+        setInputText("");
+        setPendingUploads([]);
+        setDraftSkill(null);
+        clearedAt = replyDraft?.clear();
+      }
+      try {
+        await invokeOnSend(snapshotOf(text, uploads, inputId, replyTo, skill?.name, comments));
+        failedSendRef.current = null;
+        if (!clearsOptimistically) {
+          // A comment or reply picked while the upload ran was not sent, so it stays.
+          replyDraft?.clearSent?.(replyTo, comments);
+          removeSentUploads(uploads);
+          setInputText((current) => (current === rawText ? "" : current));
+          sendEnded({ text: rawText, uploads, skill, reply: replyTo, comments }, true);
+          setDraftSkill((current) => (current === skill ? null : current));
+        }
+      } catch {
+        failedSendRef.current = {
+          inputId,
+          text,
+          uploads,
+          skill,
+          comments: sentComments,
+        };
+        if (clearsOptimistically) {
+          // Text typed or dictated while the send was pending is newer than
+          // what failed. Dictated words are not in the field until listening ends.
+          setInputText((current) => (current === "" && !voiceActiveRef.current ? text : current));
+          sendEnded({ text, skill, reply: replyTo, comments }, false);
+          setPendingUploads(uploads);
+          setDraftSkill(skill);
+          if (replyTo || comments.length > 0) replyDraft?.restore(replyTo, clearedAt, comments);
+        }
+      }
+    }, [
+      sendEnded,
+      inputText,
+      pendingUploads,
+      setPendingUploads,
+      removeSentUploads,
+      draftSkill,
+      invokeOnSend,
+      snapshotOf,
+      replyDraft,
+      voice.active,
+      conversation.dismissStopped,
+    ]);
+    runSendRef.current = runSend;
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => textareaRef.current?.focus(),
+        insertText: (text, options) => {
+          // The field is the dictation's while it listens.
+          if (uploadInFlightRef.current || voiceActiveRef.current) return;
+          setInputText(text);
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            if (options?.focus !== false) el.focus();
+            el.setSelectionRange(text.length, text.length);
+          });
+        },
+        setSkillSelection: (skill) => {
+          if (uploadInFlightRef.current) return;
+          setDraftSkill(skill);
+          skillPicker.close();
+        },
+        addFiles: addPendingFiles,
+        submit: (text, options) => {
+          const trimmed = text.trim();
+          const skillName = options?.skillName ?? draftSkill?.name;
+          if (uploadInFlightRef.current || (!trimmed && pendingUploads.length === 0 && !skillName))
+            return;
+          const uploads = pendingUploads;
+          void invokeOnSend(snapshotOf(trimmed, uploads, undefined, undefined, skillName))
+            .then(() => removeSentUploads(uploads))
+            .catch(() => {
+              // The chat shows the error; the inputs stay for a retry.
+            });
+        },
+        getMetadataSnapshot: () => ({ reasoningEffort }),
+        // A hidden composer stops listening. A voice conversation goes on, as
+        // under any other page, and its controls are back with the composer.
+        stopVoiceInput: voice.stop,
+        // Dictation and the conversation would share the microphone.
+        startVoiceConversation: () => {
+          voice.stop();
+          // The keyboard would cover the chat under the call's card.
+          if (phoneWide) textareaRef.current?.blur();
+          onVoiceStart?.();
+          conversation.start();
+        },
+      }),
+      [
+        voice.stop,
+        onVoiceStart,
+        conversation.start,
+        phoneWide,
+        addPendingFiles,
+        removeSentUploads,
+        pendingUploads,
+        invokeOnSend,
+        snapshotOf,
+        reasoningEffort,
+        draftSkill,
+        skillPicker.close,
+      ],
+    );
+
+    const empty =
+      !inputText.trim() &&
+      pendingUploads.length === 0 &&
+      !draftSkill &&
+      !replyDraft?.comments?.length;
+    // Send's place, at the row's end, holds Send once there is something to
+    // send, during a voice conversation too, or Stop while a turn runs.
+    const tapSlot = useSlotTap();
+    const sendLabel = isStreaming ? t("composer.sendWhileRunningTitle") : t("composer.sendTitle");
+
+    return (
+      <>
+        <ComposerStreamError error={streamError} />
+        {conversation.stopped ? (
+          <p role="status" className="mb-2 text-center text-ui text-muted-foreground">
+            {t(`voiceConversation.stopped.${conversation.stopped}`)}
+          </p>
+        ) : null}
+        <form
+          data-chat-composer-box
+          className={cn("relative z-10", boxClassName)}
+          onSubmit={(event) => event.preventDefault()}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(event) => {
+              addPendingFiles(Array.from(event.target.files ?? []));
+              event.target.value = "";
+            }}
+          />
+          <ReplyBar />
+          <VoiceInputNotice notice={voice.notice} asking={voice.asking} />
+          {draftSkill && (
+            <div className="mb-2 flex min-w-0">
+              <SkillCommandChip
+                skill={draftSkill}
+                onRemove={uploadInFlight ? undefined : () => setDraftSkill(null)}
+              />
+            </div>
+          )}
+          <div className="flow-root empty:hidden">
+            <PendingUploadsList
+              uploads={pendingUploads}
+              onRemove={removePendingUpload}
+              disabled={uploadInFlight}
+              uploadProgress={uploadInFlight ? uploadProgress : undefined}
+            />
+          </div>
+          {/* While voice input is on, the field takes the whole first row and the
+              controls wrap below it, beside the waveform. The field keeps its
+              place in the tree, so focus and the words heard so far stay. */}
+          <div
+            className={cn(
+              // A phone's controls each fill a 44px touch box, so their
+              // gaps shrink to leave the text more of the row.
+              "flex items-end gap-2 [@media(hover:none)]:gap-1",
+              voice.active && "flex-wrap",
+            )}
+          >
+            {textOnly ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={uploadInFlight}
+                aria-label={t("concierge.addFiles")}
+                title={t("concierge.addFiles")}
+                className="touch-target"
+                // Keep focus in the textarea: on a phone, losing it brings the quick
+                // bar back under the finger, and the tap would end on it.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip aria-hidden />
+              </Button>
+            )}
+            {/* At least as tall as the buttons beside it, with one line of text
+                centered, so the text sits on their center line until it wraps.
+                `--row-h` follows the buttons: `icon-sm`, raised to the touch
+                floor where `touch-target` applies it. On its own row while
+                voice input is on, the text starts where the paperclip below
+                draws: it is centered in a `--row-h` wide button and its strokes
+                begin about 5px left of that center. */}
+            <div
+              className={cn(
+                "relative flex min-w-0 flex-1 items-center [--row-h:var(--control-h-sm)] [@media(hover:none)]:[--row-h:max(var(--control-h-sm),var(--rome-size-44,2.75rem))]",
+                voice.active && "order-first basis-full pl-[calc(var(--row-h)/2-0.3125rem)]",
+              )}
+              style={{ minHeight: "var(--row-h)" }}
+            >
+              <SlashSkillMenu
+                ref={skillPicker.menuRef}
+                open={skillPicker.open && !uploadInFlight}
+                onOpenChange={(next) => {
+                  if (uploadInFlightRef.current) return;
+                  skillPicker.onOpenChange(next);
+                }}
+                query={skillPicker.query}
+                onSelect={skillPicker.accept}
+                anchor={
+                  <textarea
+                    ref={textareaRef}
+                    value={inputText}
+                    onChange={(event) => {
+                      if (uploadInFlightRef.current) return;
+                      voice.noticeEdited();
+                      setInputText(event.target.value);
+                      if (!textOnly) {
+                        skillPicker.update(event.target.value, event.target.selectionEnd);
+                      }
+                    }}
+                    onSelect={(event) => {
+                      if (textOnly) return;
+                      const el = event.currentTarget;
+                      skillPicker.update(el.value, el.selectionEnd);
+                    }}
+                    // On a phone the keyboard needs the room the call's card takes.
+                    onFocus={() => {
+                      if (conversation.active && phoneWide) setCallFolded(true);
+                    }}
+                    onInput={(event) => clampTextareaHeight(event.currentTarget)}
+                    onKeyDown={(event) =>
+                      handleFieldKeyDown(event, {
+                        menus: [skillPicker],
+                        replyDraft,
+                        enterSends: !coarsePointer,
+                        voice,
+                        send: () => void runSend(),
+                      })
+                    }
+                    onPaste={(event) => {
+                      if (!textOnly) pasteFiles(event, addPendingFiles);
+                    }}
+                    placeholder={
+                      placeholder ??
+                      (pendingUploads.length > 0
+                        ? t("composer.placeholderWithUploads")
+                        : (namedPlaceholder ?? t("concierge.placeholder")))
+                    }
+                    rows={1}
+                    className="block w-full resize-none border-0 bg-transparent text-composer text-foreground placeholder:truncate placeholder:text-subtle-foreground focus:outline-none"
+                    style={{
+                      minHeight: "1lh",
+                      maxHeight: `${TEXTAREA_MAX_HEIGHT}px`,
+                    }}
+                    disabled={uploadInFlight}
+                    readOnly={voice.active}
+                  />
+                }
+              />
+              <VoiceInputSpokenText textareaRef={textareaRef} preview={voice.preview} />
+            </div>
+            {voice.state === "listening" ? (
+              <VoiceInputWaveform level={voice.level} className="flex-1 self-center" />
+            ) : voice.active ? (
+              <div aria-hidden className="flex-1" />
+            ) : null}
+            {/* No new dictation while a conversation runs in any chat: both would use the
+                microphone. One already under way keeps its stop. */}
+            {voice.available && (voice.active || (!conversation.running && !uploadInFlight)) ? (
+              <VoiceInputButton
+                state={voice.state}
+                // Send's place empties as a send clears the field, which can
+                // bring voice input under the second tap of a double tap.
+                onToggle={() => tapSlot("listen", voice.toggle)}
+              />
+            ) : null}
+            {/* Hidden while voice input is on, so its square is never mistaken for voice input's. */}
+            {isStreaming && onStop && !voice.active && !conversation.active && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                onClick={() => tapSlot("stop", onStop)}
+                title={t("composer.stopGenerating")}
+                aria-label={t("composer.stopGenerating")}
+                className="touch-target"
+              >
+                <span aria-hidden="true" className="inline-block size-2.5 bg-foreground" />
+              </Button>
+            )}
+            {uploadInFlight ? (
+              <Button
+                variant="secondary"
+                size="icon-sm"
+                onClick={cancelUpload}
+                title={t("composer.cancelUpload")}
+                aria-label={t("composer.cancelUpload")}
+                className="touch-target"
+              >
+                <X aria-hidden />
+              </Button>
+            ) : !empty ? (
+              <Button
+                size="icon-sm"
+                // Keep focus in the textarea, so a phone keeps its keyboard up
+                // (see ChatComposer's Send for the full story).
+                onPointerDown={() => {
+                  textareaFocusedAtPressRef.current =
+                    document.activeElement === textareaRef.current;
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  const textarea = textareaRef.current;
+                  if (
+                    textareaFocusedAtPressRef.current &&
+                    textarea &&
+                    document.activeElement !== textarea
+                  ) {
+                    textarea.focus({ preventScroll: true });
+                  }
+                  textareaFocusedAtPressRef.current = false;
+                  tapSlot("send", () => void runSend());
+                }}
+                disabled={voice.active || uploadsTooLarge(pendingUploads)}
+                title={sendLabel}
+                aria-label={sendLabel}
+                className="touch-target"
+              >
+                <ArrowUp aria-hidden />
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      </>
+    );
+  },
+);

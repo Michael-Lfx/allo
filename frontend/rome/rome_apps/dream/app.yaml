@@ -1,0 +1,43 @@
+formatVersion: 1
+id: dream
+name: Dream
+icon: assets/icon.svg
+version: 0.9.0
+description: Periodic self-review agent that updates memory from the guardian's mail, Rome's chats and synced personal data, fixes the guardian's apps that broke, turns repeated work into skills and tools, and removes spare git checkouts
+tagline: "Your Rome reflects on recent conversations and remembers what matters."
+hideInLauncher: true
+appRoot: dist
+
+web:
+  manifest: web/manifest.json
+  displayName: Dream
+  navLabel: Dream
+
+api:
+  entry: api/index
+
+db:
+  migrations: db/migrations
+  tablePrefix: dream
+
+agents:
+  - agents/dream.yaml
+  - agents/dream-practice.yaml
+  - agents/dream-checkout-review.yaml
+  - agents/skill-review.yaml
+
+actions:
+  - actions/dream
+  - actions/skill-review
+  - actions/get-webchat-conversations
+  - actions/get-mail
+  - actions/get-account-chats
+  - actions/get-action-logs
+  - actions/search-chats
+  - actions/list-memory-files
+  - actions/read-memory-file
+  - actions/write-memory-file
+  - actions/edit-memory-file
+
+hooks:
+  - hooks/app-started

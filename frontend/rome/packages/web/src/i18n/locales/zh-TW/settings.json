@@ -1,0 +1,1282 @@
+{
+  "gemini": {
+    "connect": "登入 Gemini",
+    "notice": "OpenCode 使用你的個人 Google AI Ultra 方案。Google 可能儲存和人工稽核聊天上下文以改進模型，請勿傳送敏感資料。Google 名單中有 OpenCode，沒有 Rome。如果這種用法不符合規則，你可能永久失去這項功能。",
+    "open": "通過 Google 登入",
+    "instructions": "登入後，如果瀏覽器提示無法存取 127.0.0.1，請複製那個分頁的完整網址並貼上到下方。不要發到聊天裡。",
+    "redirect": "完整回撥網址",
+    "new": "新增聊天，選擇 Gemini 4 Neon",
+    "cleanup": "可能還有其他登入帳號，Gemini 已停用。請逐一登出後重新登入。",
+    "blocked": "已連線，但 Gemini 4 Neon 暫不可用。",
+    "failed": "登入失敗，請使用符合條件的個人 Google AI Ultra 帳號重試。",
+    "insecure": "請使用安全的私人瀏覽器連線。",
+    "disconnect": "退出 Gemini 登入？",
+    "removeNote": "OpenCode 會移除本機登入並向 Google 請求撤銷授權，其他裝置上的 OpenCode 也可能因此斷開。",
+    "disconnectFailed": "未能確認退出，請在 Google 帳號中檢查連線。"
+  },
+  "page": {
+    "title": "設定",
+    "loading": "載入設定中…",
+    "loadFailedFallback": "載入設定失敗。",
+    "retry": "重試",
+    "savedFlash": "設定已儲存",
+    "saveFailedFallback": "儲存失敗"
+  },
+  "names": {
+    "title": "名稱",
+    "guardian": "你的名字",
+    "agent": "代理名稱",
+    "save": "儲存"
+  },
+  "tabs": {
+    "General": "一般",
+    "Team": "團隊",
+    "Connections": "連線",
+    "Favors": "Favors",
+    "Trust": "信任",
+    "Advanced": "進階",
+    "Devices": "裝置",
+    "This Mac": "權限"
+  },
+  "thisMac": {
+    "description": "Rome 在這台 Mac 上能用的功能和對應的系統權限。",
+    "rows": {
+      "device": {
+        "description": "執行程式、讀寫檔案、操作 app 視窗。"
+      },
+      "keepDisplayOn": {
+        "description": "Rome 可以使用這台 Mac 時，螢幕不熄滅，Mac 也不睡眠。"
+      },
+      "notifications": {
+        "title": "通知",
+        "description": "任務完成或有人提到你時顯示提醒。"
+      },
+      "microphone": {
+        "title": "麥克風",
+        "description": "用語音和 Rome 對話。"
+      },
+      "shareSelection": {
+        "title": "傳送選取文字給 Rome",
+        "description": "需要 Rome 的「輔助使用」權限。"
+      }
+    },
+    "on": "已開啟",
+    "turnOn": "開啟",
+    "waiting": "等待在系統設定中授權",
+    "denied": "已在系統設定中關閉",
+    "openSettings": "開啟系統設定",
+    "loadFailed": "無法讀取這台 Mac 的權限。",
+    "actionFailed": "無法開啟授權流程。"
+  },
+  "appearance": {
+    "title": "外觀",
+    "language": {
+      "title": "語言"
+    },
+    "theme": {
+      "title": "主題"
+    },
+    "mode": {
+      "title": "外觀模式",
+      "system": "系統",
+      "light": "淺色",
+      "dark": "深色"
+    },
+    "chatList": {
+      "title": "對話清單",
+      "chatAndAgent": "對話和 Agent",
+      "agentOnly": "僅 Agent"
+    }
+  },
+  "shortcuts": {
+    "title": "快速鍵",
+    "quickStart": {
+      "title": "快速開始",
+      "description": "在任意應用程式中開啟一個小框，給 {{name}} 發訊息",
+      "recording": "請按下快速鍵…",
+      "change": "更改快速開始的快速鍵",
+      "turnOff": "關閉快速鍵",
+      "off": "已關閉",
+      "taken": "{{key}} 現在用不了，可能被其他應用程式或系統佔用。請換一個快速鍵。",
+      "reserved": "{{key}} 已經是 Rome 的快速鍵，請換一個快速鍵。",
+      "invalid": "請用 ⌘、⌃ 或 ⌥ 加一個鍵。"
+    },
+    "pointChat": {
+      "title": "指向提問",
+      "description": "指向螢幕上的任何內容，向 {{name}} 提問",
+      "change": "更改指向提問的快速鍵",
+      "turnOff": "關閉指向提問的快速鍵"
+    },
+    "share": {
+      "title": "分享選取的文字",
+      "description": "在任意應用程式中選取文字後，用 {{app}} 開啟",
+      "turnOff": "關閉分享快速鍵"
+    }
+  },
+  "common": {
+    "close": "關閉",
+    "loading": "載入中…",
+    "save": "儲存",
+    "saving": "儲存中…",
+    "disconnect": "中斷連線",
+    "disconnecting": "中斷連線中…",
+    "connect": "連線",
+    "connecting": "連線中…",
+    "networkError": "網路錯誤，請重試。",
+    "connectionFailed": "連線失敗。",
+    "unknown": "未知",
+    "online": "線上",
+    "offline": "離線",
+    "remove": "移除",
+    "cancel": "取消"
+  },
+  "deviceConnect": {
+    "title": "連線 {{title}}",
+    "onDevice": "請在{{device}}上開啟 Rome，允許它使用 {{title}}。然後回到聊天，告訴 Agent 已連線。",
+    "notAllowed": "{{device}}的系統沒有允許 Rome 使用 {{title}}。請在該裝置的系統設定裡允許，然後回到聊天，告訴 Agent 已允許。",
+    "connected": "{{title}} 已在{{device}}上連線。回到聊天，告訴 Agent 已連線。",
+    "yourDevice": "你的裝置",
+    "retry": "重試",
+    "notAComputer": "這項連線只開啟已在用 Rome 的裝置上的一項能力，不能新增電腦，也不能讓離線的電腦重新上線。",
+    "devicesLink": "在「設定 › 裝置」裡管理電腦"
+  },
+  "connectAccount": {
+    "title": "連線帳號",
+    "intro": "連線你用來給 Rome 發訊息的帳號，Rome 就知道這個帳號的訊息來自你。在這裡取得驗證碼，再從那個帳號發給 Rome。",
+    "getCode": "取得驗證碼",
+    "getNewCode": "取得新驗證碼",
+    "asking": "正在取得驗證碼…",
+    "replaces": "新驗證碼會替換這個驗證碼，這個驗證碼隨即失效。",
+    "yourCode": "你的驗證碼",
+    "copy": "複製",
+    "copied": "已複製",
+    "copyRefused": "無法複製，請直接選取驗證碼",
+    "expiresIn": "{{time}} 後失效",
+    "expired": "這個驗證碼已過期。",
+    "stepsTitle": "發給 Rome",
+    "stepOpen": "用你要連線的帳號，開啟與 Rome 的私訊。",
+    "stepSend": "只傳送驗證碼，訊息裡不要有別的內容。",
+    "stepWait": "等 Rome 回覆帳號已連線。",
+    "warningTitle": "這個驗證碼只屬於你",
+    "warningBody": "只從你自己的帳號傳送，不要分享給任何人。誰傳送了它，誰就得到你在 Rome 的權限。",
+    "errorTitle": "無法取得驗證碼",
+    "noPerson": "這個登入不屬於這個 Rome 上的任何人。請向守護者要一個邀請連結。",
+    "discordNote": "Rome 官方 Discord bot 和 Slack app 的帳號不用驗證碼：在 設定 → 團隊 裡你的名字下面選擇「連線 Discord」或「連線 Slack」。"
+  },
+  "connections": {
+    "loading": "正在載入連線",
+    "errorTitle": "無法載入連線",
+    "emptyTitle": "暫無可用連線",
+    "connect": "連線",
+    "search": {
+      "placeholder": "搜尋連線",
+      "clear": "清除搜尋",
+      "noMatch": {
+        "all": "沒有符合「{{query}}」的服務。",
+        "add": "用網址新增"
+      }
+    },
+    "addByUrl": {
+      "add": "新增",
+      "title": "用網址新增服務",
+      "nameLabel": "名稱",
+      "urlLabel": "網址",
+      "help": "在這個服務的幫助頁裡找“MCP server URL”。",
+      "trust": "只連線你信任的服務。惡意的服務可能騙 Rome 洩露或改動你的資料。",
+      "changeLabel": "新網址",
+      "change": "更換網址",
+      "changeOf": "更換{{name}}的網址",
+      "waiting": "正在連線 {{host}}…",
+      "signInOpen": "請在開啟的分頁裡登入 {{host}}，然後回到這裡。",
+      "signInBlocked": "請先登入 {{host}}。瀏覽器沒有自動開啟登入頁。",
+      "openPage": "開啟登入頁",
+      "openPageAgain": "重新開啟登入頁",
+      "askInChat": "在聊天裡直接讓 Rome 做這些事。",
+      "showAll": "顯示全部 {{count}} 項",
+      "nothing": "這個服務沒有告訴 Rome 它能做什麼。",
+      "disconnectBody": "Rome 將無法再使用它，也會忘記它的網址。重新連線時需要再次填寫網址。",
+      "can": "Rome 可以"
+    },
+    "loadFailedFallback": "載入連線失敗。",
+    "accounts": {
+      "add": "新增帳號",
+      "addedNotShown": "帳號已連線，可在連線清單中找到。",
+      "noAgent": "無。Rome 不監聽此帳號。",
+      "agentSpeaksAs": "以此帳號的身分發言",
+      "agentAnswersForYou": "代你在此帳號上回覆",
+      "noAgentTitle": "無代理",
+      "agentNone": "Rome 不監聽此帳號",
+      "open": "開啟 {{name}}",
+      "disconnectConfirm": "中斷連線：{{name}}",
+      "disconnected": "已斷開 {{name}}。",
+      "disconnectedUnnamed": "已斷開這個帳號。",
+      "heading": "帳號",
+      "signInExpired": "登入已過期",
+      "accountUnknown": "Rome 無法確認這是哪個帳號",
+      "permissionMissing": "有權限沒有允許",
+      "needsSetup": "需要設定",
+      "search": "搜尋帳號",
+      "searchWithServers": "搜尋帳號和伺服器"
+    },
+    "tile": {
+      "connected": "已連線",
+      "attention": "需要處理",
+      "fix": "處理",
+      "fixOf": "處理 {{name}}",
+      "accounts": "{{n}} 個帳號"
+    },
+    "advanced": {
+      "github": "進階",
+      "github_app": "進階"
+    },
+    "oauth": {
+      "advanced": {
+        "github": "用 OAuth 連線整個帳號。適合你沒有權限安裝 App 的儲存庫，比如別人的開源專案。一個帳號只能用其中一種方式連線。",
+        "github_app": "安裝 Rome 的 GitHub App，只連線你選擇的儲存庫。一個帳號只能用其中一種方式連線。"
+      },
+      "githubApp": {
+        "settings": {
+          "install": "在儲存庫上安裝 Rome 的 GitHub App",
+          "personal": "核准 {{login}} 的新權限",
+          "organization": "{{login}} 的組織所有者核准新權限後才能用"
+        }
+      },
+      "shopify": {
+        "ownApp": "使用你自己的 Shopify 應用程式",
+        "installNote": "Shopify 會在新分頁中開啟，你在那裡選擇商店並授權 Rome OS。",
+        "inReview": "Shopify 還在審查 Rome OS。通過之前，Rome OS 只能連線開發測試商店。"
+      }
+    },
+    "connectService": "連線 {{name}}",
+    "connectedTo": "已連線 {{name}}。",
+    "connectedOther": "連線的是另一個帳號 {{other}}，{{account}} 沒有重新連線。",
+    "connectedOtherUnnamed": "連線的是另一個帳號，你選的帳號沒有重新連線。",
+    "reconnectService": "重新連線 {{name}}",
+    "openPlatform": "前往 {{name}} 繼續",
+    "cancelFailed": "沒能取消，它可能仍會連上。",
+    "setup": {
+      "actions": {
+        "submit": "繼續",
+        "cancel": "取消",
+        "retry": "重試",
+        "continue": "繼續",
+        "connected": "已連線",
+        "failed": "出錯了",
+        "cancelled": "已取消"
+      },
+      "forms": {
+        "added_service_account": {
+          "instructions": "這個服務不會告訴 Rome 你登入的是哪個帳號。請給這個帳號起個名字，比如你登入時用的電子郵件。之後不能修改。",
+          "fields": {
+            "account": {
+              "label": "帳號名稱"
+            }
+          }
+        },
+        "added_service_sign_in": {
+          "instructions": "這個服務不登入也能用。想用到你自己帳號裡的內容，請登入。",
+          "fields": {
+            "sign_in": {
+              "label": "登入方式",
+              "options": {
+                "yes": "登入",
+                "no": "不登入，直接使用"
+              }
+            }
+          }
+        },
+        "feishu": {
+          "mode": {
+            "fields": {
+              "mode": {
+                "label": "連線方式",
+                "description": "選擇連線方式：自動建立會透過掃描 QR 碼在你的飛書 / Lark 企業內自動建立 Rome 應用程式；手動設定則填寫已有自建應用程式的憑證。",
+                "options": {
+                  "agent-ready": "自動建立（掃描 QR 碼建立應用程式）",
+                  "manual": "手動設定（填寫 App ID 和 App Secret）"
+                }
+              },
+              "domain": {
+                "label": "服務區域",
+                "options": {
+                  "feishu": "飛書（中國大陸 · feishu.cn）",
+                  "lark": "Lark（國際版 · larksuite.com）"
+                }
+              }
+            }
+          },
+          "renew": {
+            "instructions": "選擇服務區域，並在下一步重新貼上該應用程式的 App ID 和 App Secret。",
+            "fields": {
+              "domain": {
+                "label": "服務區域",
+                "options": {
+                  "feishu": "飛書（中國大陸 · feishu.cn）",
+                  "lark": "Lark（國際版 · larksuite.com）"
+                }
+              }
+            }
+          },
+          "credentials": {
+            "instructions": "貼上你的飛書或 Lark 自建應用程式的 App ID 和 App Secret。",
+            "fields": {
+              "appId": {
+                "label": "App ID"
+              },
+              "appSecret": {
+                "label": "App Secret"
+              }
+            }
+          }
+        }
+      },
+      "views": {
+        "feishu": {
+          "preparing": {
+            "title": "正在建立應用程式",
+            "body": {
+              "preparing": "正在準備用來建立應用程式的 QR 碼…"
+            }
+          },
+          "qr": {
+            "title": "使用飛書或 Lark 掃描 QR 碼",
+            "body": {
+              "scan": "請使用飛書或 Lark 行動版應用程式掃描此 QR 碼，在你的企業中建立 Rome 應用程式。",
+              "expires": "QR 碼將於 {{expiresAt}} 過期。"
+            },
+            "links": {
+              "openCreatePage": "開啟應用程式建立頁面",
+              "qrCode": "QR 碼"
+            }
+          },
+          "finishing": {
+            "title": "正在完成設定",
+            "body": {
+              "finishing": "正在讀取機器人名稱…"
+            }
+          },
+          "connected": {
+            "title": "飛書已連線",
+            "body": {
+              "ready": "應用程式 {{appId}} 已就緒。請向機器人傳送一條私訊訊息，然後在「設定 → 連線」或「動態」中核准你的帳號。"
+            }
+          }
+        }
+      }
+    },
+    "accountGuide": {
+      "settingsTitle": "還要在 {{kind}} 裡確認",
+      "chatLinkScan": "掃描 QR 碼開啟和這個帳號的對話，試一試",
+      "rechecking": "Rome 會自己再檢查",
+      "chatLinkOpen": "開啟和這個帳號的對話"
+    },
+    "reach": {
+      "repositories": {
+        "title": "儲存庫",
+        "change": "變更儲存庫",
+        "all": "所有儲存庫",
+        "unlisted": "選定的儲存庫"
+      },
+      "pages": {
+        "title": "頁面",
+        "change": "變更頁面",
+        "unlisted": "選定的頁面",
+        "none": "沒有共享給 Rome 的頁面"
+      },
+      "untitled": "無標題",
+      "separator": "、",
+      "more": "{{names}}，另有 {{more}} 個",
+      "moreUncounted": "{{names}} 等"
+    },
+    "spaces": {
+      "heading": "Rome 在哪裡回答",
+      "direct": "私訊",
+      "unknownName": "名稱未知",
+      "on": "已開啟",
+      "off": "已關閉",
+      "repliesHere": "Rome 在這裡回答",
+      "offMeans": "關閉時，Rome 不記錄也不回答這裡的新訊息。",
+      "changeFailed": "更改沒有成功，請重試。",
+      "loadFailed": "無法載入 Rome 在哪裡回答。",
+      "retry": "重試",
+      "searchServers": "搜尋伺服器",
+      "noMatch": "沒有與「{{query}}」匹配的結果。",
+      "partialExpired": "重新連線後才能列出全部，現在只有已關閉的。",
+      "partialSilent": "{{service}} 暫時沒有回應，現在只能列出已關閉的。",
+      "silent": "暫時沒有回應",
+      "servers_one": "{{count}} 個伺服器",
+      "servers_other": "{{count}} 個伺服器",
+      "someOff": "{{servers}}，{{off}} 處已關閉"
+    }
+  },
+  "appKeys": {
+    "title": "應用程式金鑰",
+    "openLabel": "開啟應用程式金鑰",
+    "keyCount_one": "{{count}} 個金鑰",
+    "keyCount_other": "{{count}} 個金鑰",
+    "noKeysYet": "尚未新增",
+    "loading": "正在載入應用程式金鑰",
+    "errorTitle": "應用程式金鑰載入失敗",
+    "emptyTitle": "還沒有應用程式金鑰",
+    "emptyBody": "當應用程式需要時再新增金鑰——例如資料庫密碼或 API 金鑰。",
+    "add": "新增金鑰",
+    "overridden": "已被伺服器設定覆蓋",
+    "overriddenHint": "存在同名的伺服器環境變數並優先生效，此處儲存的值不會被使用。",
+    "replace": "替換",
+    "remove": "移除",
+    "removeTitle": "移除 {{name}}？",
+    "removeBody": "應用程式將無法再讀取該值。此操作無法撤銷。",
+    "valueHidden": "值已隱藏",
+    "form": {
+      "titleAdd": "新金鑰",
+      "titleReplace": "替換 {{name}}",
+      "close": "關閉",
+      "labelField": "這個金鑰是做什麼用的？",
+      "labelPlaceholder": "例如：我的商店資料庫密碼",
+      "nameField": "應用程式讀取的名稱",
+      "namePlaceholder": "例如：SHOP_DB_PASSWORD",
+      "nameHint": "大寫字母、數字和底線。",
+      "valueField": "秘密值",
+      "valueHint": "Rome 不會再次顯示該值。若要修改，請重新輸入。",
+      "showValue": "顯示值",
+      "hideValue": "隱藏值",
+      "valueRequired": "請輸入秘密值。",
+      "consent": "安裝在你 Rome 上的任何應用程式都能讀取它。",
+      "save": "對所有應用程式儲存",
+      "saving": "儲存中…",
+      "cancel": "取消",
+      "inputMethod": "新增金鑰的方式",
+      "singleKey": "單個金鑰",
+      "pasteEnv": "貼上 .env",
+      "envContent": ".env 內容",
+      "envHint": "貼上 KEY=value 格式的內容，支援註釋和帶引號的值。同名金鑰會被替換，變數引用會按原文儲存。",
+      "envEmpty": "請貼上至少一條 KEY=value 內容",
+      "envError": "第 {{line}} 行：{{reason}}",
+      "envErrors": {
+        "assignment": "應使用 KEY=value 格式",
+        "quote": "引號未閉合，或引號後存在多餘內容",
+        "duplicate": "金鑰名稱重複",
+        "emptyValue": "值不能為空",
+        "longValue": "值超過 32,768 個字元",
+        "name": "金鑰名稱無效"
+      },
+      "batchFailed": "已儲存 {{saved}} 個，{{count}} 個失敗。表單中僅保留失敗的條目，請重試儲存。",
+      "back": "返回應用程式金鑰"
+    },
+    "saved": "已儲存。應用程式現在可以讀取 {{name}}。",
+    "savedOverridden": "已儲存，但存在同名的伺服器設定並優先生效——你輸入的值不會被使用。",
+    "removed": "已移除 {{name}}。",
+    "batchSaved_one": "已為所有應用程式儲存 {{count}} 個金鑰。",
+    "batchSaved_other": "已為所有應用程式儲存 {{count}} 個金鑰。",
+    "batchOverridden": "部分已儲存的金鑰被伺服器設定覆蓋，輸入的值未被使用。",
+    "summary": "應用程式可以讀取的金鑰，比如資料庫密碼或 API Key。",
+    "manage": "編輯金鑰"
+  },
+  "vault": {
+    "title": "密碼箱",
+    "openLabel": "開啟密碼箱",
+    "keyCount_one": "{{count}} 個金鑰",
+    "keyCount_other": "{{count}} 個金鑰",
+    "loading": "正在載入密碼箱",
+    "errorTitle": "密碼箱載入失敗",
+    "emptyTitle": "密碼箱裡還沒有內容",
+    "emptyBody": "新增一個金鑰，比如存取權杖，經你核准後代理才能使用它。",
+    "add": "新增金鑰",
+    "removeBody": "代理將無法再使用該金鑰。此操作無法撤銷。",
+    "form": {
+      "titleAdd": "新金鑰",
+      "labelField": "這個金鑰是做什麼用的？",
+      "labelPlaceholder": "例如：釋出用的 GitHub 權杖",
+      "nameField": "名稱",
+      "namePlaceholder": "例如：GITHUB_TOKEN",
+      "nameHint": "大寫字母、數字和底線。命令會按這個名稱讀取金鑰。",
+      "consent": "代理只有在你核准後才能使用它。",
+      "save": "儲存",
+      "inputMethod": "新增金鑰的方式",
+      "singleKey": "單個金鑰",
+      "back": "返回密碼箱",
+      "pin": "PIN",
+      "confirmPin": "確認 PIN",
+      "newPin": "新 PIN",
+      "pinMismatch": "兩次輸入的 PIN 不一致"
+    },
+    "pinStep": {
+      "setTitle": "設定 PIN",
+      "enterTitle": "輸入 PIN",
+      "continue": "繼續"
+    },
+    "forgotPin": "忘記 PIN？",
+    "reset": {
+      "title_one": "刪除全部 {{count}} 個金鑰？此操作無法撤銷。",
+      "title_other": "刪除全部 {{count}} 個金鑰？此操作無法撤銷。",
+      "confirm": "重設"
+    },
+    "saved": "已儲存 {{name}}。",
+    "batchSaved_one": "已儲存 {{count}} 個金鑰。",
+    "batchSaved_other": "已儲存 {{count}} 個金鑰。",
+    "summary": "經你核准後，代理可以使用的金鑰。",
+    "lastUsed": "使用於 {{time}}",
+    "neverUsed": "從未使用",
+    "grantedUntil": "授權至 {{time}}"
+  },
+  "channels": {
+    "conversationSettings": {
+      "searchPlaceholder": "搜尋聊天",
+      "kinds": {
+        "channel": "頻道",
+        "group": "群組",
+        "dm": "私訊",
+        "topic": "話題"
+      },
+      "loading": "正在載入聊天…",
+      "emptyTitle": "所有聊天都使用預設規則",
+      "loadMore": "載入更多",
+      "sections": {
+        "activation": "觸發",
+        "replies": "回覆",
+        "session": "工作階段",
+        "routing": "路由"
+      },
+      "fields": {
+        "enabled": "Rome 在此聊天中",
+        "respond": "回應條件",
+        "botMessages": "自動帳號的訊息",
+        "whenOthersMentioned": "提及其他人時",
+        "replies": "回覆位置",
+        "agent": "代理",
+        "sessionReset": "供應商工作階段重設"
+      },
+      "descriptions": {
+        "sessionReset": "清除模型供應商儲存的代理記憶。"
+      },
+      "options": {
+        "mentions": "僅提及訊息",
+        "all": "全部",
+        "ignore": "忽略",
+        "respond": "回應",
+        "thread": "原生討論串",
+        "inline": "聊天內",
+        "replyRule": {
+          "mention": "僅在對它說話時",
+          "all": "每則訊息"
+        }
+      },
+      "mainAgent": "main（預設）",
+      "accountAgent": "{{agent}}（此帳號的代理）",
+      "silentAccount": "此關聯帳號有代理之前，這裡的訊息不會到達 Rome。",
+      "silentAccountOverride": "關聯後，此聊天選擇的 {{agent}} 將生效。",
+      "sessionReset": {
+        "never": "永不",
+        "afterInactivity": "無活動後",
+        "inactiveFor": "無活動達",
+        "duration": "閒置時間",
+        "unit": "時間單位",
+        "minutes": "分鐘",
+        "hours": "小時",
+        "days": "天",
+        "daily": "每天",
+        "resetAt": "重設於",
+        "dailyHour": "每日重設時間",
+        "utc": "UTC"
+      },
+      "saving": "儲存中…",
+      "retry": "重試",
+      "chatRules": {
+        "title": "聊天規則"
+      },
+      "otherChats": "群組聊天預設：",
+      "allChats": "所有聊天預設：",
+      "addChat": "新增聊天",
+      "noMatches": "沒有符合條件的聊天",
+      "findChats": "Rome 在某個聊天中收到訊息後，該聊天會出現在這裡。",
+      "close": "關閉",
+      "addDialog": {
+        "title": "新增聊天"
+      },
+      "resetToDefaults": "恢復預設",
+      "changed": "已改動預設值",
+      "summary": {
+        "defaults": "使用預設規則",
+        "on": "開啟",
+        "off": "關閉",
+        "thread": "在討論串中回覆",
+        "inline": "直接回覆",
+        "agent": "由 {{agent}} 回答",
+        "resetNever": "從不開始新工作階段",
+        "resetDaily": "每天 {{time}} UTC 開始新工作階段",
+        "resetIdle": "閒置 {{duration}} 後開始新工作階段",
+        "minutes_one": "{{count}} 分鐘",
+        "minutes_other": "{{count}} 分鐘",
+        "hours_one": "{{count}} 小時",
+        "hours_other": "{{count}} 小時",
+        "days_one": "{{count}} 天",
+        "days_other": "{{count}} 天"
+      },
+      "allListed": "這裡的聊天都已有單獨的規則。",
+      "resetTitle": "將 {{name}} 恢復預設？",
+      "resetBody": "這個聊天改過的每條規則都會恢復為預設值。要再改，需要在這裡重新設定。"
+    },
+    "restartNeededFallback": "無法連線至後端 — 需要重新啟動以套用變更",
+    "disconnectFailedFallback": "中斷連線失敗。",
+    "reconnect": "重新連線",
+    "disconnectConfirmTitle": "中斷連線： {{name}}？",
+    "disconnectConfirmTitleUnnamed": "中斷此帳號的連線？",
+    "disconnectConfirmBody": "Rome 將失去對該帳號的存取，並停止在它的聊天中回覆。再次連線同一個帳號時，之前的聊天記錄都還在。",
+    "status": {
+      "connected": "已連線",
+      "disconnected": "未連線",
+      "configured": "已設定",
+      "awaitingVerification": "等待驗證",
+      "codePending": "等待驗證碼"
+    },
+    "connectedAs": "已連線為",
+    "telegram": {
+      "title": "Telegram",
+      "guardianLinked": "你的 Telegram 帳號已繫結為守護者。",
+      "linkAccount": "繫結你的 Telegram 帳號",
+      "sendCodeTo": "在 Telegram 中向 <link>{{target}}</link> 傳送以下驗證碼：",
+      "sendCodeToPlain": "在 Telegram 中向 {{target}} 傳送以下驗證碼：",
+      "yourBot": "代理的帳號",
+      "waitingVerification": "等待驗證中…",
+      "codeShownEarlier": "首次連線時已顯示驗證碼。請中斷連線後重新連線以產生新的驗證碼。",
+      "botTokenLabel": "機器人 Token",
+      "botTokenPlaceholder": "來自 @BotFather 的機器人 Token"
+    },
+    "slackApp": {
+      "disconnectConfirmBody": "Rome 不再在這個工作區裡回覆，私訊也一樣。把 Rome 再次新增到同一個工作區時，之前的聊天紀錄都還在。"
+    },
+    "discordApp": {
+      "add": "新增到伺服器",
+      "remove": "移除",
+      "removing": "正在移除…",
+      "retry": "重試",
+      "loadFailed": "無法載入你的伺服器。",
+      "addFailed": "無法開啟 Discord，請重試。",
+      "removeFailed": "無法移除 {{name}}，請重試。",
+      "empty": "加到伺服器後，就能在頻道裡 @Rome。",
+      "removeTitle": "從 {{name}} 移除 Rome？",
+      "removeBody": "Rome 將不再在這個伺服器裡回覆，那裡的人也無法再 @它。要恢復，需要重新把它新增到伺服器。",
+      "disconnectConfirmBody": "這個 Rome 會退出它的全部 Discord 伺服器，不再在那裡回覆，Discord 上的私訊也會中斷。再次連線同一個機器人時，之前的聊天紀錄都還在。",
+      "leave": "讓 Rome 退出伺服器"
+    },
+    "community": {
+      "trust": {
+        "workspace": "這個工作區裡的人都可以使用 Rome",
+        "server": "這個伺服器裡的人都可以使用 Rome"
+      },
+      "trustFailed": {
+        "workspace": "無法更改這個工作區裡誰可以使用 Rome",
+        "server": "無法更改這個伺服器裡誰可以使用 Rome"
+      }
+    },
+    "discord": {
+      "title": "Discord",
+      "guardianLinked": "你的 Discord 帳號已繫結為守護者。",
+      "botTokenLabel": "機器人 Token",
+      "botTokenPlaceholder": "在此貼上你的機器人 Token",
+      "routing": {
+        "title": "頻道路由",
+        "channelHeader": "頻道",
+        "agentHeader": "Agent",
+        "main": "main（預設）",
+        "noBindings": "暫無頻道繫結。在 Discord 目標頻道裡執行 /channel agent set <name>。",
+        "loading": "載入中…",
+        "save": "儲存",
+        "clear": "清除",
+        "saving": "儲存中…",
+        "saved": "已儲存",
+        "saveError": "儲存失敗：",
+        "remove": "刪除繫結",
+        "removing": "刪除中…",
+        "removeConfirm": "確定刪除此頻道的繫結？可信發件人將回落到 main。",
+        "removeConfirmYes": "刪除",
+        "removeConfirmNo": "取消",
+        "stale": "已儲存，但清單可能已過期 — 請重新載入重新整理。",
+        "addButton": "+ 新增繫結",
+        "addTitle": "新增 頻道 → agent 繫結",
+        "addChannelPlaceholder": "選擇 Discord 頻道…",
+        "addAgentPlaceholder": "選擇 agent…",
+        "addSubmit": "新增",
+        "adding": "新增中…",
+        "addCancel": "取消",
+        "addPickBoth": "請同時選擇頻道和 agent。",
+        "addAllBound": "所有可見頻道都已綁定 — 請在上方編輯現有項目以修改。",
+        "addDiscordOffline": "Discord 未連線。請先在上方連線帳號以填充清單。",
+        "suggestionsTitle": "應用程式建議",
+        "suggestionFromApp": "{{app}} 建議把某個 Discord 頻道路由到"
+      }
+    },
+    "feishu": {
+      "title": "飛書",
+      "guardianLinked": "你的飛書帳號已繫結為守護者。"
+    },
+    "disconnectConfirmBodyAccess": "Rome 將無法再使用這個帳號。用到它的聊天、任務和關注都會停止，直到重新連線。",
+    "disconnectConfirmBodyMail": "Rome 將無法再讀取、傳送或關注這個電子郵件。郵件本身仍留在你的電子郵件裡。"
+  },
+  "favors": {
+    "payingApprovalRequest": "正在支付核准請求",
+    "decliningApprovalRequest": "正在拒絕核准請求",
+    "startingPackPurchase": "正在購買 favor 方案"
+  },
+  "publicAccess": {
+    "title": "存取與隱私"
+  },
+  "team": {
+    "members": {
+      "title": "成員",
+      "empty": "還沒有其他人。邀請別人一起用這個 Rome。",
+      "active": "已加入",
+      "notSignedIn": "還沒登入過",
+      "notSignedInHint": "透過電子郵件新增，用這個電子郵件登入就能進來。",
+      "actions": "{{name}} 的操作",
+      "removeAction": "移除",
+      "removeTitle": "移除 {{email}}？",
+      "removeBody": "對方會立刻失去這個 Rome 的存取權。所有待接受的邀請連結也會作廢，請給仍在邀請中的人重新傳送。",
+      "saveFailedFallback": "儲存團隊失敗。",
+      "loadFailed": "載入團隊失敗"
+    },
+    "invite": {
+      "emailLabel": "電子郵件",
+      "placeholder": "用電子郵件邀請 — name@example.com",
+      "invalidEmail": "請輸入有效的電子郵件地址。",
+      "send": "傳送邀請",
+      "sending": "正在傳送…",
+      "sentTo": "邀請已發到 {{email}}",
+      "linkLabel": "邀請連結",
+      "copy": "複製",
+      "copiedShort": "已複製",
+      "done": "關閉",
+      "tooMany": "最多同時有 20 個待接受的邀請連結，請先撤銷一個。",
+      "failed": "邀請沒能建立，請重試。",
+      "pendingTitle": "待接受的邀請",
+      "rowLink": "邀請連結",
+      "sentMeta": "邀請已傳送 · {{when}}過期",
+      "linkMeta": "未發郵件 · {{when}}過期",
+      "copyAction": "複製連結",
+      "resendAction": "重發",
+      "revokeAction": "撤銷",
+      "revokeLabel": "撤銷給 {{name}} 的邀請",
+      "copied": "連結已複製",
+      "revoked": "邀請已撤銷",
+      "cooldown": "請等一分鐘再重發這個邀請。",
+      "notDelivered": "沒能發郵件給 {{email}}",
+      "noEmail": "這個 Rome 不能發郵件",
+      "handOverBody": "對方可以用受邀電子郵件直接登入此 Rome，也可以使用下面的連結。",
+      "undeliveredMeta": "郵件未送達 · 可用受邀電子郵件直接登入",
+      "retryAction": "重發郵件",
+      "revokeTitle": "撤銷給 {{name}} 的邀請？",
+      "revokeBody": "邀請連結會立刻失效。要重新邀請，請傳送新的邀請。"
+    },
+    "discord": {
+      "connect": "連線 Discord",
+      "directElsewhere": "私訊目前發到另一個 Rome。",
+      "useHere": "改到這裡",
+      "disconnect": "中斷帳號連線",
+      "connectFailed": "無法開啟 Discord，請重試。",
+      "disconnectFailed": "無法中斷與 Discord 的連線，請重試。",
+      "notConnected": "未連線",
+      "guardian": "守護者",
+      "morePlatforms": "連線更多平台",
+      "comingSoonAll": "更多平台敬請期待。",
+      "disconnectTitle": "中斷你的 Discord 帳號連線？",
+      "disconnectBody": "你在 Discord 上給 Rome 的私訊將不再發到這個 Rome，Rome 也不再認得這個 Discord 帳號是你的。之後可以重新連線。"
+    },
+    "slack": {
+      "connect": "連線 Slack",
+      "connectIn": "在 {{workspace}} 連線 Slack",
+      "disconnect": "中斷帳號連線",
+      "disconnectIn": "中斷你在 {{workspace}} 的帳號連線",
+      "connectFailed": "無法開啟 Slack，請重試。",
+      "disconnectFailed": "無法中斷與 Slack 的連線，請重試。",
+      "notConnected": "未連線",
+      "notConnectedIn": "未連線 · {{workspace}}",
+      "disconnectTitle": "中斷你的 Slack 帳號連線？",
+      "disconnectBody": "Rome 將不再認得這個 Slack 帳號是你的。之後可以重新連線。",
+      "disconnectBodyIn": "Rome 將不再認得你在 {{workspace}} 的 Slack 帳號是你的。之後可以重新連線。"
+    },
+    "github": {
+      "connect": "在提交上署我的 GitHub 名字",
+      "notConnected": "Rome 替你做的提交目前署名為 Rome",
+      "declined": "提交上不署你的名字",
+      "never": "以後都不署我的名字",
+      "disconnect": "不再在提交上署我的 GitHub 名字",
+      "disconnectTitle": "不再在提交上署你的 GitHub 名字？",
+      "disconnectBody": "之後 Rome 替你做的提交將署名為 Rome，下次提交前會再問你。已經做好的提交仍保留你的名字。",
+      "connectFailed": "無法開啟 GitHub，請重試。",
+      "declineFailed": "沒能儲存，請重試。",
+      "linked": "Rome 替你做的提交現在會署你的 GitHub 名字。",
+      "taken": "這個 GitHub 帳號在這個 Rome 上已經屬於別人。",
+      "failed": "沒能確認你的 GitHub 帳號，請重試。",
+      "wrong_person": "這個 GitHub 頁面是別人開啟的，請重新連線 GitHub。"
+    }
+  },
+  "aiTools": {
+    "codexCredits": {
+      "balanceLabel": "ChatGPT 額度",
+      "remaining": "剩餘 {{balance}} 積分",
+      "unlimited": "不限額",
+      "empty": "暫無可用積分",
+      "balanceUnavailable": "餘額暫不可用",
+      "confirmTitle": "啟用額度使用？",
+      "enable": "啟用",
+      "manageCredits": "檢視 ChatGPT 使用情況",
+      "settingsButton": "設定",
+      "label": "允許使用額度",
+      "description": "訂閱額度用完時使用 ChatGPT 積分。開啟後，因額度用盡而暫停的對話會繼續，可能立即消耗積分。不會自動購買積分。",
+      "saveFailed": "無法讀取或儲存積分設定，請重試。"
+    },
+    "title": "AI 工具",
+    "refresh": "重新整理",
+    "refreshing": "正在重新整理…",
+    "refreshFailed": "無法重新整理 AI 工具，請重試。",
+    "romeCredits": {
+      "name": "Rome 額度",
+      "status": {
+        "inUse": "使用中",
+        "usedUp": "已用完",
+        "paused": "已暫停"
+      },
+      "ofGranted": "共 {{amount}}",
+      "meterLabel": "Rome 剩餘額度"
+    },
+    "providers": {
+      "claudeCode": {
+        "name": "Claude"
+      },
+      "codex": {
+        "name": "ChatGPT"
+      },
+      "geminiCli": {
+        "name": "Gemini"
+      },
+      "grok": {
+        "name": "Grok"
+      }
+    },
+    "status": {
+      "connected": "已連線",
+      "notConnected": "未連線",
+      "needsReauth": "需要重新登入",
+      "quotaUsedUp": "額度已用完",
+      "quotaUnknown": "額度狀態未知",
+      "apiKeyActive": "API 金鑰生效中",
+      "apiKeyNeedsUpdate": "API 金鑰需要更新",
+      "signedInWith": "已透過 <1>{{method}}</1> 登入",
+      "signedIn": "已登入",
+      "justNow": "剛剛"
+    },
+    "quotaUnknownNote": "{{provider}} 曾達到使用額度上限，目前讀不到用量，無法確認是否已恢復。在聊天中點 Retry 或發一則訊息即可檢查。",
+    "authSource": {
+      "environmentApiKey": "執行環境中的 API 金鑰"
+    },
+    "usage": {
+      "unavailable": "用量暫時不可用。",
+      "fiveHour": "5 小時視窗",
+      "sevenDay": "7 天視窗",
+      "resetsIn": "<1>{{time}}</1> 後重設"
+    },
+    "logIn": "登入",
+    "logOut": "登出",
+    "loggingOut": "正在登出…",
+    "codexLogout": {
+      "title": "登出 ChatGPT？",
+      "description": "只在此伺服器上登出。",
+      "failed": "登出 ChatGPT失敗，請重試。"
+    },
+    "claudeLogout": {
+      "title": "登出 Claude？",
+      "description": "只在此伺服器上登出。",
+      "failed": "登出 Claude失敗，請重試。"
+    },
+    "methods": {
+      "browser": "瀏覽器",
+      "terminal": "終端機",
+      "deviceCode": "裝置碼"
+    },
+    "otherProviders": {
+      "title": "其他 API 供應商",
+      "experimental": "實驗性",
+      "apiKey": "API 金鑰",
+      "apiProvidersTooltip": "MiniMax、DeepSeek、Kimi、Z.ai 等",
+      "changeProvider": "更換",
+      "dialogDescription": "為 Claude 工作階段使用 Anthropic 相容的 API 供應商。移除前，它的優先順序高於你的 Claude 帳號。",
+      "providerLabel": "供應商",
+      "providerPlaceholder": "選擇供應商",
+      "apiKeyLabel": "API 金鑰",
+      "apiKeyPlaceholderReplace": "輸入新金鑰以替換已儲存的金鑰",
+      "apiKeyPlaceholderNew": "貼上 API 金鑰",
+      "saveKey": "儲存金鑰",
+      "saveConfiguration": "儲存設定",
+      "envHint": "{{envVar}} 將傳送至 {{baseUrl}} 用於 Anthropic 相容的 Claude 工作階段。",
+      "needsApiKeyUpdate": "儲存的 {{providerName}} API 金鑰已被拒絕。儲存新金鑰即可重新連線該供應商。",
+      "saveFailedFallback": "儲存供應商金鑰失敗。",
+      "removeFailedFallback": "移除供應商金鑰失敗。",
+      "removeConfirm": {
+        "title": "移除 {{providerName}} API 金鑰？",
+        "description": "Claude 工作階段會停止使用 {{providerName}}。若要恢復，需要提供新的金鑰。"
+      },
+      "custom": {
+        "providerName": "自訂",
+        "title": "自訂環境變數",
+        "inputModeLabel": "環境變數輸入方式",
+        "jsonMode": "貼上 JSON",
+        "fieldsMode": "Key / Value",
+        "jsonLabel": "自訂環境變數 JSON",
+        "jsonPlaceholder": "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"...\",\n    \"ANTHROPIC_BASE_URL\": \"https://...\"\n  }\n}",
+        "emptyFields": "還沒有環境變數。",
+        "keyAriaLabel": "第 {{index}} 個環境變數名稱",
+        "valueAriaLabel": "第 {{index}} 個環境變數值",
+        "keyPlaceholder": "VARIABLE_NAME",
+        "valuePlaceholder": "值",
+        "addVariable": "新增變數",
+        "removeVariable": "刪除 {{key}}",
+        "securityHint": "僅接受 Claude 和 Anthropic Provider 變數；所有值均按儲存內容原樣顯示。",
+        "errors": {
+          "invalidJson": "請輸入有效的 JSON。",
+          "envMustBeObject": "env 必須是一個 JSON 物件。",
+          "valuesMustBeStrings": "所有環境變數的值都必須是字串。",
+          "emptyKey": "每個環境變數都必須填寫名稱。",
+          "emptyValue": "每個環境變數都必須填寫值。",
+          "duplicateKey": "環境變數名稱不能重複。",
+          "emptyEnv": "請至少新增一個環境變數。"
+        }
+      }
+    },
+    "defaultProvider": {
+      "badge": "預設",
+      "setAsDefault": "設為預設",
+      "confirmTitle": "將 {{provider}} 設為預設？",
+      "confirmBody": "進行中的聊天會在下一次回覆時切換到 {{provider}}。",
+      "confirmBodyStay": "新聊天使用 {{provider}}，進行中的聊天保留原來的供應商。",
+      "moveExisting": "已有聊天也一起切過去",
+      "confirm": "設為預設",
+      "saveFailed": "未能更改預設供應商",
+      "removedNote": "你已登出 {{from}}，{{to}} 現在是預設。",
+      "dismissNote": "關閉",
+      "ownerPicksKeep": "你指定了模型的聊天會保留它。"
+    },
+    "logoutOutcome": {
+      "otherBecomesDefault": "{{provider}} 會成為預設，聊天在下一次回覆時切換過去。",
+      "otherBecomesDefaultStay": "新聊天預設使用 {{provider}}。已有聊天留在 {{leaving}}，等你重新登入。",
+      "otherExpired": "它的登入已過期：登出後請重新登入 {{provider}}。",
+      "creditsBecomeDefault": "Rome 額度會成為預設，聊天在下一次回覆時切換過去。",
+      "creditsBecomeDefaultStay": "新聊天預設使用 Rome 額度。已有聊天留在 {{leaving}}，等你重新登入。",
+      "pause": "聊天會暫停，直到你重新登入。",
+      "pauseOrCredits": "聊天會暫停，直到你重新登入，或讓所有聊天改用 Rome 額度。"
+    },
+    "lastChecked": "上次檢查：{{time}}"
+  },
+  "advanced": {
+    "presentationMode": {
+      "title": "展示模式",
+      "description": "在聊天中隱藏代理的名稱和大頭貼。僅對目前瀏覽器生效。",
+      "toggleLabel": "在聊天中隱藏代理身分"
+    },
+    "features": {
+      "title": "功能"
+    },
+    "developerSettings": {
+      "title": "開發者設定"
+    },
+    "tierModelMappings": {
+      "title": "模型 ID 對應",
+      "danger": "危險",
+      "warning": "會改變所有聊天使用的模型。ID 填錯會讓聊天無法回覆。",
+      "edit": "編輯",
+      "close": "關閉",
+      "description": "設定每個供應商中各層級使用的模型 ID。將 ID 留空可保留預設值。",
+      "openai": {
+        "large": "Codex large 模型 ID",
+        "medium": "Codex medium 模型 ID",
+        "small": "Codex small 模型 ID"
+      },
+      "anthropic": {
+        "large": "Claude large 模型 ID",
+        "medium": "Claude medium 模型 ID",
+        "small": "Claude small 模型 ID"
+      },
+      "save": "儲存對應"
+    },
+    "aiToolUsage": {
+      "title": "AI 工具用量",
+      "toggleLabel": "顯示 Claude 和 ChatGPT 用量"
+    },
+    "relayHealth": {
+      "title": "Webhook 中繼",
+      "loading": "正在檢查中繼狀態…",
+      "loadFailed": "載入中繼狀態失敗。",
+      "status": {
+        "connected": "已連線",
+        "notConnected": "未連線",
+        "notConfigured": "未設定",
+        "reconnecting": "正在重新連線",
+        "retrying": "正在重試投遞"
+      },
+      "notConfiguredHint": "未儲存中繼憑證，因此傳入的 Webhook 不會送達本執行個體。",
+      "depositUrl": "投遞 URL",
+      "drainUrl": "排空 URL",
+      "targetApp": "目標應用程式",
+      "noConsumer": "沒有已安裝的應用程式接收中繼 Webhook",
+      "backlog": "積壓事件",
+      "nextAttempt": "下次嘗試",
+      "failure": "最近失敗",
+      "copy": "複製",
+      "copied": "已複製",
+      "ownerFailures": {
+        "title": "Webhook 投遞問題",
+        "rejected_one": "{{count}} 個被拒絕",
+        "rejected_other": "{{count}} 個被拒絕",
+        "failed_one": "{{count}} 次嘗試失敗",
+        "failed_other": "{{count}} 次嘗試失敗",
+        "latest": "最近一次：{{time}}",
+        "latestJustNow": "最近一次：剛剛",
+        "unnamedOwner": "投遞 URL 及其他 URL"
+      }
+    },
+    "diagnosis": {
+      "title": "診斷",
+      "loading": "正在執行診斷…",
+      "loadFailed": "載入診斷資訊失敗。",
+      "refresh": "重新整理",
+      "reconnect": "重新連線",
+      "reconnecting": "正在重新連線…",
+      "reconnectFailed": "無法發起重新連線，請重試。",
+      "status": {
+        "ok": "健康",
+        "degraded": "降級"
+      },
+      "version": "版本",
+      "unversioned": "未版本化建置",
+      "commit": "提交",
+      "builtAt": "建置時間",
+      "uptime": "執行時間",
+      "enrollment": "執行個體註冊",
+      "account": "帳號 ID",
+      "auth": {
+        "ok": "已註冊",
+        "no_token": "未註冊",
+        "unconfigured": "未設定 Rome Cloud",
+        "unreachable": "無法連線 Rome Cloud",
+        "revoked": "權杖已撤銷",
+        "unknown": "權杖被拒絕"
+      },
+      "database": "資料庫",
+      "dbReachable": "可存取",
+      "dbUnreachable": "無法存取",
+      "relayDepositUrl": "Relay deposit URL",
+      "relayDepositConfigured": "已設定",
+      "relayDepositMissing": "缺失",
+      "relayNotConfigured": "Relay 未設定",
+      "channels": "通道",
+      "noChannels": "無活動通道",
+      "apps": "應用程式",
+      "appsHealthy": "已載入 {{count}} 個，無失敗",
+      "appsUnhealthy": "已載入 {{count}} 個；失敗：{{ids}}",
+      "memory": "記憶體",
+      "disk": "磁碟",
+      "free": "剩餘 {{free}}，共 {{total}}",
+      "ok": "正常",
+      "short": "不足",
+      "low": "不足",
+      "memoryShortHint": "記憶體不足。排隊中的任務會等到記憶體釋放後再開始，正在執行的任務可能變慢。",
+      "diskLowHint": "磁碟即將用滿。請在寫入開始失敗前清理空間。",
+      "summary": {
+        "ok": "所有檢查都正常",
+        "degraded": "部分檢查需要處理"
+      },
+      "details": "詳細資訊",
+      "close": "關閉"
+    },
+    "uptimePrefix": "已執行 {{uptime}}",
+    "buildPrefix": "版本 {{sha}} · 建置於 {{builtAt}}",
+    "computerUse": {
+      "title": "瀏覽器操作",
+      "refresh": "重新整理",
+      "loadFailed": "無法重新整理瀏覽器連線",
+      "loading": "正在檢查瀏覽器連線…",
+      "daemon": {
+        "running": "執行中",
+        "unavailable": "不可用"
+      },
+      "daemonUnavailable": "無法存取 OpenCLI。瀏覽器連線狀態無法確認。",
+      "empty": "尚未發現瀏覽器連線。安裝 OpenCLI 擴充套件並將其連線到此執行個體。",
+      "browser": "瀏覽器 {{id}}",
+      "profile": "個人資料 {{id}}",
+      "extensionVersion": "擴充套件 v{{version}}",
+      "status": {
+        "connected": "已連線",
+        "disconnected": "已中斷連線",
+        "unknown": "未知"
+      },
+      "lastSeen": "上次線上",
+      "notReported": "未提供",
+      "installExtension": "安裝 OpenCLI 擴充套件",
+      "summary_one": "已連線 {{count}} 個瀏覽器",
+      "summary_other": "已連線 {{count}} 個瀏覽器",
+      "details": "詳細資訊",
+      "close": "關閉"
+    },
+    "feedback": {
+      "agentReports": {
+        "title": "代理平台問題報告",
+        "description": "允許代理把 Rome 平台問題報告給 Rome 團隊，並附帶執行個體診斷資訊。",
+        "toggleLabel": "允許代理傳送報告"
+      }
+    },
+    "spokenRecaps": {
+      "title": "語音回顧",
+      "description": "在較長的對話回合後產生簡短摘要。每次會多呼叫一次模型。",
+      "enabled": {
+        "title": "產生回顧",
+        "description": "每次回顧會多呼叫一次模型。預設關閉。關閉後不再產生新的摘要和音訊，已有的回顧會保留。"
+      },
+      "threshold": {
+        "title": "長度門檻",
+        "short": "較短的回合",
+        "medium": "較長的回合",
+        "long": "僅很長的回合"
+      },
+      "createAudio": {
+        "title": "產生音訊",
+        "description": "用 Microsoft Edge 文字轉語音朗讀回顧。"
+      },
+      "audioSpeed": {
+        "title": "音訊語速",
+        "slower": "較慢（−15%）",
+        "normal": "正常",
+        "faster": "較快（+15%）",
+        "fastest": "最快（+30%）"
+      },
+      "loadFailed": "回顧設定未能載入或儲存。",
+      "saving": "正在儲存…",
+      "retry": "重試"
+    }
+  },
+  "system": {
+    "title": "系統",
+    "currentVersion": "目前版本",
+    "versionUnknown": "未知 — 原始碼建置或未標版本的映像檔",
+    "builtAt": "建置於 {{builtAt}}",
+    "buildInfoFailed": "無法載入版本資訊。",
+    "retry": "重試",
+    "upgradedNotice": "Rome 自上次啟動以來已從 {{from}} 升級到 {{to}}。",
+    "checkButton": "檢查更新",
+    "checking": "檢查中…",
+    "upToDate": "已是最新 — {{version}} 為最新版本。",
+    "upgradeAvailable": "新版本 {{version}} 可用。",
+    "upgradeButton": "升級到 {{version}}",
+    "notManaged": "此執行個體未由 Rome Cloud 託管，無法從儀表板發起升級。",
+    "upgradeUnsupported": "開發建置沒有發行版本號，無法在這裡升級。",
+    "unresolvable": "無法確定最新版本 — 無法連線至版本登錄服務，請稍後再試。",
+    "checkFailed": "檢查更新失敗：{{message}}",
+    "checkFailedFallback": "檢查更新失敗。",
+    "confirmTitle": "將 {{name}} 升級到 {{version}}？（目前版本 {{current}}）",
+    "confirmDescription": "{{name}} 將重新啟動以套用升級。預計會停機幾分鐘，進行中的工作會中斷。{{name}} 恢復後，此頁面會自動重新連線。",
+    "confirmButton": "升級並重新啟動",
+    "upgrading": "正在升級…",
+    "targetChanged": "期間釋出了更新的版本（{{version}}）— 請再次確認以升級到該版本。",
+    "upgradeFailed": "升級請求失敗：{{message}}",
+    "upgradeFailedFallback": "升級請求失敗。",
+    "notesHeading": "新內容",
+    "notesReleased": "釋出於 {{date}}",
+    "notesLoading": "正在載入新內容",
+    "notesFailed": "無法載入新內容",
+    "notesMissing": "{{version}} 的發行說明暫不可用。",
+    "notesOnGitHub": "在 GitHub 檢視發行說明",
+    "notesPartial": "{{version}} 之前版本的說明不可用，所以這裡只列出了本次升級的一部分。",
+    "notesPartialUnknown": "更早版本的說明不可用，所以這裡只列出了本次升級的一部分。",
+    "notesShowAll": "顯示全部 {{count}} 項",
+    "notesShowFewer": "收起",
+    "notesSeeFull": "在 GitHub 檢視完整變更",
+    "restartingBody": "正在升級到 {{version}}。",
+    "restartTimeoutBody": "{{name}} 在 {{minutes}} 分鐘後仍未以 {{version}} 版本恢復。升級可能仍在進行，也可能已失敗。",
+    "restartTimeoutAction": "前往 Rome Cloud 檢視執行個體狀態。",
+    "voiceInput": {
+      "title": "語音輸入",
+      "loadFailed": "語音輸入資訊載入失敗",
+      "romeCloudUnreachable": "暫時無法連線 Rome Cloud，語音輸入可能無法使用。",
+      "romeCloudNotConfigured": "Rome Cloud 尚未開通語音輸入，暫時無法使用。",
+      "romeCloudSignedOut": "Rome Cloud 不接受此 Rome 的登入。請重新登入 Rome Cloud 以使用語音輸入。",
+      "microphone": {
+        "title": "麥克風",
+        "description": "在此瀏覽器中，語音輸入使用這個麥克風錄音。",
+        "systemDefault": "系統預設",
+        "show": "顯示麥克風",
+        "refused": "瀏覽器已阻止使用麥克風，因此無法列出。請在瀏覽器的網站設定中允許。"
+      }
+    },
+    "voiceConversation": {
+      "title": "語音對話",
+      "loadFailed": "語音對話設定載入失敗",
+      "sampleFailed": "這個聲音沒能播放，請再試一次。",
+      "playSample": "試聽",
+      "stopSample": "停止試聽",
+      "loadingSample": "正在準備試聽",
+      "voice": {
+        "title": "對話聲音",
+        "description": "語音對話時 Rome 用這個聲音說話，網頁和 iPhone 都一樣。選取就會試聽。"
+      },
+      "speed": {
+        "title": "對話語速",
+        "description": "語音對話時 Rome 說話的快慢。"
+      },
+      "voices": {
+        "Iris": "女聲 · 清晰、耐心",
+        "Grace": "女聲 · 美式，平靜從容",
+        "Nina": "女聲 · 英式，年輕活潑",
+        "Adrian": "男聲 · 低沉、沉穩",
+        "Daniel": "男聲 · 英式男中音，低沉穩重",
+        "Reid": "男聲 · 美式，低沉不急"
+      }
+    }
+  },
+  "voice": {
+    "title": "語音",
+    "terms": {
+      "title": "語音詞表",
+      "description": "開啟後，語音輸入和語音對話會把你的專有詞表發給語音識別服務，識別更準。",
+      "toggleLabel": "使用語音詞表",
+      "edit": "編輯",
+      "editLabel": "編輯語音詞表",
+      "loadFailed": "無法讀取語音詞表設定。",
+      "saveFailed": "無法儲存語音詞表設定。"
+    }
+  },
+  "easterEgg": {
+    "closeLabel": "關閉進階彩蛋",
+    "console": "控制台",
+    "artLabel": "進階彩蛋",
+    "estLine": "Est · MMXXVI",
+    "tagline": "Svmmvs · Civitatis"
+  },
+  "devices": {
+    "loadFailed": "裝置載入失敗",
+    "connectionLabel": "Rome 連線",
+    "connection": {
+      "not_running": "服務未執行",
+      "online": "已連線",
+      "stopped": "閒置",
+      "connecting": "正在連線",
+      "retrying": "正在重新連線",
+      "revoked": "已從帳號移除",
+      "superseded": "連線已被替換",
+      "not_configured": "未設定",
+      "unavailable": "不可用",
+      "incompatible": "需要重新啟動"
+    },
+    "help": {
+      "not_running": "啟動此 Rome 執行個體上的服務後，即可檢查已關聯的電腦。",
+      "unavailable": "暫時無法取得裝置狀態，頁面會自動重試。",
+      "not_configured": "尚未設定裝置存取。將此 Rome 執行個體關聯到 Rome Cloud 後即可準備存取。",
+      "incompatible": "在 Rome 執行個體上先執行 rome-node daemon stop，再執行 rome-node daemon start。這會重新啟動共享服務，並中斷正在進行的裝置請求。"
+    },
+    "start": "啟動服務",
+    "starting": "正在啟動…",
+    "startFailed": "裝置服務啟動失敗",
+    "setup": {
+      "title": "連線裝置",
+      "linkDevice": "關聯裝置",
+      "comingSoon": "即將推出"
+    }
+  }
+}

@@ -1,0 +1,158 @@
+import type {
+  ConciergeConnectEntry,
+  ConciergeConnectorDto,
+  ConciergeConnectorsResponse,
+} from "@rome/api-types/concierge";
+import { connectorOf } from "@/hooks/use-concierge-connectors";
+import type { PlatformPage } from "@/lib/external-page";
+
+// The client side of a Concierge connect card: start a service's connection from
+// the `connect` entry the Concierge's connector list gave it, then watch that
+// list until the service works. Every service difference comes from the entry.
+
+export const CONNECT_POLL_INTERVAL_MS = 2500;
+/** About two minutes for the guardian to finish in the tab that opened. */
+export const CONNECT_POLL_ATTEMPTS = 48;
+
+/** Where a connect entry that needs the guardian's own page sends them. */
+export const SETTINGS_CONNECTIONS_PATH = "/settings/connections";
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** A link the card may open: a web address, never a script. */
+function webUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A path on this Rome's own API, the only place a card calls. */
+function apiPath(value: unknown): string | null {
+  return typeof value === "string" && value.startsWith("/api/") && !value.includes("..")
+    ? value
+    : null;
+}
+
+async function json(res: Response): Promise<Record<string, unknown>> {
+  const body: unknown = await res.json().catch(() => ({}));
+  return body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+}
+
+async function call(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+  const res = await fetch(path, {
+    method,
+    credentials: "include",
+    ...(body === undefined
+      ? {}
+      : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  return { ok: res.ok, body: await json(res) };
+}
+
+/** The link a start call answers: the connector app says `authorizationUrl`, the entry's contract `redirectUrl`. */
+const linkOf = (body: Record<string, unknown>) => webUrl(body.authorizationUrl ?? body.redirectUrl);
+
+const errorOf = (body: Record<string, unknown>, fallback: string) =>
+  typeof body.message === "string" && body.message ? body.message : fallback;
+
+export type StartResult = { kind: "waiting" } | { kind: "connected" };
+
+/**
+ * Starts connecting a Composio service from its entry. `tab` was opened on the
+ * click. Resolves once the guardian has been sent where they connect it
+ * (`waiting`), or when the service turns out to be connected already. Throws a
+ * short reason.
+ */
+export async function startConnect(
+  connect: ConciergeConnectEntry,
+  tab: PlatformPage | null,
+): Promise<StartResult> {
+  switch (connect.kind) {
+    case "composio": {
+      const path = apiPath(connect.path);
+      if (!path) throw new Error("This connection cannot start here");
+      const started = await call(connect.method, path, connect.body);
+      if (started.body.alreadyConnected === true) {
+        tab?.close();
+        return { kind: "connected" };
+      }
+      const url = linkOf(started.body);
+      if (!started.ok || !url) {
+        throw new Error(errorOf(started.body, "Connection did not start"));
+      }
+      tab?.go(url);
+      return { kind: "waiting" };
+    }
+    default:
+      // A Rome connection runs its setup in the card itself.
+      tab?.close();
+      throw new Error("This connection cannot start here");
+  }
+}
+
+/** The connector list's entry for `service` as it is now, or null when the list cannot be read or has none. */
+export async function readConnector(
+  service: string,
+  origin?: ConciergeConnectorDto["origin"],
+  connectionId?: string | null,
+): Promise<ConciergeConnectorDto | null> {
+  try {
+    const res = await fetch("/api/concierge/connectors", {
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    return (
+      connectorOf(
+        (await res.json()) as ConciergeConnectorsResponse,
+        service,
+        origin,
+        connectionId,
+      ) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `service` works now, by the Concierge's connector list. A failed read counts as not yet. */
+export async function isServiceWorking(
+  service: string,
+  origin?: ConciergeConnectorDto["origin"],
+  connectionId?: string | null,
+): Promise<boolean> {
+  return (await readConnector(service, origin, connectionId))?.state === "working";
+}
+
+/** Waits for `service` to work, for a bounded time. With `connectionId`, only that connection counts. */
+export async function waitForService(
+  service: string,
+  signal: AbortSignal,
+  origin?: ConciergeConnectorDto["origin"],
+  connectionId?: string | null,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < CONNECT_POLL_ATTEMPTS && !signal.aborted; attempt++) {
+    await sleep(CONNECT_POLL_INTERVAL_MS);
+    if (signal.aborted) return false;
+    if (await isServiceWorking(service, origin, connectionId)) return true;
+  }
+  return false;
+}
+
+/**
+ * Tells the Concierge in `chatId` that `service` is connected, so it goes on:
+ * for a connect Rome cannot tie to the chat itself.
+ */
+export async function notifyServiceConnected(chatId: string, service: string): Promise<void> {
+  await call("POST", `/api/concierge/chats/${encodeURIComponent(chatId)}/service-connected`, {
+    service,
+  }).catch(() => {});
+}

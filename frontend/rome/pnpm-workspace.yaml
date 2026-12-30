@@ -1,0 +1,80 @@
+# `example_apps/*` are members so `pnpm -r typecheck` keeps them from rotting,
+# but they are NOT first-party apps: `build:apps` only globs `rome_apps/*`, so
+# they're never packed or installed. They're seeded into the per-profile
+# example-apps dir as editable starters (packages/core/src/profile-example-apps.ts)
+# and shipped into the Docker runtime as plain source by
+# scripts/docker/prepare-runtime-workspace.mjs (not a runtime workspace member).
+# NOTE: keep all `- "<glob>"` lines below contiguous — prepare-runtime-workspace's
+# regex that narrows this block to the runtime subset stops at the first
+# non-entry line, so an interspersed comment would leak the glob into the image.
+packages:
+  - "packages/*"
+  - "packages/core/opencode-worker"
+  - "rome_apps/*"
+  - "example_apps/*"
+  - "tests/midscene"
+linkWorkspacePackages: true
+preferWorkspacePackages: true
+
+# pnpm 11 reads all non-auth/registry config from this file only — the `pnpm`
+# field in package.json is silently ignored (including overrides!), so
+# everything below must live here.
+
+# Build-script approval (pnpm 11's `allowBuilds`, replacing
+# onlyBuiltDependencies/ignoredBuiltDependencies). With strictDepBuilds (the
+# pnpm 11 default), any dep with build scripts that is missing from this map
+# fails the install, so unneeded scripts must be listed with `false` rather
+# than omitted.
+allowBuilds:
+  # The OpenCode worker disables file watching. No native build is needed.
+  "@parcel/watcher": false
+  bcrypt: true
+  esbuild: true
+  fsevents: false
+  node-pty: true
+  protobufjs: true
+  sharp: true
+  workerd: true
+  # better-sqlite3 13 ships Node-API prebuilds that load without a build.
+  # Approved, pnpm would run node-gyp over its binding.gyp, which needs make.
+  better-sqlite3: false
+  # koffi ships prebuilt binaries in its package; its install script only
+  # checks for them.
+  koffi: false
+  # Scripts below were already skipped under pnpm 10 (absent from
+  # onlyBuiltDependencies); `false` preserves that, now explicitly.
+  "@whiskeysockets/baileys": false
+  bufferutil: false
+  core-js: false
+  electron-winstaller: false
+  es5-ext: false
+  msw: false
+  utf-8-validate: false
+
+overrides:
+  "@rsbuild/core": "2.2.3"
+  "@whiskeysockets/baileys>sharp": "0.34.5"
+  react: "19.2.6"
+  react-dom: "19.2.6"
+  "@types/react": "19.2.15"
+  "@types/react-dom": "19.2.3"
+  'shell-quote': '1.9.0'
+
+# Disable pnpm 11's 24h quarantine of newly published packages: Rome publishes
+# its own SDK packages and installs apps that may depend on them release-day.
+minimumReleaseAge: 0
+
+# pnpm 11 defaults to rejecting transitive deps resolved from git/tarball URLs
+# (ERR_PNPM_EXOTIC_SUBDEP). @whiskeysockets/baileys (the WhatsApp adapter)
+# depends on git-hosted `libsignal`, and the setting is boolean-only — no
+# per-package allowlist — so it has to be off for this workspace. App-template
+# workspaces don't inherit this and keep the secure default.
+blockExoticSubdeps: false
+
+# pnpm 11 runs a deps-status check before every `pnpm run` and auto-installs
+# on drift. In this repo installs are always explicit (dev-up.sh sync, CI) and
+# the dev stack's sync is a *filtered* install, which the
+# status check flags as incomplete — so with the default on, the backend and
+# Vite `pnpm run dev` processes each trigger a concurrent re-install inside the
+# live container and purge node_modules under one another (ENOENT: uv_cwd).
+verifyDepsBeforeRun: false

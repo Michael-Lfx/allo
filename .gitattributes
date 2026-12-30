@@ -30,3 +30,6 @@
 *.p12 binary
 *.p8 binary
 *.key binary
+
+# Literal ASCII art in String.raw uses end-of-line padding (Rome 7a2e7456b).
+frontend/rome/packages/web/src/lib/advanced-easter-egg.ts whitespace=-blank-at-eol

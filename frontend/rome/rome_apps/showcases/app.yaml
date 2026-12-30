@@ -1,0 +1,20 @@
+formatVersion: 1
+id: showcases
+name: Showcases
+icon: assets/icon.svg
+version: 0.1.1
+description: Import, view, export, and share static Rome agent trace showcases.
+tagline: "Show off what your agents did, one shareable trace at a time."
+appRoot: dist
+
+web:
+  manifest: web/manifest.json
+  displayName: Showcases
+  navLabel: Showcases
+
+api:
+  entry: api/index
+
+db:
+  migrations: db/migrations
+  tablePrefix: showcases
