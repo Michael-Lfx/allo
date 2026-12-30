@@ -635,7 +635,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ConciergeTranscript.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeTranscript.tsx",
-    "changes": "Settled PA messages and live previews without durable anchors for previews",
+    "changes": "Adapt components/chat/concierge-groups.ts five-minute grouping while preserving PA message anchors and ephemeral previews",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   },
@@ -652,7 +652,7 @@
     "source": "packages/web/src/components/chat/MessageList.tsx",
     "target": "frontend/assistant-web/src/chat/MessageList.tsx",
     "changes": "Use IPC pages and cumulative live text",
-    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "tests": "frontend/assistant-web/tests/scroll.test.ts",
     "license": "MIT"
   },
   {
@@ -716,7 +716,7 @@
     "source": "packages/web/src/components/concierge/TaskList.tsx",
     "target": "frontend/assistant-web/src/tasks/TaskList.tsx",
     "changes": "Select by public taskId and show confirmed projection only",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
   },
   {
@@ -724,7 +724,7 @@
     "source": "packages/web/src/components/chat/entries/TaskChatCard.tsx",
     "target": "frontend/assistant-web/src/tasks/TaskChatCard.tsx",
     "changes": "Use state, revision and received without inferred status",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -732,7 +732,7 @@
     "source": "packages/web/src/components/chat/entries/QuestionCard.tsx",
     "target": "frontend/assistant-web/src/tasks/QuestionCard.tsx",
     "changes": "Render current public question only",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -740,7 +740,7 @@
     "source": "packages/web/src/components/chat/approval/ApprovalCard.tsx",
     "target": "frontend/assistant-web/src/tasks/ApprovalCard.tsx",
     "changes": "Explicit answer buttons bound to current question",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -748,7 +748,7 @@
     "source": "packages/web/src/components/chat/entries/SettledCard.tsx",
     "target": "frontend/assistant-web/src/tasks/SettledCard.tsx",
     "changes": "Show intake without implying execution",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -756,7 +756,7 @@
     "source": "packages/web/src/pages/free/FreeGrid.tsx",
     "target": "frontend/assistant-web/src/shell/FreeGrid.tsx",
     "changes": "Main plus one selected independent task",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
   },
   {
@@ -764,7 +764,7 @@
     "source": "packages/web/src/pages/free/ToolWorkspace.tsx",
     "target": "frontend/assistant-web/src/tasks/ToolWorkspace.tsx",
     "changes": "Responsive workspace by taskId",
-    "tests": "frontend/assistant-web/tests/task.test.ts",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
   },
   {
@@ -795,8 +795,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/PendingUploadsList.tsx",
     "target": "frontend/assistant-web/src/files/PendingUploadsList.tsx",
-    "changes": "Rome document cards with PA status and upload IDs",
-    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "changes": "Align attachment tray and retain PA upload IDs, parsing and permission states",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
     "license": "MIT"
   },
   {
@@ -828,7 +828,7 @@
     "source": "packages/web/src/components/chat/entries/ProviderFailureCard.tsx",
     "target": "frontend/assistant-web/src/chat/ProviderFailureCard.tsx",
     "changes": "Map structured E codes to localized reasons without provider controls.",
-    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -836,7 +836,7 @@
     "source": "packages/web/src/components/chat/entries/ErrorEventView.tsx",
     "target": "frontend/assistant-web/src/chat/ErrorEventView.tsx",
     "changes": "Reuse existing attempt status for conflicts and unconfirmed writes.",
-    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -1261,6 +1261,30 @@
     "target": "frontend/assistant-web/src/chat/ConciergeTimeSeparator.tsx",
     "changes": "Use PA design system and local timestamps",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/tool-tab-fit.ts",
+    "target": "frontend/assistant-web/src/tasks/tool-tab-fit.ts",
+    "changes": "Fit visible tabs including the active task",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/free/tool-tasks.ts",
+    "target": "frontend/assistant-web/src/tasks/tool-tasks.ts",
+    "changes": "Use public task IDs and states for tabs, groups and pane layout",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TaskGlyph.tsx",
+    "target": "frontend/assistant-web/src/tasks/TaskGlyph.tsx",
+    "changes": "Map projected task states to local design system icons",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
   }
 ]

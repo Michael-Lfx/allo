@@ -28,18 +28,8 @@
 .free-grid[data-open=true] { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 .free-grid > * { min-height:0; min-width:0; }
 .task-list { display:flex; flex-direction:column; width:100%; max-height:min(20rem,45vh); gap:.5rem; overflow:auto; }
-.task-list button { max-width:14rem; flex:none; text-align:left; border-radius:.7rem; background:var(--surface); padding:.45rem .7rem; }
-.task-list button[aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--ring); }
-.task-list span, .task-list small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.task-list span { color:var(--foreground); }
 .task-workspace { display:flex; flex-direction:column; border-left:1px solid var(--border); background:var(--surface); }
-.task-workspace > button { align-self:flex-start; margin:.5rem; }
 .task-workspace h1 { font-size:1.35rem; overflow-wrap:anywhere; }
-.task-facts { max-height:40%; overflow:auto; border-radius:1rem; padding:.9rem; background:var(--surface-muted); }
-.task-facts > span { display:block; color:var(--muted-foreground); font-size:.85rem; }
-.task-facts button { margin:.65rem .35rem 0 0; }
-.task-facts p { white-space:pre-wrap; overflow-wrap:anywhere; }
-.question-card { border-top:1px solid var(--border); margin-top:.65rem; padding-top:.65rem; }
 /* Rome use-free-cells COMPACT_WIDTH. Measure usable width after the rail. */
 .pa-route { container: pa-content / inline-size; }
 @container pa-content (width < 721px) {

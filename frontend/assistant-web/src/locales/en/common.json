@@ -45,6 +45,13 @@
   "usage": "Usage",
   "text": "Text",
   "available": "Available",
+  "paneResize": "Resize panes",
+  "taskGroups": {
+    "needs_you": "Needs you",
+    "active": "In progress",
+    "paused": "Paused or unconfirmed",
+    "ended": "Ended"
+  },
   "tasks": "Tasks",
   "empty": "No tasks yet",
   "unconfirmed": "Waiting for workspace data",
@@ -68,7 +75,7 @@
     "pending": "Submitting…",
     "accepted": "Received",
     "notAccepted": "Not accepted. Draft retained.",
-    "unknown": "Awaiting confirmation",
+    "unknown": "Unconfirmed",
     "conflict": "Request conflict. Draft retained."
   },
   "version": "Version",
@@ -113,7 +120,7 @@
     "unknown": "Unconfirmed",
     "failed": "Failed",
     "parse": {
-      "pending": "Parsing pending",
+      "pending": "Parse pending",
       "parsed": "Parsed",
       "unsupported": "Cannot parse",
       "failed": "Parsing failed"

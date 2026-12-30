@@ -143,6 +143,13 @@ async function capture(browser, port, isRome, config, themeName) {
     await page.waitForTimeout(1200);
     await page.evaluate(() => document.fonts.ready);
     if (history) {
+      if (!isRome && state !== "history") {
+        const statuses = page.locator(".pending-files [aria-live]");
+        if (await statuses.count() !== selections.length || await statuses.evaluateAll(nodes =>
+          nodes.some(node => [node, ...node.querySelectorAll("span")].some(el =>
+            el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight))))
+          throw Error("Clipped attachment status");
+      }
       const submit = isRome ? "/api/chat/sessions/demo/turns" : "pa_input_submit";
       if (trace.filter(call => call === submit).length !== (state === "failure" ? 1 : 0))
         throw Error("Unexpected submission count");

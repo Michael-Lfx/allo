@@ -141,14 +141,14 @@ export function PendingUploadsList({
                       tone.border,
                     )}
                   >
-                    <span className="relative flex min-h-0 w-full flex-1 flex-col items-center justify-end gap-0.5 overflow-hidden bg-surface-muted px-1.5 pt-5 pb-1">
-                      <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />
-                      <span
-                        aria-live="polite"
-                        className={cn("flex w-full items-center justify-center gap-1 text-aux", tone.text)}
-                      >
-                        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
-                        <span className="min-w-0 truncate">{status}</span>
+                    <span className="relative flex min-h-0 w-full flex-1 flex-col items-center justify-end gap-0.5 overflow-hidden bg-surface-muted px-0.5 pb-1">
+                      <span className="relative">
+                        <Icon className="size-5 text-muted-foreground" strokeWidth={1.5} aria-hidden />
+                        <span aria-hidden className={cn("absolute bottom-0 right-0 size-1.5 rounded-full", tone.dot)} />
+                      </span>
+                      <span aria-live="polite" className={cn("flex w-full flex-col text-center text-aux", tone.text)}>
+                        <span className="truncate">{t("files." + file.state)}</span>
+                        <span className="truncate">{t("files.parse." + file.parseState)}</span>
                       </span>
                     </span>
                     <span className="w-full truncate border-t border-border px-2 py-1 text-aux text-foreground">

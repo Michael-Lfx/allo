@@ -45,6 +45,13 @@
   "usage": "用量",
   "text": "文字能力",
   "available": "可用",
+  "paneResize": "调整分栏宽度",
+  "taskGroups": {
+    "needs_you": "需要你",
+    "active": "进行中",
+    "paused": "已暂停或待核实",
+    "ended": "已结束"
+  },
   "tasks": "任务",
   "empty": "暂无任务",
   "unconfirmed": "等待工作区数据",

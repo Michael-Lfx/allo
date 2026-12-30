@@ -51,7 +51,7 @@ try {
   assert.ok(geometry.tileHeights.every(h => h === 96), `attachment card height ${geometry.tileHeights} must match Rome 96px`);
   assert.ok(geometry.formHeight === 162, `FORM height ${geometry.formHeight} must converge to Rome 162px`);
   assert.equal(await page.locator("#root").getByText("资料.md", { exact: true }).count(), 2);
-  assert.match(await page.locator("#root .pending-files").innerText(), /files.accepted.*files.parse.pending/);
+  assert.match(await page.locator("#root .pending-files").innerText(), /files\.accepted\s+files\.parse\.pending/);
   const checkLabels = await cards.evaluateAll(rows => rows.map(r => r.querySelector("button")?.getAttribute("aria-label")));
   const cancelLabels = await cards.evaluateAll(rows => rows.map(r => r.querySelectorAll("button")[1]?.getAttribute("aria-label")));
   assert.notEqual(checkLabels[0], checkLabels[1], "same-name check buttons must be distinguishable");
