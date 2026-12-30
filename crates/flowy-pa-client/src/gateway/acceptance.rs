@@ -184,12 +184,19 @@ fn leap_answer_distinguishes_numbers_and_negation() {
     }
 }
 
+mod audit;
 mod brief;
 mod documents;
 mod history;
 mod network;
 mod reminder;
 mod statement;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires a prior isolated Main trial and read-only billing authorization"]
+async fn live_trial_audit() -> Check<()> {
+    audit::check().await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "Requires an isolated approved account for a paid Main history query"]
@@ -389,19 +396,11 @@ impl Window {
         let input = json!({"inputId":key,"taskId":null,"expectedRevision":null,"kind":"message","text":text,"uploadIds":uploads,"waitId":null});
         println!("live_intent {}", json!({"id":key}));
         let attempt = self.ipc.pa_input_submit(req(&self.epoch, input)).await;
-        let receipt = data(
-            self.ipc
-                .pa_input_get(req(&self.epoch, json!({"inputId":key})))
-                .await,
-        )?;
-        if receipt["intake"] != "accepted" || receipt["messageId"] != key {
-            return Err("input not confirmed");
-        }
-        println!(
-            "live_input {}",
-            json!({"id":key,"reply":attempt.is_ok_and(|v|v["ok"]==true),"lookup":receipt["intake"]})
-        );
-        Ok(())
+        let query = self
+            .ipc
+            .pa_input_get(req(&self.epoch, json!({"inputId":key})))
+            .await;
+        audit::confirm_input(key, attempt, query)
     }
 
     fn snapshot(&self) -> Check<Snapshot> {
