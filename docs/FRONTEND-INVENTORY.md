@@ -1,8 +1,12 @@
-# Rome 前端全量文件与来源索引 · main-latest v3
+# Rome 前端全量文件与来源索引 · main-latest v6
 
-**当前清单见 [FRONTEND-SOURCE-FILES.tsv](FRONTEND-SOURCE-FILES.tsv)，已迁入并逐项核验 2,108 条路径。** 取自 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`，范围、存放、复核及状态补齐见 [全量迁入计划](FRONTEND-VISUAL.md)。原始目标统一为 `frontend/rome/<rome_path>`，模式与内容零差异。第 1 批 [W09 运行时来源表](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/README.md) 共 113 项，另列 [14 个本地 WOFF2 文件](https://github.com/Michael-Lfx/allo/blob/f2b6a04378824e715ee27909dcc8be53473a6b56/frontend/provenance/fonts.json) 的版本、许可和 SHA-256。
+**2026-12-30 · [#881](https://github.com/Michael-Lfx/allo/issues/881) 进度快照**　[代码候选 864985166](https://github.com/Michael-Lfx/allo/commit/86498516691a63332d372a550ef66bbc5e942101) 基于 `main-latest@af55b9bf3`，集成见 [PR #882](https://github.com/Michael-Lfx/allo/pull/882)。第 0–4 批主体已接入（5/7 批），第 0–6 批现有自动化检查通过（7/7 批）。正式签收为 0/8 批、0/11 个模块。
 
-**第 2 批工程接线**　[W09 运行时来源表](https://github.com/Michael-Lfx/allo/blob/2b2b0a3d2e3fc530883d597634bcde204399c6c0/frontend/provenance/README.md) 已登记 136 项，涵盖登录表单、原版导航与侧栏、移动手势、头像菜单和设置。2,108 项原始文件仍独立核对。
+**原始源码**　[逐路径清单](https://github.com/Michael-Lfx/allo/blob/d65721ef50c1a01e2ed25440c2e9039b7057990a/docs/FRONTEND-SOURCE-FILES.tsv) 记录 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b` 的 2,108 条路径。原始目标为 `frontend/rome/<rome_path>`，逐项核对模式和内容。
+
+**运行时来源**　[候选 W09 来源表](https://github.com/Michael-Lfx/allo/blob/86498516691a63332d372a550ef66bbc5e942101/frontend/provenance/README.md) 已登记 161 项。[字体清单](https://github.com/Michael-Lfx/allo/blob/86498516691a63332d372a550ef66bbc5e942101/frontend/provenance/fonts.json) 单独记录版本、许可和 SHA-256。原始路径与运行时登记分别统计，不能相加或据此推算功能完成率。
+
+**后续登记**　优先跟踪 V07–V08 的预览、分页和回跳，V10 的趋势与任务明细，以及 V11 的晨报联验。新增或改动的入口逐项关联上游路径、适配文件和测试，见[各模块剩余任务](FRONTEND-VISUAL.md#各模块剩余任务)。
 
 > **批次来源追踪**　每个目标页面按[页面和状态登记](FRONTEND-VISUAL.md#页面和状态登记)关联原路由、组件源路径、样式来源、实际渲染路径、数据适配位置、测试入口及断言。2,108 个文件核验和 W09 只证明来源。历史表中的极简外壳、删改可见控件或统一替换图标等建议不得作为实施授权。
 >

@@ -4,9 +4,11 @@
 >
 > **改动边界**　只替换业务数据和后端调用。沿用原版 JSX、DOM、样式层叠、图标、文案层级、尺寸、动效、交互和断点。不得另写近似外壳、改单列导航、重排工具条或以全局覆盖模拟原版。安全、授权与真实状态仍按 PA 契约执行。缺少对应状态时按[逐页验收](FRONTEND-VISUAL.md)单列，未找到可复用的原组件或插槽就登记缺口，不自行设计。
 
-**第 2 批工程状态**　[ui/rome-02-shell · 2b2b0a3d2](https://github.com/Michael-Lfx/allo/blob/2b2b0a3d2e3fc530883d597634bcde204399c6c0/frontend/README.md) 已接入受限登录页，隔离预览已验证 V01、V02、V09。真实认证待 00A，逐页证据和独立签收归 [#881](https://github.com/Michael-Lfx/allo/issues/881)。详见[进度快照](FRONTEND-VISUAL.md)。
+**2026-12-30 · [#881](https://github.com/Michael-Lfx/allo/issues/881) 进度快照**　[代码候选 864985166](https://github.com/Michael-Lfx/allo/commit/86498516691a63332d372a550ef66bbc5e942101) 基于 `main-latest@af55b9bf3`，集成见 [PR #882](https://github.com/Michael-Lfx/allo/pull/882)。第 0–4 批主体已接入（5/7 批），第 0–6 批现有自动化检查通过（7/7 批）。正式签收为 0/8 批、0/11 个模块。
 
-> **先全量迁入前端文件，再接 Flowy 数据和后端，最后补齐 PA 状态。** 直接复用 Rome 原版 React UI/UX，不重写页面。以 [逐路径清单](FRONTEND-SOURCE-FILES.tsv) 和 [八批计划与验收](FRONTEND-VISUAL.md) 为准。以下移除、禁用、延后等约束只适用于 PA 运行时。上游文件统一保留并追踪。
+**下一步**　第 3、4 批复验主聊滚动、输入、双任务切换与恢复。第 5 批补齐文件四入口回跳、分页和缺件处理，第 6 批补齐用量趋势、任务归因明细并与任务 32 负责人联验晨报。第 7 批单独完成正式窗口、真实旅程与独立复验。详见[模块任务](FRONTEND-VISUAL.md#各模块剩余任务)和[自动化结果](FRONTEND-VISUAL.md#自动化验证)。
+
+> **先全量迁入前端文件，再接 Flowy 数据和后端，最后补齐 PA 状态。** 直接复用 Rome 原版 React UI/UX，不重写页面。以 [逐路径清单](https://github.com/Michael-Lfx/allo/blob/d65721ef50c1a01e2ed25440c2e9039b7057990a/docs/FRONTEND-SOURCE-FILES.tsv) 和 [八批计划与验收](FRONTEND-VISUAL.md) 为准。以下移除、禁用、延后等约束只适用于 PA 运行时。上游文件统一保留并追踪。
 
 > **定位与基线**　本文是面向 Flowy PA 前端的全量架构、业务主流程与 UI 迁移方案，与后端包裁决 [CRATES.md](CRATES.md) 对偶。Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）是本次前端迁移的唯一基线。源码盘点、文件提取和 W09 来源核验均使用该提交。逐文件来源、耦合标记与依赖核查见配套索引 [FRONTEND-INVENTORY.md](FRONTEND-INVENTORY.md)。
 >
@@ -136,7 +138,7 @@ flowchart TD
 
 ### 4.1 源码范围
 
-[来源索引](FRONTEND-INVENTORY.md) 和 [Git 文件清单](FRONTEND-SOURCE-FILES.tsv) 已迁入并逐项核验 2,108 条上游路径，含整包、应用前端、资源、测试和工具。[第 0 批](FRONTEND-VISUAL.md)原始提交 `6ed138e20` 已保留目录和源码，独立复验人待指定。第 1 批 `f2b6a0437` 已接入原版组件导出、全局 CSS、双主题与本地字体，作者自检通过，独立复验待指定。第 2–7 批继续接入页面与业务。必须能从正式入口追踪到迁入组件。
+[来源索引](FRONTEND-INVENTORY.md) 和 [Git 文件清单](https://github.com/Michael-Lfx/allo/blob/d65721ef50c1a01e2ed25440c2e9039b7057990a/docs/FRONTEND-SOURCE-FILES.tsv) 已迁入并逐项核验 2,108 条上游路径，含整包、应用前端、资源、测试和工具。[第 0 批](FRONTEND-VISUAL.md)原始提交 `6ed138e20` 已保留目录和源码，独立复验人待指定。第 1 批 `f2b6a0437` 已接入原版组件导出、全局 CSS、双主题与本地字体，作者自检通过，独立复验待指定。第 2–7 批继续接入页面与业务。必须能从正式入口追踪到迁入组件。
 
 新增 PA 状态先复用原组件、插槽和交互 Hook，没有对应展示时记录阻塞，禁止自行设计。以任务状态表、IPC 契约和权限为准。现有简化展示层不再作为迁移起点。
 
