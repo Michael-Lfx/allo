@@ -1,6 +1,6 @@
+use super::super::{account_window, login, request};
 use super::*;
 use crate::ipc::PaIpc;
-use flowy_account::{AuthClient, Config, Session};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -165,46 +165,6 @@ async fn a_late_bill_cannot_cross_an_enable_or_login_generation() {
     no_request(&listener);
 }
 
-fn request(epoch: &Value, body: Value) -> Value {
-    json!({"v":1,"requestId":uuid::Uuid::now_v7().to_string(),"epoch":epoch,"body":body})
-}
-
-async fn login(root: &Path, user: i64) -> (Arc<PaIpc>, Value, TcpListener) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let pa = Arc::new(PaIpc::with_auth(
-        root.to_owned(),
-        AuthClient::new(Config {
-            base_url: format!("http://{}", listener.local_addr().unwrap()),
-            ..Config::default()
-        }),
-    ));
-    pa.gate
-        .store
-        .save(&Session {
-            user_id: Some(user),
-            access_token: format!("test-{user}"),
-            email: "test@example.test".into(),
-            display_name: "Synthetic".into(),
-        })
-        .unwrap();
-    let server = listener.try_clone().unwrap();
-    let identity = std::thread::spawn(move || {
-        response(
-            &server,
-            "GET /user/me ",
-            json!({"id":user,"nickname":"Synthetic"}),
-        )
-    });
-    let state = pa
-        .pa_session_get(request(&Value::Null, json!({})))
-        .await
-        .unwrap();
-    identity.join().unwrap();
-    assert_eq!(state["data"]["state"], "signedIn");
-    (pa, state["data"]["epoch"].clone(), listener)
-}
-
 async fn publish_pair(root: &Path) -> Vec<(String, String)> {
     let task = waiting_task(root).await;
     let (_auth, listener, gateway, models) = local_gateway();
@@ -295,20 +255,6 @@ async fn repeated_conflicting_and_missing_receipt_rows_do_not_inflate_the_person
         );
         no_request(&listener);
     }
-}
-
-fn account_window(server: &TcpListener, month: bool) {
-    response(server, "GET /credits/balance ", json!({"balance":120}));
-    response(
-        server,
-        "GET /credits/consumptionStats?",
-        json!({"dim":"day","startTime":"2028-02-24T00:00:00Z","endTime":"2028-03-01T23:59:59.999Z","total":15}),
-    );
-    response(
-        server,
-        "GET /credits/consumptionStats?",
-        json!({"dim":"day","startTime":if month {"2028-03-01T00:00:00Z"}else{"2028-02-17T00:00:00Z"},"endTime":"2028-03-01T12:00:00Z","total":15}),
-    );
 }
 
 fn account_rows(server: &TcpListener, month: bool) {

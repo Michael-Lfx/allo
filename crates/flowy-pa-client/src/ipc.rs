@@ -390,7 +390,8 @@ impl PaIpc {
                 request["requestId"].as_str().ok_or("invalid request id")?,
             )?;
             let scoped_usage = matches!(command, Command::Usage)
-                && request["body"].get("briefMessageId").is_some();
+                && (request["body"].get("briefMessageId").is_some()
+                    || request["body"].get("detail").is_some());
             if (scoped_usage
                 || matches!(
                     command,
@@ -571,7 +572,11 @@ impl Command {
             }
             Self::Usage => {
                 let brief = body.get("briefMessageId");
-                if fields != 1 + usize::from(brief.is_some()) {
+                let trend = body["detail"] == "trend";
+                let tasks = body["detail"] == "tasks";
+                if fields != 1 + usize::from(brief.is_some() || trend || tasks)
+                    || body.get("period").is_none()
+                {
                     return Err(Failure::InvalidInput);
                 }
                 let period = match id(&body["period"])? {
@@ -580,6 +585,9 @@ impl Command {
                     "all" => Period::All,
                     _ => return Err(Failure::Unsupported),
                 };
+                if tasks {
+                    return workspace.task_usage(gate, epoch, period);
+                }
                 if let Some(message) = brief {
                     return workspace.brief_usage(
                         gate,
@@ -590,11 +598,12 @@ impl Command {
                     );
                 }
                 Ok(json!(
-                    Usage::read_details(
+                    Usage::load(
                         &gate.auth,
                         || gate.authorized(epoch),
                         period,
-                        None
+                        None,
+                        trend
                     )
                     .map_err(|error| error.or_auth(Failure::AuthRequired))?
                     .0

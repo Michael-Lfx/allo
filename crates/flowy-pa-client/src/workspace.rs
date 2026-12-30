@@ -21,8 +21,10 @@ const OWNER: &str = "local-workspace";
 mod actions;
 mod brief;
 mod calendar;
+mod locations;
 mod plans;
 mod sources;
+mod usage;
 
 pub(crate) struct Running {
     pub(crate) gateway: Gateway,
@@ -106,6 +108,7 @@ pub(crate) struct Workspace {
     restore_checked: tokio::sync::Notify,
     pub(crate) files: Uploads,
     sources: sources::Sources,
+    choose_file: std::sync::OnceLock<locations::ChooseFile>,
     web_http: flowy_http::safe_http::SafeHttpClient,
     pub(crate) web_search: Option<crate::web_tools::SearchService>,
     // Serialize acquisition of the sole owner. No account or picker I/O inside.
@@ -128,6 +131,7 @@ impl Workspace {
             #[cfg(test)]
             restore_checked: Default::default(),
             sources: sources::Sources::default(),
+            choose_file: Default::default(),
             web_search: crate::web_tools::discovery(web_http.clone()),
             web_http,
             owner: Mutex::default(),
@@ -527,10 +531,13 @@ mod tests {
         println!("\npa_workspace_case={line}");
     }
     mod actions;
+    mod answers;
     mod brief;
     mod calendar;
     mod catalog;
+    mod locations;
     mod sources;
+    mod usage;
 
     fn account_request(
         account: &TcpListener,

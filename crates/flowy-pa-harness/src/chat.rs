@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) mod application;
 mod dialogue;
+pub(super) mod reply;
+mod task_attempts;
 pub(super) mod turn;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -126,6 +128,8 @@ pub struct Task {
     pub waiting: Option<Waiting>,
     #[serde(default, skip_serializing)]
     pub(super) private_action: Option<super::grants::Pending>,
+    #[serde(default, skip_serializing)]
+    pub(super) location: Option<super::locations::Location>,
     #[serde(default)]
     pub pending_input: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +140,8 @@ pub struct Task {
     pub feedback: Vec<String>,
     pub requests: Vec<Request>,
     pub report: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) chat_reply: Option<reply::ChatReply>,
     pub staged: Vec<Asset>,
     // Private evidence for an in-flight edit, never a published attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,6 +173,7 @@ impl Task {
             received: 0,
             waiting: None,
             private_action: None,
+            location: None,
             pending_input: None,
             progress: None,
             review_attempt: 0,
@@ -179,6 +186,7 @@ impl Task {
             }],
             status: "queued".into(),
             report: None,
+            chat_reply: None,
             staged: vec![],
             revision_base: None,
         }
@@ -225,6 +233,9 @@ impl Task {
             }
             [] => {}
             _ => self.revision_base = None,
+        }
+        if let Some(reply) = &mut self.chat_reply {
+            reply.turn = None;
         }
         self.staged.clear();
         self.revision += 1;
@@ -571,9 +582,20 @@ impl Store {
         task: &Task,
         msg: &Message,
     ) -> Outcome<()> {
+        self.publish(task, msg, None)
+    }
+    fn publish(
+        &mut self,
+        task: &Task,
+        msg: &Message,
+        work: Option<&Message>,
+    ) -> Outcome<()> {
         let tx = self.db.transaction().map_err(err)?;
         persist(&tx, task)?;
         insert(&tx, msg)?;
+        if let Some(copy) = work {
+            insert(&tx, copy)?;
+        }
         tx.commit().map_err(err)
     }
     pub(super) fn attempts(
@@ -736,6 +758,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     let mut body = serde_json::to_value(t).map_err(err)?;
     if let Some(op) = &t.private_action {
         body["private_action"] = serde_json::to_value(op).map_err(err)?;
+    }
+    if let Some(source) = &t.location {
+        body["location"] = serde_json::to_value(source).map_err(err)?;
     }
     if t.status == "queued" {
         // A revision to a queued task keeps its place. Resuming older work

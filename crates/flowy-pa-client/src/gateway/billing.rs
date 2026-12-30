@@ -51,21 +51,46 @@ pub(crate) fn read_attribution<E>(
     let mut groups = BTreeMap::<i64, Option<usize>>::new();
     let mut seen = std::collections::BTreeSet::new();
     let started = std::time::Instant::now();
+    // A turn cannot be assigned to the first claimant before the other tasks
+    // have been checked. Discard both claims before any receipt lookup.
+    let sources = sources.collect::<Result<Vec<_>, _>>()?;
+    let mut claims = BTreeMap::new();
+    for (index, records) in sources.iter().enumerate() {
+        for attempt in records {
+            let claim = Some((index, attempt));
+            claims
+                .entry(attempt.turn_id.as_str())
+                .and_modify(|entry| {
+                    if *entry != claim {
+                        *entry = None;
+                    }
+                })
+                .or_insert(claim);
+        }
+    }
     let group_count = sources.len();
-    'groups: for (index, attempts) in sources.enumerate() {
-        for attempt in attempts? {
-            if seen.len() >= 16 || started.elapsed() >= Duration::from_secs(15)
+    'groups: for (index, attempts) in sources.iter().enumerate() {
+        for attempt in attempts {
+            if claims[attempt.turn_id.as_str()].is_none() {
+                covered = false;
+                continue;
+            }
+            if seen.contains(&attempt.turn_id) {
+                continue;
+            }
+            if seen.len() >= ATTRIBUTION_LIMIT
+                || started.elapsed() >= Duration::from_secs(15)
             {
                 covered = false;
                 break 'groups;
             }
             if !routes.contains(&attempt.route.as_str())
                 || !valid_receipt_list(std::slice::from_ref(&attempt.turn_id))
-                || !seen.insert(attempt.turn_id.clone())
             {
                 covered = false;
                 continue;
             }
+            seen.insert(attempt.turn_id.clone());
             let session = authorized()?;
             let bill = match auth
                 .credits_usage_by_turn(&session.access_token, &attempt.turn_id)

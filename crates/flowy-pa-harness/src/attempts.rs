@@ -19,6 +19,22 @@ impl std::fmt::Debug for AttemptRef {
     }
 }
 
+/// Private task provenance, newest first. Missing or ambiguous links cannot
+/// establish a complete account breakdown.
+pub struct TaskAttempts {
+    pub entries: Vec<(String, AttemptRef)>,
+    pub complete: bool,
+}
+
+impl TaskAttempts {
+    pub(crate) fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+            complete: true,
+        }
+    }
+}
+
 pub type AttemptRecorder = Arc<dyn Fn(AttemptRef) -> Outcome<()> + Send + Sync>;
 pub type AttemptGuard = Arc<dyn Fn(&str) -> Outcome<()> + Send + Sync>;
 pub type AttemptLookup =
@@ -50,6 +66,31 @@ fn source(session: &str) -> Outcome<&str> {
 }
 
 impl Harness {
+    pub fn task_attempts(
+        &self,
+        account: &str,
+        limit: usize,
+    ) -> Outcome<TaskAttempts> {
+        self.inner.store()?.task_attempts(account, limit)
+    }
+
+    /// Inspect a closed workspace without running recovery or opening a writer.
+    pub fn read_closed_task_attempts(
+        root: &std::path::Path,
+        workspace_owner: &str,
+        account: &str,
+        limit: usize,
+    ) -> Outcome<TaskAttempts> {
+        if account.trim().is_empty() || limit == 0 {
+            return Err("missing attempt scope".into());
+        }
+        let dir = super::workspace(root, workspace_owner)?;
+        match super::chat::Store::read_only(&dir)? {
+            Some(db) => db.task_attempts(account, limit),
+            None => Ok(TaskAttempts::empty()),
+        }
+    }
+
     /// Check the original input before each new transport attempt, including
     /// fallbacks. Do not require completion of a prior charge lookup.
     pub fn attempt_guard(&self) -> AttemptGuard {

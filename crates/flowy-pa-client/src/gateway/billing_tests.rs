@@ -1,10 +1,14 @@
 use super::routing_tests::account_with_local_billing;
 use super::*;
+use crate::ipc::PaIpc;
 use crate::usage::{FixedClock, Period};
+use flowy_account::Config;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use time::OffsetDateTime;
 
 mod brief;
+pub(super) mod tasks;
 
 const AT: &str = "2028-03-01T01:00:00Z";
 fn clock() -> FixedClock {
@@ -17,7 +21,68 @@ fn fresh() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
-fn response(listener: &std::net::TcpListener, expected: &str, reply: Value) {
+fn request(epoch: &Value, body: Value) -> Value {
+    json!({"v":1,"requestId":uuid::Uuid::now_v7().to_string(),"epoch":epoch,"body":body})
+}
+
+async fn login(root: &Path, user: i64) -> (Arc<PaIpc>, Value, TcpListener) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let pa = Arc::new(PaIpc::with_auth(
+        root.to_owned(),
+        AuthClient::new(Config {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Config::default()
+        }),
+    ));
+    pa.gate
+        .store
+        .save(&Session {
+            user_id: Some(user),
+            access_token: format!("test-{user}"),
+            email: "test@example.test".into(),
+            display_name: "Synthetic".into(),
+        })
+        .unwrap();
+    let server = listener.try_clone().unwrap();
+    let identity = std::thread::spawn(move || {
+        response(
+            &server,
+            "GET /user/me ",
+            json!({"id":user,"nickname":"Synthetic"}),
+        )
+    });
+    let state = pa
+        .pa_session_get(request(&Value::Null, json!({})))
+        .await
+        .unwrap();
+    identity.join().unwrap();
+    assert_eq!(state["data"]["state"], "signedIn");
+    (pa, state["data"]["epoch"].clone(), listener)
+}
+
+fn account_window(server: &TcpListener, month: bool) {
+    response(server, "GET /credits/balance ", json!({"balance":120}));
+    response(
+        server,
+        "GET /credits/consumptionStats?",
+        json!({"dim":"day","startTime":"2028-02-24T00:00:00Z","endTime":"2028-03-01T23:59:59.999Z","total":15}),
+    );
+    response(
+        server,
+        "GET /credits/consumptionStats?",
+        json!({"dim":"day","startTime":if month {"2028-03-01T00:00:00Z"}else{"2028-02-17T00:00:00Z"},"endTime":"2028-03-01T12:00:00Z","total":15}),
+    );
+}
+
+fn response(listener: &TcpListener, expected: &str, reply: Value) {
+    respond_to(listener, |line| {
+        assert!(line.starts_with(expected));
+        reply
+    });
+}
+
+fn respond_to(listener: &TcpListener, respond: impl FnOnce(&str) -> Value) {
     let until = std::time::Instant::now() + Duration::from_secs(5);
     let mut socket = loop {
         match listener.accept() {
@@ -36,7 +101,7 @@ fn response(listener: &std::net::TcpListener, expected: &str, reply: Value) {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let mut request = BufReader::new(&socket).lines();
-    assert!(request.next().unwrap().unwrap().starts_with(expected));
+    let reply = respond(&request.next().unwrap().unwrap());
     for line in request {
         if line.unwrap().is_empty() {
             break;

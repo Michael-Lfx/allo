@@ -348,6 +348,9 @@ impl Harness {
                         task.status = "queued".into();
                     }
                     task.amend(&msg.id, &msg.text, msg.upload_ids.clone());
+                    super::locations::assign(
+                        &mut task, &msg.id, &msg.text, None,
+                    );
                 }
                 InputKind::Pause
                     if matches!(

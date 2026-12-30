@@ -29,6 +29,9 @@ uuid.workspace = true
 rpi-ai.workspace = true
 rpi-agent.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 rusqlite.workspace = true
 flowy-http = { workspace = true, features = ["test-support"] }

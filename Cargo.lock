@@ -1259,6 +1259,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "winapi-util",
 ]
 
 [[package]]
