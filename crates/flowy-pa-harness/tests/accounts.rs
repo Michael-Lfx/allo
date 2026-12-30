@@ -1789,7 +1789,7 @@ async fn an_authorized_action_needs_the_exact_approval_and_has_one_effect() {
 }
 #[tokio::test]
 async fn only_the_authorized_input_can_read_one_web_source() {
-    use flowy_pa_harness::{WebRead, WebResolver};
+    use flowy_pa_harness::{WebCapabilities, WebOperation, WebResolver};
     let dir = directory();
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
@@ -1800,7 +1800,7 @@ async fn only_the_authorized_input_can_read_one_web_source() {
             let content = if let Some(Message::ToolResult(r)) =
                 context.messages.last()
             {
-                if r.tool_name == "web_read" {
+                if r.tool_name == "WebFetch" {
                     assert!(
                         Content::text_only(&r.content, "").contains("控制页")
                     );
@@ -1808,8 +1808,13 @@ async fn only_the_authorized_input_can_read_one_web_source() {
                 } else {
                     Content::text("done")
                 }
-            } else if context.tools.iter().any(|t| t.name == "web_read") {
-                Content::tool_call("get", "web_read", json!({}))
+            } else if context.tools.iter().any(|t| t.name == "WebFetch") {
+                assert!(!context.tools.iter().any(|t| t.name == "WebSearch"));
+                Content::tool_call(
+                    "get",
+                    "WebFetch",
+                    json!({"url":"https://example.org/control"}),
+                )
             } else {
                 Content::tool_call("denied", "say", json!({"text":"不可用"}))
             };
@@ -1824,14 +1829,18 @@ async fn only_the_authorized_input_can_read_one_web_source() {
             return None;
         }
         let observed = observed.clone();
-        let read: WebRead = Arc::new(move |signal| {
+        let fetch: WebOperation = Arc::new(move |url, signal| {
+            assert_eq!(url, "https://example.org/control");
             assert!(!signal.is_cancelled());
             observed.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
-                Ok(json!({"status":"ok","untrusted":true,"source":{"text":"控制页"}}).to_string())
+                Ok(json!({"status":"ok","untrusted":true,"source":{"finalUrl":"https://example.org/control","text":"控制页"}}).to_string())
             })
         });
-        Some(read)
+        Some(WebCapabilities {
+            search: None,
+            fetch: Some(fetch),
+        })
     });
     h.register_web(resolver).unwrap();
     h.submit("未授权").unwrap();
@@ -1844,6 +1853,77 @@ async fn only_the_authorized_input_can_read_one_web_source() {
     .await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(s.messages.iter().any(|m| m.text == "已核验"));
+}
+
+#[tokio::test]
+async fn main_web_tools_coexist_with_applications_and_reminders() {
+    use flowy_pa_harness::{
+        ApplicationAction, Applications, Reminders, WebCapabilities,
+    };
+    let dir = directory();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = seen.clone();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, context, _| {
+            if matches!(context.messages.last(), Some(Message::User(_))) {
+                *record.lock().unwrap() =
+                    context.tools.iter().map(|t| t.name.clone()).collect();
+                return reply(
+                    model,
+                    Content::tool_call("say", "say", json!({"text":"已确认"})),
+                    None,
+                );
+            }
+            reply(model, Content::text("done"), None)
+        }),
+    )
+    .unwrap();
+    h.register_web(Arc::new(|_, task| {
+        task.is_none().then(|| WebCapabilities {
+            search: Some(Arc::new(|_, _| Box::pin(async { Ok("{}".into()) }))),
+            fetch: Some(Arc::new(|_, _| Box::pin(async { Ok("{}".into()) }))),
+        })
+    }))
+    .unwrap();
+    h.register_applications(Arc::new(|_| {
+        Some(Applications {
+            actions: vec![ApplicationAction {
+                name: "demo:read",
+                description: "Read demo state",
+                writes: false,
+                optional_strings: &[],
+            }],
+            current: Arc::new(|| true),
+            execute: Arc::new(|_, _, _| Box::pin(async { Ok(json!({})) })),
+        })
+    }))
+    .unwrap();
+    h.register_reminders(Arc::new(|_| {
+        Some(Reminders {
+            clock: "Now is 2026-12-30T10:00 Asia/Shanghai.".into(),
+            execute: Box::new(|_| Ok(json!({"applied":true}))),
+        })
+    }))
+    .unwrap();
+    h.submit("帮我查一下深圳天气").unwrap();
+    observe(&h, |s| s.messages.iter().any(|m| m.text == "已确认")).await;
+    let names = seen.lock().unwrap();
+    for expected in [
+        "WebSearch",
+        "WebFetch",
+        "execute_action",
+        "defer",
+        "chat_start",
+        "say",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "missing {expected} in {names:?}"
+        );
+    }
+    assert!(!names.iter().any(|name| name == "web_read"));
 }
 #[tokio::test]
 async fn concurrent_same_key_neither_spends_more_places_nor_loses_an_accepted_task()
@@ -2140,30 +2220,58 @@ async fn safe_steering_keeps_the_prior_read_in_the_same_pi_turn() {
     );
 }
 #[tokio::test]
-async fn web_permission_is_bound_to_one_work_revision_and_is_consumed_once() {
+async fn web_permission_is_bound_to_one_work_revision_and_is_not_carried_into_revisions()
+ {
+    use flowy_pa_harness::WebCapabilities;
     let dir = directory();
     let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+    let log = seen.clone();
     let h = open(
         dir.path(),
         FIRST,
-        stream_fn(|model, ctx, _| {
+        stream_fn(move |model, ctx, opts| {
             let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
             let content = if has("chat_start")
                 && matches!(ctx.messages.last(), Some(Message::User(_)))
             {
-                assert!(!has("web_read"));
+                assert!(!has("WebFetch") && !has("WebSearch"));
                 Content::tool_call(
                     "assign",
                     "chat_start",
                     json!({"title":"核对","brief":"受控页面"}),
                 )
-            } else if has("write") && has("web_read") {
-                let n = ctx
-                    .messages
-                    .iter()
-                    .filter(|m| matches!(m, Message::ToolResult(_)))
-                    .count();
-                Content::tool_call(format!("read-{n}"), "web_read", json!({}))
+            } else if has("write") {
+                if matches!(ctx.messages.last(), Some(Message::User(_))) {
+                    log.lock().unwrap().push((
+                        opts.session_id.clone().unwrap(),
+                        has("WebFetch"),
+                    ));
+                }
+                if has("WebFetch") {
+                    let n = ctx
+                        .messages
+                        .iter()
+                        .filter(|m| matches!(m, Message::ToolResult(_)))
+                        .count();
+                    if n == 0 {
+                        Content::tool_call(
+                            "read-0",
+                            "WebFetch",
+                            json!({"url":"https://example.org/ref"}),
+                        )
+                    } else {
+                        Content::text("已核对")
+                    }
+                } else {
+                    Content::text("无网修订")
+                }
+            } else if has("say") && !has("chat_start") {
+                Content::tool_call(
+                    "gap",
+                    "say",
+                    json!({"text":"","complete":false,"gap":"unverified","language":"zh"}),
+                )
             } else {
                 Content::text("done")
             };
@@ -2174,24 +2282,134 @@ async fn web_permission_is_bound_to_one_work_revision_and_is_consumed_once() {
     let key = uuid::Uuid::now_v7().to_string();
     let source = key.clone();
     let evidence = calls.clone();
-    h.register_web(Arc::new(move |input,target|{
-        if input != source || !matches!(target,Some((_,1))) {return None;}
-        let evidence=evidence.clone();
-        Some(Arc::new(move |_|{
-            evidence.fetch_add(1,Ordering::SeqCst);
-            Box::pin(async{Ok(json!({"status":"ok","untrusted":true,"source":{"text":"页面参考"}}).to_string())})
-        }))
-    })).unwrap();
+    h.register_web(Arc::new(move |input, target| {
+        if input != source || !matches!(target, Some((_, 1))) {
+            return None;
+        }
+        let evidence = evidence.clone();
+        Some(WebCapabilities {
+            search: None,
+            fetch: Some(Arc::new(move |url, _| {
+                assert_eq!(url, "https://example.org/ref");
+                evidence.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(json!({"status":"ok","untrusted":true,"source":{"finalUrl":"https://example.org/ref","text":"页面参考"}}).to_string())
+                })
+            })),
+        })
+    }))
+    .unwrap();
     h.submit_once(&key, "仅让指定任务核对此页").unwrap();
     let state = settled_task(&h).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(state.tasks[0].status, "interrupted");
     let mut input = control(&state.tasks[0], "message");
     input.text = "再核一次".into();
     h.input_submit(input).unwrap();
     let newer = settled_task(&h).await;
     assert_eq!(newer.tasks[0].received, 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let entries = seen.lock().unwrap();
+    assert!(entries.contains(&(format!("work/{}/1", state.tasks[0].id), true)));
+    assert!(
+        entries.contains(&(format!("work/{}/2", state.tasks[0].id), false))
+    );
+}
+
+#[tokio::test]
+async fn work_with_web_tools_keeps_steering_and_drops_old_web_grant_on_new_revision()
+ {
+    use flowy_pa_harness::WebCapabilities;
+    let dir = directory();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let log =
+        Arc::new(std::sync::Mutex::new(
+            Vec::<(Option<String>, bool, bool)>::new(),
+        ));
+    let evidence = log.clone();
+    let stream = stream_fn(move |model, context, options| {
+        let has = |name: &str| context.tools.iter().any(|t| t.name == name);
+        if has("chat_start")
+            && matches!(context.messages.last(), Some(Message::User(_)))
+        {
+            return reply(
+                model,
+                Content::tool_call(
+                    "a",
+                    "chat_start",
+                    json!({"title":"通知","brief":"周三会议"}),
+                ),
+                None,
+            );
+        }
+        if has("write") {
+            let has_read = context.messages.iter().any(|m| {
+                matches!(m, Message::ToolResult(r) if r.tool_name == "list_actions")
+            });
+            let steered = context.messages.iter().any(|m| {
+                matches!(
+                    m,
+                    Message::User(u)
+                        if matches!(&u.content, rpi_ai::UserContent::Text(t) if t.contains("周五"))
+                )
+            });
+            if steered {
+                evidence.lock().unwrap().push((
+                    options.session_id.clone(),
+                    has("WebSearch") || has("WebFetch"),
+                    has_read,
+                ));
+                return reply(model, Content::text("done"), None);
+            } else if has_read {
+                assert!(has("WebSearch") && has("WebFetch"));
+                return reply(
+                    model,
+                    Content::text("旧答案"),
+                    Some(held.clone()),
+                );
+            } else {
+                assert!(has("WebSearch") && has("WebFetch"));
+                return reply(
+                    model,
+                    Content::tool_call("read", "list_actions", json!({})),
+                    None,
+                );
+            }
+        }
+        reply(model, Content::text("done"), None)
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    let key = uuid::Uuid::now_v7().to_string();
+    let parent = key.clone();
+    h.register_web(Arc::new(move |input, target| {
+        if input != parent || !matches!(target, Some((_, 1))) {
+            return None;
+        }
+        Some(WebCapabilities {
+            search: Some(Arc::new(|_, _| Box::pin(async { Ok("{}".into()) }))),
+            fetch: Some(Arc::new(|_, _| Box::pin(async { Ok("{}".into()) }))),
+        })
+    }))
+    .unwrap();
+    h.submit_once(&key, "周三会议").unwrap();
+    gate.wait().await;
+    let t = &h.snapshot().unwrap().tasks[0];
+    let mut msg = control(t, "message");
+    msg.text = "改到周五".into();
+    h.input_submit(msg.clone()).unwrap();
+    gate.finish().await;
+    observe(&h, |s| {
+        s.tasks[0].received == 2 && !log.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        [(Some(format!("work/{}/2", t.id)), false, true)]
+    );
+    assert_eq!(
+        h.input_get(&msg.input_id).unwrap().disposition,
+        Some("steering")
+    );
 }
 fn controlled_action(
     scope: &str,
@@ -2534,11 +2752,15 @@ async fn only_the_selected_sibling_gets_web_and_a_late_result_is_discarded() {
         } else if has("write") {
             history.lock().unwrap().push((
                 options.session_id.clone().unwrap(),
-                has("web_read"),
+                has("WebFetch"),
                 ctx.messages.len(),
             ));
-            if has("web_read") {
-                Content::tool_call("web", "web_read", json!({}))
+            if has("WebFetch") {
+                Content::tool_call(
+                    "web",
+                    "WebFetch",
+                    json!({"url":"https://example.org/material"}),
+                )
             } else {
                 Content::text("done")
             }
@@ -2575,16 +2797,20 @@ async fn only_the_selected_sibling_gets_web_and_a_late_result_is_discarded() {
         }
         let observed = observed.clone();
         let held = held.clone();
-        Some(Arc::new(move |_| {
-            observed.fetch_add(1, Ordering::SeqCst);
-            let gate = held.clone();
-            Box::pin(async move {
-                gate.entered.notify_one();
-                gate.release.notified().await;
-                gate.emitted.notify_one();
-                Ok("stale page".into())
-            })
-        }))
+        Some(flowy_pa_harness::WebCapabilities {
+            search: None,
+            fetch: Some(Arc::new(move |url, _| {
+                assert_eq!(url, "https://example.org/material");
+                observed.fetch_add(1, Ordering::SeqCst);
+                let gate = held.clone();
+                Box::pin(async move {
+                    gate.entered.notify_one();
+                    gate.release.notified().await;
+                    gate.emitted.notify_one();
+                    Ok("stale page".into())
+                })
+            })),
+        })
     }))
     .unwrap();
     h.submit_once(&key, "仅第二项读取材料").unwrap();

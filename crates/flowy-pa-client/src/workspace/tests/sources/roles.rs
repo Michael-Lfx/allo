@@ -34,9 +34,32 @@ async fn run(work: bool, keywords: bool) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let done = std::sync::Mutex::new(Some(tx));
     let stream = stream_fn(move |m, c, _| {
+        assert!(!c.tools.iter().any(|t| t.name == "web_read"));
         let is_work = c.tools.iter().any(|tool| tool.name == "write");
+        let has_search = c.tools.iter().any(|t| t.name == "WebSearch");
+        let has_fetch = c.tools.iter().any(|t| t.name == "WebFetch");
         let action = match c.messages.last() {
-            Some(Message::ToolResult(r)) if r.tool_name == "web_read" => {
+            Some(Message::ToolResult(r)) if r.tool_name == "WebSearch" => {
+                let parsed: Value =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                assert_eq!(parsed["status"], "ok");
+                assert_eq!(parsed["untrusted"], true);
+                assert_eq!(parsed["read"], false);
+                let hits = parsed["results"].as_array().unwrap();
+                let chosen = hits
+                    .iter()
+                    .find_map(|item| {
+                        let candidate = item["url"].as_str()?;
+                        candidate
+                            .contains("blog.rust-lang.org")
+                            .then_some(candidate)
+                    })
+                    .or_else(|| hits.first()?.get("url")?.as_str())
+                    .unwrap();
+                Content::tool_call("fetch", "WebFetch", json!({"url": chosen}))
+            }
+            Some(Message::ToolResult(r)) if r.tool_name == "WebFetch" => {
                 let parsed = serde_json::from_str::<Value>(
                     &Content::text_only(&r.content, ""),
                 )
@@ -80,8 +103,14 @@ async fn run(work: bool, keywords: bool) {
                 "chat_start",
                 json!({"title":"summary","brief":"Check the publication date in the requested source"}),
             ),
-            _ if c.tools.iter().any(|t| t.name == "web_read") => {
-                Content::tool_call("fetch", "web_read", json!({}))
+            _ if keywords && has_search => Content::tool_call(
+                "search",
+                "WebSearch",
+                json!({"query": QUERY}),
+            ),
+            _ if !keywords && has_fetch => {
+                assert!(!has_search);
+                Content::tool_call("fetch", "WebFetch", json!({"url": URL}))
             }
             _ => Content::text("done"),
         };

@@ -35,10 +35,15 @@ async fn source_route_counts_are_from_an_enabled_transport() {
     let url = site.base.join("article").unwrap();
     let key = uuid::Uuid::now_v7().to_string();
     let bound = tools.bind(key.clone(), None, url.to_string());
-    let read = bound(&key, None).unwrap();
-    let evidence: serde_json::Value =
-        serde_json::from_str(&read(CancellationToken::new()).await.unwrap())
-            .unwrap();
+    let caps = bound(&key, None).unwrap();
+    assert!(caps.search.is_none());
+    let fetch = caps.fetch.unwrap();
+    let evidence: serde_json::Value = serde_json::from_str(
+        &fetch(url.to_string(), CancellationToken::new())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     let known = log();
     assert_eq!(evidence["source"]["finalUrl"], url.as_str());
     assert_eq!(evidence["source"]["text"], "Report 2026-12-01");
@@ -48,12 +53,16 @@ async fn source_route_counts_are_from_an_enabled_transport() {
     let query = "public meeting";
     let next = uuid::Uuid::now_v7().to_string();
     let pending = tools.bind(next.clone(), None, query.to_owned());
-    let earlier = pending(&next, None).unwrap();
+    let earlier = pending(&next, None).unwrap().search.unwrap();
     granted.store(false, Ordering::Release);
     assert!(pending(&next, None).is_none());
-    assert!(earlier(CancellationToken::new()).await.is_err());
+    assert!(
+        earlier(query.to_owned(), CancellationToken::new())
+            .await
+            .is_err()
+    );
     let denied = tools
-        .read(query, &CancellationToken::new())
+        .search(query, &CancellationToken::new())
         .await
         .err()
         .unwrap();
@@ -62,8 +71,15 @@ async fn source_route_counts_are_from_an_enabled_transport() {
     let ungranted = &after_denial[known.len()..];
 
     granted.store(true, Ordering::Release);
-    let discovered =
-        tools.read(query, &CancellationToken::new()).await.unwrap();
+    let hits = tools
+        .search(query, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(!hits.is_empty());
+    let discovered = tools
+        .fetch(&hits[0].url, &CancellationToken::new())
+        .await
+        .unwrap();
     assert_eq!(
         discovered.text,
         evidence["source"]["text"].as_str().unwrap()

@@ -53,6 +53,9 @@ pub(super) fn call_shape(
     if let Some(verified) = network::observe(turn, context) {
         outcome["verifiedWeb"] = json!(verified);
     }
+    if let Some(web) = quick::observe(turn, context) {
+        outcome["quickWeb"] = web;
+    }
     if let Some(rpi_ai::Message::ToolResult(result)) = context.messages.last()
         && result.tool_name == "execute_action"
         && !result.is_error
@@ -189,6 +192,7 @@ mod brief;
 mod documents;
 mod history;
 mod network;
+mod quick;
 mod reminder;
 mod statement;
 
@@ -220,6 +224,12 @@ async fn live_brief() -> Check<()> {
 #[ignore = "Manual approved account, one public topic and a paid inference window required"]
 async fn live_network() -> Check<()> {
     network::verify().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required for three quick web lookups"]
+async fn live_quick() -> Check<()> {
+    quick::verify().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -341,7 +351,13 @@ impl Window {
         // otherwise unambiguous revision ambiguous. Keep its evidence.
         let trial = matches!(
             scenario,
-            "pair" | "revision" | "brief" | "network" | "reminder" | "history"
+            "pair"
+                | "revision"
+                | "brief"
+                | "network"
+                | "quick"
+                | "reminder"
+                | "history"
         )
         .then(uuid::Uuid::now_v7);
         let mut workspace = gate.store.root().to_owned();
