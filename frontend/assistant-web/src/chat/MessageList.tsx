@@ -86,9 +86,13 @@ export function MessageList({chat}:{chat:Transcript}) {
           chat.taskId === null && "concierge-header-clear")}
       >
         <div ref={contentRef}>
-          {missing && <p role="status">{t("missingSource")}</p>}
-          {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
-          {next && !paused && <Button variant="ghost" disabled={loading} onClick={loadOlder}>{t("older")}</Button>}
+          {(missing || paused || next) && (
+            <div className="flex flex-wrap items-center gap-2 px-3 pt-3 @lg/chat:px-6">
+              {missing && <p role="status" className="text-ui text-muted-foreground">{t("missingSource")}</p>}
+              {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
+              {next && !paused && <Button variant="ghost" disabled={loading} onClick={loadOlder}>{t("older")}</Button>}
+            </div>
+          )}
           {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
           <ChatCodeBlockStateContext.Provider value={folds}>
             <ConciergeTranscript messages={messages} previews={previews}/>
