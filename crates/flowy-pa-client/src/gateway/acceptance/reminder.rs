@@ -18,7 +18,7 @@ const STEPS: [(&str, &str, &str, &str); 4] = [
     ("cancel", "取消刚才那条报销提醒。", "3", "09:30"),
 ];
 
-async fn plans(w: &Window) -> Check<Vec<Value>> {
+pub(super) async fn plans(w: &Window) -> Check<Vec<Value>> {
     let result = data(
         w.ipc
             .pa_schedules_get(req(

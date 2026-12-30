@@ -6,6 +6,8 @@ use crate::{
 use flowy_account::SessionStore;
 use std::sync::Mutex;
 
+mod overlap;
+
 // Keep the real login watcher idle while the test advances the due clock.
 const DUE: &str = "2100-03-01T01:00:00Z";
 
@@ -42,7 +44,7 @@ async fn create_plan(root: &Path, id: &str) {
 
 // Use the confirmed second login and its actual store. Only the model
 // transport and its routes come from the isolated loopback fixture.
-async fn payer(root: &Path) -> (Gateway, TcpListener) {
+pub(super) async fn payer(root: &Path) -> (Gateway, TcpListener, Value) {
     let (pa, epoch, account) = login(root, 1).await;
     let session = pa
         .gate
@@ -73,7 +75,7 @@ async fn payer(root: &Path) -> (Gateway, TcpListener) {
     binding.http = sample.0.http.clone();
     binding.model = models[0].clone();
     *binding.routes.get_mut().unwrap() = models;
-    (gateway, listener)
+    (gateway, listener, epoch)
 }
 
 async fn run_period(
@@ -82,7 +84,7 @@ async fn run_period(
     task: &str,
     alerts: &LostReceipt,
 ) -> (String, String, String) {
-    let (gateway, listener) = payer(root).await;
+    let (gateway, listener, _) = payer(root).await;
     let h = open_account_harness(&gateway, root, &Handle::current()).unwrap();
     let work = WorkspaceWork::bind(&h, gateway.clone()).unwrap();
     let plan = schedule::load(&h, id).unwrap();

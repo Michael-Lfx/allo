@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 mod account;
+mod restart;
 mod scheduled;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
