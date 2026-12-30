@@ -1,14 +1,10 @@
-# Rome 前端逐文件迁移与来源索引 · main-latest v2
+# Rome 前端全量文件与来源索引 · main-latest v3
 
-> **按 [逐页对照表](FRONTEND-VISUAL.md) 复核来源。** 下表为初次业务筛选统计。改造只替换数据和后端调用。沿原版渲染树复查曾排除的 shell、样式、图标和交互依赖，实际迁入同步登记 W09。
+**当前清单见 [FRONTEND-SOURCE-FILES.tsv](FRONTEND-SOURCE-FILES.tsv)，已登记 2,093 条路径。** 取自 Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`，范围、存放、复核及状态补齐见 [全量迁入计划](FRONTEND-VISUAL.md)。迁入前按依赖和资源引用补漏，迁入后逐项登记 W09 实际目标、许可、修改和验证证据。
 
-> **基准提交**：Rome [`7a2e7456b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)（MIT License，`Copyright (c) 2026 Rome OS`）。
->
-> **配套主文档**　架构原则、12 项细则、安全加固与分阶段排程见 [FRONTEND-MIGRATION.md](FRONTEND-MIGRATION.md)。Provider 专项去耦见 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md)。
->
-> **W09 来源记录**　以下统计是固定提交的迁移候选盘点，含暂缓项。按决策 6，首次迁入时用 JSON 登记实际来源、改动、测试和许可，并由清单生成 Markdown 迁入明细供 CI 核对。候选行不能作为 [W09](TDD.md) 已验收的证据。
+> **下文为旧版业务适配分析，保留供定位耦合使用。** 全部前端文件均纳入，包括原表中标记不迁、删除、移除或暂缓的文件。以下分类和数量不再用于选取文件或确定完成度。依赖启用以 v4 运行时规则为准。
 
-## 一、全量统计汇总
+## 一、旧版核心源码统计
 
 | 源码范围 | 总文件数 | 生产文件数 | 测试/Story/Dev | 保留 | 改造 | 不迁入/暂缓 | 生产代码行数 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -88,7 +84,7 @@
 | [`typography-roles.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/ui/src/typography-roles.ts) | 24 | 保留 | P0 | 7 个字体角色与 tailwind-merge 分组注册表 |
 | [`ui-scale.tsx`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/ui/src/ui-scale.tsx) | 66 | 保留 | P0 | 界面缩放上下文（medium / large 控件尺寸） |
 
-## 三、`packages/web/src` 进入迁移范围的 285 个生产文件清单
+## 三、`packages/web/src` 原先逐项分析的 285 个生产文件清单
 
 耦合标记为源码静态实测结果：`fetch`（HTTP 请求）、`WS/SSE`（实时事件流）、`Electron`（`window.rome` 预加载桥）、`api-types`（`@rome/api-types`）、`Provider`（[PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md) 扫描正则命中）、`radix-icons`（按原图标保留）。
 
@@ -412,7 +408,7 @@
 | [`lib/useContainerBelowWidth.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/useContainerBelowWidth.ts) | 49 | 保留 | `design-system / assistant-web` | P0/P1 | — | 纯函数/工具模块，直接复用 |
 | [`lib/utils.ts`](https://github.com/rome-os/rome/blob/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src/lib/utils.ts) | 1 | 保留 | `design-system / assistant-web` | P0/P1 | — | 纯函数/工具模块，直接复用 |
 
-## 四、`packages/web/src` 初筛排除、待复核视觉依赖的 421 个生产文件汇总
+## 四、`packages/web/src` 原先排除、现全量纳入的 421 个生产文件汇总
 
 以下模块均不引入 Flowy PA 首版依赖与制品，禁止通过隐藏按钮或空接口兼容。Provider 专项 15 个不迁入文件明细另见 [PROVIDER-INVENTORY.md](PROVIDER-INVENTORY.md)。
 
@@ -436,11 +432,11 @@
 | components/setup（非首版整目录） | 2 | 738 | `components/setup/setup-renderer.tsx`、`components/setup/use-setup.ts` |
 | components/visitor-chat（非首版整目录） | 2 | 530 | `components/visitor-chat/VisitorChat.tsx`、`components/visitor-chat/use-visitor-chat.ts` |
 
-### 4.1 初筛排除、待复核视觉依赖的 25 个上游页面（`packages/web/src/pages/`）
+### 4.1 原先排除、现全量纳入的 25 个上游页面（`packages/web/src/pages/`）
 
 `ActivityHeader.tsx`、`AppDetailPage.tsx`、`AppEmbeddedPage.tsx`、`AppFullPage.tsx`、`AppInstallConfirmPage.tsx`、`AppRemixConfirmPage.tsx`、`AppsIndexPage.tsx`、`AssistantsPage.tsx`、`CallbackPage.tsx`、`ConnectAccountPage.tsx`、`ConnectPage.tsx`、`ConnectionDetailPage.tsx`、`DesktopPage.tsx`、`DeviceActivityPage.tsx`、`DeviceConnectPage.tsx`、`JoinPage.tsx`、`MemoryPage.tsx`、`OnboardPage.tsx`、`ProjectsPage.tsx`、`RoutineDetailPage.tsx`、`RoutinesPage.tsx`、`SessionsOverview.tsx`、`SessionsPage.tsx`、`SessionsTrendChart.tsx`、`share/* (SharePage / PublicFreeGrid / PublicProjectsWidget / ShareBranding)`。
 
-## 五、第三方依赖全量核查表
+## 五、旧版第三方依赖核查表
 
 ### 5.1 `packages/web/package.json` 全部 39 项运行时依赖
 

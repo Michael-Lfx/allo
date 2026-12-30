@@ -1,27 +1,46 @@
-# Rome 1:1 移植与逐页截图验收
+# Rome 前端全量迁入与 UI/UX 验收
 
 [迁移方案](FRONTEND-MIGRATION.md) · [来源索引](FRONTEND-INVENTORY.md) · [Epic #877](https://github.com/Michael-Lfx/allo/issues/877)
 
-**唯一视觉基线为 [Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)。** 逐页保留原版结构、外观和交互，只替换业务数据和后端调用。先有原版实图，后改对应页面。禁止自行重新设计。
+**唯一视觉基线为 [Rome `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b)。** 逐页保留原版结构、外观和交互，只替换业务数据和后端调用。缺失状态优先在原组件上补齐。禁止自行重新设计。
 
 ## 进度快照
 
-**当前在第 0 批准备阶段。8 批签收 0/8，页面与交互组签收 0/11，独立复验人待指定。** 仅替换业务数据与后端调用，逐页保留 Rome `7a2e7456b` 原版 UI 和交互，禁止自行重新设计。
+**第 0 批进行中。先把 Rome 前端文件全量迁入，再接 Flowy 数据和后端，最后补齐缺失状态。** 直接沿用原版 React 页面、组件树、样式和交互，禁止重写展示层。按源码、DOM、CSS 和行为验收，取消截图与像素比对要求。独立复验人待指定，已签收 0/8 批、0/11 组。
+
+**当前进度**　已核对固定提交并用正常入口启动 Rome。已登记 2,093 条上游路径和 Git 对象 ID。独立分支 `ui/rome-00-baseline` 已在本地从 `origin/main-latest@22908dcbf` 建立并合入已发布的前端候选 `b360c09e6`。本轮全量导入尚未执行，旧版零散迁入记录单列。
 
 | 范围 | 已有证据 | 尚未完成 |
 |---|---|---|
 | 远端开发候选 | [b360c09e6](https://github.com/Michael-Lfx/allo/commit/b360c09e67a5ed9d54589e13c4a0955075db91dc) 已有 Bun + Vite 6、三个前端包、桥接、解码及业务预览。历史 B1 161 项通过，W09 登记 108 项 | [#879](https://github.com/Michael-Lfx/allo/pull/879) 和 [#880](https://github.com/Michael-Lfx/allo/pull/880) 均为业务草稿，未合并 |
 | 本地开发快照 | `02c07566a` 消息分页、`145e4d36c` 用量时区及 45 个暂存文件。上次本地 B1 171 项通过，W09 登记 134 项 | 未推送，不能归入远端候选或独立复验结果 |
-| 视觉 | 160 张 Flowy 单侧回归图，尚无已登记的 Rome 配对证据 | 9 组待采集，V08 资料库、V10 用量缺整页基准。状态总数待逐项核实 |
+| UI/UX | 原版登录、空主聊、双栏任务已启动，三处 DOM 尺寸差异见下文 | 原版组件接线、计算样式和交互复验待完成 |
 | 集成 | Windows 账号与任务命令配对、晨报四场景已有受控验证 | `main-latest` 保护未开启，00A 待会签，正式登录、真实 B2、正式窗口和非作者复验待完成。后端协同 [#878](https://github.com/Michael-Lfx/allo/issues/878) |
 
-**下一步**　独立运行锁定的 Rome，先录登录、主聊空态和双栏展开三组原图，与当前候选同条件配对并保存首败。
+**下一步**　按清单把前端文件一次性迁到独立分支，保留目录关系和许可，核对缺件、多件、文件模式和内容差异。先交付可复核的原始导入提交，再单独提交适配改动。
+
+### 全量迁入范围
+
+以 [逐路径清单](FRONTEND-SOURCE-FILES.tsv) 为第 0 批起点。清单来自固定提交的 Git 树，每行含分组、路径、文件模式和 Git blob ID。统计包括测试、Storybook、开发工具、样式、翻译、静态资源与配套文件。旧的 346 个候选、310 个净维护文件、769 个生产文件和下文 11 个场景组均不能作为迁移上限。
+
+| 范围 | 已登记路径 | 处理 |
+|---|---:|---|
+| `packages/web`、`packages/ui` | 1,390 + 133 | 两包整目录，包含所有页面、Hooks、薄转接、主题、样式、资源和测试 |
+| `web-content`、`rome-node-ui`、`api-types`、`app-runtime-sdk`、`app-web-sdk` | 11 + 26 + 63 + 20 + 34 | 完整共享包及上游类型，PA 运行时契约仍由 Rust 和 TS 解码层负责 |
+| `desktop-base-web`、`rome-node-web`、`channel-test-ui`、`cdp-client/public` | 29 + 23 + 25 + 8 | 前端与辅助界面，按用途隔离 |
+| `rome_apps`、`example_apps`、`app-template` | 237 + 70 | Web、模拟界面、相关共享代码及配置，正式应用接线与任务 32 负责人协同 |
+| 根目录配套文件 | 24 | MIT 许可、设计资料、构建元数据与样式检查工具 |
+| **合计** | **2,093** | **上游盘点数，迁入后逐项核销** |
+
+导入前沿静态与动态导入、别名、样式引用、资源 URL、字体、路由与应用入口继续核查依赖，发现漏项即扩充清单。原仓宿主、后端、凭据、本地环境、依赖缓存与本机构建输出不属于前端源码。受许可、安全或归属限制的项逐条列出原因、影响和责任人，未解决项保持开放。
+
+建议保留 `frontend/rome/<上游相对路径>` 作为可追溯源码起点。根级包管理文件仅作来源记录，PA 继续使用一套 Bun 工作区与锁。隔离上游服务和演示入口。完成接线时要证明正式入口实际渲染迁入的原版组件，只有归档副本不能通过。
 
 ## 八批交付计划
 
 | 批次 | 范围 | 对应业务顺序 | 完成证据 |
 |---|---|---|---|
-| 0 | 固定原版环境、截图与差异工具 | 全部 | 三组首次对照、可重跑命令及逐状态清单 |
+| 0 | 全量迁入前端文件、来源及依赖核对 | 全部 | 原始导入提交、逐文件清单、差异与许可报告 |
 | 1 | 组件库、全局 CSS、主题、字体与图标 | 01 | 组件状态对照、离线字体与 W09 |
 | 2 | V01 登录、V02 外壳、V09 设置 | 01–02 | 导航、顶栏、头像菜单和断点对照 |
 | 3 | V03 主聊、V04 输入区 | 03、05 | 消息、Markdown、组字、草稿及滚动 |
@@ -32,55 +51,48 @@
 
 0 → 1 → 2 串行。外壳稳定后，3 → 4 为主线，5 可先做阅读器，等 3 完成再接附件。6 可按接口与应用负责人进度并行。各批汇合后做 7。共享文件由一人写入，晨报应用目录由任务 32 负责人维护。
 
-以 `feat/pa-frontend-v2` 跟踪集成。拟用 `ui/rome-` 加以下分支后缀分批交付，尚未创建。依次为 `00-baseline`、`01-design-system`、`02-shell`、`03-chat`、`04-tasks`、`05-files`、`06-usage-brief`、`07-acceptance`。每批登记基线、依赖与写集，独立提交、推送并回填 #877，功能复跑与视觉签收分别记录。
-
-**每个状态分级复跑**　开发时先跑 Ember 浅色、中文、1280px 一对。单页自检扩至双主题 × 明暗 × 中文 × 1280/768px 共 8 对。批次交接扩至下文 32 对。前两级只用于定位，最终按完整矩阵签收。
-
-## 执行顺序
-
-1. **先留原图。** 独立检出固定 SHA，核对 `git rev-parse HEAD`、工作区状态、锁文件、启动入口和环境。首次采集覆盖登录、主聊空态及双栏展开。记录原版和当前候选的第一组失败对照，优先定位侧栏、标题区、内容宽度和输入框。缺原图的页面标“缺基准”，不得从 Flowy 反推、重画 Rome 或用当前截图生成预期图。
-2. **先还原共享外壳，再逐页接线。** 先迁入原组件树、JSX 层级、类名、全局样式、主题、字体、图标与交互 Hook，再把 Rome 的数据读取、事件订阅和写入换成 PA 适配器。保留原断点、滚动容器、焦点、键盘、拖动、面板开合与动效。现有 `workspace.css`、`shell.css` 和简化页面只能作为差异排查对象。逐项移除覆盖原版的布局与样式。共用样式变更复跑所有受影响页。
-3. **每页闭环。** 同状态采集候选，生成叠图和差异图，逐项修复后用同一输入复跑。保留首败和复跑，复验人能从相同提交重建。单页未通过时不得把该页或依赖它的外壳标为已还原。
-4. **最后验正式窗口。** 00A 等既有门槛通过后，从相同候选的 Tauri 正式入口复测。分别记录浏览器对照、桌面正式窗口、真实业务和非作者签收。锁定欢迎页、隔离预览与应用单测各自标明来源。
-
-## 迁移边界
-
-- 复用原版实际渲染的导航轨、列表、顶部栏、菜单、头像入口、分隔线、消息、工具条、卡片、空态、弹层及状态反馈。逐项核对宽高、对齐、留白、换行、图标路径和描边、字号、字重、行高、色值、边框、圆角、阴影、浮层顺序及响应式行为。不得用“更简洁”“统一风格”或已有组件替代原版。
-- 业务适配放在视图边界之外。保留现有会话隔离、任务版本、原键查询、授权、文件安全、用量归属和 B1–B9。不得为对齐截图恢复上游服务、秘密材料、无权操作或伪造成功。基准与候选独立构建，不互引代码目录、软链接或构建产物。
-- 对本地字体、产品标识、公开文案和能力差异，先以相同合成内容验证几何和样式，再记录真实展示的差异。业务缺项只能使用原版已有的受限、隐藏或禁用状态。没有对应状态时保留缺口，不自行删栏、换图标、加卡片、挪动入口或造一张新页面。
-- **缺少整页对应时**，登记原版组件、其所在页面和可达状态，逐组件留证。组合页须有明确的原版布局依据。只有组件对照时只能记录组件结果，整页保持“缺基准”。任务 32 的应用目录仍由应用负责人维护。
+集成分支为 `feat/pa-frontend-v2`，第 0 批工作分支为 `ui/rome-00-baseline`。第 0 批全量迁入，后续分批接线与验收。每批登记写集、差异、复跑和非作者结论。
 
 ## 页面和状态登记
 
-下表路径相对 [Rome 的 packages/web/src](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src)，晨报路径相对仓根。路由列为 PA 入口，原版实际 URL、组件入口及操作步骤须从固定提交实测登记。每行所列状态分别留图。原版没有对应能力时按上节处理。
+下表路径相对 [Rome 的 packages/web/src](https://github.com/rome-os/rome/tree/7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b/packages/web/src)，晨报路径相对仓根。路由列为 PA 入口，原版实际 URL、组件入口及操作步骤须从固定提交实测登记。各状态分别核验 DOM、CSS 和行为。无整页对应时按原组件组合补齐 PA 扩展。
 
-| 编号 / 顺序 | PA 页面或入口 | Rome 源码锚点 | 逐项采集的状态与交互 | 整页状态 |
+| 编号 / 顺序 | PA 页面或入口 | Rome 源码锚点 | 逐项核验的状态与交互 | 接线状态 |
 |---|---|---|---|---|
-| V01 / 01–02 | `/login` | `shell/AuthGate.tsx`、`pages/LoginPage.tsx` | 初始、输入聚焦、验证码、等待、错误、失效返回 | 待采集 |
-| V02 / 01–02 | `/` 外壳 | `shell/RomeShellLayout.tsx`、`shell/PageShell.tsx`、`shell/RecentChats.tsx`、`shell/RecentAppsRail.tsx` | 导航轨、列表展开与收起、顶栏、选中、悬停、窄屏开合、头像菜单 | 待采集 |
-| V03 / 03 | 主聊 | `components/chat/Chat.tsx`、`components/chat/MessageList.tsx`、`components/chat/ConciergeTranscript.tsx`、`components/chat/ChatBubble.tsx` | 空态、长短消息、流式与最终消息、Markdown、代码块、历史定位与滚动 | 待采集 |
-| V04 / 03、05 | 主聊与任务输入区 | `components/chat/ChatComposer.tsx`、`components/chat/composer/ConciergeComposer.tsx`、`components/chat/composer/PendingUploadsList.tsx` | 空白、组字、多行、工具条、拖入与附件、发送中、禁用、失败留稿 | 待采集 |
-| V05 / 04、06 | 任务入口及分栏 | `pages/free/FreePage.tsx`、`pages/free/FreeGrid.tsx`、`pages/free/ToolWorkspace.tsx`、`components/concierge/TaskList.tsx` | 任务列表、单栏到双栏、切换 A/B、调整宽度、窄屏返回、保持主聊位置 | 待采集 |
-| V06 / 04、06 | 卡片与恢复 | `components/chat/entries/TaskChatCard.tsx`、`components/chat/entries/QuestionCard.tsx`、`components/chat/approval/ApprovalCard.tsx`、`components/chat/entries/SettledCard.tsx`、`components/chat/entries/ErrorEventView.tsx` | 排队、执行、待答、审批、暂停、停止、完成、失败、未知、修订待实收、重挂 | 待采集 |
-| V07 / 05 | 成果与只读预览 | `components/chat/FileChip.tsx`、`components/chat/outputs/OutputsPanel.tsx`、`components/file-preview.tsx` | 附件、成果、打开与关闭、加载、正文、长表格、不可用、焦点回到触发处 | 待采集 |
-| V08 / 07 | `/library` | `components/files-pane.tsx`、`components/chat/outputs/OutputsPanel.tsx` | 搜索、空态、同名多版本、分页、回原委托、历史版本与缺件 | 缺整页基准 |
-| V09 / 02 | `/settings` | `shell/ProfileMenu.tsx`、`pages/SettingsDialog.tsx` | 头像展开、弹窗、主题、语言、缩放、退出、Escape 后焦点 | 待采集 |
-| V10 / 08 | `/usage` | `components/projects/ProjectDashboard.tsx`、`components/chat/entries/UsageSummaryView.tsx` | 汇总、周期切换、图表悬停、明细、零、部分、未知、切号 | 缺整页基准 |
-| V11 / 09 | `/apps/morning-brief` | `example_apps/morning-brief/src/web/App.tsx` | 空历史、生成确认、等待、历史展开、来源回跳、错误与账号切换 | 待采集 |
+| V01 / 01–02 | `/login` | `shell/AuthGate.tsx`、`pages/LoginPage.tsx` | 初始、输入聚焦、验证码、等待、错误、失效返回 | 待接线验证 |
+| V02 / 01–02 | `/` 外壳 | `shell/RomeShellLayout.tsx`、`shell/PageShell.tsx`、`shell/RecentChats.tsx`、`shell/RecentAppsRail.tsx` | 导航轨、列表展开与收起、顶栏、选中、悬停、窄屏开合、头像菜单 | 待接线验证 |
+| V03 / 03 | 主聊 | `components/chat/Chat.tsx`、`components/chat/MessageList.tsx`、`components/chat/ConciergeTranscript.tsx`、`components/chat/ChatBubble.tsx` | 空态、长短消息、流式与最终消息、Markdown、代码块、历史定位与滚动 | 待接线验证 |
+| V04 / 03、05 | 主聊与任务输入区 | `components/chat/ChatComposer.tsx`、`components/chat/composer/ConciergeComposer.tsx`、`components/chat/composer/PendingUploadsList.tsx` | 空白、组字、多行、工具条、拖入与附件、发送中、禁用、失败留稿 | 待接线验证 |
+| V05 / 04、06 | 任务入口及分栏 | `pages/free/FreePage.tsx`、`pages/free/FreeGrid.tsx`、`pages/free/ToolWorkspace.tsx`、`components/concierge/TaskList.tsx` | 任务列表、单栏到双栏、切换 A/B、调整宽度、窄屏返回、保持主聊位置 | 待接线验证 |
+| V06 / 04、06 | 卡片与恢复 | `components/chat/entries/TaskChatCard.tsx`、`components/chat/entries/QuestionCard.tsx`、`components/chat/approval/ApprovalCard.tsx`、`components/chat/entries/SettledCard.tsx`、`components/chat/entries/ErrorEventView.tsx` | 排队、执行、待答、审批、暂停、停止、完成、失败、未知、修订待实收、重挂 | 待接线验证 |
+| V07 / 05 | 成果与只读预览 | `components/chat/FileChip.tsx`、`components/chat/outputs/OutputsPanel.tsx`、`components/file-preview.tsx` | 附件、成果、打开与关闭、加载、正文、长表格、不可用、焦点回到触发处 | 待接线验证 |
+| V08 / 07 | `/library` | `components/files-pane.tsx`、`components/chat/outputs/OutputsPanel.tsx` | 搜索、空态、同名多版本、分页、回原委托、历史版本与缺件 | PA 扩展，待核对原组件 |
+| V09 / 02 | `/settings` | `shell/ProfileMenu.tsx`、`pages/SettingsDialog.tsx` | 头像展开、弹窗、主题、语言、缩放、退出、Escape 后焦点 | 待接线验证 |
+| V10 / 08 | `/usage` | `components/projects/ProjectDashboard.tsx`、`components/chat/entries/UsageSummaryView.tsx` | 汇总、周期切换、图表悬停、明细、零、部分、未知、切号 | PA 扩展，待核对原组件 |
+| V11 / 09 | `/apps/morning-brief` | `example_apps/morning-brief/src/web/App.tsx` | 空历史、生成确认、等待、历史展开、来源回跳、错误与账号切换 | 待接线验证 |
 
-## 同条件采集和判定
+## 验收方法
 
-- 每个可对照状态覆盖 `Ember / Slate` × `浅色 / 深色` × `zh-CN / en` × `1280 / 768 / 767 / 360 CSS px`，即每状态 32 组配对。每组同时固定高度、DPR、系统缩放、浏览器缩放、系统及渲染器版本、字体文件和中文回退、语言、时区、业务样本、时间、滚动位置、焦点和光标。先登记状态清单和应采分母，不得把缺失或失败项从分母中删除。
-- 只用隔离、脱敏的同一组确定性输入。可在测试边界替换网络响应，禁止改基准 JSX、CSS、字体度量或 DOM。等待字体加载、异步内容和过渡完成再截静态图。动画另按相同触发和时间点采集关键帧。窗口全图用无损 PNG，细部另附同坐标裁片。禁止拉伸、对齐平移或裁掉侧栏、标题栏、边距来消差。
-- **逐对通过条件**为原图与候选尺寸一致、同坐标可比区域逐像素差异为零、布局及交互状态一致。按原始 RGBA 计算差异像素数、比例和最小包围框，保存未处理差异图。字号、边距、换行、基线、遮挡、滚动和控件状态等偏差均退回。不能以平均相似度、截图数量或检查脚本成功替代。
-- 能冻结的内容全部冻结。无法统一的 PA 业务值按字段列出两侧值、坐标、原因、影响和复核人，保留整图原始差异和单独的可比区域结果。禁止整块遮罩、放宽全局阈值或把渲染器差异默认为通过。非零差异未归因、缺任一原图、截图状态不一致、缺交互证据或复验人时保持未通过。仅字段差异经非作者逐项确认后可标“可比区域通过”，不得声称整图零差异。
+1. **文件完整性。** 用 `git ls-tree -r 7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b` 核对清单。逐文件登记目标、来源 SHA、许可、改动与测试。对未改文件比对 Git blob 与模式，改动文件保留补丁和理由。缺文件、错版本、漏许可、替换成自写同名组件均须报错。
+2. **React 和 DOM。** 检查入口导入链、JSX、类名、层级、控件顺序、ARIA、图标和 Portal。适配放在数据接口、查询 Hook 与桌面桥。已有 Flowy 自写页面逐步退出正式渲染路径，保留业务解码、会话隔离、任务版本、文件安全和测试。
+3. **CSS 与布局。** 核对样式文件、导入顺序、主题变量、媒体查询、字体文件和回退。在相同渲染器、DPR、缩放、语言、时间和合成数据下等字体与布局稳定，逐节点采集 `getComputedStyle`、伪元素及 `getBoundingClientRect()`，检查尺寸、间距、排版、颜色、圆角、阴影、滚动和断点。保留属性差异及原因，禁止靠额外覆盖样式模拟原组件。每个适用状态覆盖 Ember / Slate × 明暗 × 中英 × 1280 / 768 / 767 / 360px，各 32 种环境。无需出图。
+4. **交互与状态。** 回放焦点、Tab、Escape、快捷键、IME、拖放、滚动、分栏、恢复与切号。业务状态先映射现有组件与插槽。PA 独有的暂停、恢复、待审批、修订未实收、未知结果和版本回跳，优先组合原组件，确有缺口才最小增补状态分支。记录触发、公开字段、允许动作、失败与恢复。无权限和未接通的能力不得发起调用。
+5. **正式验收。** 比对结果以结构化记录和测试断言交付。原版无同态时标记 PA 扩展，单验语义和组件复用。保留首败及同输入复跑。00A、B1–B9、W09、正式窗口、真实业务和非作者签收分别记录。
 
-## 证据和交接
+## 首轮已知差异
 
-每组按 `候选 SHA / V编号 / 状态 / 主题-明暗-语言-宽x高-DPR / 尝试号` 归档，保留 `rome.png`、`flowy.png`、`overlay.png`、`diff.png`、环境和操作记录、交互证据、差异清单及复跑命令。先提交失败图，修复后新增尝试号。禁止覆盖首败或用候选更新原版基准。以下为待填模板。
+Windows Chromium 151.0.7922.34、1280×800、DPR 1、Ember 浅色、简体中文。Rome 使用正常入口和隔离响应，Flowy 使用 `b360c09e6` 的隔离预览。旧的三组诊断已在本地开发快照和该远端候选上复跑。以下为输入控件的 DOM 测量，单位为 CSS px。完整计算样式检查仍待实施。
 
-| 页面 / 状态 / 环境 | Rome SHA 与入口 / 候选 SHA 与入口 | 原图 / 候选图 / 叠图 / 差异图 | 原始像素差 / 可比差 / 坐标及原因 | 交互证据 / 首败 / 复跑 | 实现人 / 独立复验人 / 结论 |
-|---|---|---|---|---|---|
-| 待登记 | 待登记 | 缺 | 待测 | 待测 | 待指定，未通过 |
+| 入口 | Rome | Flowy | 处置 |
+|---|---|---|---|
+| V01 登录初态 | 首个输入框 320×32，用户名与密码 | 352×44，邮箱与验证码 | 保留 PA 认证语义，沿用原版表单与语言入口 |
+| V03 主聊空态 | 输入框顶边 y=516.13，宽 730 | y=711，宽 641.22 | 恢复原导航轨、会话列表、问候区及输入框布局 |
+| V05 打开「深圳攻略」 | 主聊和任务输入框宽 258 / 381 | 369.22 / 368.22 | 接回原 FreeGrid、ToolWorkspace 和任务标签交互 |
 
-#877 按页汇总应采、实采、缺基准、失败、待复验、通过数量，链接对应证据。W09 文件来源、B1 构建、原有 160 张 Flowy 单侧布局回归、Rust 配对和正式机验分别列账。**本次计划重置时，11 个页面与交互组均未获 1:1 签收。** 只有所有要求状态具备证据、无未解决差异、非作者签收且业务门槛通过，才能关闭迁移任务。
+## 交接记录
+
+| 组 / 状态 / 环境 | 上游与候选 SHA / 文件映射 | DOM 与 CSS 差异 | 交互、PA 扩展及复跑 | 作者 / 非作者 / 结论 |
+|---|---|---|---|---|
+| 待逐状态登记 | 待导入 | 待测 | 待执行 | runcyt / 待指定 / 未签收 |
+
+#877 分别汇总文件覆盖、运行时接入、状态补齐、行为复验及独立签收。所有适用页面和入口均须登记，新增入口顺延编号。
