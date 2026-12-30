@@ -1,4 +1,5 @@
 //! Read-only personal account projection. Receipt totals may include team charges.
+mod trend;
 mod window;
 
 use flowy_account::{
@@ -41,6 +42,8 @@ pub struct Usage {
     input_tokens: Metric,
     output_tokens: Metric,
     cached_tokens: Metric,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trend: Option<trend::Trend>,
 }
 
 #[derive(Serialize)]
@@ -95,6 +98,7 @@ impl Usage {
             input_tokens: Metric::new(None, false),
             output_tokens: Metric::new(None, false),
             cached_tokens: Metric::new(None, false),
+            trend: None,
         }
     }
 
@@ -217,15 +221,26 @@ impl Usage {
 
     pub(crate) fn read_details<E>(
         auth: &AuthClient,
+        authorized: impl FnMut() -> Result<Session, E>,
+        period: Period,
+        clock: Option<FixedClock>,
+    ) -> Result<(Self, Vec<ModelCallItem>, bool), ReadFailure<E>> {
+        Self::load(auth, authorized, period, clock, false)
+    }
+
+    pub(crate) fn load<E>(
+        auth: &AuthClient,
         mut authorized: impl FnMut() -> Result<Session, E>,
         period: Period,
         clock: Option<FixedClock>,
+        include_trend: bool,
     ) -> Result<(Self, Vec<ModelCallItem>, bool), ReadFailure<E>> {
         let mut authorized = || authorized().map_err(ReadFailure::Caller);
         let balance =
             account_data(auth.credits_balance(&authorized()?.access_token))?;
         let mut view = Self::empty(period);
         view.balance = Metric::new(balance, true);
+        view.trend = include_trend.then(trend::Trend::default);
         let Some(range) =
             window::Window::read(auth, &mut authorized, period, clock)?
         else {
@@ -286,6 +301,10 @@ impl Usage {
                 .and_then(parse)
                 .is_some_and(|at| (from..until).contains(&at))
         });
+        if include_trend {
+            view.trend =
+                Some(trend::Trend::project(&range, period, &window, covered));
+        }
         Ok((
             view.with_unique_calls(&window, covered),
             window.into_iter().cloned().collect(),

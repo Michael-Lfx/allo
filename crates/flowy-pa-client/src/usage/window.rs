@@ -12,6 +12,7 @@ pub(super) struct Window {
     pub until: OffsetDateTime,
     pub now: OffsetDateTime,
     pub spent: Option<i64>,
+    pub points: Vec<flowy_account::CreditConsumptionPoint>,
 }
 
 fn bounds(
@@ -78,6 +79,7 @@ impl Window {
                 && bounds(&data) == Some((window.from, end))
             {
                 window.spent = data.total;
+                window.points = data.list;
             }
             return Ok(Some(window));
         }
@@ -102,7 +104,18 @@ impl Window {
         let Some((from, now)) = bounds(&data) else {
             return Ok(None);
         };
-        if from.date() != first || now.date() != today {
+        // The default response also witnesses a specific midnight. A range
+        // spanning that date must not contradict the observed calendar.
+        let different_start = first == start.date() && from != start;
+        let changed_inside = first < start.date()
+            && from.offset() == now.offset()
+            && start.offset() != now.offset();
+        if different_start
+            || changed_inside
+            || from.date() != first
+            || now.date() != today
+            || now.offset() != last.offset()
+        {
             return Ok(None);
         }
         // End timestamps returned by the service are inclusive, to one millisecond.
@@ -111,6 +124,7 @@ impl Window {
             until,
             now,
             spent: data.total,
+            points: data.list,
         }))
     }
 
@@ -126,6 +140,7 @@ impl Window {
             until,
             now,
             spent: None,
+            points: Vec::new(),
         })
     }
 }

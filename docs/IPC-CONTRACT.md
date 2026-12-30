@@ -101,6 +101,12 @@ Message = `{messageId,taskId,turnId,replyTo,origin,text,uploadIds,assets,created
 - Schedule = `{plan,revision,nextAt,phase,lastPeriod,lastEffect}`。phase 是 next、due、missed 或 inactive。后两者 nextAt 为空。lastPeriod 和 lastEffect 表示最近一次已登记的当地日期与效果，尚无记录时均为空。效果为 `{state,messageId,notification}`。state 是 delivered、missed、noNewSources、sourcesChanged 或 failed。仅 delivered 带消息 ID 和通知状态 off、skipped、unknown、accepted 或 failed，其余两字段为空。accepted 只代表系统受理。
 - Brief = `{period,messageId,text,sources}`。period 为当地日期，messageId 关联主聊通知。sources 的元素为 `{taskId,revision,waitId,prompt}`，revision 用十进制字符串。来源按原标识定位，不能把历史问题当成当前待办。
 
+### P2 个人用量趋势
+
+- 在用量页调用既有 `pa_usage_get`。P2 的普通查询与趋势查询均支持 month、days14 或 all。按需传入 `{period,detail:"trend"}`。该请求与普通 `{period}`、单份晨报 `{period,briefMessageId}` 互斥。旧请求和响应保持原形。趋势请求在外层或 body 中夹带额外字段、自带身份、空值或未知 detail 时返回 INVALID_INPUT。
+- 趋势请求成功时，U 增添 `trend = {from,days:[{day,spent,totalTokens}]}`。from 与 day 是统计时区的 YYYY-MM-DD 日期。区间从 from 到 asOf 当日，按日升序连续排列。month 从当月 1 日开始，days14 含当日与此前 13 天。all 暂只展示可证的近 14 天，已知期间小计标 partial，界面标注实际范围。无法确认日界时 from 为 null、days 为空数组。余额始终取当前值。
+- 每日两项独立沿用 U 的三态十进制指标。spent 按个人扣款日，缺日保留 unknown。totalTokens 按调用日取输入加输出，缓存不重复加。分页未齐时只显示已加载小计，没有该日证据就保留未知。只有完整确认的空结果可以显示零。切号、重登或切换周期后丢弃旧包，读取不启动模型或恢复任务。共同样本见 `usageTrendCases`，验 UC04–06、UC09。
+
 ### P3 晨报个人用量
 
 - 仅在用户点选某份晨报的用量时调用已有 `pa_usage_get`。普通请求 `{period}` 维持 U 原形。定向请求为 `{period,briefMessageId}`，period 取 month、days14 或 all，第二项只能取该份 Brief 的 messageId。拒绝空值、额外字段和客户端提供的身份、工作或调用凭证。应用停用时返回 FORBIDDEN，历史记录不存在时返回 NOT_FOUND。沿用 usage 和 session 错误范围。

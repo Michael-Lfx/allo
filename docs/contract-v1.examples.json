@@ -1388,6 +1388,261 @@
       }
     }
   ],
+  "usageTrendCases": [
+    {
+      "caseId": "UC05A",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC05A",
+        "epoch": "usage-window",
+        "body": {
+          "period": "days14",
+          "detail": "trend"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC05A",
+        "epoch": "usage-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "days14",
+          "timeZone": "+08:00",
+          "asOf": "2028-03-01T15:22:01+08:00",
+          "balance": {
+            "state": "complete",
+            "value": "120"
+          },
+          "spent": {
+            "state": "complete",
+            "value": "20"
+          },
+          "inputTokens": {
+            "state": "complete",
+            "value": "7"
+          },
+          "outputTokens": {
+            "state": "complete",
+            "value": "2"
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "trend": {
+            "from": "2028-02-17",
+            "days": [
+              {
+                "day": "2028-02-17",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-18",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-19",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-20",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-21",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-22",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-23",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-24",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-25",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-26",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-27",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-28",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "0"
+                }
+              },
+              {
+                "day": "2028-02-29",
+                "spent": {
+                  "state": "unknown",
+                  "value": null
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "3"
+                }
+              },
+              {
+                "day": "2028-03-01",
+                "spent": {
+                  "state": "complete",
+                  "value": "20"
+                },
+                "totalTokens": {
+                  "state": "complete",
+                  "value": "6"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "caseId": "UC05B",
+      "command": "pa_usage_get",
+      "request": {
+        "v": 1,
+        "requestId": "UC05B",
+        "epoch": "usage-window",
+        "body": {
+          "period": "all",
+          "detail": "trend"
+        }
+      },
+      "response": {
+        "v": 1,
+        "requestId": "UC05B",
+        "epoch": "usage-window",
+        "ok": true,
+        "data": {
+          "scope": "personal",
+          "period": "all",
+          "timeZone": null,
+          "asOf": null,
+          "balance": {
+            "state": "complete",
+            "value": "0"
+          },
+          "spent": {
+            "state": "unknown",
+            "value": null
+          },
+          "inputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "outputTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "cachedTokens": {
+            "state": "unknown",
+            "value": null
+          },
+          "trend": {
+            "from": null,
+            "days": []
+          }
+        }
+      }
+    }
+  ],
   "sourceUtf8": {
     "asset-a1": "# SQLite FTS5\n",
     "asset-b1": "<p>第三天：原计划</p>",

@@ -535,6 +535,7 @@ mod tests {
     mod catalog;
     mod locations;
     mod sources;
+    mod usage;
 
     fn account_request(
         account: &TcpListener,
