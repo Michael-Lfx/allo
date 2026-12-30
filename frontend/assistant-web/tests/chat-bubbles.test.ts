@@ -56,3 +56,53 @@ test("V03 time separators mark the first message, one-hour gaps and day boundari
   const html=renderToStaticMarkup(createElement(ConciergeTranscript,{messages}));
   expect(html.match(/<p [^>]*><time/g)).toHaveLength(3);
 });
+
+test("V03 groups consecutive same-sender messages within 5 minutes while preserving anchors and origin labels",()=>{
+  const messages: Message[] = [
+    {...request, messageId:"u1", origin:"user", createdAt:"2026-03-01T10:00:00Z", text:"First"},
+    {...request, messageId:"u2", origin:"user", createdAt:"2026-03-01T10:02:00Z", text:"Second"},
+    {...request, messageId:"u3", origin:"user", createdAt:"2026-03-01T10:08:00Z", text:"Later"},
+    {...request, messageId:"a1", origin:"main", createdAt:"2026-03-01T10:08:10Z", text:"Reply 1"},
+    {...request, messageId:"a2", origin:"main", createdAt:"2026-03-01T10:09:00Z", text:"Reply 2"},
+    {...request, messageId:"r1", origin:"report", createdAt:"2026-03-01T10:09:30Z", text:"Task report"},
+  ];
+  const html=renderToStaticMarkup(createElement(ConciergeTranscript,{messages}));
+  expect(html.match(/data-concierge-group=/g)).toHaveLength(4);
+  expect(html.match(/data-concierge-group="user"/g)).toHaveLength(2);
+  expect(html.match(/data-concierge-group="main"/g)).toHaveLength(1);
+  expect(html.match(/data-concierge-group="report"/g)).toHaveLength(1);
+  expect(html.match(/data-chat-card-message=/g)).toHaveLength(6);
+  expect(html).toContain('data-origin="report"');
+});
+
+test("V03 streaming preview carries data-chat-streaming, deduplicates finalized messages, and keeps raw HTML/Markdown inert",()=>{
+  const rawUser: Message = {
+    ...request,
+    messageId:"u-raw",
+    origin:"user",
+    text:"<script>alert(1)</script><img src=x onerror=alert(2)>\n[click](javascript:alert(3))\n  keep spaces  ",
+  };
+  const settled: Message = {
+    ...request,
+    messageId:"m-done",
+    origin:"main",
+    text:"Final answer",
+  };
+  const html=renderToStaticMarkup(createElement(ConciergeTranscript,{
+    messages:[rawUser, settled],
+    previews:[
+      {messageId:"m-done", text:"stale duplicate preview"},
+      {messageId:"m-empty", text:""},
+      {messageId:"m-live", text:"**Live** <svg onload=alert(4)></svg> [bad](javascript:alert(5)) <details open ontoggle=alert(6)>x</details>"},
+    ],
+  }));
+  expect(html.match(/data-chat-streaming/g)).toHaveLength(1);
+  expect(html).not.toContain("stale duplicate preview");
+  expect(html).toContain("Final answer");
+  expect(html).toContain("Live");
+  expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(html).toContain("[click](javascript:alert(3))");
+  expect(html).toContain("  keep spaces  ");
+  expect(html).toContain("break-words");
+  expect(html).not.toMatch(/<(script|iframe|img|a|svg[^>]*onload|details|object|embed)\b/i);
+});

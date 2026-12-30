@@ -39,12 +39,11 @@ function ChatBody({app, chat}:{app:SessionController;chat:Transcript}) {
         </>}
         <div className={cn(
           "@container/transcript relative flex min-h-0 flex-1 flex-col",
-          !task && "concierge-header-clear",
-          blankPage && "overflow-y-auto",
+          blankPage && "concierge-header-clear overflow-y-auto",
         )}>
           {blankPage ? (
             <ConciergeEmptyState greeting={<DraftGreeting name={app.view.session?.profile?.displayName ?? ""}/>}/>
-          ) : <MessageList chat={chat}/>}
+          ) : <MessageList key={"history:" + JSON.stringify(taskId)} chat={chat}/>}
           <ChatComposer key={JSON.stringify(taskId)} app={app} chat={chat} queue={app.inputs}/>
           {blankPage && <div aria-hidden data-draft-center-spacer className="hidden flex-auto md:block" />}
         </div>
