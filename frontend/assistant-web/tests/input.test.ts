@@ -117,3 +117,64 @@ test("B2 a wrong target error never rejects A or interferes with queued B",async
   expect(queue.get("task-a")?.status).toBe("unknown");
   expect(calls.map(c=>c.body.taskId)).toEqual(["task-a","task-b",null]);
 });
+
+test("V04 transport failure keeps draft intact until original-key lookup confirms acceptance",async()=>{
+  const calls:{command:string;body:Record<string,unknown>}[]=[];
+  const accepted:string[]=[];
+  const replies=["drop","drop","B2"];
+  const port:Port={
+    async listen(){return ()=>{};},
+    async send(command,{epoch,requestId,body}){
+      calls.push({command,body});
+      const id=replies.shift();
+      if(!id || id==="drop") throw Error("lost response");
+      const {response}=sample(id);
+      const payload=response.data ?? response.error;
+      if("inputId" in payload) payload.inputId=body.inputId;
+      return {...response,epoch,requestId};
+    },
+  };
+  const queue=new InputQueue(port,"e1",()=>{},()=>true,()=>{},intent=>accepted.push(intent.text));
+  await queue.submit(message);
+  expect(queue.get("task-b")?.status).toBe("unknown");
+  expect(accepted).toEqual([]);
+  // Repeat submit is blocked while unconfirmed.
+  await queue.submit(message);
+  expect(calls).toHaveLength(1);
+  // First lookup also drops: still unknown, draft still retained.
+  await queue.lookup("task-b");
+  expect(queue.get("task-b")?.status).toBe("unknown");
+  expect(accepted).toEqual([]);
+  // Second lookup confirms acceptance using the exact original inputId.
+  await queue.lookup("task-b");
+  expect(queue.get("task-b")?.status).toBe("accepted");
+  expect(accepted).toEqual([message.text]);
+  expect(calls.map(c=>c.command)).toEqual(["pa_input_submit","pa_input_get","pa_input_get"]);
+  expect(new Set(calls.map(c=>c.body.inputId)).size).toBe(1);
+});
+
+test("V04 rejected or conflicting submit retains draft and isolates other targets",async()=>{
+  const calls:{command:string;body:Record<string,unknown>}[]=[];
+  const accepted:(string|null)[]=[];
+  const replies=["B3","B5","B4"];
+  const port:Port={
+    async listen(){return ()=>{};},
+    async send(command,{epoch,requestId,body}){
+      calls.push({command,body});
+      const {response}=sample(replies.shift()!);
+      const payload=response.data ?? response.error;
+      if("inputId" in payload) payload.inputId=body.inputId;
+      if("taskId" in payload && payload.taskId!==null) payload.taskId=body.taskId;
+      return {...response,epoch,requestId};
+    },
+  };
+  const queue=new InputQueue(port,"e1",()=>{},()=>true,()=>{},intent=>accepted.push(intent.taskId));
+  await queue.submit(message);
+  expect(queue.get("task-b")?.status).toBe("conflict");
+  await queue.submit({...message,taskId:"task-a"});
+  expect(queue.get("task-a")?.status).toBe("notAccepted");
+  expect(accepted).toEqual([]);
+  await queue.submit({...message,taskId:null,expectedRevision:null,text:"main ok"});
+  expect(queue.get(null)?.status).toBe("accepted");
+  expect(accepted).toEqual([null]);
+});
