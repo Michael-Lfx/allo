@@ -1,6 +1,8 @@
-//! One explicit public address or topic, scoped to its accepted input and login.
+//! Parameterized public web tools scoped to each accepted input and login generation.
 use super::*;
-use crate::web_tools::{WebAccess, WebTools, explicit_url, topic};
+use crate::web_tools::{
+    WebAccess, WebTools, explicit_urls, is_only_url_like, web_opted_out,
+};
 use flowy_pa_harness::{Receipt, WebResolver};
 use std::collections::HashMap;
 
@@ -50,8 +52,9 @@ impl Workspace {
                 let gate = session.upgrade()?;
                 let source =
                     gate.workspace.sources.0.lock().ok()?.get(id)?.clone();
-                // The grant follows a user request only to the revision which
-                // received it. Main and Work share the very same read outcome.
+                // The grant follows a user request only to the revision that
+                // received it. Main and that Work revision share deduplicated
+                // operations and the same discovered-URL allowlist.
                 if let Some((task, revision)) = target {
                     let receipt =
                         current.upgrade()?.harness.input_get(id).ok()?;
@@ -74,25 +77,24 @@ impl Workspace {
         running: &Arc<Running>,
         input: Input,
     ) -> Result<Receipt, InputError> {
-        let public = match input.kind {
-            InputKind::Message if input.wait_id.is_none() => {
-                explicit_url(&input.text).map(String::from).or_else(|| {
-                    if self.web_search.is_none() || !input.upload_ids.is_empty()
-                    {
-                        return None;
-                    }
-                    topic(&input.text).map(str::to_owned)
-                })
+        let eligible = match input.kind {
+            InputKind::Message
+                if input.wait_id.is_none() && !web_opted_out(&input.text) =>
+            {
+                let has_explicit = !explicit_urls(&input.text).is_empty();
+                let allow_search = self.web_search.is_some()
+                    && input.upload_ids.is_empty()
+                    && !is_only_url_like(&input.text);
+                (has_explicit || allow_search).then_some(allow_search)
             }
             _ => None,
         };
-        let Some(request) = public else {
+        let Some(allow_search) = eligible else {
             return self.files.submit(&running.harness, input, true);
         };
         let session = Arc::downgrade(gate);
         let current = Arc::downgrade(running);
         let generation = epoch.to_owned();
-        let search = self.web_search.is_some();
         let tools = WebTools::new(
             self.web_http.clone(),
             Arc::new(move || {
@@ -100,15 +102,15 @@ impl Workspace {
                 gate.authorized(&generation).ok()?;
                 current.upgrade()?.gateway.has_route().then_some(WebAccess {
                     fetch: true,
-                    search,
+                    search: allow_search,
                 })
             }),
-            self.web_search.clone(),
+            allow_search.then(|| self.web_search.clone()).flatten(),
         );
         let key = input.input_id.clone();
-        let bound = tools.bind(key.clone(), None, request);
+        let bound = tools.bind(key.clone(), None, input.text.clone());
         // Admission and publication are indivisible to the resolver. This
-        // lock covers local work only and is never held during a web read.
+        // lock covers local work only and is never held during a web request.
         let mut entries =
             self.sources.0.lock().map_err(|_| InputError::Unconfirmed)?;
         let fresh = running.harness.input_get(&key)?.intake != "accepted";

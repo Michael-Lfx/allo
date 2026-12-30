@@ -25,7 +25,8 @@ pub use chat::application::{
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use concierge::reminders::{ReminderRequest, ReminderResolver, Reminders};
 pub use grants::{
-    ApprovedAction, Depth, Operation, WebRead, WebResolver, WorkResolver,
+    ApprovedAction, Depth, Operation, WebCapabilities, WebOperation,
+    WebResolver, WorkResolver,
 };
 pub use intake::{
     Input, InputError, InputKind, InputLink, Receipt, UploadBinding,
