@@ -2,9 +2,8 @@ import { useCallback, useContext, useState, useLayoutEffect, useRef, useSyncExte
 import { useTranslation } from "react-i18next";
 import { ProviderOutageNotice } from "./ProviderOutageNotice";
 import { FileContext } from "../files/OutputsPanel";
-import { Button } from "@flowy/design-system";
+import { Button, ScrollArea } from "@flowy/design-system";
 import type { Transcript } from "../assistant-api/transcript";
-import { Markdown } from "@flowy/design-system/markdown";
 import { HOLD_STICK_EVENT, useStickToBottom } from "./use-stick-to-bottom";
 import { ConciergeTranscript } from "./ConciergeTranscript";
 
@@ -47,14 +46,25 @@ export function MessageList({chat}:{chat:Transcript}) {
       app.anchor=undefined;
     }
   },[app,messages,next,loading,unavailable,chat,paused]);
-  return <div ref={attachScroller} className="message-list" role="log">
-    <div ref={contentRef}>
-      {missing && <p role="status">{t("missingSource")}</p>}
-      {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
-      {next && !paused && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
-      {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
-      <ConciergeTranscript messages={messages}/>
-      {previews.map(item=><Markdown key={item.messageId} controls={false}>{item.text}</Markdown>)}
+  return (
+    <div data-message-list className="relative z-0 flex min-h-0 flex-1 flex-col overflow-clip">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportRef={attachScroller}
+        viewportProps={{
+          "data-chat-scroller": "", role: "log", "aria-relevant": "additions",
+          "aria-busy": loading || previews.length > 0 || undefined,
+        }}
+        viewportClassName="message-list relative overscroll-contain [&>div]:!flex [&>div]:min-h-full [&>div]:flex-col"
+      >
+        <div ref={contentRef}>
+          {missing && <p role="status">{t("missingSource")}</p>}
+          {paused && <Button onClick={()=>{visited.current.clear();setPaused(false);}}>{t("continueSource")}</Button>}
+          {next && !paused && <Button variant="ghost" disabled={loading} onClick={()=>void chat.refresh(true)}>{t("older")}</Button>}
+          {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
+          <ConciergeTranscript messages={messages} previews={previews}/>
+        </div>
+      </ScrollArea>
     </div>
-  </div>;
+  );
 }

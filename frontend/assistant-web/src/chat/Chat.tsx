@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { cn } from "@flowy/design-system";
+import { DraftGreeting } from "./ChatEmptyState";
+import { ConciergeEmptyState } from "./ConciergeEmptyState";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { SessionController } from "../assistant-api/session";
 import type { Transcript } from "../assistant-api/transcript";
@@ -14,10 +17,35 @@ export function Chat({app,taskId=null}:{app:SessionController;taskId?:string|nul
   const confirmed = !taskId || !!task;
   useEffect(()=>{setChat(app.openChat(taskId));},[app,taskId,confirmed,app.inputs]);
   if (!chat || chat.taskId!==taskId || !app.inputs || !confirmed) return <p>{t("unconfirmed")}</p>;
-  return <div className="chat-panel">
-    <header><h1>{task?.title ?? t("chat")}</h1></header>
-    {task && <TaskChatCard task={task} queue={app.inputs}/>}
-    <MessageList chat={chat}/>
-    <ChatComposer key={JSON.stringify(taskId)} app={app} chat={chat} queue={app.inputs}/>
-  </div>;
+  return <ChatBody app={app} chat={chat}/>;
+}
+
+function ChatBody({app, chat}:{app:SessionController;chat:Transcript}) {
+  const {taskId}=chat;
+  const task=app.view.snapshot?.tasks.find(item=>item.taskId===taskId);
+  const blankPage=useSyncExternalStore(chat.subscribe,()=>{
+    const {loading,unavailable,messages,previews,next}=chat.view;
+    return taskId===null && !loading && !unavailable && !next && !messages.length && !previews.length;
+  });
+  if (!app.inputs) return null;
+  return (
+    <div className="chat-panel @container/chat relative flex h-full min-h-0 min-w-0 overflow-hidden bg-chat-canvas [--background:var(--chat-canvas)]">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {task && <>
+          <header><h1>{task.title}</h1></header>
+          <TaskChatCard task={task} queue={app.inputs}/>
+        </>}
+        <div className={cn(
+          "@container/transcript relative flex min-h-0 flex-1 flex-col",
+          blankPage && "overflow-y-auto",
+        )}>
+          {blankPage ? (
+            <ConciergeEmptyState greeting={<DraftGreeting name={app.view.session?.profile?.displayName ?? ""}/>}/>
+          ) : <MessageList chat={chat}/>}
+          <ChatComposer key={JSON.stringify(taskId)} app={app} chat={chat} queue={app.inputs}/>
+          {blankPage && <div aria-hidden data-draft-center-spacer className="hidden flex-auto md:block" />}
+        </div>
+      </div>
+    </div>
+  );
 }
