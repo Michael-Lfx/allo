@@ -1,6 +1,6 @@
 .pa-route article { max-width: 52rem; padding: clamp(1.5rem,5vw,4rem); margin: auto; }
-.pa-route output { font: 400 2rem "IBM Plex Mono",monospace; overflow-wrap: anywhere; }
-.pa-route h2 { margin-top: 2rem; font-weight: 600; }
+.pa-route output:not(.usage-dashboard *) { font: 400 2rem "IBM Plex Mono",monospace; overflow-wrap: anywhere; }
+.pa-route h2:not(.usage-dashboard *) { margin-top: 2rem; font-weight: 600; }
 .pa-route article > p, .preferences-dialog p { color: var(--muted-foreground); }
 .preferences-dialog {
   width: min(92vw,26rem);
@@ -69,14 +69,6 @@
 .library input {flex:1;min-width:0;padding:.55rem .8rem;border:1px solid var(--border);border-radius:.6rem;}
 .message:focus {outline:2px solid var(--ring);outline-offset:-2px;}
 
-.usage-dashboard [role=group] {display:flex;flex-wrap:wrap;gap:.35rem;margin-block:.75rem;}
-.usage-dashboard button[aria-pressed=true] {background:var(--primary);color:var(--primary-foreground);}
-.usage-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.75rem;margin-block:1.2rem;}
-.usage-cards section {padding:1rem;display:grid;gap:.45rem;background:var(--surface);border:1px solid var(--border);border-radius:1rem;overflow-wrap:anywhere;}
-.usage-cards section:first-child {background:var(--surface-muted);}
-.usage-cards strong,.usage-cards output {font:500 1.45rem "IBM Plex Mono",monospace;}
-.usage-dashboard small,.usage-dashboard p {color:var(--muted-foreground);font-size:.85rem;}
-.usage-tip {padding:.6rem;border-radius:.4rem;background:var(--foreground);color:var(--background);font-variant-numeric:tabular-nums;}
 .usage-scroll {overflow:auto;}
 .usage-scroll :is(th,td) {white-space:nowrap;padding:.7rem .6rem;text-align:right;font-size:.86rem;border-bottom:1px solid var(--border);}
 .usage-task {display:flex;align-items:center;justify-content:space-between;gap:1rem;overflow-wrap:anywhere;}

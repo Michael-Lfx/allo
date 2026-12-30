@@ -23,3 +23,14 @@ export function login(epoch,balance) {
 export function reply(epoch,period,balance,spent,asOf) {
   pending.get(epoch+period)(projection(period,balance,spent,asOf));
 }
+
+import {DetailContext} from "../src/usage-dashboard/model";
+export function trend() {
+  const keys=["2026-04-01","2026-04-02","2026-04-03"];
+  const details={totals:app.view.usage,complete:false,keys,
+    spent:Object.fromEntries(keys.map((k,i)=>[k,["0",null,"71234567890123456"][i]])),
+    tokens:{},tasks:[],sources:[]};
+  const value={epoch:app.view.session.epoch,periods:{month:details}};
+  flushSync(()=>root.render(createElement(MemoryRouter,null,
+    createElement(DetailContext.Provider,{value},createElement(ProjectDashboard,{app})))));
+}

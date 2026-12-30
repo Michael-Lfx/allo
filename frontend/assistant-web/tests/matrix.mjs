@@ -94,7 +94,7 @@ try {
   await page.waitForFunction(()=>document.querySelector("#otp")?.value==="");
   await page.fill("#otp","000000");
   await page.click("button[type=submit]");
-  await page.locator(".usage-dashboard .recharts-line").waitFor();
+  await page.locator(".usage-dashboard .recharts-bar").waitFor();
   await page.getByText("35%",{exact:true}).waitFor();
   assert.equal(await page.locator(".usage-cards output").innerText(),"0");
   await capture("usage");
@@ -102,7 +102,7 @@ try {
   await periods.last().click();
   await page.getByText("71234567890123456",{exact:true}).waitFor();
   await page.getByText(/已知小计|Partial/).first().waitFor();
-  assert.equal(await page.locator(".recharts-line").count(),0);
+  assert.equal(await page.locator(".recharts-bar").count(),0);
   await periods.first().click();
   await page.locator(".usage-dashboard [role=group]").last().locator("button").last().click();
   await page.locator(".usage-task button").click();
