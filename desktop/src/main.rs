@@ -308,6 +308,18 @@ fn main() -> ExitCode {
     let desktop = std::sync::Arc::new(app.handle().clone());
     #[cfg(windows)]
     {
+        let owner = std::sync::Arc::downgrade(&desktop);
+        if !host.ipc.on_task_file(move |epoch, folder, name, desktop| {
+            files::task_file(
+                owner.upgrade()?.as_ref(),
+                epoch,
+                folder,
+                name,
+                desktop,
+            )
+        }) {
+            return ExitCode::FAILURE;
+        }
         let handle = std::sync::Arc::downgrade(&desktop);
         if !host
             .ipc

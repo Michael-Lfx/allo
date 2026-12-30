@@ -65,6 +65,7 @@ impl WorkTurn {
         if next.status != "queued"
             || next.depth != depth
             || next.private_action.is_some()
+            || next.location.is_some()
             || next.revision_base.is_some()
             || !next.feedback.is_empty()
             || !self.accepted.lock().ok()?.accepts(&next)
@@ -93,7 +94,7 @@ impl WorkTurn {
             text: next.requests.last()?.brief.clone(),
             stream,
             session: format!("work/{key}/{}", next.revision),
-            tools: tools(inner, &next, false),
+            tools: tools(inner, &next, false, None),
             take: Box::new(move || {
                 let host = live(&owner)?;
                 let mut db = host.store()?;

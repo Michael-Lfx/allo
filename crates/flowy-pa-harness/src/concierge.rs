@@ -456,6 +456,10 @@ pub(super) fn main_schema(
             );
         }
         if matches!(name, "chat_start" | "chat_send") {
+            def["properties"]["working_file"] = super::locations::schema();
+            if name == "chat_send" {
+                def["properties"]["reread_working_file"] = json!({"type":"boolean","description":"Only on the specific task for which the latest user message explicitly requests re-reading its original source. Never for edits to an existing delivery or a new location."});
+            }
             def["properties"]["depth"] = json!({"type":"string","enum":["quick","standard","deep"],
                 "description":"Depth of work, not a model. Omit for standard on a new task or to retain the existing depth on an update."});
             def["properties"]["upload_ids"] = json!({
@@ -665,6 +669,14 @@ fn dispatch(
             let mut task = Task::first(parent, title, brief);
             task.depth = depth.unwrap_or_default();
             task.requests[0].upload_ids = selected;
+            if let Some(input) = db.message(parent)? {
+                super::locations::assign_main(
+                    &mut task,
+                    parent,
+                    &input.text,
+                    args,
+                );
+            }
             task
         }
         _ => {
@@ -726,6 +738,14 @@ fn dispatch(
                         t.depth = depth;
                     }
                     db.order_requests(&mut t)?;
+                    if let Some(input) = db.message(parent)? {
+                        super::locations::assign_main(
+                            &mut t,
+                            parent,
+                            &input.text,
+                            args,
+                        );
+                    }
                     if t.status != "queued" {
                         db.save(&t)?;
                         return Ok(summary(&t).to_string());
@@ -790,6 +810,11 @@ fn dispatch(
     drop(db);
     let mut receipt = summary(&task);
     if matches!(name, "chat_start" | "chat_send") {
+        if super::locations::needs_source(&task) {
+            receipt["source_notice"] = json!(
+                "Acknowledge the requested folder briefly. Local permission and the actual file still have to be checked. Never claim a read from this acknowledgement."
+            );
+        }
         receipt["next"] = json!(
             "Finish any other explicitly requested actions from this same input before say. Otherwise call say now. Confirm the recorded request and name this task. For an edit name the change. This receipt is internal. Avoid present-tense claims about progress or worker receipt. Do not poll."
         );

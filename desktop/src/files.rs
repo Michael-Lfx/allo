@@ -16,6 +16,35 @@ use tauri_runtime_wry::{
 
 type Selection = Result<Vec<PathBuf>, &'static str>;
 
+pub(super) fn task_file<R: Runtime>(
+    app: &AppHandle<R>,
+    epoch: &str,
+    folder: &str,
+    name: &str,
+    desktop: bool,
+) -> Option<PathBuf> {
+    let window = app.get_webview_window(MAIN)?;
+    let state = app.state::<Host>();
+    let _dialog = state.dialog.try_lock().ok()?;
+    if !window.is_focused().ok()?
+        || state.ipc.selection_epoch()?.as_str() != epoch
+    {
+        return None;
+    }
+    let title = format!("Flowy · 仅为本任务读取「{folder}」中的「{name}」");
+    let selected = rfd::FileDialog::new()
+        .set_parent(&window)
+        .set_title(title)
+        .add_filter("文本", &["md", "txt"])
+        .pick_file()?;
+    if desktop
+        && selected.parent()? != app.path().desktop_dir().ok()?.join(folder)
+    {
+        return None;
+    }
+    (state.ipc.selection_epoch()?.as_str() == epoch).then_some(selected)
+}
+
 fn choose(
     source: &str,
     active: impl Fn() -> bool,

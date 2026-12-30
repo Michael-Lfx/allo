@@ -126,6 +126,8 @@ pub struct Task {
     pub waiting: Option<Waiting>,
     #[serde(default, skip_serializing)]
     pub(super) private_action: Option<super::grants::Pending>,
+    #[serde(default, skip_serializing)]
+    pub(super) location: Option<super::locations::Location>,
     #[serde(default)]
     pub pending_input: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,6 +169,7 @@ impl Task {
             received: 0,
             waiting: None,
             private_action: None,
+            location: None,
             pending_input: None,
             progress: None,
             review_attempt: 0,
@@ -736,6 +739,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     let mut body = serde_json::to_value(t).map_err(err)?;
     if let Some(op) = &t.private_action {
         body["private_action"] = serde_json::to_value(op).map_err(err)?;
+    }
+    if let Some(source) = &t.location {
+        body["location"] = serde_json::to_value(source).map_err(err)?;
     }
     if t.status == "queued" {
         // A revision to a queued task keeps its place. Resuming older work

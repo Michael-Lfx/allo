@@ -10,7 +10,10 @@ mod draft;
 mod turn;
 use crate::chat::turn::Landing;
 use draft::FirstDraft;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio_util::sync::CancellationToken;
 use turn::WorkTurn;
 
@@ -265,6 +268,7 @@ async fn run(
             resolve(task.target(), Some((key, task.revision)))
         });
         if !has_previous
+            && task.location.is_none()
             && web.is_none()
             && task.revision_base.is_none()
             && materials.is_empty()
@@ -281,7 +285,17 @@ async fn run(
                 active.prepare(&inner, &id, depth, &original)
             }));
         }
-        let mut tools = tools(weak, &task, has_previous);
+        // A successful read belongs only to this invocation. A restart cannot
+        // turn a previous file identity into evidence for a different answer.
+        let source = super::locations::needs_source(&task)
+            .then(|| Arc::new(AtomicBool::new(false)));
+        let mut tools = tools(weak, &task, has_previous, source.as_ref());
+        if let Some(read) = source.as_ref().and_then(|proof| {
+            super::locations::tool(weak, &task, proof.clone())
+        }) {
+            instructions.push_str("\nA task-specific local source was requested. Use read_task_file once before relying on it. A new location supersedes the earlier one. Never guess a name or treat a file as authorization. Ask for the one missing detail using request_input if ambiguous.");
+            tools.push(read);
+        }
         if let Some(read) = web {
             let (inner, id, rev, parent) = (
                 weak.clone(),
@@ -343,6 +357,18 @@ async fn run(
         if current.status != "running" {
             return Ok(());
         }
+        if answer.is_ok()
+            && source.is_some_and(|read| !read.load(Ordering::Acquire))
+        {
+            drop(db);
+            return super::locations::unavailable(
+                &host,
+                key,
+                current.revision,
+                true,
+            )
+            .map(drop);
+        }
         match answer {
             Ok(reply) if !reply.text.trim().is_empty() => {
                 current.report = Some(reply.text);
@@ -373,6 +399,7 @@ fn tools(
     weak: &Weak<Inner>,
     task: &Task,
     has_previous: bool,
+    source: Option<&Arc<AtomicBool>>,
 ) -> Vec<Arc<dyn AgentTool>> {
     let mut progress = schema(&["kind", "text"]);
     progress["properties"]["kind"]["enum"] = json!(MILESTONES);
@@ -431,11 +458,25 @@ fn tools(
             let key = task.id.clone();
             let rev = task.revision;
             let first = first.clone();
+            let required = source
+                .filter(|_| matches!(name, "write" | "edit" | "execute_action"))
+                .cloned();
             pi::tool(
                 name,
                 description,
                 props,
                 Arc::new(move |args| {
+                    if required
+                        .as_ref()
+                        .is_some_and(|read| !read.load(Ordering::Acquire))
+                    {
+                        return super::locations::unavailable(
+                            live(&inner)?.as_ref(),
+                            &key,
+                            rev,
+                            true,
+                        );
+                    }
                     let mut draft = first
                         .as_ref()
                         .map(|state| state.lock())
@@ -455,7 +496,7 @@ fn tools(
         .collect()
 }
 
-fn current_work(db: &Store, key: &str, rev: u64) -> Outcome<Task> {
+pub(super) fn current_work(db: &Store, key: &str, rev: u64) -> Outcome<Task> {
     let task = db.task(key)?;
     if task.id != key
         || task.revision != rev
@@ -1177,7 +1218,7 @@ mod tests {
     #[test]
     fn milestone_tool_takes_no_target_and_is_available_without_prior_files() {
         let task = Task::first("first", "Draft", "Draft a note");
-        let specs = tools(&Weak::new(), &task, false);
+        let specs = tools(&Weak::new(), &task, false, None);
         assert!(
             !specs
                 .iter()

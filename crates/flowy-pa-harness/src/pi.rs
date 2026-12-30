@@ -110,12 +110,28 @@ impl AgentTool for LocalTool {
         };
         if invalid(&args, "complete")
             || invalid(&args, "uploads_unrelated")
+            || invalid(&args, "reread_working_file")
             || args["edits"].as_array().is_some_and(|items| {
                 items.iter().any(|item| invalid(item, "replace_all"))
             })
         {
             return Err(AgentError::Tool(
                 "expected an explicit boolean decision".into(),
+            ));
+        }
+        let selector = if self.schema.name == "read_task_file"
+            && self.schema.parameters.as_value()["properties"]["folder"]
+                .is_object()
+        {
+            Some(&args)
+        } else {
+            args.get("working_file")
+        };
+        if selector
+            .is_some_and(|v| !v["folder"].is_string() || !v["name"].is_string())
+        {
+            return Err(AgentError::Tool(
+                "expected literal folder and file names".into(),
             ));
         }
         if matches!(self.schema.name.as_str(),"chat_start"|"chat_send")
@@ -145,6 +161,19 @@ impl AgentTool for LocalTool {
             return Err(AgentError::Abort);
         }
         match &self.call {
+            Handler::Local(call) if self.schema.name == "read_task_file" => {
+                let call = call.clone();
+                let response =
+                    tokio::task::spawn_blocking(move || call(params))
+                        .await
+                        .map_err(|_| {
+                            AgentError::Tool("local file unavailable".into())
+                        })?;
+                if signal.is_cancelled() {
+                    return Err(AgentError::Abort);
+                }
+                response
+            }
             Handler::Local(call) => call(params),
             Handler::Application(actions, effects) => {
                 let response = signal
@@ -217,10 +246,10 @@ impl AgentEmitter for Turn {
                         && !self.write_seen.load(Ordering::Acquire),
                     Ordering::Release,
                 );
-                // A review tool enqueues a decision immediately. Reject a mixed
-                // batch here, before Pi dispatches even its first tool.
+                // The model must see the source before composing any action.
+                // Reject mixed batches before Pi dispatches even the first tool.
                 multiple && (self.report || message.content.iter().any(|b| {
-                    matches!(b, Content::ToolCall(c) if reminders::writes(&c.name) || c.name=="search_routine")
+                    matches!(b, Content::ToolCall(c) if reminders::writes(&c.name) || matches!(c.name.as_str(),"search_routine"|"read_task_file"))
                 }))
             }
             AgentEvent::ToolExecutionEnd {
@@ -751,6 +780,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_a_local_source_must_precede_a_separate_model_response() {
+        for batch in [
+            vec!["read_task_file", "write"],
+            vec!["write", "read_task_file"],
+            vec!["progress_report", "write", "read_task_file"],
+            vec!["read_task_file"],
+        ] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let tools = ["read_task_file","write","progress_report"].into_iter().map(|name|{
+                let log=log.clone();
+                tool(name,"test a file",
+                    json!({"type":"object","properties":{},"additionalProperties":false}),
+                    Arc::new(move |_| {
+                        log.lock().unwrap().push(name);
+                        Ok("local result".into())
+                    }))
+            }).collect();
+            let calls = batch
+                .iter()
+                .enumerate()
+                .map(|(id, name)| {
+                    Content::tool_call(id.to_string(), *name, json!({}))
+                })
+                .collect();
+            let result = run(
+                local(),
+                stream(vec![
+                    (StopReason::ToolUse, calls),
+                    (StopReason::Stop, vec![Content::text("finished")]),
+                ]),
+                "local".into(),
+                "source".to_owned().into(),
+                tools,
+                CancellationToken::new(),
+                "work/task/1".into(),
+            )
+            .await;
+            if batch.len() == 1 {
+                assert_eq!(*log.lock().unwrap(), batch);
+                assert!(result.is_ok());
+            } else {
+                assert!(
+                    log.lock().unwrap().is_empty(),
+                    "a precomposed batch had effects {batch:?}"
+                );
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_report_batch_is_checked_before_the_first_decision_can_commit() {
         for batch in [
             vec!["say", "chat_send"],
@@ -871,6 +951,15 @@ mod tests {
                     json!({"task":"selected","message":"independent","upload_ids":[],"uploads_unrelated":flag}),
                 ),
                 (
+                    "chat_send",
+                    crate::concierge::main_schema(
+                        "chat_send",
+                        &["task", "message"],
+                        &[],
+                    ),
+                    json!({"task":"selected","message":"reread original file","reread_working_file":flag}),
+                ),
+                (
                     "edit",
                     crate::work::edit_schema(),
                     json!({"edits":[{"old_string":"a","new_string":"b","replace_all":flag}]}),
@@ -916,7 +1005,7 @@ mod tests {
         }
         assert_eq!(
             effects,
-            ["chat_start", "chat_send", "edit", "say"]
+            ["chat_start", "chat_send", "chat_send", "edit", "say"]
                 .map(|n| (n, json!(true)))
         );
     }

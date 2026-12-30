@@ -7,6 +7,7 @@ mod chat;
 mod concierge;
 mod grants;
 mod intake;
+mod locations;
 mod pi;
 mod work;
 
@@ -27,6 +28,7 @@ pub use grants::{
 pub use intake::{
     Input, InputError, InputKind, InputLink, Receipt, UploadBinding,
 };
+pub use locations::{FileEvidence, NamedFile, TaskFileReader};
 pub use pi::MAX_REQUESTS;
 
 use rpi_agent::StreamFn;
@@ -61,6 +63,7 @@ struct Inner {
     cancel: CancellationToken,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
+    task_files: std::sync::OnceLock<TaskFileReader>,
     applications: std::sync::OnceLock<ApplicationResolver>,
     reminders: std::sync::OnceLock<ReminderResolver>,
     resolve_work: std::sync::OnceLock<WorkResolver>,
@@ -172,6 +175,7 @@ impl Harness {
             cancel: CancellationToken::new(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
+            task_files: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
             reminders: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),

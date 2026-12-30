@@ -374,6 +374,7 @@ impl SessionGate {
     ) -> Result<Arc<Running>, Failure> {
         let running = Arc::new(running);
         self.workspace.wire_sources(self, &running)?;
+        self.workspace.wire_task_files(self, &running)?;
         self.workspace.wire_applications(self, &running)?;
         state.running = Some(running.clone());
         running.watch(self);
