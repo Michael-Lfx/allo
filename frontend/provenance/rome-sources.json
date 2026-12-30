@@ -523,7 +523,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/common.json",
     "target": "frontend/assistant-web/src/locales/en/common.json",
-    "changes": "Trim to PA labels and localize lock screen",
+    "changes": "PA labels plus main greetings and message actions from sibling chat.json",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -547,7 +547,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/common.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/common.json",
-    "changes": "Trim to PA labels and localize lock screen",
+    "changes": "PA labels plus main greetings and message actions from sibling chat.json",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -627,16 +627,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/ConciergeComposer.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeComposer.tsx",
-    "changes": "Keep IME and textarea flow without model or voice services",
-    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "changes": "Rome concierge row and ChatComposer task grid with PA capability gates",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ConciergeTranscript.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeTranscript.tsx",
-    "changes": "Render persisted PA messages without provider filters",
-    "tests": "frontend/assistant-web/tests/input.test.ts",
+    "changes": "Settled PA messages and live previews without durable anchors for previews",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   },
   {
@@ -795,7 +795,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/PendingUploadsList.tsx",
     "target": "frontend/assistant-web/src/files/PendingUploadsList.tsx",
-    "changes": "Separate receive and parse status by upload ID.",
+    "changes": "Rome document cards with PA status and upload IDs",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -1109,6 +1109,78 @@
     "target": "frontend/assistant-web/src/chat/scroll-container.ts",
     "changes": "Unmodified Rome scroll container",
     "tests": "frontend/assistant-web/tests/scroll.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatBubble.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatBubble.tsx",
+    "changes": "Design system import only",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatEmptyState.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatEmptyState.tsx",
+    "changes": "Main greeting using session display name",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeBubble.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeBubble.tsx",
+    "changes": "PA message anchors and copy-only actions",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeEmptyState.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeEmptyState.tsx",
+    "changes": "Design system import only",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeMessageMeta.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx",
+    "changes": "Time and copy for settled messages",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/CopyMessageButton.tsx",
+    "target": "frontend/assistant-web/src/chat/CopyMessageButton.tsx",
+    "changes": "Local icon and translation imports",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/UserMessageBubble.tsx",
+    "target": "frontend/assistant-web/src/chat/UserMessageBubble.tsx",
+    "changes": "Preserve exact user text with separate PA outputs",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-copy-feedback.ts",
+    "target": "frontend/assistant-web/src/chat/use-copy-feedback.ts",
+    "changes": "Reuse Rome message utility",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/message-timestamp.ts",
+    "target": "frontend/assistant-web/src/chat/message-timestamp.ts",
+    "changes": "Reuse Rome message utility",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   }
 ]

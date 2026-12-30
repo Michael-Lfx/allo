@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { ReactNode } from "react";
-export { Moon, Sun } from "lucide-react";
+export { Moon, Sun, Check, Copy, Ellipsis } from "lucide-react";
 import { Button } from "./components/button";
 export * from "./components/index";
 export { Calendar } from "./components/calendar";

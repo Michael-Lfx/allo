@@ -1,4 +1,14 @@
 {
+  "message": {
+    "copy": "Copy message",
+    "copied": "Copied",
+    "details": "Message details"
+  },
+  "chatEmpty": {
+    "greeting": "Hi {{name}},",
+    "greetingFallback": "Welcome,",
+    "mainHeadline": "What should we get done?"
+  },
   "brief": "Brief",
   "overview": "Overview",
   "accountOnly": "You can view your account and usage. Chat and files are not available in this build.",

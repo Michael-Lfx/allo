@@ -69,10 +69,10 @@
 | packages/web/src/components/ui/mobile-backdrop.tsx | frontend/design-system/src/components/mobile-backdrop.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
 | packages/web/src/components/ui/stepper.tsx | frontend/design-system/src/components/stepper.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
 | packages/web/src/components/ui/tile.tsx | frontend/design-system/src/components/tile.tsx | Local imports and display props | frontend/checks/kit.test.ts | MIT |
-| packages/web/src/i18n/locales/en/common.json | frontend/assistant-web/src/locales/en/common.json | Trim to PA labels and localize lock screen | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/en/common.json | frontend/assistant-web/src/locales/en/common.json | PA labels plus main greetings and message actions from sibling chat.json | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/en/auth.json | frontend/assistant-web/src/locales/en/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/en/settings.json | frontend/assistant-web/src/locales/en/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
-| packages/web/src/i18n/locales/zh-CN/common.json | frontend/assistant-web/src/locales/zh-CN/common.json | Trim to PA labels and localize lock screen | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/common.json | frontend/assistant-web/src/locales/zh-CN/common.json | PA labels plus main greetings and message actions from sibling chat.json | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/auth.json | frontend/assistant-web/src/locales/zh-CN/auth.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/settings.json | frontend/assistant-web/src/locales/zh-CN/settings.json | Remove upstream account and service options | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/shell/AuthGate.tsx | frontend/assistant-web/src/auth/AuthGate.tsx | Gate on confirmed PA session without upstream bootstrap | frontend/assistant-web/tests/gate.test.ts | MIT |
@@ -82,8 +82,8 @@
 | packages/web/src/pages/SettingsTabPage.tsx | frontend/assistant-web/src/shell/SettingsDialog.tsx | General page and unchanged appearance selectors with PA theme, locale, scale and account. No cloud-only settings. | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/components/chat/Chat.tsx | frontend/assistant-web/src/chat/Chat.tsx | Mount an epoch-scoped transcript and composer | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/ChatComposer.tsx | frontend/assistant-web/src/chat/ChatComposer.tsx | Use PA drafts and one-shot intents only | frontend/assistant-web/tests/input.test.ts | MIT |
-| packages/web/src/components/chat/composer/ConciergeComposer.tsx | frontend/assistant-web/src/chat/ConciergeComposer.tsx | Keep IME and textarea flow without model or voice services | frontend/assistant-web/tests/input.test.ts | MIT |
-| packages/web/src/components/chat/ConciergeTranscript.tsx | frontend/assistant-web/src/chat/ConciergeTranscript.tsx | Render persisted PA messages without provider filters | frontend/assistant-web/tests/input.test.ts | MIT |
+| packages/web/src/components/chat/composer/ConciergeComposer.tsx | frontend/assistant-web/src/chat/ConciergeComposer.tsx | Rome concierge row and ChatComposer task grid with PA capability gates | frontend/assistant-web/tests/composer.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeTranscript.tsx | frontend/assistant-web/src/chat/ConciergeTranscript.tsx | Settled PA messages and live previews without durable anchors for previews | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
 | packages/web/src/components/chat/ConciergeGroup.tsx | frontend/assistant-web/src/chat/ConciergeGroup.tsx | Preserve every origin and raw message | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/MessageList.tsx | frontend/assistant-web/src/chat/MessageList.tsx | Use IPC pages and cumulative live text | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/ui/src/markdown.tsx | frontend/design-system/src/markdown/markdown.tsx | Use non-loading HTML, image and link rendering with local plugins | frontend/checks/markdown.test.ts | MIT |
@@ -103,7 +103,7 @@
 | packages/web/src/components/file-preview.tsx | frontend/assistant-web/src/files/FilePreview.tsx | Dispatch passive text, markdown, delimited data and sandboxed HTML only. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/file-browser/FileView.tsx | frontend/assistant-web/src/files/FileView.tsx | Remove path operations and editor. Show exact revision or scoped error. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/chat/FileChip.tsx | frontend/assistant-web/src/files/FileChip.tsx | Open controlled IDs only. | frontend/assistant-web/tests/files.test.ts | MIT |
-| packages/web/src/components/chat/composer/PendingUploadsList.tsx | frontend/assistant-web/src/files/PendingUploadsList.tsx | Separate receive and parse status by upload ID. | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/chat/composer/PendingUploadsList.tsx | frontend/assistant-web/src/files/PendingUploadsList.tsx | Rome document cards with PA status and upload IDs | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/chat/outputs/OutputsPanel.tsx | frontend/assistant-web/src/files/OutputsPanel.tsx | Bind reports and latest actions to distinct public references. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/file-browser/DropOverlay.tsx | frontend/assistant-web/src/files/DropOverlay.tsx | Display host selection hint without paths. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/hooks/use-file-drop-area.ts | frontend/assistant-web/src/files/use-file-drop-area.ts | Route host drag events by composer without reading native paths. | frontend/assistant-web/tests/files.test.ts | MIT |
@@ -143,3 +143,12 @@
 | packages/web/src/components/chat/composer/composer-field.tsx | frontend/assistant-web/src/chat/composer-field.tsx | Reuse textarea sizing and Enter handling with PA send and repeat guards | frontend/assistant-web/tests/composer.test.ts | MIT |
 | packages/web/src/hooks/use-stick-to-bottom.ts | frontend/assistant-web/src/chat/use-stick-to-bottom.ts | Use the local scroll container import | frontend/assistant-web/tests/scroll.test.ts | MIT |
 | packages/web/src/lib/scroll-container.ts | frontend/assistant-web/src/chat/scroll-container.ts | Unmodified Rome scroll container | frontend/assistant-web/tests/scroll.test.ts | MIT |
+| packages/web/src/components/chat/ChatBubble.tsx | frontend/assistant-web/src/chat/ChatBubble.tsx | Design system import only | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ChatEmptyState.tsx | frontend/assistant-web/src/chat/ChatEmptyState.tsx | Main greeting using session display name | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeBubble.tsx | frontend/assistant-web/src/chat/ConciergeBubble.tsx | PA message anchors and copy-only actions | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeEmptyState.tsx | frontend/assistant-web/src/chat/ConciergeEmptyState.tsx | Design system import only | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/ConciergeMessageMeta.tsx | frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx | Time and copy for settled messages | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/CopyMessageButton.tsx | frontend/assistant-web/src/chat/CopyMessageButton.tsx | Local icon and translation imports | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/components/chat/UserMessageBubble.tsx | frontend/assistant-web/src/chat/UserMessageBubble.tsx | Preserve exact user text with separate PA outputs | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/hooks/use-copy-feedback.ts | frontend/assistant-web/src/chat/use-copy-feedback.ts | Reuse Rome message utility | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
+| packages/web/src/lib/message-timestamp.ts | frontend/assistant-web/src/chat/message-timestamp.ts | Reuse Rome message utility | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |

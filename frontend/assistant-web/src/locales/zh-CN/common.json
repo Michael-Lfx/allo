@@ -1,4 +1,14 @@
 {
+  "message": {
+    "copy": "复制消息",
+    "copied": "已复制",
+    "details": "消息详情"
+  },
+  "chatEmpty": {
+    "greeting": "你好 {{name}},",
+    "greetingFallback": "欢迎,",
+    "mainHeadline": "今天要做点什么?"
+  },
   "brief": "晨报",
   "overview": "概览",
   "accountOnly": "可查看账号和用量。此版本暂未开放对话和文件。",
