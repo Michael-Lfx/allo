@@ -39,27 +39,30 @@ export function ChatComposer({app,chat,queue}:{app:SessionController;chat:Transc
   },[attempt,app,taskId,chat,files]);
   const hidden=taskId!==null && (!task || !actions(task).includes("message") || queue.answered(bindTask(task,"message")));
   const disabled=hidden || app.features(taskId)?.text.state!=="available";
-  return <div className="compose-area" {...drop.handlers}>
-    {drop.over && <DropOverlay/>}
-    <PendingUploadsList files={files} target={taskId} busy={busy}/>
-    {attempt && <div role="status">
-      {t("submission." + attempt.status)}
-      {attempt.error && <ErrorEventView code={attempt.error}/>}
-      {attempt.receipt?.links.map(link=>{
-        const current=app.view.snapshot?.tasks.find(row=>row.taskId===link.taskId);
-        return <span key={link.taskId}> · {current?.title??link.taskId} v{link.revision}
-          {BigInt(current?.received??link.received)<BigInt(link.revision) && " · "+t("awaitReceipt")}
-        </span>;
-      })}
-      {attempt.status==="unknown" && <Button variant="outline" onClick={()=>void queue.lookup(taskId)}>
-        {t("lookup")}
-      </Button>}
-    </div>}
-    {!hidden && <ConciergeComposer text={text} busy={busy} disabled={disabled || !ready}
-      attached={uploadIds.length>0} pick={upload && !busy ? source=>void files.pick(taskId,source):undefined} edit={edit} send={()=>{
-      if (busy || disabled || !ready || (!text.trim() && !uploadIds.length)) return;
-      void queue.submit(task ? {...bindTask(task,"message",text),uploadIds} :
-        {kind:"message",text,taskId:null,expectedRevision:null,uploadIds,waitId:null});
-    }}/>}
+  const tray=<PendingUploadsList files={files} target={taskId} busy={busy}/>;
+  return <div data-chat-floor className="pointer-events-none sticky bottom-0 z-10 shrink-0 px-3 md:px-6 max-md:pointer-events-auto max-md:bg-chat-canvas pb-[calc(var(--rome-safe-area-bottom)+1rem)] md:pb-[calc(var(--rome-safe-area-bottom)+1.5rem)]">
+    <div className="compose-area group/composer pointer-events-auto relative mx-auto max-w-5xl" {...drop.handlers}>
+      {drop.over && <DropOverlay/>}
+      {hidden && tray}
+      {attempt && <div role="status" className="mb-2 text-center text-ui text-muted-foreground">
+        {t("submission." + attempt.status)}
+        {attempt.error && <ErrorEventView code={attempt.error}/>}
+        {attempt.receipt?.links.map(link=>{
+          const current=app.view.snapshot?.tasks.find(row=>row.taskId===link.taskId);
+          return <span key={link.taskId}> · {current?.title??link.taskId} v{link.revision}
+            {BigInt(current?.received??link.received)<BigInt(link.revision) && " · "+t("awaitReceipt")}
+          </span>;
+        })}
+        {attempt.status==="unknown" && <Button variant="outline" onClick={()=>void queue.lookup(taskId)}>
+          {t("lookup")}
+        </Button>}
+      </div>}
+      {!hidden && <ConciergeComposer text={text} busy={busy} disabled={disabled || !ready}
+        task={taskId!==null} attached={uploadIds.length>0} pick={upload ? source=>void files.pick(taskId,source):undefined} edit={edit} send={()=>{
+        if (busy || disabled || !ready || (!text.trim() && !uploadIds.length)) return;
+        void queue.submit(task ? {...bindTask(task,"message",text),uploadIds} :
+          {kind:"message",text,taskId:null,expectedRevision:null,uploadIds,waitId:null});
+      }}>{tray}</ConciergeComposer>}
+    </div>
   </div>;
 }

@@ -36,7 +36,7 @@ try {
     assert.equal(await field.evaluate(el => el.style.overflowY), "auto");
     await field.fill(" ");
     assert.equal(await field.evaluate(el => el.style.overflowY), "hidden");
-    assert.equal(await page.locator("button").isDisabled(), true);
+    assert.equal(await page.locator("button[type=submit]").count(), 0, "empty draft hides Send");
     await field.press("Enter");
     assert.deepEqual(await sent(), ["测试\n"]);
     await page.close();
