@@ -31,20 +31,22 @@ export function FilePreview({file}:{file:Reading}) {
           <p className="text-ui text-muted-foreground">{t("files.noRowsToPreview")}</p>
         ) : (
           <table className="min-w-full border-collapse text-left text-ui">
+            <thead className="sticky top-0 bg-surface-muted">
+              <tr>{delimitedRows[0].map((cell,i)=>
+                <th key={i} scope="col" className="border border-border px-3 py-2 align-top whitespace-pre text-foreground">{cell}</th>
+              )}</tr>
+            </thead>
             <tbody>
-              {delimitedRows.map((row, rowIndex) => (
-                <tr key={rowIndex} className={rowIndex === 0 ? "bg-surface-muted" : undefined}>
-                  {row.map((cell, cellIndex) => {
-                    const Cell = rowIndex === 0 ? "th" : "td";
-                    return (
-                      <Cell
+              {delimitedRows.slice(1).map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, cellIndex) => (
+                      <td
                         key={cellIndex}
                         className="border border-border px-3 py-2 align-top whitespace-pre text-foreground"
                       >
                         {cell}
-                      </Cell>
-                    );
-                  })}
+                      </td>
+                  ))}
                 </tr>
               ))}
             </tbody>

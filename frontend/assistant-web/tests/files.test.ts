@@ -175,3 +175,14 @@ test("LIB01 a failed linked copy remains identifiable without hiding other deliv
     expect(files.view.items).toEqual([]);
   }
 });
+
+test("LIB01 repeated cursor stops paging without duplicating earlier versions",async()=>{
+  const {files,replies}=setup();
+  const ref=sample("D3").response.data.ref;
+  replies.pa_library_get=()=>({items:[{kind:"output",messageId:ref.parentId,ref}],nextCursor:"same"});
+  await files.search("");
+  await files.search("",true);
+  expect(files.view.items).toHaveLength(1);
+  expect(files.view.cursor).toBeNull();
+  expect(files.view.searchFailed).toBe(true);
+});
