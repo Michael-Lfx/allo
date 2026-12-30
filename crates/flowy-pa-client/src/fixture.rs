@@ -22,13 +22,14 @@ pub fn controlled(
         let user = c
             .messages
             .iter()
-            .find_map(|t| match t {
+            .map_while(|t| match t {
                 Message::User(u) => Some(match &u.content {
                     UserContent::Text(s) => s.clone(),
                     UserContent::Blocks(b) => Content::text_only(b, ""),
                 }),
                 _ => None,
             })
+            .last()
             .unwrap_or_default();
         assert!(!user.trim().is_empty(), "fixture requires a user prompt");
         let last = match c.messages.last() {
@@ -82,6 +83,11 @@ pub fn controlled(
                     if user == "SQLite A"
                         && let Some(id) = &upload
                     {
+                        assert!(
+                            matches!(c.messages.first(), Some(Message::User(message))
+                            if matches!(&message.content, UserContent::Text(text)
+                                if serde_json::from_str::<serde_json::Value>(text).unwrap()["attachments"][0]["upload_id"] == *id))
+                        );
                         json!({"title":title,"brief":user,"upload_ids":[id]})
                     } else {
                         json!({"title":title,"brief":user})
@@ -109,35 +115,43 @@ pub fn controlled(
                 _ => Content::text("已完成"),
             }
         };
-        let reason = if matches!(action, Content::ToolCall(_)) {
-            DoneReason::ToolUse
-        } else {
-            DoneReason::Stop
-        };
-        let mut msg = AssistantMessage::empty(
-            m.api.clone(),
-            m.provider.clone(),
-            m.id.clone(),
-            0,
-        );
-        msg.stop_reason = reason.into();
-        msg.content.push(action);
-        let (mut tx, stream) = create_assistant_message_event_stream();
-        tokio::spawn(async move {
-            if let Some(hold) = pause {
-                hold.notified().await;
-            }
-            tx.push(AssistantMessageEvent::Start {
-                partial: Arc::new(msg.clone()),
-            })
-            .await;
-            tx.push(AssistantMessageEvent::Done {
-                reason,
-                message: msg,
-            })
-            .await;
-        });
-        stream
+        reply(m, action, pause)
     });
     (model, stream)
+}
+
+pub(crate) fn reply(
+    m: &Model,
+    action: Content,
+    pause: Option<Arc<tokio::sync::Notify>>,
+) -> rpi_ai::AssistantMessageEventStream {
+    let reason = if matches!(action, Content::ToolCall(_)) {
+        DoneReason::ToolUse
+    } else {
+        DoneReason::Stop
+    };
+    let mut msg = AssistantMessage::empty(
+        m.api.clone(),
+        m.provider.clone(),
+        m.id.clone(),
+        0,
+    );
+    msg.stop_reason = reason.into();
+    msg.content.push(action);
+    let (mut tx, stream) = create_assistant_message_event_stream();
+    tokio::spawn(async move {
+        if let Some(hold) = pause {
+            hold.notified().await;
+        }
+        tx.push(AssistantMessageEvent::Start {
+            partial: Arc::new(msg.clone()),
+        })
+        .await;
+        tx.push(AssistantMessageEvent::Done {
+            reason,
+            message: msg,
+        })
+        .await;
+    });
+    stream
 }

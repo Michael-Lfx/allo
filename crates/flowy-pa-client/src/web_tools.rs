@@ -1,5 +1,9 @@
 //! Authorized public sources. Neither page content nor the model supplies a new target.
 mod bind;
+mod explicit;
+mod search;
+pub(crate) use explicit::explicit_url;
+pub(crate) use search::{discovery, topic};
 
 use flowy_http::safe_http::{
     ContentKind, HopOutcome, SafeHttpClient, SafeHttpError, SafeHttpResponse,
@@ -56,6 +60,13 @@ type SearchFuture =
 
 /// The authorized provider sees only the approved query. A hit alone is not evidence.
 pub type SearchService = Arc<dyn Fn(String) -> SearchFuture + Send + Sync>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Stage {
+    Search,
+    Page,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,10 +144,19 @@ impl WebTools {
         input: &str,
         cancel: &CancellationToken,
     ) -> Result<Evidence, WebError> {
+        self.read_staged(input, cancel, &mut Stage::Page).await
+    }
+
+    async fn read_staged(
+        &self,
+        input: &str,
+        cancel: &CancellationToken,
+        stage: &mut Stage,
+    ) -> Result<Evidence, WebError> {
         let input = input.trim();
         let direct = self.address(input)?;
         let search = direct.is_none();
-        let task = self.read_checked(input, direct, cancel);
+        let task = self.read_checked(input, direct, cancel, stage);
         let result = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(WebError::Cancelled),
@@ -156,12 +176,14 @@ impl WebTools {
         query: &str,
         direct: Option<Url>,
         cancel: &CancellationToken,
+        stage: &mut Stage,
     ) -> Result<Evidence, WebError> {
         let search = direct.is_none();
         self.authorize(search)?;
         let mut url = match direct {
             Some(url) => url,
             None => {
+                *stage = Stage::Search;
                 let discover =
                     self.search.as_ref().ok_or(WebError::Unavailable)?;
                 discover(query.to_owned())
@@ -169,11 +191,15 @@ impl WebTools {
                     .ok_or(WebError::EmptyResults)?
             }
         };
+        *stage = Stage::Page;
         url.set_fragment(None);
         let original = url.clone();
         let options = self.http.policy().page_options();
         for _ in 0..=5 {
             self.authorize(search)?;
+            if !explicit::public_query(&url) {
+                return Err(WebError::Forbidden);
+            }
             let hop = self.http.fetch_once(&url, &options, cancel).await?;
             match hop {
                 HopOutcome::Redirect { mut location, .. } => {

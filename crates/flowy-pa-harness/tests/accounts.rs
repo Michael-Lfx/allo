@@ -768,6 +768,89 @@ async fn later_main_cannot_reuse_a_previous_messages_real_upload() {
 }
 
 #[tokio::test]
+async fn main_turn_is_assigned_only_at_dispatch_and_persists_with_its_reply() {
+    let dir = directory();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let stream = stream_fn(move |model, ctx, _| {
+        let (answer, pause) = match ctx.messages.last().unwrap() {
+            Message::User(user) => match &user.content {
+                rpi_ai::UserContent::Text(s) if s == "第一问" => {
+                    ("第一答", Some(held.clone()))
+                }
+                rpi_ai::UserContent::Text(s) if s == "第二问" => {
+                    ("第二答", None)
+                }
+                _ => panic!("unexpected question"),
+            },
+            Message::ToolResult(r) if r.tool_name == "say" && !r.is_error => {
+                return reply(model, Content::text("已回答"), None);
+            }
+            _ => panic!("unexpected step"),
+        };
+        reply(
+            model,
+            Content::tool_call("say-once", "say", json!({"text":answer})),
+            pause,
+        )
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    let first = h.submit("第一问").unwrap();
+    gate.wait().await;
+    let second = h.submit("第二问").unwrap();
+    let running = h.input_get(&first).unwrap();
+    let queued = h.input_get(&second).unwrap();
+    eprintln!("main-turn-held {}", json!([running, queued]));
+    assert_eq!(running.disposition, Some("started"));
+    assert_eq!(queued.disposition, Some("queued"));
+    assert!(queued.turn_id.is_none());
+    let first_turn = running.turn_id.as_deref().expect("running Main turn");
+    assert!(!first_turn.is_empty());
+    assert_ne!(first_turn, first);
+    gate.finish().await;
+    let settled = observe(&h, |s| {
+        s.messages
+            .iter()
+            .any(|m| m.id == second && m.status == "done")
+    })
+    .await;
+    let next = h.input_get(&second).unwrap();
+    let second_turn = next.turn_id.as_deref().expect("second Main turn");
+    assert!(!second_turn.is_empty());
+    assert_ne!(second_turn, second);
+    assert_ne!(first_turn, second_turn);
+    assert_eq!(h.input_get(&first).unwrap(), running);
+    assert_eq!(settled.messages.len(), 4);
+    for (input, turn, text) in [
+        (&first, first_turn, "第一答"),
+        (&second, second_turn, "第二答"),
+    ] {
+        let original =
+            settled.messages.iter().find(|m| &m.id == input).unwrap();
+        let answer = settled
+            .messages
+            .iter()
+            .find(|m| m.reply_to.as_ref() == Some(input))
+            .unwrap();
+        assert_eq!(original.status, "done");
+        assert_eq!(original.turn_id.as_deref(), Some(turn));
+        assert_eq!(answer.turn_id, original.turn_id);
+        assert_eq!(answer.text, text);
+        assert_eq!(answer.origin, "main");
+    }
+    drop(h);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reopened = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    assert_eq!(reopened.input_get(&first).unwrap(), running);
+    assert_eq!(reopened.input_get(&second).unwrap(), next);
+    assert_eq!(
+        json!(reopened.snapshot().unwrap().messages),
+        json!(settled.messages)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn a_private_attempt_survives_settlement_without_refreshing_the_view() {
     use flowy_pa_harness::AttemptRef;
     let dir = directory();
@@ -783,6 +866,7 @@ async fn a_private_attempt_survives_settlement_without_refreshing_the_view() {
     .unwrap();
     let input = h.submit("登记测试").unwrap();
     gate.wait().await;
+    let turn = h.input_get(&input).unwrap().turn_id;
     let record = h.attempt_recorder();
     let read = h.attempt_lookup();
     let reference = AttemptRef {
@@ -804,6 +888,16 @@ async fn a_private_attempt_survives_settlement_without_refreshing_the_view() {
     gate.finish().await;
     let state = observe(&h, |s| s.messages[0].status == "interrupted").await;
     assert!(!json!(state).to_string().contains(&reference.turn_id));
+    eprintln!(
+        "main-turn-interrupted {}",
+        json!(h.input_get(&input).unwrap())
+    );
+    let original = turn.as_deref().expect("Main turn before interruption");
+    assert_ne!(original, input);
+    assert_ne!(original, reference.turn_id);
+    assert_ne!(original, reference.inference);
+    assert_eq!(state.messages[0].turn_id, turn);
+    assert_eq!(h.input_get(&input).unwrap().turn_id, turn);
     drop(h);
     assert!(read("opaque-owner", &input).is_err());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -812,6 +906,8 @@ async fn a_private_attempt_survives_settlement_without_refreshing_the_view() {
         reopened.attempt_lookup()("opaque-owner", &input).unwrap(),
         [reference]
     );
+    assert_eq!(reopened.input_get(&input).unwrap().turn_id, turn);
+    assert_eq!(reopened.snapshot().unwrap().messages[0].turn_id, turn);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -843,7 +939,21 @@ fn load_stream(load: Arc<Load>) -> StreamFn {
             .unwrap();
         let tool = |name: &str, args| Content::tool_call(name, name, args);
         if has("write") {
-            let index = input.lines().next().unwrap().parse::<usize>().unwrap();
+            // The queue slot belongs to the initial brief. The latest user
+            // message may be a distinct answer to the task's question.
+            let Some(Message::User(first)) = context.messages.first() else {
+                panic!("missing original brief")
+            };
+            let rpi_ai::UserContent::Text(brief) = &first.content else {
+                panic!("missing slot number")
+            };
+            if input == "周五" {
+                assert_eq!(brief, "0");
+                assert!(
+                    matches!(context.messages.get(1),Some(Message::Assistant(m)) if Content::text_only(&m.content,"")=="请告知时间")
+                );
+            }
+            let index = brief.lines().next().unwrap().parse::<usize>().unwrap();
             load.starts[index].fetch_add(1, Ordering::SeqCst);
             let mut live = load.live.lock().unwrap();
             live.retain(|(_, signal)| !signal.is_cancelled());
@@ -1011,6 +1121,292 @@ async fn a_persisted_queue_survives_reopen_without_resend() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn notice_is_a_publication_and_never_an_input() {
+    use flowy_pa_harness::{Input, InputError};
+    let dir = directory();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let start = || open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let h = start();
+    let key = "schedule/opaque-marker/2026-12-29";
+    let text = "会议提醒·只用于主聊展示";
+    let mut cursor = None;
+    h.snapshot_since(&mut cursor).unwrap().unwrap();
+    assert!(h.notice_get(key).unwrap().is_none());
+    assert!(h.publish_notice("", text).is_err());
+    assert!(h.publish_notice("a\0b", text).is_err());
+    assert!(h.publish_notice(key, " \n").is_err());
+    assert!(h.publish_notice(key, "x\0y").is_err());
+    assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
+    let id = h.publish_notice(key, text).unwrap();
+    assert_ne!(key, id);
+    let saved = h.snapshot_since(&mut cursor).unwrap().unwrap();
+    assert_eq!(saved.messages.len(), 1);
+    assert!(saved.tasks.is_empty());
+    let row = h.notice_get(key).unwrap().unwrap();
+    assert_eq!(row.id, id);
+    assert_eq!(row.origin, "notice");
+    assert_eq!(row.text, text);
+    assert!(row.created_at.is_some());
+    assert!(row.reply_to.is_none());
+    assert!(!serde_json::to_string(&saved).unwrap().contains(key));
+    assert_eq!(h.publish_notice(key, text).unwrap(), id);
+    assert!(h.publish_notice(key, "changed").is_err());
+    assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
+    let same:Input=serde_json::from_value(json!({"inputId":id,"taskId":null,
+        "expectedRevision":null,"kind":"message","text":text,"uploadIds":[],"waitId":null})).unwrap();
+    assert_eq!(h.input_get(&id).unwrap().intake, "unknown");
+    assert_eq!(h.input_submit(same.clone()), Err(InputError::InvalidInput));
+    drop(h);
+    let cold = Harness::read_snapshot(dir.path(), FIRST).unwrap();
+    assert_eq!(cold.input_get(&id).unwrap().intake, "unknown");
+    assert_eq!(cold.replay(&same), Err(InputError::InvalidInput));
+    let h = start();
+    assert_eq!(h.publish_notice(key, text).unwrap(), id);
+    assert_eq!(
+        h.notice_get(key).unwrap().unwrap().created_at,
+        row.created_at
+    );
+    let other = open(dir.path(), SECOND, count_requests(&calls)).unwrap();
+    assert!(other.notice_get(key).unwrap().is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn app_storage_scope_rollback_and_cursor_survive_restart() {
+    let dir = directory();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let start = || open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let h = start();
+    let mut cursor = None;
+    h.snapshot_since(&mut cursor).unwrap().unwrap();
+    assert!(h.app_store("").is_err());
+    assert!(h.app_store("other\0app").is_err());
+    let app = h.app_store("morning-brief").unwrap();
+    let schedule = h.app_store("schedule").unwrap();
+    app.transaction(|tx| {
+        for k in ["public/1", "public/3", "public/2", "%_", "ab"] {
+            tx.put(k, k)?;
+        }
+        tx.put("public/1", "updated")?;
+        assert_eq!(tx.get("public/1")?.as_deref(), Some("updated"));
+        let page = tx.list("public/", None, 2)?;
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].0, "public/3");
+        assert_eq!(page[1].0, "public/2");
+        assert_eq!(
+            tx.list("public/", Some(&page[1].0), 2)?,
+            [("public/1".into(), "updated".into())]
+        );
+        assert_eq!(tx.list("%_", None, 5)?.len(), 1);
+        assert!(tx.list("", None, 0).is_err());
+        assert!(tx.list("", None, usize::MAX).is_err());
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        schedule
+            .transaction(|tx| tx.list("", None, 21))
+            .unwrap()
+            .is_empty()
+    );
+    let rejected: Result<(), String> = app.transaction(|tx| {
+        tx.put("schema", "next")?;
+        tx.put("public/1", "uncommitted")?;
+        Err("migration interrupted".into())
+    });
+    assert!(rejected.is_err());
+    assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
+    drop(h);
+    assert!(app.transaction(|tx| tx.get("schema")).is_err());
+    let h = start();
+    let app = h.app_store("morning-brief").unwrap();
+    assert!(app.transaction(|tx| tx.get("schema")).unwrap().is_none());
+    assert_eq!(
+        app.transaction(|tx| tx.get("public/1")).unwrap().as_deref(),
+        Some("updated")
+    );
+    assert!(h.snapshot().unwrap().messages.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn application_work_waits_for_a_shared_slot_and_never_restarts() {
+    use flowy_pa_harness::{AppWorkRequest, AppWorkState};
+    let dir = directory();
+    let load = Arc::new(Load::default());
+    let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
+    for n in 0..4 {
+        h.submit(&n.to_string()).unwrap();
+    }
+    observe(&h, |s| {
+        s.tasks.len() == 4
+            && load.starts[..4]
+                .iter()
+                .all(|n| n.load(Ordering::SeqCst) == 1)
+    })
+    .await;
+    let gate = Arc::new(Gate::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    h.register_work_resolver(Arc::new({
+        let gate = gate.clone();
+        let calls = calls.clone();
+        move |_, _, _| {
+            let gate = gate.clone();
+            let calls = calls.clone();
+            Ok((
+                Model::new(
+                    "local",
+                    "Local",
+                    Api::Other("local".into()),
+                    "local",
+                    "",
+                ),
+                stream_fn(move |m, ctx, _| {
+                    assert!(ctx.tools.is_empty());
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    reply(m, Content::text("ignored"), Some(gate.clone()))
+                }),
+            ))
+        }
+    }))
+    .unwrap();
+    let job = AppWorkRequest {
+        operation: "manual/one".into(),
+        owner: "owner".into(),
+        generation: "one".into(),
+        instruction: "Order the supplied ids".into(),
+        input: "[1]".into(),
+    };
+    let store = h.app_store("morning-brief").unwrap();
+    let saved = store.start_work(&job).unwrap();
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+        assert_eq!(store.start_work(&job).unwrap(), saved);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(h.snapshot().unwrap().tasks.len(), 4);
+    load.held[1].notify_one();
+    gate.wait().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(store.lookup_work(&job).unwrap(), Some(saved));
+    drop(h);
+    gate.finish().await;
+    assert!(store.lookup_work(&job).is_err());
+    let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let store = h.app_store("morning-brief").unwrap();
+    let found = store.lookup_work(&job).unwrap().unwrap();
+    assert_eq!(found.state, AppWorkState::Pending);
+    assert_eq!(store.start_work(&job).unwrap(), found);
+    assert_eq!(h.snapshot().unwrap().tasks.len(), 4);
+    tokio::task::yield_now().await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn application_work_is_private_bounded_and_recoverable() {
+    use flowy_pa_harness::{AppWorkRequest, AppWorkState, Input, InputError};
+    let dir = directory();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let store = h.app_store("morning-brief").unwrap();
+    let job = AppWorkRequest {
+        operation: "daily/plan/2026-12-29".into(),
+        owner: "test-owner".into(),
+        generation: "grant-a".into(),
+        instruction: "return ordered ids".into(),
+        input: "[\"a\"]".into(),
+    };
+    assert!(store.start_work(&job).is_err());
+    assert!(store.lookup_work(&job).unwrap().is_none());
+    let gate = Arc::new(Gate::default());
+    let seen = Arc::new(AtomicUsize::new(0));
+    h.register_work_resolver(Arc::new({
+        let gate = gate.clone();
+        let seen = seen.clone();
+        move |task_id, revision, _| {
+            let key = format!("work/{task_id}/{revision}");
+            let gate = gate.clone();
+            let seen = seen.clone();
+            Ok((
+                Model::new(
+                    "local",
+                    "Local",
+                    Api::Other("local".into()),
+                    "local",
+                    "",
+                ),
+                stream_fn(move |model, ctx, opts| {
+                    assert_eq!(opts.session_id.as_deref(), Some(key.as_str()));
+                    assert!(ctx.tools.is_empty());
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    reply(model, Content::text("[\"a\"]"), Some(gate.clone()))
+                }),
+            ))
+        }
+    }))
+    .unwrap();
+    let mut cursor = None;
+    h.snapshot_since(&mut cursor).unwrap();
+    let original = store.start_work(&job).unwrap();
+    assert_eq!(original.state, AppWorkState::Pending);
+    gate.wait().await;
+    assert_eq!(store.lookup_work(&job).unwrap().unwrap(), original);
+    assert_eq!(store.start_work(&job).unwrap(), original);
+    assert!(h.snapshot().unwrap().tasks.is_empty());
+    assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
+    let stop: Input = serde_json::from_value(
+        json!({"inputId":uuid::Uuid::now_v7().to_string(),
+        "expectedRevision":"1","taskId":original.task_id,"kind":"stop",
+        "text":"","uploadIds":[],"waitId":null}),
+    )
+    .unwrap();
+    assert_eq!(h.input_submit(stop), Err(InputError::NotFound));
+    for changed in [
+        AppWorkRequest {
+            owner: "other".into(),
+            ..job.clone()
+        },
+        AppWorkRequest {
+            generation: "grant-b".into(),
+            ..job.clone()
+        },
+        AppWorkRequest {
+            input: "changed".into(),
+            ..job.clone()
+        },
+    ] {
+        assert!(store.start_work(&changed).is_err());
+        assert!(store.lookup_work(&changed).is_err());
+    }
+    gate.finish().await;
+    let done = timeout(LIMIT, async {
+        loop {
+            let current = store.lookup_work(&job).unwrap().unwrap();
+            if current.state != AppWorkState::Pending {
+                break current;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.task_id, original.task_id);
+    assert_eq!(done.state, AppWorkState::Complete("[\"a\"]".into()));
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
+    drop(h);
+    tokio::task::yield_now().await;
+    let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    let store = h.app_store("morning-brief").unwrap();
+    assert_eq!(store.lookup_work(&job).unwrap().unwrap(), done);
+    assert_eq!(store.start_work(&job).unwrap(), done);
+    assert!(h.snapshot().unwrap().tasks.is_empty());
+    assert!(h.snapshot().unwrap().messages.is_empty());
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}
+
 fn control(
     task: &flowy_pa_harness::Task,
     kind: &str,
@@ -1090,6 +1486,137 @@ async fn settled_task(h: &Harness) -> Snapshot {
         })
     })
     .await
+}
+
+fn travel_questions() -> StreamFn {
+    stream_fn(|model, ctx, _| {
+        let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+        let content = if has("chat_start") {
+            match ctx
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::ToolResult(_)))
+                .count()
+            {
+                0 => Content::tool_call(
+                    "a",
+                    "chat_start",
+                    json!({"title":"预订","brief":"甲组出差"}),
+                ),
+                1 => Content::tool_call(
+                    "b",
+                    "chat_start",
+                    json!({"title":"预订","brief":"乙组出差"}),
+                ),
+                _ => Content::text("done"),
+            }
+        } else if has("request_input") {
+            let first=ctx.messages.iter().any(|m|matches!(m,Message::User(u) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="甲组出差")));
+            let prompt = if first {
+                "上午还是下午？"
+            } else {
+                "高铁还是飞机？"
+            };
+            Content::tool_call("ask", "request_input", json!({"prompt":prompt}))
+        } else {
+            Content::text("done")
+        };
+        reply(model, content, None)
+    })
+}
+
+#[tokio::test]
+async fn same_title_information_wait_preserves_only_its_question_and_answer_after_restart()
+ {
+    let dir = directory();
+    let h = open(dir.path(), FIRST, travel_questions()).unwrap();
+    h.submit("给两组分别安排出差").unwrap();
+    let s = observe(&h, |s| {
+        s.tasks.len() == 2
+            && s.tasks.iter().all(|t| t.status == "waiting")
+            && s.messages[0].status == "done"
+    })
+    .await;
+    let [a, b] = s.tasks.as_slice() else { panic!() };
+    assert_eq!(a.title, b.title);
+    assert_ne!(a.id, b.id);
+    assert_eq!(a.waiting.as_ref().unwrap().prompt, "上午还是下午？");
+    assert_eq!(b.waiting.as_ref().unwrap().prompt, "高铁还是飞机？");
+    drop(h);
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = calls.clone();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, ctx, opts| {
+            if ctx.tools.iter().any(|t| t.name == "write") {
+                let dialogue = ctx
+                    .messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        Message::User(u) => match &u.content {
+                            rpi_ai::UserContent::Text(s) => {
+                                Some(("user", s.clone()))
+                            }
+                            _ => None,
+                        },
+                        Message::Assistant(a) => Some((
+                            "assistant",
+                            Content::text_only(&a.content, ""),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                log.lock()
+                    .unwrap()
+                    .push((opts.session_id.clone(), dialogue));
+            }
+            reply(model, Content::text("done"), None)
+        }),
+    )
+    .unwrap();
+    let mut answer = control(b, "message");
+    answer.text = "第二个".into();
+    answer.wait_id = Some(a.waiting.as_ref().unwrap().wait_id.clone());
+    assert_eq!(
+        h.input_submit(answer.clone()),
+        Err(flowy_pa_harness::InputError::StaleWait)
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    answer.wait_id = Some(b.waiting.as_ref().unwrap().wait_id.clone());
+    let input_id = answer.input_id.clone();
+    h.input_submit(answer.clone()).unwrap();
+    let s = observe(&h, |s| {
+        s.tasks[1].received == 2 && !calls.lock().unwrap().is_empty()
+    })
+    .await;
+    let receipt = h.input_submit(answer).unwrap();
+    assert_eq!(receipt.links[0].task_id, b.id);
+    assert_eq!(receipt.disposition, Some("started"));
+    assert!(receipt.turn_id.is_some());
+    assert_eq!(s.tasks[0].status, "waiting");
+    assert_eq!(s.tasks[0].revision, 1);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(
+            Some(format!("work/{}/2", b.id)),
+            vec![
+                ("user", "乙组出差".to_owned()),
+                ("assistant", "高铁还是飞机？".to_owned()),
+                ("user", "第二个".to_owned()),
+            ]
+        )]
+    );
+    drop(h);
+    let cold = Harness::read_snapshot(dir.path(), FIRST).unwrap();
+    assert_eq!(cold.input_get(&input_id).unwrap(), receipt);
+    let history = cold
+        .messages
+        .iter()
+        .filter(|m| m.task_id.as_deref() == Some(b.id.as_str()))
+        .map(|m| (m.origin.as_str(), m.text.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(history, [("work", "高铁还是飞机？"), ("user", "第二个")]);
 }
 
 #[tokio::test]
@@ -1357,6 +1884,103 @@ async fn main_supplies_only_a_depth_hint_to_each_target() {
 }
 
 #[tokio::test]
+async fn two_safe_steering_inputs_share_one_turn_and_keep_separate_receipts() {
+    let dir = directory();
+    let gates = [Arc::new(Gate::default()), Arc::new(Gate::default())];
+    let held = gates.clone();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let spy = seen.clone();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+        if has("chat_start")
+            && matches!(ctx.messages.last(), Some(Message::User(_)))
+        {
+            return reply(
+                model,
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"会议","brief":"周三会议"}),
+                ),
+                None,
+            );
+        }
+        if has("write") {
+            let read=ctx.messages.iter().any(|m|matches!(m,Message::ToolResult(t) if t.tool_name=="list_actions"));
+            if !read {
+                return reply(
+                    model,
+                    Content::tool_call("read", "list_actions", json!({})),
+                    None,
+                );
+            }
+            let prompts = ctx
+                .messages
+                .iter()
+                .filter_map(|m| match m {
+                    Message::User(u) => match &u.content {
+                        rpi_ai::UserContent::Text(s) => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mut log = spy.lock().unwrap();
+            let gate = held.get(log.len()).cloned();
+            log.push((opts.session_id.clone(), prompts));
+            return reply(model, Content::text("draft"), gate);
+        }
+        reply(model, Content::text("ok"), None)
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    let main = h.submit("周三会议").unwrap();
+    let mut keys = vec![];
+    for (gate, text) in gates.iter().zip(["改到周五", "再改到周六"]) {
+        gate.wait().await;
+        let s = h.snapshot().unwrap();
+        let mut msg = control(&s.tasks[0], "message");
+        msg.text = text.into();
+        let receipt = h.input_submit(msg.clone()).unwrap();
+        assert_eq!(receipt.disposition, Some("queued"));
+        assert!(receipt.turn_id.is_none());
+        keys.push(msg);
+        gate.finish().await;
+    }
+    let s = observe(&h, |s| {
+        s.tasks[0].received == 3 && seen.lock().unwrap().len() >= 3
+    })
+    .await;
+    let id = &s.tasks[0].id;
+    let receipts = keys
+        .iter()
+        .map(|m| h.input_get(&m.input_id).unwrap())
+        .collect::<Vec<_>>();
+    for (i, r) in receipts.iter().enumerate() {
+        assert_eq!(r.disposition, Some("steering"));
+        assert_eq!(r.links[0].revision, (i + 2).to_string());
+        assert!(r.turn_id.is_some());
+        assert_eq!(&h.input_submit(keys[i].clone()).unwrap(), r);
+    }
+    assert_eq!(receipts[0].turn_id, receipts[1].turn_id);
+    assert_ne!(h.input_get(&main).unwrap().disposition, Some("steering"));
+    let final_prompts = seen.lock().unwrap().clone();
+    assert_eq!(final_prompts.len(), 3);
+    for (i, (session, prompts)) in final_prompts.iter().enumerate() {
+        assert_eq!(
+            session.as_deref(),
+            Some(format!("work/{id}/{}", i + 1).as_str())
+        );
+        assert_eq!(prompts.len(), i + 1);
+        assert_eq!(&prompts[1..], &["改到周五", "再改到周六"][..i]);
+    }
+    drop(h);
+    let cold = Harness::read_snapshot(dir.path(), FIRST).unwrap();
+    for (m, r) in keys.iter().zip(&receipts) {
+        assert_eq!(&cold.input_get(&m.input_id).unwrap(), r);
+    }
+}
+
+#[tokio::test]
 async fn safe_steering_keeps_the_prior_read_in_the_same_pi_turn() {
     let dir = directory();
     let gate = Arc::new(Gate::default());
@@ -1430,7 +2054,8 @@ async fn safe_steering_keeps_the_prior_read_in_the_same_pi_turn() {
     let t = &h.snapshot().unwrap().tasks[0];
     let mut msg = control(t, "message");
     msg.text = "改到周五".into();
-    let receipt = h.input_submit(msg).unwrap();
+    let receipt = h.input_submit(msg.clone()).unwrap();
+    assert_eq!(receipt.disposition, Some("queued"));
     assert_eq!(receipt.links[0].received, "1");
     assert_eq!(receipt.links[0].revision, "2");
     gate.finish().await;
@@ -1445,6 +2070,32 @@ async fn safe_steering_keeps_the_prior_read_in_the_same_pi_turn() {
     assert_eq!(
         bound.lock().unwrap().as_slice(),
         [(t.id.clone(), 1), (t.id.clone(), 2)]
+    );
+    let steered = h.input_get(&msg.input_id).unwrap();
+    assert_eq!(steered.disposition, Some("steering"));
+    assert_eq!(steered.links[0].received, "2");
+    assert_eq!(h.input_submit(msg.clone()).unwrap(), steered);
+    assert_eq!(
+        h.snapshot().unwrap().input_get(&msg.input_id).unwrap(),
+        steered
+    );
+    assert_ne!(
+        h.input_get(&t.source).unwrap().disposition,
+        Some("steering")
+    );
+    drop(h);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
+    assert_eq!(h.input_get(&msg.input_id).unwrap(), steered);
+    assert_eq!(h.input_submit(msg.clone()).unwrap(), steered);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let mut later = control(&h.snapshot().unwrap().tasks[0], "message");
+    later.text = msg.text.clone();
+    let next = h.input_submit(later).unwrap();
+    assert_ne!(next.disposition, Some("steering"));
+    assert_eq!(
+        h.input_get(&msg.input_id).unwrap().disposition,
+        Some("steering")
     );
 }
 #[tokio::test]
@@ -1867,4 +2518,249 @@ async fn provenance_requires_the_real_session_not_an_unqualified_input_key() {
     assert!(h.attempt_lookup()("opaque-b", &input).unwrap().is_empty());
     assert_eq!(h.attempt_lookup()("opaque-a", &input).unwrap(), [valid]);
     gate.finish().await;
+}
+
+#[tokio::test]
+async fn same_title_revision_targets_only_the_second_conversation() {
+    let dir = directory();
+    let h = open(dir.path(), FIRST, travel_questions()).unwrap();
+    h.submit("给两组分别安排出差").unwrap();
+    let original = observe(&h, |s| {
+        s.tasks.len() == 2
+            && s.messages[0].status == "done"
+            && s.tasks.iter().all(|t| t.status == "waiting")
+    })
+    .await;
+    let [a, b] = original.tasks.as_slice() else {
+        panic!()
+    };
+    assert_eq!(a.title, b.title);
+    assert_ne!(a.id, b.id);
+    assert_eq!(a.requests[0].brief, "甲组出差");
+    assert_eq!(b.requests[0].brief, "乙组出差");
+    for task in [a, b] {
+        assert_eq!((task.revision, task.received), (1, 1));
+    }
+    let mut change = control(b, "message");
+    change.text = "乙组坐高铁，改到周五".into();
+    change.wait_id = Some(b.waiting.as_ref().unwrap().wait_id.clone());
+    h.input_submit(change.clone()).unwrap();
+    let updated = observe(&h, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.id == b.id && t.status == "waiting" && t.received == 2)
+    })
+    .await;
+    let sibling = updated.tasks.iter().find(|t| t.id == a.id).unwrap();
+    let target = updated.tasks.iter().find(|t| t.id == b.id).unwrap();
+    let receipt = h.input_get(&change.input_id).unwrap();
+    eprintln!(
+        "sibling-revision {}",
+        json!({"before":original.tasks,"after":updated.tasks,"receipt":receipt})
+    );
+    assert_eq!(updated.tasks.len(), 2);
+    assert_eq!(json!(sibling), json!(a));
+    assert_eq!(target.revision, 2);
+    let request = target.requests.last().unwrap();
+    assert_eq!(request.parent, change.input_id);
+    assert_eq!(request.brief, change.text);
+    assert_eq!(receipt.links.len(), 1);
+    assert_eq!(receipt.links[0].task_id, b.id);
+    assert_eq!(receipt.links[0].received, "2");
+}
+
+#[tokio::test]
+async fn pi_continuation_carries_the_matching_read_result_once() {
+    let dir = directory();
+    let call_id = uuid::Uuid::now_v7().to_string();
+    let requested = call_id.clone();
+    let observations = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = observations.clone();
+    let normal = question_stream("request_input");
+    let stream = stream_fn(move |model, ctx, opts| {
+        if matches!(ctx.messages.first(), Some(Message::User(u)) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="读任务状态"))
+        {
+            let content = match ctx.messages.last() {
+                Some(Message::User(_))
+                    if ctx.tools.iter().any(|t| t.name == "chat_list") =>
+                {
+                    Content::tool_call(
+                        requested.clone(),
+                        "chat_list",
+                        json!({}),
+                    )
+                }
+                Some(Message::ToolResult(last))
+                    if last.tool_name == "chat_list" =>
+                {
+                    let results = ctx.messages.iter().filter_map(|m| match m {
+                        Message::ToolResult(r) => Some(json!({
+                            "id":r.tool_call_id, "name":r.tool_name, "error":r.is_error,
+                            "body":Content::text_only(&r.content, "")
+                        })),
+                        _ => None,
+                    }).collect::<Vec<_>>();
+                    captured.lock().unwrap().push(results);
+                    Content::tool_call(
+                        "answer",
+                        "say",
+                        json!({"text":"已查到待补充的任务"}),
+                    )
+                }
+                _ => Content::text("done"),
+            };
+            return reply(model, content, None);
+        }
+        normal(model, ctx, opts)
+    });
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    h.submit("发出通知").unwrap();
+    let state = settled_task(&h).await;
+    let [task] = state.tasks.as_slice() else {
+        panic!()
+    };
+    assert_eq!(task.status, "waiting");
+    let input = h.submit("读任务状态").unwrap();
+    let after = observe(&h, |s| {
+        s.messages
+            .iter()
+            .any(|m| m.id == input && m.status == "done")
+    })
+    .await;
+    assert!(
+        after
+            .messages
+            .iter()
+            .any(|m| m.reply_to.as_ref() == Some(&input)
+                && m.text == "已查到待补充的任务")
+    );
+    let log = observations.lock().unwrap();
+    eprintln!(
+        "pi-read-result {}",
+        json!({"call":call_id,"task":task.id,"steps":*log})
+    );
+    let [step] = log.as_slice() else {
+        panic!("expected a single read continuation")
+    };
+    let [result] = step.as_slice() else {
+        panic!("expected a single tool result")
+    };
+    assert_eq!(result["id"], call_id);
+    assert_eq!(result["name"], "chat_list");
+    assert_eq!(result["error"], false);
+    let list: Vec<serde_json::Value> =
+        serde_json::from_str(result["body"].as_str().unwrap()).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"], task.id);
+    assert_eq!(list[0]["status"], task.status);
+    assert_eq!(list[0]["source"], task.source);
+}
+
+#[tokio::test]
+async fn changed_action_arguments_require_a_new_approval() {
+    use flowy_pa_harness::{ApprovedAction, InputError, Operation};
+
+    for (target, content, fee) in [
+        ("指定二组", "会议改为周四", "0.00"),
+        ("指定一组", "会议改为周五", "0.00"),
+        ("指定一组", "会议改为周四", "5.00"),
+    ] {
+        let dir = directory();
+        let effects = Arc::new(std::sync::Mutex::new(Vec::<Operation>::new()));
+        let executed = effects.clone();
+        let normal = question_stream("example:notify");
+        let changed = format!("更新通知 {target} {content} {fee}");
+        let revision = changed.clone();
+        let stream = stream_fn(move |model, ctx, opts| {
+            if ctx.tools.iter().any(|t| t.name == "write")
+                && matches!(ctx.messages.last(),Some(Message::User(u)) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s.contains(&revision)))
+            {
+                return reply(
+                    model,
+                    Content::tool_call(
+                        "revised",
+                        "execute_action",
+                        json!({
+                            "action_name":"example:notify", "json_args":{"target":target,"content":content,"fee":fee}
+                        }),
+                    ),
+                    None,
+                );
+            }
+            normal(model, ctx, opts)
+        });
+        let h = open(dir.path(), FIRST, stream).unwrap();
+        h.register_action(ApprovedAction {
+            name: "example:notify".into(),
+            scope: "controlled".into(),
+            authorize: Arc::new(move |op| {
+                let args =
+                    (op.target.as_str(), op.content.as_str(), op.fee.as_str());
+                args == ("指定一组", "会议改为周四", "0.00")
+                    || args == (target, content, fee)
+            }),
+            execute: Arc::new(move |op| {
+                executed.lock().unwrap().push(op.clone());
+                Ok(())
+            }),
+        })
+        .unwrap();
+        h.submit("请求受控通知").unwrap();
+        let first = settled_task(&h).await;
+        let original = &first.tasks[0];
+        let old = original.waiting.as_ref().unwrap();
+        assert_eq!(old.kind, "approval");
+        for arg in ["指定一组", "会议改为周四", "0.00"] {
+            assert!(old.prompt.contains(arg));
+        }
+        let mut approve = control(original, "approve");
+        approve.wait_id = Some(old.wait_id.clone());
+        let mut amend = control(original, "message");
+        amend.text = changed;
+        h.input_submit(amend).unwrap();
+        let paused = h.snapshot().unwrap();
+        assert_eq!(paused.tasks[0].status, "paused");
+        assert!(paused.tasks[0].waiting.is_none());
+        h.input_submit(control(&paused.tasks[0], "resume")).unwrap();
+        let revised = settled_task(&h).await;
+        let current = &revised.tasks[0];
+        assert_eq!(current.id, original.id);
+        assert_eq!(current.revision, 2);
+        let new = current.waiting.as_ref().unwrap();
+        assert_eq!(new.kind, "approval");
+        assert_ne!(new.wait_id, old.wait_id);
+        assert_ne!(new.prompt, old.prompt);
+        for arg in [target, content, fee] {
+            assert!(new.prompt.contains(arg));
+        }
+        let before = effects.lock().unwrap().clone();
+        assert_eq!(
+            h.input_submit(approve.clone()),
+            Err(InputError::StaleRevision(current.revision))
+        );
+        approve.expected_revision = Some(current.revision.to_string());
+        assert_eq!(h.input_submit(approve), Err(InputError::StaleWait));
+        let denied = effects.lock().unwrap().clone();
+        assert!(before.is_empty() && denied.is_empty());
+        let mut valid = control(current, "approve");
+        valid.wait_id = Some(new.wait_id.clone());
+        h.input_submit(valid.clone()).unwrap();
+        observe(&h, |s| s.tasks[0].status == "done").await;
+        h.input_submit(valid).unwrap();
+        let accepted = effects.lock().unwrap();
+        eprintln!(
+            "approval-arguments {}",
+            json!({"old":old,"new":new,"before":before,"afterDenied":denied,"afterApproved":*accepted})
+        );
+        let [op] = accepted.as_slice() else {
+            panic!("expected one effect under the new approval")
+        };
+        assert_eq!(op.task_id, current.id);
+        assert_eq!(op.revision, current.revision);
+        assert_eq!(op.wait_id, new.wait_id);
+        assert_eq!(
+            (op.target.as_str(), op.content.as_str(), op.fee.as_str()),
+            (target, content, fee)
+        );
+    }
 }

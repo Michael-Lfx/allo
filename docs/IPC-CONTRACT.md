@@ -81,6 +81,32 @@ Message = `{messageId,taskId,turnId,replyTo,origin,text,uploadIds,assets,created
 
 **资料与成品。** Upload = `{uploadId,name,state,parseState}`。state 为 receiving、accepted、cancelled、failed、unknown，parseState 为 pending、parsed、unsupported、failed。已接收不代表已解析或已使用。状态为 cancelled 的 parseState 不再推进，忽略迟到结果。LibraryItem = `{kind,messageId,ref}`，kind 为 upload 或 output，ref 分别为 Upload 或 AssetRef。AssetRef = `{parentId,assetId,taskId,revision,name,mediaType,sha256}`。parentId 是 [read_document](https://github.com/Michael-Lfx/allo/blob/1ba408ef24eece039cd5552c64713558aa78b231/flowy18_wip/crates/flowy-pa-harness/src/lib.rs#L203) 可核验的发布父引用，不从标题、最新文件或用户路径反推。Preview = `{ref,text}`，ref 是核验过的 AssetRef，text 为受限文本阅读内容。HTML 只返回惰性阅读结果，不把未受信任内容作为特权 WebView 页面执行。2 MiB 阅读边界、原始文件、可见正文和系统打开分别验收。上传原件的查看走原消息与 uploadId 的授权引用，不能伪造成品。
 
+### P3 本地计划和晨报
+
+仅在已确认的登录代际开放。下列新增命令由应用自己的解码器消费。沿用 E，增加仅用于这些命令的 scope 值 app，登录与代际错误仍属 session。合成样本放在共同样本的 applicationCases 中。只读历史不请求模型目录、不触发生成。日期与时钟字段是用户设置的当地时间，nextAt 为带时区的绝对时间。
+
+| 命令 | 请求体 | 成功数据 |
+|---|---|---|
+| pa_schedules_get | {planId:ID?,cursor:ID?} | page of Schedule。planId 为空时分页，指定 ID 时只查此项且 cursor 必须为空。不存在时返回空页。 |
+| pa_schedule_save | {expectedRevision:decimal,plan:Plan} | Schedule。创建用 0，修改用当前版本。重复或过期写入返回 STALE_REVISION，按 planId 查回。取消后不能复活。 |
+| pa_brief_history | {cursor:ID?} | page of Brief。最近发布在前。无记录时返回空页，停用时拒绝。 |
+| pa_brief_settings_get | {} | {enabled:boolean,revision:decimal}。读取应用开关，不查目录。 |
+| pa_brief_settings_save | {enabled:boolean,expectedRevision:decimal} | {enabled:boolean,revision:decimal}。版本过期先查现值。停用后保留计划和历史，拒绝旧卡。 |
+| pa_brief_generate | {inputId,expectedRevision:decimal} | BriefResult。明确生成一次使用一个独立操作键和当前开关版本。日期取宿主本地当天。无需模型时直接给出静默原因。 |
+| pa_brief_get | {inputId} | BriefResult。只查原操作，缺记录用 NOT_FOUND，不自动重发。 |
+
+- BriefResult = `{inputId,state,brief}`。state 为 pending、published、failed、noNewSources 或 sourcesChanged。只有 published 带已发布 Brief，其余 brief 均为 null。丢回包保留同键查询，待核实不得当作静默或失败。不同的主动生成必须更换 inputId。
+
+- Plan = `{planId,kind,text,mode,startDate,time,timeZone,graceSeconds,notify}`。新计划 ID 为小写规范 UUIDv7。kind 是 once 或 dailyBrief。前者 text 必须是非空提醒，后者必须为 null。mode 是 active、paused 或 cancelled。startDate 用 YYYY-MM-DD，time 用 HH:mm，timeZone 必须是已知时区名。graceSeconds 是 0 至 86400 的十进制字符串，notify 是布尔值。每日晨报可能使用执行时登录账号的额度。
+- Schedule = `{plan,revision,nextAt,phase,lastPeriod,lastEffect}`。phase 是 next、due、missed 或 inactive。后两者 nextAt 为空。lastPeriod 和 lastEffect 表示最近一次已登记的当地日期与效果，尚无记录时均为空。效果为 `{state,messageId,notification}`。state 是 delivered、missed、noNewSources、sourcesChanged 或 failed。仅 delivered 带消息 ID 和通知状态 off、skipped、unknown、accepted 或 failed，其余两字段为空。accepted 只代表系统受理。
+- Brief = `{period,messageId,text,sources}`。period 为当地日期，messageId 关联主聊通知。sources 的元素为 `{taskId,revision,waitId,prompt}`，revision 用十进制字符串。来源按原标识定位，不能把历史问题当成当前待办。
+
+### P3 晨报个人用量
+
+- 仅在用户点选某份晨报的用量时调用已有 `pa_usage_get`。普通请求 `{period}` 维持 U 原形。定向请求为 `{period,briefMessageId}`，period 取 month、days14 或 all，第二项只能取该份 Brief 的 messageId。拒绝空值、额外字段和客户端提供的身份、工作或调用凭证。应用停用时返回 FORBIDDEN，历史记录不存在时返回 NOT_FOUND。沿用 usage 和 session 错误范围。
+- 定向成功数据在 U 上增添 `brief = {messageId,calls,spent}`。后两项分别表示本机可核实的个人调用次数和积分，沿用 U 的三态十进制指标。仅有部分证据时显示已核小计。没有可证的关联时两项均为 unknown，value 为 null，允许不查账号，此时其余指标亦未知。顶层 spent 是账号范围的消费，绝不展示为该份晨报的费用。应用仅取 brief，按调用日归入所选周期。
+- 只接受当前代际中本次请求、周期、发布消息全部匹配的结果。切号、停用、收起或重挂撤下旧数据。不得以材料日期、同名任务、相同正文或客户端提供的调用编号猜测归属。读取及补通知不得启动生成。共同样本见 `briefUsageCases`，验 UC04、UC08、UC10。
+
 ## 5. 事件、重挂和失败
 
 1. bridge 先订阅窗口事件 `pa-changed`，再读会话及快照。事件仅发已授权窗口。负载 `{v:1,epoch,seq,kind,taskId,turnId}`，最后两项可空，kind 为 session、workspace、message、task、asset、usage。切号或失效只通知旧视图重新核实会话，不携带新账号资料。登录前无业务事件。

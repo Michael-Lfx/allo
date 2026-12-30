@@ -1,5 +1,9 @@
 //! Read-only personal account projection. Receipt totals may include team charges.
-use flowy_account::{AuthClient, ConsumptionDim, ModelCallItem, Session};
+mod window;
+
+use flowy_account::{
+    AuthClient, AuthError, ConsumptionDim, ModelCallItem, Session,
+};
 use time::{
     OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339,
 };
@@ -68,6 +72,18 @@ impl Metric {
 }
 
 impl Usage {
+    pub(crate) fn empty(period: Period) -> Self {
+        let period = match period {
+            Period::Month => "month",
+            Period::Days14 => "days14",
+            Period::All => "all",
+        };
+        Self {
+            period,
+            ..Self::from_balance(None)
+        }
+    }
+
     pub fn from_balance(balance: Option<i64>) -> Self {
         Self {
             scope: "personal",
@@ -97,12 +113,16 @@ impl Usage {
 
     /// Rows are for one account and a single time window. Partial rows
     /// cannot establish a zero or a complete cache hit rate.
-    pub fn with_calls(
+    pub fn with_calls(self, rows: &[ModelCallItem], complete: bool) -> Self {
+        let (rows, complete) = distinct(rows, complete);
+        self.with_unique_calls(&rows, complete)
+    }
+
+    fn with_unique_calls(
         mut self,
-        rows: &[ModelCallItem],
+        rows: &[&ModelCallItem],
         complete: bool,
     ) -> Self {
-        let (rows, complete) = distinct(rows, complete);
         let sum = |field: fn(&ModelCallItem) -> Option<i64>| {
             if rows.is_empty() && !complete {
                 return Metric::new(None, false);
@@ -151,6 +171,31 @@ impl Usage {
     }
 }
 
+pub(crate) enum ReadFailure<E> {
+    Caller(E),
+    AuthRequired,
+}
+
+impl<E> ReadFailure<E> {
+    pub(crate) fn or_auth(self, expired: E) -> E {
+        match self {
+            Self::Caller(error) => error,
+            Self::AuthRequired => expired,
+        }
+    }
+}
+
+fn account_data<T, E>(
+    reply: Result<T, AuthError>,
+) -> Result<Option<T>, ReadFailure<E>> {
+    match reply {
+        Err(AuthError::SessionExpired | AuthError::AuthRequired) => {
+            Err(ReadFailure::AuthRequired)
+        }
+        other => Ok(other.ok()),
+    }
+}
+
 impl Usage {
     /// Blocking read scoped by the caller's current generation. Every request
     /// rechecks that generation. The service's unproven history is bounded
@@ -161,7 +206,13 @@ impl Usage {
         period: Period,
         clock: Option<FixedClock>,
     ) -> Result<Self, E> {
-        Ok(Self::read_details(auth, authorized, period, clock)?.0)
+        match Self::read_details(auth, authorized, period, clock) {
+            Ok((usage, ..)) => Ok(usage),
+            Err(ReadFailure::Caller(error)) => Err(error),
+            // Callers of this projection supply only a local error type.
+            // Discard even previously loaded fields on a remote refusal.
+            Err(ReadFailure::AuthRequired) => Ok(Self::empty(period)),
+        }
     }
 
     pub(crate) fn read_details<E>(
@@ -169,56 +220,23 @@ impl Usage {
         mut authorized: impl FnMut() -> Result<Session, E>,
         period: Period,
         clock: Option<FixedClock>,
-    ) -> Result<(Self, Vec<ModelCallItem>, bool), E> {
-        let balance = auth.credits_balance(&authorized()?.access_token).ok();
-        let mut view = Self::from_balance(balance);
-        view.period = match period {
-            Period::Month => "month",
-            Period::Days14 => "days14",
-            Period::All => "all",
-        };
-        let Some(clock) = clock else {
-            authorized()?;
-            return Ok((view, Vec::new(), false));
-        };
-        let now = clock.now.to_offset(clock.offset);
-        let today = now.date();
-        let start = match period {
-            Period::Month => today.replace_day(1).ok(),
-            Period::Days14 | Period::All => {
-                today.checked_sub(time::Duration::days(13))
-            }
-        };
-        let Some((first, next)) = start.zip(today.next_day()) else {
-            authorized()?;
-            return Ok((view, Vec::new(), false));
-        };
-        let from = first.midnight().assume_offset(clock.offset);
-        let until = next.midnight().assume_offset(clock.offset);
-        let Ok(start) = from.format(&Rfc3339) else {
-            authorized()?;
-            return Ok((view, Vec::new(), false));
-        };
-        let Ok(end) =
-            (until - time::Duration::milliseconds(1)).format(&Rfc3339)
+    ) -> Result<(Self, Vec<ModelCallItem>, bool), ReadFailure<E>> {
+        let mut authorized = || authorized().map_err(ReadFailure::Caller);
+        let balance =
+            account_data(auth.credits_balance(&authorized()?.access_token))?;
+        let mut view = Self::empty(period);
+        view.balance = Metric::new(balance, true);
+        let Some(range) =
+            window::Window::read(auth, &mut authorized, period, clock)?
         else {
             authorized()?;
             return Ok((view, Vec::new(), false));
         };
-        view.time_zone = Some(format!("UTC{}", clock.offset));
-        view.as_of = now.format(&Rfc3339).ok();
+        let (from, until) = (range.from, range.until);
         let bounded = period != Period::All;
-        if let Ok(stats) = auth.credits_consumption_stats(
-            &authorized()?.access_token,
-            ConsumptionDim::Day,
-            &start,
-            &end,
-        ) && stats.dim == "day"
-            && stats.start_time.as_deref().and_then(parse) == Some(from)
-            && stats.end_time.as_deref().and_then(parse) == Some(until)
-        {
-            view.spent = Metric::new(stats.total, bounded);
-        }
+        view.time_zone = Some(range.zone());
+        view.as_of = range.now.format(&Rfc3339).ok();
+        view.spent = Metric::new(range.spent, bounded);
         let mut rows = Vec::new();
         let mut complete = false;
         let mut total = None;
@@ -230,8 +248,11 @@ impl Usage {
             if started.elapsed() >= std::time::Duration::from_secs(15) {
                 break;
             }
-            let Ok(batch) =
-                auth.model_calls(&authorized()?.access_token, page, 200)
+            let Some(batch) = account_data(auth.model_calls(
+                &authorized()?.access_token,
+                page,
+                200,
+            ))?
             else {
                 break;
             };
@@ -245,15 +266,12 @@ impl Usage {
             received += size;
             for row in batch.list.into_iter().take(200) {
                 valid &= previous.is_none_or(|id| row.chat_id < id)
-                    && row.chat_id > 0;
+                    && row.chat_id > 0
+                    && row.created_at.as_deref().and_then(parse).is_some();
                 previous = Some(row.chat_id);
-                let Some(at) = row.created_at.as_deref().and_then(parse) else {
-                    valid = false;
-                    continue;
-                };
-                if at >= from && at < until {
-                    rows.push(row);
-                }
+                // Keep both sides of an ID conflict, including a row whose
+                // timestamp places it outside the requested period.
+                rows.push(row);
             }
             if !valid || size < 200 || total == Some(received) {
                 complete = valid && total == Some(received);
@@ -261,15 +279,22 @@ impl Usage {
             }
         }
         authorized()?;
+        let (mut window, covered) = distinct(&rows, complete && bounded);
+        window.retain(|row| {
+            row.created_at
+                .as_deref()
+                .and_then(parse)
+                .is_some_and(|at| (from..until).contains(&at))
+        });
         Ok((
-            view.with_calls(&rows, complete && bounded),
-            rows,
-            complete && bounded,
+            view.with_unique_calls(&window, covered),
+            window.into_iter().cloned().collect(),
+            covered,
         ))
     }
 }
 
-pub(crate) fn distinct(
+fn distinct(
     rows: &[ModelCallItem],
     complete: bool,
 ) -> (Vec<&ModelCallItem>, bool) {
@@ -309,21 +334,35 @@ pub struct CallGroup {
 }
 
 impl Breakdown {
+    pub(crate) fn detail(&self, message_id: &str) -> serde_json::Value {
+        let group = self.groups.first().filter(|entry| entry.calls > 0);
+        let calls = group.and_then(|g| i64::try_from(g.calls).ok());
+        let spent = group.and_then(|g| g.personal.as_ref()?.parse().ok());
+        serde_json::json!({
+            "messageId": message_id,
+            "calls": Metric::new(calls, self.complete),
+            "spent": Metric::new(spent, self.complete)
+        })
+    }
+
     pub(crate) fn from_calls(
-        rows: &[&ModelCallItem],
+        rows: &[ModelCallItem],
         links: &std::collections::BTreeMap<i64, Option<usize>>,
         count: usize,
         complete: bool,
     ) -> Self {
         let mut totals = vec![(0usize, Some(0_i64)); count + 1];
+        let mut complete = complete;
         for row in rows {
             let index =
                 links.get(&row.chat_id).copied().flatten().unwrap_or(count);
             let (calls, sum) = &mut totals[index];
             *calls += 1;
-            *sum = sum.and_then(|n| {
-                n.checked_add(row.credit_consumed.filter(|v| *v > 0)?)
-            });
+            if let Some(known) = row.credit_consumed.filter(|v| *v > 0) {
+                *sum = sum.and_then(|n| n.checked_add(known));
+            } else {
+                complete = false;
+            }
         }
         let complete = complete
             && totals[count].0 == 0
@@ -339,7 +378,7 @@ impl Breakdown {
         let mut groups: Vec<_> = totals
             .into_iter()
             .map(|(calls, sum)| {
-                let amount = sum.filter(|_| calls > 0);
+                let amount = sum.filter(|n| *n > 0);
                 let percent = amount.zip(denominator).and_then(|(n, d)| {
                     u8::try_from((i128::from(n) * 100 + d / 2).checked_div(d)?)
                         .ok()

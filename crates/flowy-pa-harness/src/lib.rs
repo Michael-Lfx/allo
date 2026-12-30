@@ -10,8 +10,15 @@ mod intake;
 mod pi;
 mod work;
 
+pub use actions::application::{
+    ApplicationAction, ApplicationResolver, Applications,
+};
 pub use assets::Asset;
-pub use attempts::{AttemptLookup, AttemptRecorder, AttemptRef};
+pub use attempts::{AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef};
+pub use chat::application::{
+    AppPublication, AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
+    NoticeBatch,
+};
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use grants::{
     ApprovedAction, Depth, Operation, WebRead, WebResolver, WorkResolver,
@@ -53,6 +60,7 @@ struct Inner {
     cancel: CancellationToken,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
+    applications: std::sync::OnceLock<ApplicationResolver>,
     resolve_work: std::sync::OnceLock<WorkResolver>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
@@ -90,11 +98,18 @@ impl Inner {
     }
 
     fn document(&self, asset: &Asset) -> Outcome<String> {
+        self.document_reference(asset)?
+            .ok_or_else(|| "document exceeds this turn's read limit".into())
+    }
+
+    fn document_reference(&self, asset: &Asset) -> Outcome<Option<String>> {
         let bytes = assets::open(&self.root, asset)?;
-        if bytes.len() > 64 * 1024 {
-            return Err("document exceeds this turn's read limit".into());
+        if bytes.len() > assets::EDIT_BYTES {
+            return Ok(None);
         }
-        String::from_utf8(bytes).map_err(|_| "not a text document".to_owned())
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "not a text document".to_owned())
     }
 
     fn store(&self) -> Outcome<std::sync::MutexGuard<'_, chat::Store>> {
@@ -155,6 +170,7 @@ impl Harness {
             cancel: CancellationToken::new(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
+            applications: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),

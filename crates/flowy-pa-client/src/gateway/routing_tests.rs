@@ -151,15 +151,53 @@ pub(crate) fn local_gateway()
             .build()
             .unwrap(),
         model: models[0].clone(),
-        priority: &IDS,
+        priority: &CLOUD_ROUTES,
         required_level: 1,
         routes: Mutex::default(),
-        probe_limit: None,
+        request_limit: None,
         turns: Mutex::default(),
         streams: Arc::default(),
         attempts: OnceLock::new(),
     }));
     (root, listener, gateway, models)
+}
+
+pub(crate) fn routed_loopback() -> (tempfile::TempDir, TcpListener, Gateway) {
+    let (root, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    (root, listener, gateway)
+}
+
+#[tokio::test]
+async fn bounded_formal_routes_obey_catalog_revocation_before_fallback() {
+    use super::work_tests::{receive, respond};
+    let (_auth, listener, mut gateway) = routed_loopback();
+    Arc::get_mut(&mut gateway.0).unwrap().request_limit = Some(4);
+    let mut events = gateway.stream()(
+        &gateway.model(),
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "test".to_string(),
+            0,
+        ))]),
+        &SimpleStreamOptions::default(),
+    );
+    let (socket, _, sent) = receive(&listener).await;
+    assert_eq!(sent["model"], IDS[0]);
+    gateway.refresh_catalog(&AvailableModels::default());
+    respond(socket, 503, r#"{"error":{"code":"model_unavailable"}}"#);
+    let _ =
+        tokio::time::timeout(Duration::from_millis(900), events.next()).await;
+    assert_eq!(
+        gateway.requests(),
+        1,
+        "account lost entitlement during a bounded run"
+    );
+    assert!(!gateway.has_route());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[tokio::test]
@@ -229,6 +267,8 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
     for (statuses, body, success) in [
         (&[200][..], ok, true),
         (&[503, 200], ok, true),
+        (&[503, 503, 200], ok, true),
+        (&[503], "revoked", false),
         (&[503], "catalog lost", false),
         (&[503], "tier lost", false),
         (&[503], "others locked", false),
@@ -263,33 +303,42 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             false,
         ),
     ] {
-        let (_root, listener, gateway, models) = local_gateway();
-        *gateway.0.routes.lock().unwrap() = models;
+        let (_root, listener, gateway) = routed_loopback();
         let account = gateway.clone();
         let server = tokio::task::spawn_blocking(move || {
-            listener.set_nonblocking(true).unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(10);
             let mut requests = Vec::new();
-            for &status in statuses {
-                let mut socket = loop {
-                    match listener.accept() {
-                        Ok((socket, _)) => break socket,
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                && std::time::Instant::now() < until =>
+            // Keep listening past the scripted responses. An unintended retry
+            // must be counted on the wire and answered rather than hanging.
+            loop {
+                let mut socket = match listener.accept() {
+                    Ok((socket, _)) => socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if !requests.is_empty()
+                            && account.wait_for_idle(Duration::ZERO)
                         {
-                            std::thread::sleep(Duration::from_millis(5));
+                            break;
                         }
-                        Err(e) => panic!("expected a request: {e}"),
+                        assert!(
+                            std::time::Instant::now() < until,
+                            "loopback request deadline"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
                     }
+                    Err(e) => panic!("loopback failed: {e}"),
                 };
                 socket.set_nonblocking(false).unwrap();
-                requests.push(read_attempt(&socket));
-                if statuses == [503] {
+                let (turn, model) = read_attempt(&socket);
+                let status =
+                    statuses.get(requests.len()).copied().unwrap_or(403);
+                requests.push((turn, model, status));
+                if statuses == [503] && requests.len() == 1 {
                     let mut latest = catalog();
                     match body {
                         "catalog lost" => latest.cloud.clear(),
                         "tier lost" => (),
+                        "revoked" => account.revoke(),
                         "others locked" => {
                             latest.effective_model_tier = 1;
                             latest.cloud[1].min_tier_level = 2;
@@ -360,6 +409,26 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             }
         }
         let requests = server.await.unwrap();
+        let scenario = match (statuses, body) {
+            ([503, 503, 200], _) => Some("fallback"),
+            (
+                [503],
+                "catalog lost" | "tier lost" | "others locked" | "revoked",
+            ) => Some(body),
+            ([200], value) if value == broken => Some("started"),
+            _ => None,
+        };
+        if let Some(scenario) = scenario {
+            let wire = requests
+                .iter()
+                .map(|(_, model, status)| (model, status))
+                .collect::<Vec<_>>();
+            println!(
+                "binding_http={}",
+                json!({"scenario":scenario,"wire":wire,"starts":starts,"done":done})
+            );
+        }
+        assert_eq!(requests.len(), statuses.len());
         assert_eq!(done, success, "{statuses:?}");
         assert_eq!(starts, usize::from(statuses.contains(&200)));
         assert_eq!(gateway.requests(), statuses.len());

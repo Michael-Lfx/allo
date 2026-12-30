@@ -1,4 +1,5 @@
-//! Discovery and schemas for the local file action and any installed grant.
+//! Discovery and schemas for task actions and per-input application actions.
+pub(super) mod application;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 

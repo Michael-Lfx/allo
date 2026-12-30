@@ -264,6 +264,56 @@ impl SafeHttpClient {
                 sent.map_err(|error| map_reqwest(&error))?
             }
         };
+        Self::read_response(url, response, options, cancel).await
+    }
+
+    /// Send one public JSON request. Never follow a redirect or forward credentials.
+    /// The caller validates the response type and may drop the future to cancel.
+    ///
+    /// # Errors
+    /// Fails on a blocked destination, redirect, timeout, transport or size error.
+    pub async fn post_json_once(
+        &self,
+        url: &Url,
+        body: Vec<u8>,
+    ) -> Result<SafeHttpResponse, SafeHttpError> {
+        self.precheck_url(url)?;
+        let mut limits = self.policy.page_options();
+        limits.enforce_content_type = false;
+        tokio::time::timeout(limits.timeout, async {
+            let client = self.prepare_client(url).await?;
+            let response = client
+                .post(url.clone())
+                .header(ACCEPT, "application/json, text/event-stream")
+                .header(CONTENT_TYPE, "application/json")
+                .body(body)
+                .send()
+                .await
+                .map_err(|error| map_reqwest(&error))?;
+            match Self::read_response(
+                url,
+                response,
+                &limits,
+                &CancellationToken::new(),
+            )
+            .await?
+            {
+                HopOutcome::Response(body) => Ok(body),
+                HopOutcome::Redirect { .. } => {
+                    Err(SafeHttpError::InvalidRedirect)
+                }
+            }
+        })
+        .await
+        .unwrap_or(Err(SafeHttpError::Timeout))
+    }
+
+    async fn read_response(
+        url: &Url,
+        response: reqwest::Response,
+        options: &FetchOptions,
+        cancel: &CancellationToken,
+    ) -> Result<HopOutcome, SafeHttpError> {
         let status = response.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             let target = response
@@ -342,6 +392,7 @@ impl SafeHttpClient {
         );
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(self.policy.connect_timeout)
             .user_agent(self.policy.user_agent.as_str())
             .default_headers(headers)

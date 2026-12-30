@@ -24,6 +24,7 @@ tokio.workspace = true
 clipboard-win = { version = "=5.4.3", features = ["std"] }
 rfd = { version = "=0.16.0", default-features = false }
 tauri-runtime-wry = { version = "=2.14.0", default-features = false }
+windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
 [dev-dependencies]
 flowy-account.workspace = true
