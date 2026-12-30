@@ -193,8 +193,9 @@ export class SessionController {
       const challenge = await this.read("pa_login_begin",{email:email.trim()});
       if (challenge && gen === this.generation)
         this.publish({session:this.view.session,challengeId:challenge.challengeId});
-    } catch {
-      if (gen === this.generation) this.publish({session:this.view.session,error:"unavailable"});
+    } catch (e) {
+      if (gen === this.generation) this.publish({session:this.view.session,
+        error:e instanceof Error && e.message === "INVALID_INPUT" ? "invalidEmail" : "unavailable"});
     }
   }
   resetChallenge() {
