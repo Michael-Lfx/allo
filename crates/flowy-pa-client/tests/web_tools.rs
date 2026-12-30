@@ -1,3 +1,6 @@
+#[path = "web_tools/route_counts.rs"]
+mod route_counts;
+
 use flowy_http::safe_http::{
     AllowLoopbackIpPolicy, FakeDnsResolver, HopOutcome, SafeHttpClient,
     SafeHttpPolicy, Url,
@@ -60,6 +63,14 @@ impl Site {
                 let path = request.split_whitespace().nth(1).unwrap();
                 log.lock().unwrap().push(request.clone());
                 let (status, mime, body) = match path {
+                    "/redirect-private" => (
+                        "302 Found\r\nLocation: /article?api%5Fkey=dummy",
+                        "text/plain",
+                        "",
+                    ),
+                    "/article?api%5Fkey=dummy" => {
+                        ("200 OK", "text/plain", "controlled protected page")
+                    }
                     "/redirect" => {
                         ("302 Found\r\nLocation: /article", "text/plain", "")
                     }
@@ -224,6 +235,20 @@ async fn discovery_sends_only_the_query_and_reads_the_returned_page() {
 }
 
 use flowy_pa_client::web_tools::WebError;
+#[tokio::test]
+async fn a_redirect_cannot_forward_or_return_credential_parameters() {
+    let site = Site::serve().await;
+    let start = site.base.join("redirect-private").unwrap();
+    let result = site
+        .tools()
+        .read(start.as_str(), &CancellationToken::new())
+        .await;
+    let log = site.requests.lock().unwrap();
+    assert!(log[0].starts_with("GET /redirect-private "));
+    println!("observed_redirect_count {}", log.len());
+    assert_eq!(log.len(), 1, "the private target must never be contacted");
+    assert_eq!(result.err(), Some(WebError::Forbidden));
+}
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]

@@ -46,6 +46,7 @@ struct Script {
     silent_change: bool,
     ack_before_eof: bool,
     gap_on_first_review: bool,
+    unfounded_promise: bool,
     verdict_required: AtomicBool,
     review_gap: bool,
     stale_feedback: bool,
@@ -85,7 +86,7 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
     model.context_window = 64_000;
     model.max_tokens = 4096;
     let script = script.clone();
-    let stream = stream_fn(move |model, ctx, _| {
+    let stream = stream_fn(move |model, ctx, options| {
         let mut input = prompt(ctx);
         if input.starts_with("<reminder>") {
             assert_eq!(ctx.tools.len(), 1);
@@ -209,10 +210,18 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                         Ordering::SeqCst,
                     );
                 }
-                if script.review_gap && attempt == 0 {
+                if script.unfounded_promise {
+                    call(
+                        "say",
+                        json!({"text":"已让作者返工，稍后送达。","complete":false}),
+                    )
+                } else if script.review_gap && attempt == 0 {
                     Content::text("还缺地点。")
                 } else if script.review_gap || script.gap_on_first_review {
-                    call("say", json!({"text":"还缺地点。","complete":false}))
+                    call(
+                        "say",
+                        json!({"text":"三楼西厅","complete":false,"gap":"missing","language":"zh"}),
+                    )
                 } else if attempt == 0 && script.stale_feedback {
                     let event: Value = serde_json::from_str(
                         input
@@ -229,8 +238,7 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                 }
             }
             "say" | "chat_send" if input.starts_with("<task_events>") => {
-                script.queued.notify_one();
-                Content::text("已提交。")
+                panic!("a submitted decision must end the review")
             }
             "" if input == START => {
                 call("chat_start", json!({"title":"星岚","brief":input}))
@@ -312,6 +320,9 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
             0,
         );
         message.stop_reason = reason.into();
+        let verdict = (input.starts_with("<task_events>")
+            && matches!(&reply, Content::ToolCall(tool) if matches!(tool.name.as_str(), "say" | "chat_send")))
+            .then(|| options.signal.clone());
         message.content.push(reply);
         let delay = input == ASK
             && last.is_empty()
@@ -326,8 +337,17 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                 gate.reviewing.notify_one();
                 gate.release_review[attempt].notified().await;
             }
-            tx.push(AssistantMessageEvent::Done { reason, message })
+            let accepted = tx
+                .push(AssistantMessageEvent::Done { reason, message })
                 .await;
+            drop(tx);
+            if let Some(signal) = verdict {
+                assert!(accepted, "the review must receive this decision");
+                // Pi drops this turn after processing its tool batch. The next
+                // main input is the FIFO barrier proving the decision took effect.
+                signal.cancelled().await;
+                gate.queued.notify_one();
+            }
         });
         rx
     });
@@ -734,6 +754,36 @@ async fn silent_change_cannot_authorize_an_old_copy() {
 }
 
 #[tokio::test]
+async fn an_incomplete_report_cannot_promise_a_correction_that_never_started() {
+    let dir = isolated();
+    let script = Arc::new(Script {
+        unfounded_promise: true,
+        ..Script::default()
+    });
+    let h = open(dir.path(), &script);
+    let origin = h.submit(START).unwrap();
+    reached(&script.reviewing).await;
+    script.release_review[0].notify_one();
+    reached(&script.queued).await;
+    let state = question(&h).await;
+    let report = state
+        .messages
+        .iter()
+        .find(|m| m.reply_to.as_ref() == Some(&origin) && m.origin == "report")
+        .unwrap();
+    let task = &state.tasks[0];
+    assert!(task.feedback.is_empty());
+    assert_eq!(task.status, "incomplete");
+    assert_eq!(task.revision, 1);
+    assert!(report.assets.is_empty());
+    assert_eq!(
+        report.text,
+        "这份结果未通过复核，尚未交付。本次没有发起返工。"
+    );
+    assert!(h.open_asset(&origin, &task.staged[0].id).is_err());
+}
+
+#[tokio::test]
 async fn reporting_a_gap_on_reminder_must_not_attach_a_file() {
     let dir = isolated();
     let script = Arc::new(Script {
@@ -749,7 +799,8 @@ async fn reporting_a_gap_on_reminder_must_not_attach_a_file() {
     let state = question(&h).await;
     eprintln!("reported gap: {}", json!(state));
     assert!(state.messages.iter().all(|m| m.assets.is_empty()));
-    assert!(state.messages.iter().any(|m| m.text == "还缺地点。"));
+    assert!(state.messages.iter().any(|m| m.text
+        == "还有要求未满足（“三楼西厅”），尚未交付。本次没有发起返工。"));
     assert_eq!(state.tasks[0].status, "incomplete");
     assert!(
         h.open_asset(&origin, &before.tasks[0].staged[0].id)
@@ -781,7 +832,7 @@ async fn first_report_of_a_missing_location_cannot_release_the_draft() {
     assert!(state.messages.iter().all(|m| m.assets.is_empty()));
     assert!(state.messages.iter().any(|m| m.reply_to.as_ref()
         == Some(&origin)
-        && m.text == "还缺地点。"));
+        && m.text == "还有要求未满足（“三楼西厅”），尚未交付。本次没有发起返工。"));
     assert!(h.open_asset(&origin, &draft.id).is_err());
 }
 

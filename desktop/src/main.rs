@@ -23,6 +23,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 #[cfg(windows)]
 mod files;
+#[cfg(windows)]
+mod notifications;
 
 const MAIN: &str = "main";
 const TRAY: &str = "flowy";
@@ -119,6 +121,13 @@ register!(pa_upload_select;
     pa_upload_open,
     pa_library_get,
     pa_asset_open,
+    pa_schedules_get,
+    pa_schedule_save,
+    pa_brief_settings_get,
+    pa_brief_settings_save,
+    pa_brief_generate,
+    pa_brief_get,
+    pa_brief_history,
 );
 
 fn open_main<R: Runtime>(
@@ -295,6 +304,18 @@ fn main() -> ExitCode {
         eprintln!("Flowy workspace unavailable");
         return ExitCode::FAILURE;
     };
+    #[cfg(windows)]
+    let desktop = std::sync::Arc::new(app.handle().clone());
+    #[cfg(windows)]
+    {
+        let handle = std::sync::Arc::downgrade(&desktop);
+        if !host
+            .ipc
+            .on_notification(move |_| notifications::send(&handle))
+        {
+            return ExitCode::FAILURE;
+        }
+    }
     app.manage(host);
     #[cfg(windows)]
     let mut app = app;

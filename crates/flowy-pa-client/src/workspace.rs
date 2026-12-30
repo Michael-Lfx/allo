@@ -6,6 +6,7 @@ use crate::{
     session::SessionGate,
     uploads::{AssetRef, Selection, Uploads},
 };
+use flowy_account::AvailableModels;
 use flowy_pa_harness::{Harness, Input, InputError, InputKind, Snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -17,10 +18,17 @@ use std::{
 use tokio::runtime::Handle;
 
 const OWNER: &str = "local-workspace";
+mod actions;
+mod brief;
+mod calendar;
+mod plans;
+mod sources;
 
 pub(crate) struct Running {
     pub(crate) gateway: Gateway,
     harness: Harness,
+    work: crate::due::WorkspaceWork,
+    pending: brief::Pending,
 }
 
 impl Drop for Running {
@@ -30,9 +38,27 @@ impl Drop for Running {
 }
 
 impl Running {
+    pub(crate) fn open(gateway: Gateway, root: &Path) -> Result<Self, Failure> {
+        let harness = open_account_harness(&gateway, root, &Handle::current())
+            .map_err(|_| Failure::Unavailable)?;
+        Self::bind(gateway, harness)
+    }
+
+    fn bind(gateway: Gateway, harness: Harness) -> Result<Self, Failure> {
+        let work = crate::due::WorkspaceWork::bind(&harness, gateway.clone())
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(Self {
+            gateway,
+            harness,
+            work,
+            pending: Default::default(),
+        })
+    }
+
     pub(crate) fn watch(self: &Arc<Self>, gate: &Arc<SessionGate>) {
         let runtime = Arc::downgrade(self);
         let session = Arc::downgrade(gate);
+        let mut calendar = calendar::Calendar::new();
         tokio::spawn(async move {
             let mut cursor = Some(0);
             loop {
@@ -42,13 +68,15 @@ impl Running {
                 else {
                     break;
                 };
+                calendar.tick(&gate, &running).await;
                 let observed = tokio::task::spawn_blocking(move || {
                     if running.gateway.is_revoked() {
                         return None;
                     }
                     let changed =
                         running.harness.snapshot_since(&mut cursor).ok()?;
-                    if changed.is_some() {
+                    if let Some(view) = changed {
+                        gate.workspace.sources.retain_active(&view);
                         gate.notify(&running, cursor?);
                     }
                     Some(cursor)
@@ -63,10 +91,25 @@ impl Running {
     }
 }
 
+#[derive(Default)]
+struct CatalogOrder {
+    issued: u64,
+    applied: u64,
+    latest: Option<AvailableModels>,
+}
+
+type Notify = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
+
 pub(crate) struct Workspace {
+    pub(crate) notify: std::sync::OnceLock<Notify>,
+    #[cfg(test)]
+    restore_checked: tokio::sync::Notify,
     pub(crate) files: Uploads,
+    sources: sources::Sources,
+    web_http: flowy_http::safe_http::SafeHttpClient,
+    pub(crate) web_search: Option<crate::web_tools::SearchService>,
     // Serialize acquisition of the sole owner. No account or picker I/O inside.
-    owner: Mutex<()>,
+    owner: Mutex<CatalogOrder>,
     catalog:
         fn(
             &flowy_account::AuthClient,
@@ -77,9 +120,17 @@ pub(crate) struct Workspace {
 
 impl Workspace {
     pub(crate) fn new(root: &Path) -> Self {
+        let web_http =
+            flowy_http::safe_http::SafeHttpClient::new(Default::default());
         Self {
             files: Uploads::new(root),
-            owner: Mutex::new(()),
+            notify: Default::default(),
+            #[cfg(test)]
+            restore_checked: Default::default(),
+            sources: sources::Sources::default(),
+            web_search: crate::web_tools::discovery(web_http.clone()),
+            web_http,
+            owner: Mutex::default(),
             catalog: flowy_account::AuthClient::available_models,
         }
     }
@@ -164,6 +215,78 @@ impl Workspace {
         Ok(json!(receipt))
     }
 
+    // Both IPC entry points refresh the same grants. A slow response may
+    // use a newer decision, but cannot undo it. Never hold owner across HTTP.
+    fn refresh(
+        &self,
+        gate: &SessionGate,
+        epoch: &str,
+        token: &str,
+    ) -> Result<std::sync::MutexGuard<'_, CatalogOrder>, Failure> {
+        self.refresh_bound(gate, token, || {
+            gate.authorized(epoch)?;
+            Ok(gate.running(epoch)?.map(|r| r.gateway.clone()))
+        })
+    }
+
+    fn dispatch_allowed(&self, gate: &SessionGate, running: &Running) -> bool {
+        let Ok(session) = gate.background(running) else {
+            return false;
+        };
+        self.refresh_bound(gate, &session.access_token, || {
+            gate.background(running)?;
+            Ok(Some(running.gateway.clone()))
+        })
+        .is_ok()
+            && running.gateway.has_route()
+    }
+
+    fn refresh_bound(
+        &self,
+        gate: &SessionGate,
+        token: &str,
+        current: impl FnOnce() -> Result<Option<Gateway>, Failure>,
+    ) -> Result<std::sync::MutexGuard<'_, CatalogOrder>, Failure> {
+        let sequence = {
+            let mut state =
+                self.owner.lock().map_err(|_| Failure::Unavailable)?;
+            state.issued =
+                state.issued.checked_add(1).ok_or(Failure::Unavailable)?;
+            state.issued
+        };
+        let catalog = (self.catalog)(&gate.auth, token).ok();
+        let mut state = self.owner.lock().map_err(|_| Failure::Unavailable)?;
+        let active = current()?;
+        if sequence > state.applied {
+            if let Some(active) = active {
+                active.refresh_catalog(
+                    catalog.as_ref().unwrap_or(&AvailableModels::default()),
+                );
+            }
+            state.applied = sequence;
+            state.latest = catalog;
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn current_catalog(
+        &self,
+        gate: &SessionGate,
+        epoch: &str,
+        token: &str,
+    ) -> Result<Option<AvailableModels>, Failure> {
+        let order = self.refresh(gate, epoch, token)?;
+        let mut snapshot = order.latest.clone();
+        if let Some(catalog) = snapshot.as_mut()
+            && gate
+                .running(epoch)?
+                .is_some_and(|running| !running.gateway.has_route())
+        {
+            catalog.cloud.clear();
+        }
+        Ok(snapshot)
+    }
+
     pub(crate) fn submit(
         &self,
         gate: &Arc<SessionGate>,
@@ -186,17 +309,14 @@ impl Workspace {
             return Ok(json!(active.harness.input_submit(input)?));
         }
         let session = gate.authorized(epoch)?;
-        let catalog = (self.catalog)(&gate.auth, &session.access_token);
-        gate.authorized(epoch)?;
-        let catalog =
-            catalog.map_err(|_| Failure::Input(InputError::Unavailable))?;
         let active = {
-            let _guard = self.owner.lock().map_err(|_| Failure::Unavailable)?;
+            let order = self.refresh(gate, epoch, &session.access_token)?;
+            let catalog = order
+                .latest
+                .as_ref()
+                .ok_or(Failure::Input(InputError::Unavailable))?;
             let active = gate.running(epoch)?;
-            if let Some(running) = &active {
-                running.gateway.refresh_catalog(&catalog);
-            }
-            if !capabilities(&catalog).0 {
+            if !capabilities(catalog).0 {
                 return Err(Failure::Forbidden);
             }
             if let Some(running) = active {
@@ -206,17 +326,11 @@ impl Workspace {
                     &gate.auth,
                     gate.store.root(),
                     &session,
-                    &catalog,
+                    catalog,
                 )
                 .map_err(|_| Failure::Unavailable)?;
                 gate.install(epoch, || {
-                    let harness = open_account_harness(
-                        &gateway,
-                        gate.store.root(),
-                        &Handle::current(),
-                    )
-                    .map_err(|_| Failure::Unavailable)?;
-                    Ok(Running { harness, gateway })
+                    Running::open(gateway, gate.store.root())
                 })?
             }
         };
@@ -224,8 +338,11 @@ impl Workspace {
         if active.gateway.is_revoked() {
             return Err(Failure::AuthRequired);
         }
+        if !active.gateway.has_route() {
+            return Err(Failure::Forbidden);
+        }
         // Only local text parsing is offered. Unsupported formats carry metadata alone.
-        let receipt = self.files.submit(&active.harness, input, true)?;
+        let receipt = self.accept(gate, epoch, &active, input)?;
         Ok(json!(receipt))
     }
 }
@@ -281,6 +398,15 @@ pub(crate) fn messages(
         if m.task_id.as_deref() != task && forward.is_none() {
             continue;
         }
+        // The open wait is already the task's question card.
+        if m.origin == "work"
+            && target.and_then(|t| t.waiting.as_ref()).is_some_and(|w| {
+                w.kind == "information"
+                    && Some(&w.wait_id) == m.wait_id.as_ref()
+            })
+        {
+            continue;
+        }
         let created = m.created_at.as_deref();
         let assets = m
             .assets
@@ -297,7 +423,12 @@ pub(crate) fn messages(
         } else {
             (m.origin.as_str(), m.text.as_str(), &m.upload_ids)
         };
-        rows.push(json!({"messageId":m.id,"taskId":task,"turnId":null,"replyTo":m.reply_to,"origin":origin,"text":text,"uploadIds":uploads,"assets":assets,"createdAt":created}));
+        let turn = if forward.is_some() {
+            None
+        } else {
+            m.turn_id.as_deref()
+        };
+        rows.push(json!({"messageId":m.id,"taskId":task,"turnId":turn,"replyTo":m.reply_to,"origin":origin,"text":text,"uploadIds":uploads,"assets":assets,"createdAt":created}));
     }
     let result = page(
         rows,
@@ -395,12 +526,20 @@ mod tests {
         }
         println!("\npa_workspace_case={line}");
     }
-    async fn confirm(pa: &PaIpc, account: &TcpListener) -> Value {
+    mod actions;
+    mod brief;
+    mod calendar;
+    mod catalog;
+    mod sources;
+
+    fn account_request(
+        account: &TcpListener,
+    ) -> tokio::task::JoinHandle<std::net::TcpStream> {
         let server = account.try_clone().unwrap();
-        let service = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             server.set_nonblocking(true).unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(6);
-            let mut socket = loop {
+            let socket = loop {
                 match server.accept() {
                     Ok((socket, _)) => break socket,
                     Err(error)
@@ -409,7 +548,7 @@ mod tests {
                     {
                         std::thread::sleep(Duration::from_millis(5))
                     }
-                    _ => panic!("missing local confirmation"),
+                    _ => panic!("missing local request"),
                 }
             };
             socket.set_nonblocking(false).unwrap();
@@ -417,10 +556,20 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(4)))
                 .unwrap();
             flowy_http::test_support::drain_request(&socket).unwrap();
-            let payload =
-                json!({"code":200,"data":{"id":1,"nickname":"Synthetic"}})
-                    .to_string();
-            write!(socket,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+            socket
+        })
+    }
+    fn reply_account(mut socket: std::net::TcpStream, body: Value) {
+        let payload = body.to_string();
+        write!(socket,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",payload.len(),payload).unwrap();
+    }
+    async fn confirm(pa: &PaIpc, account: &TcpListener) -> Value {
+        let socket = account_request(account);
+        let service = tokio::spawn(async move {
+            reply_account(
+                socket.await.unwrap(),
+                json!({"code":200,"data":{"id":1,"nickname":"Synthetic"}}),
+            );
         });
         let state = data(
             pa.pa_session_get(request(&Value::Null, json!({})))
@@ -517,10 +666,10 @@ mod tests {
         gateway.attach_attempts(&harness).unwrap();
         assert!(
             pa.gate
-                .install(epoch.as_str().unwrap(), || Ok(Running {
-                    harness,
-                    gateway: gateway.clone()
-                }))
+                .install(epoch.as_str().unwrap(), || Running::bind(
+                    gateway.clone(),
+                    harness
+                ))
                 .is_ok()
         );
 
@@ -877,10 +1026,9 @@ mod tests {
         assert!(
             restored
                 .gate
-                .install(current.as_str().unwrap(), || Ok(Running {
-                    harness,
-                    gateway: active
-                }))
+                .install(current.as_str().unwrap(), || Running::bind(
+                    active, harness
+                ))
                 .is_ok()
         );
         let reject = restored
@@ -932,10 +1080,9 @@ mod tests {
         let source = json!(harness.submit("受控改稿").unwrap());
         assert!(
             pa.gate
-                .install(epoch.as_str().unwrap(), || Ok(Running {
-                    harness,
-                    gateway
-                }))
+                .install(epoch.as_str().unwrap(), || Running::bind(
+                    gateway, harness
+                ))
                 .is_ok()
         );
         let active =

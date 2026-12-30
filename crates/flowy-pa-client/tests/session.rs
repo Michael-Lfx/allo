@@ -3,6 +3,11 @@ use flowy_pa_client::ipc::PaIpc;
 use serde_json::{Value, json};
 use std::{io::Write, net::TcpListener, path::Path, time::Duration};
 
+#[path = "session/periods.rs"]
+mod periods;
+#[path = "session/schedule.rs"]
+mod schedule;
+
 fn request(epoch: &Value, body: Value) -> Value {
     json!({"v":1,"requestId":uuid::Uuid::now_v7().to_string(),"epoch":epoch,"body":body})
 }
@@ -241,7 +246,15 @@ async fn confirmed_profile_gates_local_history_independently_of_catalog_and_cred
             "GET /credits/balance ",
             json!({"code":200,"data":{"balance":0}}),
         ),
+        (
+            "GET /credits/consumptionStats?dim=day ",
+            json!({"code":503}),
+        ),
         ("GET /credits/balance ", json!({"code":200,"data":{}})),
+        (
+            "GET /credits/consumptionStats?dim=day ",
+            json!({"code":503}),
+        ),
     ]);
     let m = success(
         pa.pa_capabilities_get(request(&epoch, json!({"taskId":null})))
@@ -298,7 +311,7 @@ async fn confirmed_profile_gates_local_history_independently_of_catalog_and_cred
         "NOT_FOUND",
     );
     rejected(
-        &pa.pa_usage_get(request(&epoch, json!({"period":"all"})))
+        &pa.pa_usage_get(request(&epoch, json!({"period":"year"})))
             .await
             .unwrap(),
         "UNSUPPORTED",
@@ -481,6 +494,10 @@ async fn emits_public_projection_cases() {
         (
             "GET /credits/balance ",
             json!({"code":200,"data":{"balance":0}}),
+        ),
+        (
+            "GET /credits/consumptionStats?dim=day ",
+            json!({"code":503}),
         ),
         ("GET /user/me ", json!({"code":401})),
     ]);

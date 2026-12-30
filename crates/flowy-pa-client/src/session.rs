@@ -25,6 +25,7 @@ struct Challenge {
 
 struct State {
     running: Option<Arc<Running>>,
+    login: Uuid,
     visible: bool,
     epoch: String,
     requests: HashSet<String>,
@@ -73,6 +74,7 @@ impl SessionGate {
             state: Mutex::new(State {
                 visible: false,
                 running: None,
+                login: Uuid::now_v7(),
                 epoch: Uuid::now_v7().to_string(),
                 requests: HashSet::new(),
                 active: None,
@@ -109,6 +111,7 @@ impl SessionGate {
     pub(crate) fn window_closed(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.visible = false;
+            self.workspace.clear_sources();
             self.workspace.files.forget(&state.epoch);
             state.epoch = Uuid::now_v7().to_string();
             state.requests.clear();
@@ -118,9 +121,11 @@ impl SessionGate {
     }
 
     fn replace(&self, state: &mut State, active: Option<Session>) {
+        state.login = Uuid::now_v7();
         if let Some(running) = state.running.take() {
             running.gateway.revoke();
         }
+        self.workspace.clear_sources();
         self.workspace.files.forget(&state.epoch);
         state.visible = active.is_some();
         let previous =
@@ -134,7 +139,7 @@ impl SessionGate {
     }
 
     pub(crate) fn confirm(
-        &self,
+        self: &Arc<Self>,
         epoch: Option<&str>,
     ) -> Result<Value, Failure> {
         let _exchange =
@@ -176,7 +181,7 @@ impl SessionGate {
                 } else {
                     self.replace(&mut state, Some(session));
                 }
-                Ok(state.view("signedIn"))
+                self.signed_in(state)
             }
             Err(error) => {
                 if state.active.is_some() {
@@ -226,7 +231,7 @@ impl SessionGate {
     }
 
     pub(crate) fn finish(
-        &self,
+        self: &Arc<Self>,
         epoch: &str,
         id: &str,
         code: &str,
@@ -266,7 +271,20 @@ impl SessionGate {
             .save(&session)
             .map_err(|_| Failure::Unavailable)?;
         self.replace(&mut state, Some(session));
-        Ok(state.view("signedIn"))
+        self.signed_in(state)
+    }
+
+    fn signed_in(
+        self: &Arc<Self>,
+        state: MutexGuard<'_, State>,
+    ) -> Result<Value, Failure> {
+        if state.running.is_some() {
+            return Ok(state.view("signedIn"));
+        }
+        let (login, epoch) = (state.login, state.epoch.clone());
+        drop(state);
+        self.workspace.restore_plans(self, login);
+        Ok(self.lock(Some(&epoch))?.view("signedIn"))
     }
 
     pub(crate) fn logout(&self, epoch: &str) -> Result<Value, Failure> {
@@ -283,6 +301,25 @@ impl SessionGate {
         let state = self.lock(None).ok()?;
         (state.visible && !state.checking && state.active.is_some())
             .then(|| state.epoch.clone())
+    }
+
+    /// A hidden window has no live IPC epoch. The existing workspace may still
+    /// deliver approved plans until the original login is revoked.
+    pub(crate) fn background(
+        &self,
+        running: &Running,
+    ) -> Result<Session, Failure> {
+        let state = self.lock(None)?;
+        if state.checking
+            || running.gateway.is_revoked()
+            || !state
+                .running
+                .as_ref()
+                .is_some_and(|active| std::ptr::eq(active.as_ref(), running))
+        {
+            return Err(Failure::AuthRequired);
+        }
+        state.active.clone().ok_or(Failure::AuthRequired)
     }
 
     pub(crate) fn running(
@@ -308,7 +345,36 @@ impl SessionGate {
         if state.running.is_some() {
             return Err(Failure::Unavailable);
         }
-        let running = Arc::new(open()?);
+        self.attach(&mut state, open()?)
+    }
+
+    pub(crate) fn restore(
+        self: &Arc<Self>,
+        login: Uuid,
+        open: impl FnOnce(&Session) -> Result<Option<Running>, Failure>,
+    ) -> Result<(), Failure> {
+        let mut state = self.lock(None)?;
+        if state.login != login || state.running.is_some() {
+            return Ok(());
+        }
+        if state.checking {
+            return Err(Failure::Unavailable);
+        }
+        let session = state.active.as_ref().ok_or(Failure::AuthRequired)?;
+        if let Some(running) = open(session)? {
+            self.attach(&mut state, running)?;
+        }
+        Ok(())
+    }
+
+    fn attach(
+        self: &Arc<Self>,
+        state: &mut State,
+        running: Running,
+    ) -> Result<Arc<Running>, Failure> {
+        let running = Arc::new(running);
+        self.workspace.wire_sources(self, &running)?;
+        self.workspace.wire_applications(self, &running)?;
         state.running = Some(running.clone());
         running.watch(self);
         Ok(running)

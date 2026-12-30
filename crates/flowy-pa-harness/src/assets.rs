@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-const MAX_BYTES: u64 = 100 * 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 100 * 1024 * 1024;
+pub(super) const EDIT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Asset {
@@ -110,7 +111,7 @@ fn create(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-fn valid_text(content: &str) -> bool {
+pub(super) fn valid_text(content: &str) -> bool {
     content.len() as u64 <= MAX_BYTES
         && !content.trim().is_empty()
         && !content.contains('\0')
@@ -230,6 +231,19 @@ pub fn show(
     name: &str,
 ) -> Result<Asset, String> {
     let text = read(root, task, rev, name)?;
+    snapshot(root, task, rev, name, &text)
+}
+
+pub(super) fn snapshot(
+    root: &Path,
+    task: &str,
+    rev: u64,
+    name: &str,
+    text: &str,
+) -> Result<Asset, String> {
+    if !valid_text(text) {
+        return Err("invalid text document".into());
+    }
     let asset = Asset {
         id: Uuid::now_v7().to_string(),
         task: task.to_owned(),
@@ -262,6 +276,23 @@ pub fn open(root: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_workspace_can_publish_a_non_ascii_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "FTS5-图书馆入门与检索训练文档.md";
+        let task = Uuid::now_v7().to_string();
+        let root = dir
+            .path()
+            .join("trial")
+            .join(Uuid::now_v7().to_string())
+            .join("b".repeat(64));
+        let body = "图书馆".repeat(1055);
+        write(&root, &task, 1, name, &body).unwrap();
+        assert_eq!(read(&root, &task, 1, name).unwrap(), body);
+        let file = show(&root, &task, 1, name).unwrap();
+        assert_eq!(open(&root, &file).unwrap(), body.as_bytes());
+    }
 
     #[test]
     fn an_original_and_a_revision_have_independent_snapshots() {

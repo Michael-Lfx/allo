@@ -4,6 +4,8 @@ use crate::usage::{FixedClock, Period};
 use std::io::{BufRead, BufReader, Write};
 use time::OffsetDateTime;
 
+mod brief;
+
 const AT: &str = "2028-03-01T01:00:00Z";
 fn clock() -> FixedClock {
     FixedClock {
@@ -85,9 +87,10 @@ fn charge_lookup_rejects_a_mismatched_attempt_before_any_billing_read() {
         gateway
             .0
             .attempts
-            .set((
-                Arc::new(|_| Ok(())),
-                Arc::new(move |owner, source| {
+            .set(WorkspaceAttempts {
+                current: Arc::new(|_| Ok(())),
+                record: Arc::new(|_| Ok(())),
+                lookup: Arc::new(move |owner, source| {
                     Ok(vec![AttemptRef {
                         owner: if other_account {
                             owner_key(2)
@@ -105,7 +108,7 @@ fn charge_lookup_rejects_a_mismatched_attempt_before_any_billing_read() {
                         reserved_at_ms: 1,
                     }])
                 }),
-            ))
+            })
             .ok()
             .unwrap();
         let count = gateway
@@ -140,9 +143,10 @@ fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
         gateway
             .0
             .attempts
-            .set((
-                Arc::new(|_| Ok(())),
-                Arc::new(move |owner, key| {
+            .set(WorkspaceAttempts {
+                current: Arc::new(|_| Ok(())),
+                record: Arc::new(|_| Ok(())),
+                lookup: Arc::new(move |owner, key| {
                     let index = keys.iter().position(|id| id == key).unwrap();
                     Ok(vec![AttemptRef {
                         owner: owner.to_string(),
@@ -157,7 +161,7 @@ fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
                         reserved_at_ms: 1,
                     }])
                 }),
-            ))
+            })
             .ok()
             .unwrap();
         let clock = clock();
@@ -171,7 +175,7 @@ fn personal_call_groups_exclude_seats_and_require_a_complete_denominator() {
             response(
                 &listener,
                 "GET /credits/consumptionStats?",
-                json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":spent}),
+                json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-01T12:00:00Z","total":spent}),
             );
             let call = |id, charge| json!({"chat_id":id,"model_name":ROUTE,"channel_model_id":17,"credit_consumed":charge,"created_at":AT,"prompt_tokens":1,"completion_tokens":1,"cache_tokens":0});
             let mut rows = vec![
@@ -266,7 +270,7 @@ pub(super) async fn verify_actual_attempts(
         response(
             &listener,
             "GET /credits/consumptionStats?",
-            json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-02T00:00:00Z","total":20}),
+            json!({"dim":"day","startTime":"2028-03-01T00:00:00Z","endTime":"2028-03-01T12:00:00Z","total":20}),
         );
         let rows = [(31, IDS[0], 4), (32, IDS[1], 2), (40, IDS[0], 14)];
         let page=rows.iter().rev().map(|(id,model,amount)|json!({"chat_id":id,"model_name":model,"channel_model_id":17,"credit_consumed":amount,"created_at":AT})).collect::<Vec<_>>();
@@ -303,3 +307,82 @@ pub(super) async fn verify_actual_attempts(
         std::io::ErrorKind::WouldBlock
     );
 }
+
+fn probe_calls(call_ids: &[i64]) -> Value {
+    let (_root, listener, gateway) = account_with_local_billing(1);
+    let turns = call_ids
+        .iter()
+        .map(|_| reserve(&gateway.0.turns, None, ROUTE, None, "job").unwrap())
+        .collect::<Vec<_>>();
+    let records = turns
+        .iter()
+        .cloned()
+        .zip(call_ids.iter().copied())
+        .collect::<Vec<_>>();
+    let server = std::thread::spawn(move || {
+        for (turn, call) in records {
+            let mut data = receipt(&turn, call, 4);
+            data["calls"][0]["promptTokens"] = json!(20);
+            data["calls"][0]["completionTokens"] = json!(10);
+            response(
+                &listener,
+                &format!("GET /credits/usageByTurn?turnId={turn} "),
+                data,
+            );
+        }
+    });
+    let requests = gateway.requests();
+    let result = gateway.receipts(&turns).unwrap();
+    server.join().unwrap();
+    assert_eq!(gateway.requests(), requests);
+    assert_eq!(result["requests"], call_ids.len());
+    let returned = result["turns"].as_array().unwrap();
+    assert_eq!(returned.len(), turns.len());
+    for (row, turn) in returned.iter().zip(turns) {
+        assert_eq!(row["turn_id"], turn);
+        assert_eq!(row["turn_match"], true);
+        assert_eq!(row["rows"], 1);
+    }
+    eprintln!(
+        "usage-probe {}",
+        json!({"calls":call_ids,"reconciled":result["reconciled"],"credits":result["credits"],
+        "rows":returned.iter().map(|r|&r["reconciled"]).collect::<Vec<_>>()})
+    );
+    result
+}
+
+fn unconfirmed_probe(result: &Value) {
+    assert_eq!(result["reconciled"], false);
+    for field in ["credits", "prompt_tokens", "completion_tokens"] {
+        assert!(result.get(field).is_some_and(Value::is_null));
+    }
+}
+
+#[test]
+fn strict_probe_counts_separate_calls_with_matching_amounts() {
+    let result = probe_calls(&[41, 42]);
+    assert_eq!(result["reconciled"], true);
+    assert_eq!(result["credits"], 8);
+    assert_eq!(result["prompt_tokens"], 40);
+    assert_eq!(result["completion_tokens"], 20);
+}
+
+#[test]
+fn strict_probe_rejects_a_zero_call_id() {
+    let result = probe_calls(&[0]);
+    unconfirmed_probe(&result);
+    assert_eq!(result["turns"][0]["reconciled"], false);
+}
+
+#[test]
+fn strict_probe_rejects_one_call_claimed_by_two_attempts() {
+    let result = probe_calls(&[41, 42, 41]);
+    unconfirmed_probe(&result);
+    for index in [0_usize, 2] {
+        assert_eq!(result["turns"][index]["reconciled"], false);
+        assert!(result["turns"][index]["credits"].is_null());
+    }
+    assert_eq!(result["turns"][1]["credits"], 4);
+}
+
+mod coverage;

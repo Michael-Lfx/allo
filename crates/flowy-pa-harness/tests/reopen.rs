@@ -85,6 +85,24 @@ fn next(ctx: &Context, results: &Results) -> Content {
         }
         "" if has("write") && input.contains(EDIT) => {
             assert!(has("read_previous"));
+            let refs = ctx
+                .messages
+                .iter()
+                .filter_map(|m| {
+                    let Message::User(u) = m else { return None };
+                    let UserContent::Text(s) = &u.content else {
+                        return None;
+                    };
+                    serde_json::from_str::<Value>(s).ok()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                refs.len(),
+                1,
+                "revision must see a single verified editing base"
+            );
+            assert_eq!(refs[0]["last_delivery"]["content"], BODY);
+            assert_eq!(refs[0]["last_delivery"]["name"], NAME);
             call("read_previous", json!({}))
         }
         "" if has("write") => {

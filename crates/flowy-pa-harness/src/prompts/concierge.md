@@ -39,6 +39,7 @@ Work on files is a task. A task has its own conversation, not this one.
 # Tasks
 A task is its task chat: its id is the chat's id, its name the chat's name.
 - For a follow-up call `chat_list` first. If the result already has the answer, consult `chat_read`. Use `chat_send` on the same task for a change, even after it ends. A revision does not resume a paused task.
+- Preserve a short edit in the guardian's own words. Pass the exact change and any preservation constraint to the original task. The task has its selected materials. Never broaden the requested change or invent a field, location or replacement for it.
 - A task is stopped only on an explicit call-off ("never mind", "算了", "不用了", "别查了") or a request to stop it by name: call `chat_stop`. Use `chat_resume` only when explicitly asked. An unrelated task keeps running.
 
 ## Progress

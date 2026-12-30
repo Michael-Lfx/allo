@@ -242,19 +242,29 @@ fn respond(
     gate: Option<Arc<Pause>>,
     signal: tokio_util::sync::CancellationToken,
 ) -> AssistantMessageEventStream {
+    respond_batch(model, vec![content], trace, gate, signal)
+}
+
+fn respond_batch(
+    model: &Model,
+    content: Vec<Content>,
+    trace: Arc<Trace>,
+    gate: Option<Arc<Pause>>,
+    signal: tokio_util::sync::CancellationToken,
+) -> AssistantMessageEventStream {
     let mut message = AssistantMessage::empty(
         model.api.clone(),
         model.provider.clone(),
         model.id.clone(),
         0,
     );
-    let reason = if matches!(content, Content::ToolCall(_)) {
+    let reason = if content.iter().any(|c| matches!(c, Content::ToolCall(_))) {
         DoneReason::ToolUse
     } else {
         DoneReason::Stop
     };
     message.stop_reason = reason.into();
-    message.content.push(content);
+    message.content = content;
     let (mut producer, stream) = create_assistant_message_event_stream();
     tokio::spawn(async move {
         if let Some(gate) = &gate {
@@ -325,7 +335,223 @@ fn report_response(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sibling_tasks_cannot_use_each_others_requirement_in_a_gap_notice() {
+    let (_dir, root, trace) = Trace::new("sibling-");
+    let log = trace.clone();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let input = prompt(ctx);
+        let last = last_tool(ctx).map(|r| r.tool_name.as_str());
+        let content = if input.starts_with("<task_events>") {
+            vec![Content::tool_call(
+                "notice",
+                "say",
+                json!({"complete":false,"gap":"missing","text":"旅行路线"}),
+            )]
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            match last {
+                None => vec![
+                    Content::tool_call(
+                        "a",
+                        "chat_start",
+                        json!({"title":"预算表","brief":"整理预算表"}),
+                    ),
+                    Content::tool_call(
+                        "b",
+                        "chat_start",
+                        json!({"title":"旅行方案","brief":"整理旅行路线"}),
+                    ),
+                ],
+                Some("chat_start") => vec![Content::tool_call(
+                    "ack",
+                    "say",
+                    json!({"text":"已记录两项。"}),
+                )],
+                Some("say") => vec![Content::text("done")],
+                _ => panic!("unexpected main tool"),
+            }
+        } else {
+            vec![make_file(last, "draft.md", "草稿")]
+        };
+        respond_batch(model, content, log.clone(), None, opts.signal.clone())
+    });
+    let h = open(&root, stream);
+    let id = trace.submit(&h, "请整理预算表，另外整理旅行路线。");
+    let end = trace
+        .wait(&h, "both reviews", |s| {
+            s.tasks.iter().filter(|t| t.status == "incomplete").count() == 2
+        })
+        .await;
+    let reports = end
+        .messages
+        .iter()
+        .filter(|m| m.origin == "report" && m.reply_to.as_ref() == Some(&id))
+        .collect::<Vec<_>>();
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|m| m.task_id.is_none() && m.assets.is_empty())
+    );
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|m| m.text.contains("旅行路线"))
+            .count(),
+        1
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|m| m.text.contains("预算表") && !m.text.contains("旅行路线"))
+    );
+    assert!(reports.iter().any(|m|m.text.contains("旅行方案") && m.text.contains("旅行路线")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conflicting_review_neither_releases_the_file_nor_asks_for_an_edit() {
+    let (_dir, root, trace) = Trace::new("conflicting-");
+    let log = trace.clone();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let input = prompt(ctx);
+        let last = last_tool(ctx).map(|r| r.tool_name.as_str());
+        let content = if input.starts_with("<task_events>") {
+            let deliver = report_response(ctx, &input, last);
+            let event: Value = serde_json::from_str(
+                input
+                    .trim_start_matches("<task_events>")
+                    .trim_end_matches("</task_events>"),
+            )
+            .unwrap();
+            vec![
+                deliver,
+                Content::tool_call(
+                    "repair",
+                    "chat_send",
+                    json!({"task":event["task"],"message":"还有错误，暂不交付。"}),
+                ),
+            ]
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            vec![match last {
+                None => Content::tool_call(
+                    "create",
+                    "chat_start",
+                    json!({"title":TITLE,"brief":RESEARCH}),
+                ),
+                Some("chat_start") => {
+                    Content::tool_call("ack", "say", json!({"text":"已记录。"}))
+                }
+                Some("say") => Content::text("done"),
+                _ => panic!("unexpected main tool"),
+            }]
+        } else {
+            vec![make_file(last, "fts5.md", MD)]
+        };
+        respond_batch(model, content, log.clone(), None, opts.signal.clone())
+    });
+    let h = open(&root, stream);
+    let id = trace.submit(&h, RESEARCH);
+    let end = trace
+        .wait(&h, "inconsistent review", |s| {
+            s.tasks.iter().any(|t| {
+                t.revision > 1
+                    || matches!(
+                        t.status.as_str(),
+                        "done" | "interrupted" | "unreported" | "incomplete"
+                    )
+            })
+        })
+        .await;
+    let [task] = end.tasks.as_slice() else {
+        panic!("expected one task")
+    };
+    assert_eq!(task.source, id);
+    assert_eq!(task.revision, 1);
+    assert!(task.feedback.is_empty());
+    assert_eq!(task.status, "interrupted");
+    assert!(
+        end.messages
+            .iter()
+            .all(|m| m.assets.is_empty() && m.text != PUBLIC_REPLY)
+    );
+    assert_eq!(task.staged.len(), 1);
+    assert!(h.open_asset(&id, &task.staged[0].id).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn single_document_opens_from_original_and_reopens() {
+    exercise_single(MD, |context| {
+        make_file(
+            last_tool(context).map(|r| r.tool_name.as_str()),
+            "fts5.md",
+            MD,
+        )
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
+{
+    let expected =
+        format!("{MD}\r\n插入一条 blue sky 后，MATCH 'sky' 命中 1 条。\r\n");
+    let draft = expected.replace("命中 1 条", "命中 0 条");
+    let check = expected.clone();
+    let final_text = expected.replace("命中 1 条", "只命中 1 条");
+    exercise_single(&final_text, move |context| {
+        let Some(tool) = last_tool(context) else {
+            return make_file(None, "fts5.md", &draft);
+        };
+        let read =
+            |id| Content::tool_call(id, "read", json!({"name":"fts5.md"}));
+        match tool.tool_call_id.as_str() {
+            "write" => read("before"),
+            "before" => {
+                assert_eq!(Content::text_only(&tool.content, ""), draft);
+                if !context.tools.iter().any(|t| t.name == "edit") {
+                    return make_file(Some("write"), "fts5.md", &draft);
+                }
+                Content::tool_call(
+                    "fix",
+                    "edit",
+                    json!({"edits":[{
+                        "old_string":"命中 0 条", "new_string":"命中 1 条"
+                    }]}),
+                )
+            }
+            "fix" => {
+                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                read("after")
+            }
+            "after" => {
+                assert_eq!(Content::text_only(&tool.content, ""), check);
+                Content::tool_call(
+                    "fix-again",
+                    "edit",
+                    json!({"edits":[{
+                        "old_string":"命中 1 条", "new_string":"只命中 1 条"
+                    }]}),
+                )
+            }
+            "fix-again" => read("checked"),
+            "checked" => {
+                assert_eq!(
+                    Content::text_only(&tool.content, ""),
+                    check.replace("命中 1 条", "只命中 1 条")
+                );
+                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                make_file(Some("write"), "fts5.md", &check)
+            }
+            "show" => Content::text(WORK_REPLY),
+            other => panic!("unexpected work step {other}"),
+        }
+    })
+    .await;
+}
+
+async fn exercise_single(
+    expected: &str,
+    work: impl Fn(&Context) -> Content + Send + Sync + 'static,
+) {
     let (_dir, root, trace) = Trace::new("single-");
     let log = Arc::clone(&trace);
     let stream = stream_fn(move |model, context, options| {
@@ -350,7 +576,7 @@ async fn single_document_opens_from_original_and_reopens() {
                 other => panic!("unexpected main step {other:?}"),
             }
         } else {
-            make_file(last, "fts5.md", MD)
+            work(context)
         };
         respond(
             model,
@@ -364,6 +590,10 @@ async fn single_document_opens_from_original_and_reopens() {
     let source = trace.submit(&h, RESEARCH);
     let done = trace
         .wait(&h, "first delivery", |s| {
+            assert!(
+                !s.tasks.iter().any(|t| t.status == "interrupted"),
+                "interrupted before delivery"
+            );
             s.tasks.iter().any(|t| t.status == "done")
                 && s.messages.iter().any(|m| !m.assets.is_empty())
         })
@@ -373,7 +603,7 @@ async fn single_document_opens_from_original_and_reopens() {
     };
     assert_eq!(task.source, source);
     assert_eq!(task.title, TITLE);
-    let asset = trace.open(&h, &source, RESEARCH, "fts5.md", MD);
+    let asset = trace.open(&h, &source, RESEARCH, "fts5.md", expected);
     drop(h);
     let reopened = open(
         &root,
@@ -385,7 +615,7 @@ async fn single_document_opens_from_original_and_reopens() {
     assert_eq!(saved.tasks[0].id, task.id);
     assert_eq!(saved.tasks[0].revision, task.revision);
     assert_eq!(
-        trace.open(&reopened, &source, RESEARCH, "fts5.md", MD),
+        trace.open(&reopened, &source, RESEARCH, "fts5.md", expected),
         asset
     );
 }
@@ -728,13 +958,27 @@ async fn start_pair(
             .any(|m| m.reply_to.as_ref() == Some(&sources[first]))
     );
     pair.first.release.notify_one();
+    // Main serves the two queued requests in order. Give each turn its
+    // own step while both Work responses remain held behind their gates.
+    let observed = Mutex::new(None);
+    let observe = |s: &Snapshot| {
+        let entered = pair.work.each_ref().map(|work| work.entered());
+        let ack = [0, 1].map(|i| has_reply(s, &sources[i], DOCUMENTS[i].ack));
+        let mut last = observed.lock().unwrap();
+        if last.replace((entered, ack)) != Some((entered, ack)) {
+            eprintln!(
+                "pair {:?} first={first} entered={entered:?} ack={ack:?}",
+                trace.start.elapsed()
+            );
+        }
+        [0, 1].map(|i| entered[i] && ack[i])
+    };
+    trace
+        .wait(h, "first worker and acknowledgement", |s| observe(s)[first])
+        .await;
     let active = trace
         .wait(h, "both workers waiting on content", |s| {
-            pair.work.iter().all(|p| p.entered())
-                && sources
-                    .iter()
-                    .enumerate()
-                    .all(|(i, id)| has_reply(s, id, DOCUMENTS[i].ack))
+            observe(s) == [true; 2]
         })
         .await;
     let identities = pending_pair(&active, &sources);
@@ -1231,6 +1475,8 @@ async fn review_gap(exhaust: bool) {
     let log = trace.clone();
     let first_review = Arc::new(Pause::default());
     let probe = first_review.clone();
+    let decisions = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let available = decisions.clone();
     let stream = stream_fn(move |model, ctx, opts| {
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx).map(|r| r.tool_name.as_str());
@@ -1246,11 +1492,17 @@ async fn review_gap(exhaust: bool) {
                     .trim(),
             )
             .unwrap();
+            if last.is_none() {
+                available.lock().unwrap().push((
+                    ctx.tools.iter().any(|t| t.name == "say"),
+                    ctx.tools.iter().any(|t| t.name == "chat_send"),
+                ));
+            }
             match last {
                 None if event["corrections"] == 2 => Content::tool_call(
                     "partial",
                     "say",
-                    json!({"text":GAP,"complete":false}),
+                    json!({"text":"每日行程","gap":"missing","complete":false}),
                 ),
                 Some("say") if event["corrections"] == 2 => {
                     Content::text("已说明缺项。")
@@ -1308,13 +1560,17 @@ async fn review_gap(exhaust: bool) {
     }
     if exhaust {
         let end = trace
-            .wait(&h, "bounded corrections", |s| has_reply(s, &id, GAP))
+            .wait(&h, "bounded corrections", |s| has_reply(s, &id, "还有要求未满足（“每日行程”），尚未交付。本次没有发起返工。"))
             .await;
         let [task] = end.tasks.as_slice() else {
             panic!("one task")
         };
         assert_eq!(task.source, id);
         assert_eq!(task.status, "incomplete");
+        assert_eq!(
+            decisions.lock().unwrap().as_slice(),
+            &[(true, true), (true, true), (true, false)]
+        );
         assert_eq!(
             (
                 task.received,
@@ -1389,10 +1645,17 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     let stream = stream_fn(move |model, ctx, opts| {
         let input = prompt(ctx);
         let last = last_tool(ctx);
-        if input.starts_with("<task_events>")
-            && input.contains("shenzhen.html")
-            && last.is_none()
+        if input.starts_with("<task_events>") && input.contains("shenzhen.html")
         {
+            assert!(
+                last.is_none(),
+                "no model request after queuing the decision"
+            );
+            let event: Value =
+                serde_json::from_str(input.lines().nth(1).unwrap()).unwrap();
+            returned
+                .set((event, opts.signal.clone()))
+                .expect("one B review");
             log.record(json!({"model_request":ctx}));
             return respond(
                 model,
@@ -1401,21 +1664,6 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
                 Some(held.enter()),
                 opts.signal.clone(),
             );
-        }
-        if input.starts_with("<task_events>")
-            && input.contains("shenzhen.html")
-            && let Some(tool) = last
-        {
-            assert_eq!(tool.tool_name, "say");
-            assert_eq!(
-                Content::text_only(&tool.content, ""),
-                "queued for revision check"
-            );
-            let event: Value =
-                serde_json::from_str(input.lines().nth(1).unwrap()).unwrap();
-            let stream = base(model, ctx, opts);
-            returned.set(event).expect("only one B review receipt");
-            return stream;
         }
         if input == STOP
             && let Some(tool) = last
@@ -1460,11 +1708,13 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     trace
         .wait(&h, "late report released", |_| {
             barrier.accepted.lock().unwrap().is_some()
-                && receipt.get().is_some()
+                && receipt
+                    .get()
+                    .is_some_and(|(_, signal)| signal.is_cancelled())
         })
         .await;
     assert_eq!(*barrier.accepted.lock().unwrap(), Some(true));
-    let returned = receipt.get().unwrap();
+    let (returned, _) = receipt.get().unwrap();
     let snapshot = h.snapshot().unwrap();
     let guide = by_source(&snapshot, &b);
     assert_eq!(returned["task"], guide.id);
@@ -1766,7 +2016,10 @@ async fn late_edit_keeps_a_detail_only_present_in_the_actual_private_copy() {
     joint_delivery(
         true,
         false,
-        Some(HTML.replace("喝早茶", &format!("喝早茶，预约号 {unique}"))),
+        Some(
+            HTML.replace("喝早茶", &format!("喝早茶，预约号 {unique}"))
+                .replace("</body>", "<footer>第三天吃海鲜。</footer></body>"),
+        ),
     )
     .await;
 }
@@ -1908,6 +2161,17 @@ async fn joint_delivery(
                     "read_action",
                     json!({"action_name":"core:show_file"}),
                 ),
+                Some("read_action") if original.is_some() => {
+                    Content::tool_call(
+                        "update",
+                        "edit",
+                        json!({"edits":[
+                            {"old_string":"第三天吃海鲜。","new_string":"第三天吃海鲜粥。"},
+                            {"old_string":"盐田吃海鲜。","new_string":"盐田吃海鲜粥。"}
+                        ]}),
+                    )
+                }
+                Some("edit") => show(),
                 Some("read_action") => show(),
                 Some("execute_action") => {
                     let r = last.unwrap();

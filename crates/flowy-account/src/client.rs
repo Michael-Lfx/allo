@@ -563,10 +563,10 @@ fn parse_response(
     is_auth_flow: bool,
 ) -> Result<FlowyEnvelope, AuthError> {
     let status = response.status().as_u16();
-    let body = response.text().map_err(|_| AuthError::Transport)?;
     if status == 401 {
         return Err(AuthError::AuthRequired);
     }
+    let body = response.text().map_err(|_| AuthError::Transport)?;
     let env: FlowyEnvelope = serde_json::from_str(&body).map_err(|_| {
         if status >= 400 {
             AuthError::Transport

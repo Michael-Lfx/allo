@@ -4,12 +4,18 @@ use super::{
 use flowy_platform::{fs, persistence::ensure_no_symlink_components};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path};
+use std::{cell::Cell, collections::HashMap, path::Path};
 use tokio_util::sync::CancellationToken;
+
+pub(super) mod application;
+mod dialogue;
+pub(super) mod turn;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -37,9 +43,14 @@ pub struct Message {
 }
 
 impl Message {
+    pub(super) fn is_input(&self) -> bool {
+        self.reply_to.is_none() && matches!(self.origin.as_str(), "" | "user")
+    }
+
     pub(super) fn input(input: Input, uploads: &[UploadBinding]) -> Self {
         Self {
             id: input.input_id,
+            turn_id: None,
             created_at: None,
             origin: "user".into(),
             control_revision: None,
@@ -63,11 +74,21 @@ impl Message {
     }
 
     pub(super) fn reply(parent: &str, text: &str, assets: Vec<Asset>) -> Self {
+        Self::publication(Some(parent), "main", text, assets)
+    }
+
+    fn publication(
+        parent: Option<&str>,
+        origin: &str,
+        text: &str,
+        assets: Vec<Asset>,
+    ) -> Self {
         Self {
             id: id(),
-            reply_to: Some(parent.into()),
+            turn_id: None,
+            reply_to: parent.map(str::to_owned),
             created_at: None,
-            origin: "main".into(),
+            origin: origin.into(),
             control_revision: None,
             text: text.into(),
             assets,
@@ -132,6 +153,10 @@ pub struct Request {
 }
 
 impl Task {
+    pub(super) fn is_application(&self) -> bool {
+        self.source.starts_with("app/")
+    }
+
     pub(super) fn first(parent: &str, title: &str, brief: &str) -> Self {
         Self {
             id: id(),
@@ -218,7 +243,7 @@ pub struct Snapshot {
 
 pub struct Store {
     db: Connection,
-    private_changes: u64,
+    private_changes: Cell<u64>,
     pub active: HashMap<String, CancellationToken>,
     _lock: std::fs::File,
 }
@@ -268,7 +293,7 @@ impl Store {
             .map_err(err)?;
         Ok(Some(Self {
             db,
-            private_changes: 0,
+            private_changes: Cell::new(0),
             active: HashMap::new(),
             _lock: lock,
         }))
@@ -292,11 +317,19 @@ impl Store {
         lock.try_lock().map_err(err)?;
         let db = open_database(&db_path, OpenFlags::default()).map_err(err)?;
         db.execute_batch("PRAGMA synchronous=FULL;
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS chat_message(id TEXT PRIMARY KEY,parent TEXT,body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS parent_message ON chat_message(parent);
         CREATE TABLE IF NOT EXISTS task_chat(id TEXT PRIMARY KEY,source TEXT NOT NULL,body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS source_task ON task_chat(source);
-        BEGIN IMMEDIATE;
+        CREATE UNIQUE INDEX IF NOT EXISTS notice_operation
+          ON chat_message(json_extract(body,'$.notice_key'))
+          WHERE json_extract(body,'$.origin')='notice';
+        CREATE TABLE IF NOT EXISTS application_record(
+          namespace TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+          PRIMARY KEY(namespace,key)) WITHOUT ROWID;
+        CREATE UNIQUE INDEX IF NOT EXISTS application_operation
+          ON task_chat(source) WHERE source GLOB 'app/*';
         UPDATE task_chat SET body=json_set(body,'$.status','interrupted')
         WHERE json_extract(body,'$.status') IN ('running','queued','pending_report');
         UPDATE chat_message SET body=json_set(body,'$.status','interrupted')
@@ -304,7 +337,7 @@ impl Store {
         COMMIT;").map_err(err)?;
         Ok(Self {
             db,
-            private_changes: 0,
+            private_changes: Cell::new(0),
             active: HashMap::new(),
             _lock: lock,
         })
@@ -344,7 +377,27 @@ impl Store {
     ) -> Result<(), InputError> {
         let mut body =
             serde_json::to_value(msg).map_err(|_| InputError::InvalidInput)?;
+        let prior = if msg.kind == InputKind::Message && msg.wait_id.is_some() {
+            Some(
+                self.task(msg.task_id.as_deref().ok_or(InputError::StaleWait)?)
+                    .map_err(|_| InputError::Unconfirmed)?,
+            )
+        } else {
+            None
+        };
         let tx = self.db.transaction().map_err(|_| InputError::Unconfirmed)?;
+        if let Some(t) = prior {
+            let wait = t
+                .waiting
+                .as_ref()
+                .filter(|w| {
+                    w.kind == "information"
+                        && Some(&w.wait_id) == msg.wait_id.as_ref()
+                })
+                .ok_or(InputError::StaleWait)?;
+            dialogue::preserve_question(&tx, &t, wait)
+                .map_err(|_| InputError::Unconfirmed)?;
+        }
         if !uploads.is_empty() {
             let claimed: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM chat_message AS m, json_each(m.body,'$.upload_ids') AS u
@@ -458,6 +511,7 @@ impl Store {
         rows(&self.db,
             "SELECT body FROM chat_message WHERE rowid > (SELECT rowid FROM chat_message WHERE id=?)
              AND json_extract(body,'$.task_id') IS NULL
+             AND json_extract(body,'$.origin') IS NOT 'notice'
              AND json_extract(body,'$.status') NOT IN ('queued','running') ORDER BY rowid",
             [source])
     }
@@ -467,7 +521,11 @@ impl Store {
     }
 
     pub(super) fn tasks(&self) -> Outcome<Vec<Task>> {
-        rows(&self.db, "SELECT body FROM task_chat ORDER BY rowid", [])
+        rows(
+            &self.db,
+            "SELECT body FROM task_chat WHERE source NOT GLOB 'app/*' ORDER BY rowid",
+            [],
+        )
     }
     pub(super) fn task(&self, key: &str) -> Outcome<Task> {
         one(&self.db, "SELECT body FROM task_chat WHERE id=?", [key])
@@ -484,20 +542,28 @@ impl Store {
             .map_err(err)
     }
     pub(super) fn starts(&self, key: &str) -> Outcome<Vec<Task>> {
-        rows(&self.db, "SELECT body FROM task_chat WHERE source=?", [key])
+        rows(
+            &self.db,
+            "SELECT body FROM task_chat WHERE source=? AND source NOT GLOB 'app/*'",
+            [key],
+        )
     }
 
     pub(super) fn linked(&self, parent: &str) -> Outcome<Vec<Task>> {
         rows(
             &self.db,
-            "SELECT body FROM task_chat WHERE source=?1 OR EXISTS (
+            "SELECT body FROM task_chat WHERE source NOT GLOB 'app/*' AND (source=?1 OR EXISTS (
             SELECT 1 FROM json_each(task_chat.body,'$.requests') AS r
-            WHERE json_extract(r.value,'$.parent')=?1) ORDER BY rowid",
+            WHERE json_extract(r.value,'$.parent')=?1)) ORDER BY rowid",
             [parent],
         )
     }
     pub(super) fn save(&self, task: &Task) -> Outcome<()> {
-        persist(&self.db, task)
+        persist(&self.db, task)?;
+        if task.is_application() {
+            self.private_changes.set(self.private_changes.get() + 1);
+        }
+        Ok(())
     }
 
     pub(super) fn deliver(
@@ -524,12 +590,11 @@ impl Store {
             WHERE m.id=? AND m.parent IS NULL AND json_extract(a.value,'$.owner')=? ORDER BY a.key", params![input,owner])
     }
 
-    pub(super) fn record_attempt(
-        &mut self,
-        input: &str,
-        attempt: &AttemptRef,
-    ) -> Outcome<()> {
-        let (statement, id) = if input.contains('/') {
+    pub(super) fn active_attempt<'a>(
+        &self,
+        input: &'a str,
+    ) -> Outcome<&'a str> {
+        if input.contains('/') {
             let (id, revision) = super::attempts::task_key(input)?;
             let task = self.task(id)?;
             let active = if input.starts_with("report/") {
@@ -545,23 +610,30 @@ impl Store {
             {
                 return Err("inactive task".into());
             }
-            (
-                "UPDATE task_chat SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?",
-                id,
-            )
+            Ok(id)
         } else {
             let current = self.message(input)?.ok_or("unknown input")?;
             if current.id != input
-                || current.reply_to.is_some()
+                || !current.is_input()
                 || current.task_id.is_some()
                 || current.status != "running"
             {
                 return Err("inactive main input".into());
             }
-            (
-                "UPDATE chat_message SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?",
-                input,
-            )
+            Ok(input)
+        }
+    }
+
+    pub(super) fn record_attempt(
+        &mut self,
+        input: &str,
+        attempt: &AttemptRef,
+    ) -> Outcome<()> {
+        let id = self.active_attempt(input)?;
+        let statement = if input.contains('/') {
+            "UPDATE task_chat SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?"
+        } else {
+            "UPDATE chat_message SET body=json_insert(json_insert(body,'$.attempts',json('[]')),'$.attempts[#]',json(?)) WHERE id=?"
         };
         if let Some(previous) = self
             .attempts(&attempt.owner, input)?
@@ -580,12 +652,12 @@ impl Store {
                 params![serde_json::to_string(attempt).map_err(err)?, id],
             )
             .map_err(err)?;
-        self.private_changes += 1;
+        self.private_changes.set(self.private_changes.get() + 1);
         Ok(())
     }
 
     pub(super) fn change_count(&self) -> u64 {
-        self.db.total_changes() - self.private_changes
+        self.db.total_changes() - self.private_changes.get()
     }
 
     pub(super) fn snapshot(&self) -> Outcome<Snapshot> {
@@ -612,6 +684,7 @@ impl Store {
         let mut messages: Vec<Message> = rows(
             &self.db,
             "SELECT body FROM chat_message WHERE rowid < (SELECT rowid FROM chat_message WHERE id=?)
+             AND json_extract(body,'$.origin') IS NOT 'notice'
              AND json_extract(body,'$.task_id') IS NULL ORDER BY rowid DESC LIMIT 24",
             [source],
         )?;

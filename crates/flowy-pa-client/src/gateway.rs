@@ -14,7 +14,8 @@ use flowy_account::{
     DEFAULT_CHANNEL, Session, SessionStore, TurnCreditUsage,
 };
 use flowy_pa_harness::{
-    AttemptLookup, AttemptRecorder, AttemptRef, Harness, WorkResolver,
+    AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef, Harness,
+    WorkResolver,
 };
 use rpi_agent::StreamFn;
 use rpi_ai::{
@@ -50,9 +51,12 @@ pub fn capabilities(catalog: &AvailableModels) -> (bool, Option<bool>) {
     (true, vision)
 }
 
-// Only Qwen has a verified provider-side spelling in usageByTurn.
+// Only observed usageByTurn spellings. Catalog IDs stay exact.
 fn matches_receipt(route: &str, model: &str) -> bool {
-    model == route || (route == ROUTE && model == "qwen3.8-flash")
+    model == route
+        || (route == ROUTE && model == "qwen3.8-flash")
+        || (route == "AIPC-deepseek-v4.1-flash"
+            && model == "deepseek-v4.1-flash")
 }
 
 fn failure_class(detail: &str) -> &'static str {
@@ -116,10 +120,16 @@ struct Binding {
     priority: &'static [&'static str],
     required_level: u8,
     routes: Mutex<Vec<Model>>,
-    probe_limit: Option<usize>,
+    request_limit: Option<usize>,
     turns: Mutex<Turns>,
     streams: Arc<ActiveStreams>,
-    attempts: OnceLock<(AttemptRecorder, AttemptLookup)>,
+    attempts: OnceLock<WorkspaceAttempts>,
+}
+
+struct WorkspaceAttempts {
+    current: AttemptGuard,
+    record: AttemptRecorder,
+    lookup: AttemptLookup,
 }
 
 #[derive(Default)]
@@ -165,7 +175,7 @@ impl Drop for StreamGuard {
     }
 }
 
-fn owner_key(id: i64) -> String {
+pub(crate) fn owner_key(id: i64) -> String {
     format!(
         "{:x}",
         Sha256::digest(format!("{DEFAULT_BASE_URL}/user/{id}"))
@@ -342,6 +352,8 @@ struct Turns {
 }
 
 struct Turn {
+    #[cfg(test)]
+    reservation: Option<String>,
     id: String,
     route: String,
     inference: String,
@@ -352,13 +364,13 @@ struct Turn {
 // desktop binding retains only the most recent attempts, not a lifetime quota.
 fn reserve(
     turns: &Mutex<Turns>,
-    probe_limit: Option<usize>,
+    request_limit: Option<usize>,
     route: &str,
     run: Option<(&str, &tokio_util::sync::CancellationToken)>,
     inference: &str,
 ) -> Result<String, &'static str> {
     let mut turns = turns.lock().map_err(|_| "request count unavailable")?;
-    if probe_limit.is_some_and(|limit| turns.total >= limit) {
+    if request_limit.is_some_and(|limit| turns.total >= limit) {
         return Err("inference request limit reached");
     }
     if let Some((name, signal)) = run {
@@ -385,6 +397,8 @@ fn reserve(
     }
     turns.total = turns.total.saturating_add(1);
     turns.recent.push_back(Turn {
+        #[cfg(test)]
+        reservation: run.map(|(source, _)| source.to_owned()),
         id: id.clone(),
         route: route.to_owned(),
         inference: inference.to_owned(),
@@ -418,7 +432,7 @@ fn usage_snapshot(mut usage: Value, observed: usize, total: usize) -> Value {
 struct RoutePolicy {
     routes: &'static [&'static str],
     required_level: u8,
-    probe_limit: Option<usize>,
+    request_limit: Option<usize>,
 }
 
 impl Gateway {
@@ -441,7 +455,22 @@ impl Gateway {
         session: &Session,
         catalog: &AvailableModels,
     ) -> Result<Self, String> {
-        Self::check_service(auth)?;
+        Self::for_workspace(auth, auth_root, session, Some(catalog))
+    }
+
+    /// No catalog means only local operations. No model route exists until an
+    /// authorized refresh. A non-default issuer cannot gain cloud routes.
+    pub(crate) fn for_workspace(
+        auth: &AuthClient,
+        auth_root: &Path,
+        session: &Session,
+        catalog: Option<&AvailableModels>,
+    ) -> Result<Self, String> {
+        let routes: &'static [&'static str] = match Self::check_service(auth) {
+            Ok(()) => &CLOUD_ROUTES,
+            Err(_) if catalog.is_none() => &[],
+            Err(error) => return Err(error),
+        };
         let id = session
             .user_id
             .filter(|id| *id > 0)
@@ -451,14 +480,14 @@ impl Gateway {
         }
         Self::assemble(
             auth.clone(),
-            SessionStore::new(auth_root.to_owned()),
+            SessionStore::for_config(auth_root.to_owned(), auth.config()),
             session,
             owner_key(id),
             catalog,
             RoutePolicy {
-                routes: &CLOUD_ROUTES,
+                routes,
                 required_level: 0,
-                probe_limit: None,
+                request_limit: None,
             },
         )
     }
@@ -490,7 +519,7 @@ impl Gateway {
         expected_uid: Option<i64>,
         routes: &'static [&'static str],
         required_level: u8,
-        probe_limit: Option<usize>,
+        request_limit: Option<usize>,
     ) -> Result<Self, String> {
         if !auth_root.is_absolute() {
             return Err("invalid account root or request limit".into());
@@ -519,11 +548,11 @@ impl Gateway {
             store,
             &session,
             owner,
-            &catalog,
+            Some(&catalog),
             RoutePolicy {
                 routes,
                 required_level,
-                probe_limit,
+                request_limit,
             },
         )
     }
@@ -533,16 +562,32 @@ impl Gateway {
         store: SessionStore,
         session: &Session,
         owner: String,
-        catalog: &AvailableModels,
+        catalog: Option<&AvailableModels>,
         RoutePolicy {
             routes,
             required_level,
-            probe_limit,
+            request_limit,
         }: RoutePolicy,
     ) -> Result<Self, String> {
-        let eligible = permitted_routes(catalog, routes, required_level)?;
-        let model =
-            eligible.first().cloned().ok_or("no enabled cloud route")?;
+        let (eligible, model) = if let Some(catalog) = catalog {
+            let eligible = permitted_routes(catalog, routes, required_level)?;
+            let model =
+                eligible.first().cloned().ok_or("no enabled cloud route")?;
+            (eligible, model)
+        } else {
+            // Pi needs a logical identity. Dispatch only ever uses the current
+            // physical routes and never sends a request to this identity.
+            (
+                Vec::new(),
+                Model::new(
+                    "flowy-workspace",
+                    "Flowy",
+                    Api::OpenaiCompletions,
+                    "flowy",
+                    DEFAULT_BASE_URL,
+                ),
+            )
+        };
         let http = flowy_http::configure_async(reqwest::Client::builder())
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
@@ -563,7 +608,7 @@ impl Gateway {
             priority: routes,
             required_level,
             routes: Mutex::new(eligible),
-            probe_limit,
+            request_limit,
             turns: Mutex::default(),
             streams: Arc::default(),
             attempts: OnceLock::new(),
@@ -575,7 +620,7 @@ impl Gateway {
     /// The host fences catalog updates by account and generation. Keep
     /// Pi's logical binding stable while the permitted physical models change.
     pub fn refresh_catalog(&self, catalog: &AvailableModels) {
-        if self.0.probe_limit.is_none() && !self.is_revoked() {
+        if !self.is_revoked() {
             let routes = permitted_routes(
                 catalog,
                 self.0.priority,
@@ -597,7 +642,11 @@ impl Gateway {
         self.check_owner()?;
         self.0
             .attempts
-            .set((harness.attempt_recorder(), harness.attempt_lookup()))
+            .set(WorkspaceAttempts {
+                current: harness.attempt_guard(),
+                record: harness.attempt_recorder(),
+                lookup: harness.attempt_lookup(),
+            })
             .map_err(|_| "account already bound to a workspace".into())
     }
 
@@ -606,9 +655,8 @@ impl Gateway {
         input_id: &str,
     ) -> Result<Vec<AttemptRef>, String> {
         self.check_owner()?;
-        let (_, lookup) =
-            self.0.attempts.get().ok_or("workspace unavailable")?;
-        let attempts = lookup(self.owner(), input_id)?;
+        let access = self.0.attempts.get().ok_or("workspace unavailable")?;
+        let attempts = (access.lookup)(self.owner(), input_id)?;
         self.check_owner()?;
         let expected = if input_id.contains('/') {
             input_id.to_string()
@@ -856,22 +904,25 @@ impl Gateway {
             else {
                 continue;
             };
+            let origin = binding.attempts.get().zip(run.as_ref()).filter(
+                |(_, (id, _))| {
+                    id.starts_with("chat/")
+                        || id.starts_with("work/")
+                        || id.starts_with("report/")
+                },
+            );
+            if let Some((access, (id, _))) = origin {
+                (access.current)(id).map_err(|_| "input no longer active")?;
+            }
             let turn = reserve(
                 &binding.turns,
-                binding.probe_limit,
+                binding.request_limit,
                 &model.id,
                 run.as_ref().map(|(name, token)| (name.as_str(), token)),
                 &inference,
             )?;
-            if let Some((record, _)) = binding.attempts.get()
-                && let Some((run_id, _)) = &run
-                && (run_id.starts_with("chat/")
-                    || run_id.starts_with("work/")
-                    || run_id.starts_with("report/"))
-            {
-                // A missing local mapping leaves this attempt unattributed.
-                // It must not cause a model replay or prevent useful work.
-                let _ = record(AttemptRef {
+            if let Some((access, (run_id, _))) = origin {
+                let saved = (access.record)(AttemptRef {
                     owner: binding.owner.clone(),
                     session: run_id.clone(),
                     turn_id: turn.clone(),
@@ -883,6 +934,12 @@ impl Gateway {
                         .and_then(|time| u64::try_from(time.as_millis()).ok())
                         .unwrap_or_default(),
                 });
+                // A failed attribution alone cannot justify a replay. Distinguish
+                // a storage failure from a revision lost during reservation.
+                if saved.is_err() {
+                    (access.current)(run_id)
+                        .map_err(|_| "input no longer active")?;
+                }
             }
             if self.is_revoked()
                 || signal.is_cancelled()
@@ -945,6 +1002,12 @@ impl Gateway {
                         message,
                         tokens.min(model.max_tokens),
                     );
+                    #[cfg(test)]
+                    let outcome = if binding.request_limit.is_some() {
+                        acceptance::call_shape(&turn, context, message, outcome)
+                    } else {
+                        outcome
+                    };
                     self.record(&turn, outcome);
                 }
                 let terminal = event.is_terminal();
@@ -999,6 +1062,13 @@ impl Gateway {
             stream_idle_timeout: Some(Duration::from_secs(45)),
             ..Default::default()
         };
+        #[cfg(test)]
+        if binding.request_limit.is_some() {
+            println!(
+                "live_transport {}",
+                json!({"turn":turn,"route":model.id})
+            );
+        }
         provider.stream_simple(model, context, &options).await
     }
 
@@ -1027,13 +1097,11 @@ impl Gateway {
                 return Err("unknown account attempt".into());
             }
         }
-        let pinned = self
-            .0
-            .probe_limit
-            .is_some()
-            .then_some(self.0.model.id.as_str());
+        let pinned =
+            (self.0.priority.len() == 1).then_some(self.0.model.id.as_str());
         let mut model = None::<String>;
-        let mut turns = Vec::with_capacity(ids.len());
+        let mut turns: Vec<Value> = Vec::with_capacity(ids.len());
+        let mut claimed = BTreeMap::<i64, usize>::new();
         let mut total = [0_i128; 3];
         let mut complete = !ids.is_empty();
         for id in ids {
@@ -1071,7 +1139,23 @@ impl Gateway {
                     continue;
                 }
             };
-            let amounts = reconcile(id, &usage, route);
+            let mut amounts = reconcile(id, &usage, route);
+            // A conflicting claim invalidates both attributions, even when
+            // the later receipt would itself fail the amount checks.
+            for call in usage.calls.iter().filter(|row| row.chat_id > 0) {
+                if let Some(&previous) = claimed.get(&call.chat_id) {
+                    let row = &mut turns[previous];
+                    row["reconciled"] = Value::Bool(false);
+                    for key in ["credits", "prompt_tokens", "completion_tokens"]
+                    {
+                        row[key] = Value::Null;
+                    }
+                    amounts = None;
+                }
+            }
+            for call in usage.calls.iter().filter(|row| row.chat_id > 0) {
+                claimed.entry(call.chat_id).or_insert(turns.len());
+            }
             if let Some(values) = amounts {
                 for (sum, value) in total.iter_mut().zip(values) {
                     *sum += i128::from(value);
@@ -1119,7 +1203,7 @@ fn completed_outcome(
     message: &AssistantMessage,
     limit: u64,
 ) -> Value {
-    let lane = if context.tools.iter().any(|t| t.name == "write") {
+    let lane = if context.tools.iter().any(|t| matches!(t.name.as_str(),"write"|"edit")) {
         "work"
     } else if context.tools.iter().any(|t| t.name == "chat_start") {
         "main"
@@ -1234,6 +1318,7 @@ fn reconcile(
         call.completion_tokens?,
     ];
     (usage.turn_id == id
+        && call.chat_id > 0
         && usage.call_count == Some(1)
         && matches_receipt(route, &call.model_name)
         && call.call_status.eq_ignore_ascii_case("success")
@@ -1244,7 +1329,10 @@ fn reconcile(
         .then_some([credits, prompt, completion])
 }
 
+#[cfg(test)]
+mod acceptance;
 mod billing;
+pub(crate) use billing::read_attribution;
 #[cfg(test)]
 mod billing_tests;
 #[cfg(test)]
@@ -1257,6 +1345,24 @@ mod tests {
     use super::*;
     use flowy_account::{CloudModel, TurnCreditUsageCall};
     use std::collections::HashSet;
+
+    #[test]
+    fn active_editing_without_a_second_write_is_still_work() {
+        let mut context = Context::new(Vec::new());
+        context.tools.push(rpi_ai::Tool {
+            name: "edit".into(),
+            description: String::new(),
+            parameters: json!({"type":"object"}).into(),
+            constrained_sampling: None,
+        });
+        let (model, _) = crate::fixture::sample();
+        let message =
+            AssistantMessage::empty(model.api, model.provider, model.id, 0);
+        assert_eq!(
+            completed_outcome(&context, &message, OUTPUT_LIMIT)["lane"],
+            "work"
+        );
+    }
 
     #[test]
     fn unavailable_calls_never_log_model_strings_or_assume_a_delivery() {
@@ -1475,6 +1581,7 @@ mod tests {
             call_count: Some(1),
             credits_consumed: Some(4),
             calls: vec![TurnCreditUsageCall {
+                chat_id: 1,
                 model_name: ROUTE.into(),
                 prompt_tokens: Some(20),
                 completion_tokens: Some(10),
@@ -1509,6 +1616,11 @@ mod tests {
         row.calls[0].credit_consumed = Some(4);
         row.calls[0].model_name = "deepseek-v4.1-flash".into();
         assert_eq!(reconcile("a", &row, ROUTE), None);
+        assert_eq!(reconcile("a", &row, CLOUD_ROUTES[0]), Some([4, 20, 10]));
+        assert_eq!(reconcile("a", &row, CLOUD_ROUTES[2]), None);
+        assert!(!matches_receipt(CLOUD_ROUTES[0], "deepseek-v4.1-flash "));
+        assert!(!matches_receipt(CLOUD_ROUTES[2], "deepseek-v4-flash"));
+        assert!(!matches_receipt("AIPC-extra", "extra"));
         row.calls[0].model_name = "another model".into();
         assert_eq!(reconcile("a", &row, ROUTE), None);
         row.calls.clear();

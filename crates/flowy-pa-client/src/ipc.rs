@@ -1,6 +1,9 @@
 //! Named desktop command boundary. The host owns one instance per authorized window.
 use crate::{
-    gateway, session::SessionGate, uploads::UploadError, usage::Usage,
+    gateway,
+    session::SessionGate,
+    uploads::UploadError,
+    usage::{Period, Usage},
     workspace,
 };
 use flowy_account::{AuthClient, AvailableModels};
@@ -34,6 +37,13 @@ enum Command {
     UploadOpen,
     Library,
     AssetOpen,
+    Schedules,
+    ScheduleSave,
+    BriefHistory,
+    BriefSettings,
+    BriefConfigure,
+    BriefGenerate,
+    BriefGet,
 }
 
 pub(crate) enum Failure {
@@ -45,6 +55,8 @@ pub(crate) enum Failure {
     Unavailable,
     NotFound,
     CursorExpired,
+    Changed(u64),
+    Unconfirmed,
     Input(InputError),
     Upload(UploadError),
 }
@@ -72,6 +84,8 @@ impl Failure {
             Self::Unavailable => ("UNAVAILABLE", "refresh"),
             Self::NotFound => ("NOT_FOUND", "refresh"),
             Self::CursorExpired => ("CURSOR_EXPIRED", "refresh"),
+            Self::Changed(_) => ("STALE_REVISION", "lookup"),
+            Self::Unconfirmed => ("UNCONFIRMED", "lookup"),
             Self::Upload(error) => (
                 error.code(),
                 match error {
@@ -98,6 +112,19 @@ impl Failure {
         let scope = match (&self, command) {
             (Self::StaleEpoch | Self::AuthRequired, _) => "session",
             (_, Command::Usage) => "usage",
+            (
+                _,
+                Command::BriefSettings
+                | Command::BriefConfigure
+                | Command::BriefGenerate
+                | Command::BriefGet,
+            ) => "app",
+            (
+                _,
+                Command::Schedules
+                | Command::ScheduleSave
+                | Command::BriefHistory,
+            ) => "app",
             (Self::NotFound, Command::Capabilities)
             | (
                 Self::Input(
@@ -121,6 +148,9 @@ impl Failure {
         };
         let mut error = json!({"code":code,"messageKey":format!("pa.error.{}",code.to_ascii_lowercase()),
             "scope":scope,"inputId":null,"taskId":null,"revision":null,"intake":"notApplicable","action":action});
+        if let Self::Changed(current) = self {
+            error["revision"] = json!(current.to_string());
+        }
         if let Self::Input(input) = self {
             error["intake"] = json!(input.intake());
             error["inputId"] = json!(body["inputId"].as_str().filter(|key| {
@@ -152,6 +182,16 @@ impl Failure {
 impl PaIpc {
     pub fn new(root: PathBuf) -> Self {
         Self::with_auth(root, AuthClient::from_env())
+    }
+
+    /// Bind the native host once. Only the committed notice ID crosses this
+    /// boundary. An error means its delivery acknowledgement is unknown.
+    #[must_use]
+    pub fn on_notification(
+        &self,
+        send: impl Fn(&str) -> Result<bool, String> + Send + Sync + 'static,
+    ) -> bool {
+        self.gate.workspace.notify.set(Box::new(send)).is_ok()
     }
 
     pub fn with_auth(root: PathBuf, auth: AuthClient) -> Self {
@@ -251,6 +291,45 @@ impl PaIpc {
     pub async fn pa_asset_open(&self, request: Value) -> Result<Value, String> {
         self.run(Command::AssetOpen, request).await
     }
+    pub async fn pa_schedules_get(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::Schedules, request).await
+    }
+    pub async fn pa_schedule_save(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::ScheduleSave, request).await
+    }
+    pub async fn pa_brief_history(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefHistory, request).await
+    }
+    pub async fn pa_brief_settings_get(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefSettings, request).await
+    }
+    pub async fn pa_brief_settings_save(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefConfigure, request).await
+    }
+    pub async fn pa_brief_generate(
+        &self,
+        request: Value,
+    ) -> Result<Value, String> {
+        self.run(Command::BriefGenerate, request).await
+    }
+    pub async fn pa_brief_get(&self, request: Value) -> Result<Value, String> {
+        self.run(Command::BriefGet, request).await
+    }
     pub async fn pa_upload_select<F>(
         &self,
         request: Value,
@@ -310,16 +389,23 @@ impl PaIpc {
             gate.register(
                 request["requestId"].as_str().ok_or("invalid request id")?,
             )?;
-            if matches!(
-                command,
-                Command::Begin
-                    | Command::Finish
-                    | Command::Logout
-                    | Command::InputSubmit
-                    | Command::Select
-                    | Command::Accept
-                    | Command::Cancel
-            ) && request.as_object().is_some_and(|object| object.len() != 4)
+            let scoped_usage = matches!(command, Command::Usage)
+                && request["body"].get("briefMessageId").is_some();
+            if (scoped_usage
+                || matches!(
+                    command,
+                    Command::Begin
+                        | Command::Finish
+                        | Command::Logout
+                        | Command::InputSubmit
+                        | Command::Select
+                        | Command::Accept
+                        | Command::Cancel
+                        | Command::BriefConfigure
+                        | Command::BriefGenerate
+                        | Command::ScheduleSave
+                ))
+                && request.as_object().is_some_and(|object| object.len() != 4)
             {
                 return Ok(command.reply(&request, Err(Failure::InvalidInput)));
             }
@@ -401,6 +487,15 @@ impl Command {
         let fields = body.as_object().ok_or(Failure::InvalidInput)?.len();
         let snapshot = || workspace.snapshot(gate, epoch);
         match self {
+            Self::BriefSettings => workspace.brief_settings(gate, epoch, body),
+            Self::BriefConfigure => {
+                workspace.configure_brief(gate, epoch, body)
+            }
+            Self::BriefGenerate => workspace.generate_brief(gate, epoch, body),
+            Self::BriefGet => workspace.get_brief(gate, epoch, body),
+            Self::Schedules => workspace.schedules(gate, epoch, body),
+            Self::ScheduleSave => workspace.save_schedule(gate, epoch, body),
+            Self::BriefHistory => workspace.brief_history(gate, epoch, body),
             Self::InputSubmit => {
                 let input = serde_json::from_value(body.clone())
                     .map_err(|_| Failure::Input(InputError::InvalidInput))?;
@@ -475,11 +570,35 @@ impl Command {
                 )
             }
             Self::Usage => {
-                if id(&body["period"])? != "month" {
-                    return Err(Failure::Unsupported);
+                let brief = body.get("briefMessageId");
+                if fields != 1 + usize::from(brief.is_some()) {
+                    return Err(Failure::InvalidInput);
                 }
-                let balance = gate.auth.credits_balance(token).ok();
-                Ok(json!(Usage::from_balance(balance)))
+                let period = match id(&body["period"])? {
+                    "month" => Period::Month,
+                    "days14" => Period::Days14,
+                    "all" => Period::All,
+                    _ => return Err(Failure::Unsupported),
+                };
+                if let Some(message) = brief {
+                    return workspace.brief_usage(
+                        gate,
+                        gate.store.root(),
+                        epoch,
+                        id(message)?,
+                        period,
+                    );
+                }
+                Ok(json!(
+                    Usage::read_details(
+                        &gate.auth,
+                        || gate.authorized(epoch),
+                        period,
+                        None
+                    )
+                    .map_err(|error| error.or_auth(Failure::AuthRequired))?
+                    .0
+                ))
             }
             Self::Capabilities => {
                 let task = body.get("taskId").ok_or(Failure::InvalidInput)?;
@@ -490,8 +609,12 @@ impl Command {
                     }
                 }
                 gate.authorized(epoch)?;
-                let catalog = gate.auth.available_models(token).ok();
-                Ok(capability_view(task, catalog.as_ref()))
+                let catalog = workspace.current_catalog(gate, epoch, token)?;
+                Ok(capability_view(
+                    task,
+                    catalog.as_ref(),
+                    workspace.web_search.is_some(),
+                ))
             }
             Self::Snapshot => {
                 if let Some(cursor) = body.get("cursor") {
@@ -505,13 +628,19 @@ impl Command {
     }
 }
 
-fn capability_view(task: &Value, catalog: Option<&AvailableModels>) -> Value {
+fn capability_view(
+    task: &Value,
+    catalog: Option<&AvailableModels>,
+    discovery: bool,
+) -> Value {
     let capabilities = catalog.map(gateway::capabilities);
+    // Both tools require a text route. Discovery is separately registered.
+    let fetch = capabilities.map(|(text, _)| text);
     json!({"taskId":task,"features":{
         "text":feature(capabilities.map(|(text,_)|text)),
         "vision":feature(capabilities.and_then(|(_,vision)|vision)),
         "upload":feature(Some(true)),"parseText":feature(Some(true)),
-        "search":feature(None),"fetch":feature(None)
+        "search":feature(if discovery{fetch}else{None}),"fetch":feature(fetch)
     }})
 }
 
@@ -569,7 +698,8 @@ mod tests {
         })).unwrap();
         let input = json!({"v":1,"requestId":uuid::Uuid::now_v7().to_string(),
             "epoch":uuid::Uuid::now_v7().to_string(),"body":{"taskId":"synthetic-task"}});
-        let view = capability_view(&input["body"]["taskId"], Some(&catalog));
+        let view =
+            capability_view(&input["body"]["taskId"], Some(&catalog), false);
         assert_eq!(view["features"]["text"]["state"], "available");
         assert_eq!(view["features"]["vision"]["state"], "denied");
         let response = Command::Capabilities.reply(&input, Ok(view));
