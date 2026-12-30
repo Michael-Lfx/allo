@@ -21,7 +21,7 @@ try {
   const url=server.resolvedUrls.local[0];
   const page=await browser.newPage({locale:"zh-CN"});
   page.setDefaultTimeout(8000);
-  const errors=[],opened=[],returned=[];
+  const errors=[],opened=[],returned=[],queries=[];
   page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",r=>{
     if(new URL(r.request().url()).origin===new URL(url).origin)return r.continue();
@@ -37,7 +37,8 @@ try {
       case "pa_snapshot_get":reply=data("D2");break;
       case "pa_messages_get":reply={items:[],nextCursor:null};break;
       case "pa_library_get":
-        reply={items:versions.map(({ref})=>({kind:"output",messageId:ref.parentId,ref})),nextCursor:null};
+        queries.push(body.query);
+        reply={items:body.query?[]:versions.map(({ref})=>({kind:"output",messageId:ref.parentId,ref})),nextCursor:null};
         break;
       case "pa_asset_open":
         opened.push(body);
@@ -65,10 +66,24 @@ try {
     await dialog.waitFor({state:"hidden"});
     returned.push(await chip.evaluate(node=>document.activeElement===node));
   }
+  await page.setViewportSize({width:360,height:800});
+  const library=page.locator(".library");
+  const input=library.getByRole("searchbox");
+  await input.fill("  无匹配  ");
+  await input.press("Enter");
+  await library.getByText("暂无匹配文件",{exact:true}).waitFor();
+  assert.equal(await library.getByRole("status").count(),1,"An empty query result must be announced");
+  assert.equal(await library.locator(".file-chip").count(),0);
+  assert.equal(await library.getByRole("search").count(),1);
+  assert.equal(await library.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+  await input.fill("");
+  await library.locator("button[type=submit]").click();
+  await library.locator(".file-chip").nth(1).waitFor();
+  assert.deepEqual(queries,[null,"无匹配",null]);
   assert.deepEqual(errors,[]);
   assert.deepEqual(opened,versions.map(({ref:{parentId,assetId}})=>({parentId,assetId})));
   assert.deepEqual(returned,[true,true],"Each closed preview must return focus to its exact version");
-  console.log("LIB01 same-name v2 and historical v1 exact reads, content, revision and focus PASS");
+  console.log("LIB01 same-name v2 and historical v1 exact reads, content, revision, focus, mobile search and empty state PASS");
 } finally {
   await browser.close();
   await server?.close();
