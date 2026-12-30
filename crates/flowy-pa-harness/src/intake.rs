@@ -265,6 +265,90 @@ impl Harness {
         }
     }
 
+    /// Prove that `task_id` is actively executing its exact current `revision`
+    /// for this user input: either at the input's recorded request revision,
+    /// or along an unbroken internal review send-back chain where each extra
+    /// revision carries exactly one review correction and no user request.
+    /// Stored receipt versions and receipt facts are never rewritten.
+    pub fn input_work_scope(
+        &self,
+        key: &str,
+        task_id: &str,
+        revision: u64,
+    ) -> bool {
+        if task_id.is_empty() || revision == 0 {
+            return false;
+        }
+        let Ok(db) = self.inner.store() else {
+            return false;
+        };
+        let Ok(Some(msg)) = db.message(key) else {
+            return false;
+        };
+        if msg.id != key
+            || !msg.is_input()
+            || msg.kind != InputKind::Message
+            || msg.wait_id.is_some()
+            || msg.task_id.as_deref().is_some_and(|id| id != task_id)
+        {
+            return false;
+        }
+        let Ok(task) = db.task(task_id) else {
+            return false;
+        };
+        if task.id != task_id
+            || task.is_application()
+            || task.private_action.is_some()
+            || task.revision != revision
+            || !matches!(task.status.as_str(), "queued" | "running")
+        {
+            return false;
+        }
+        // Already took this turn's receipt, or is queued to take it right now.
+        // Each web operation separately verifies `received == revision`.
+        let received_ok = task.received == revision
+            || (task.status == "queued"
+                && task.received.checked_add(1) == Some(revision));
+        let active = db
+            .active
+            .get(task_id)
+            .is_some_and(|token| !token.is_cancelled());
+        if !received_ok || !active {
+            return false;
+        }
+        let Ok(receipt) = Receipt::lookup(&db, &msg) else {
+            return false;
+        };
+        let Some(link) = receipt.links.iter().find(|l| l.task_id == task_id)
+        else {
+            return false;
+        };
+        let Ok(link_rev) = link.revision.parse::<u64>() else {
+            return false;
+        };
+        if link_rev == 0
+            || !task.requests.last().is_some_and(|r| {
+                r.parent == key && r.revision == Some(link_rev)
+            })
+            || !task
+                .requests
+                .iter()
+                .all(|r| r.revision.is_none_or(|v| (1..=link_rev).contains(&v)))
+        {
+            return false;
+        }
+        match link_rev.cmp(&revision) {
+            std::cmp::Ordering::Equal => task.feedback.is_empty(),
+            std::cmp::Ordering::Less => {
+                let steps = revision - link_rev;
+                !task.feedback.is_empty()
+                    && u64::try_from(task.feedback.len())
+                        .is_ok_and(|count| count == steps)
+            }
+            std::cmp::Ordering::Greater => false,
+        }
+    }
+
     pub fn input_submit(&self, input: Input) -> Result<Receipt, InputError> {
         self.input_submit_with_uploads(input, &[])
     }

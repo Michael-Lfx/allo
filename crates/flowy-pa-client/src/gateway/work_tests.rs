@@ -873,3 +873,65 @@ async fn a_tool_continuation_keeps_the_fallback_and_report_uses_main() {
         );
     }
 }
+
+#[test]
+fn text_only_work_session_lane_and_web_tool_flags_are_redacted() {
+    let (model, _) = crate::fixture::sample();
+    let message =
+        AssistantMessage::empty(model.api, model.provider, model.id, 0);
+    let tool = |name: &str| rpi_ai::Tool {
+        name: name.to_owned(),
+        description: String::new(),
+        parameters: json!({"type":"object"}).into(),
+        constrained_sampling: None,
+    };
+    let mut text_work = Context::new(vec![rpi_ai::Message::User(
+        rpi_ai::UserMessage::new("private user text".to_owned(), 0),
+    )]);
+    for name in ["request_input", "progress_report", "WebSearch", "WebFetch"] {
+        text_work.tools.push(tool(name));
+    }
+    let session = format!("work/{}/2", uuid::Uuid::now_v7());
+    assert_eq!(
+        completed_outcome(&text_work, &message, OUTPUT_LIMIT, Some(&session))["lane"],
+        "work"
+    );
+
+    let summary: rpi_ai::Message = serde_json::from_value(json!({
+        "role":"toolResult","toolCallId":"a","toolName":"execute_action","timestamp":1,
+        "isError":false,"content":[{"type":"text","text":"{}"}]
+    }))
+    .unwrap();
+    let summary = Context::new(vec![summary]);
+    assert_eq!(
+        completed_outcome(&summary, &message, OUTPUT_LIMIT, Some(&session))["lane"],
+        "work_summary"
+    );
+    let empty = Context::new(Vec::new());
+    assert_eq!(
+        completed_outcome(&empty, &message, OUTPUT_LIMIT, Some(&session))["lane"],
+        "probe"
+    );
+    let mut review = Context::new(Vec::new());
+    review.tools.push(tool("say"));
+    review.tools.push(tool("chat_send"));
+    let report_session = format!("report/{}/1", uuid::Uuid::now_v7());
+    assert_eq!(
+        completed_outcome(
+            &review,
+            &message,
+            OUTPUT_LIMIT,
+            Some(&report_session)
+        )["lane"],
+        "review"
+    );
+
+    let outcome =
+        acceptance::call_shape("work", &text_work, &message, json!({}));
+    assert_eq!(outcome["web_search_available"], true);
+    assert_eq!(outcome["web_fetch_available"], true);
+    assert!(!outcome.to_string().contains("private user text"));
+    let bare = acceptance::call_shape("work", &review, &message, json!({}));
+    assert_eq!(bare["web_search_available"], false);
+    assert_eq!(bare["web_fetch_available"], false);
+}
