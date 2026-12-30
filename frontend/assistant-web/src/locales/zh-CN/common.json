@@ -1,5 +1,7 @@
 {
   "message": {
+    "code": "代码",
+    "copyCode": "复制代码",
     "copy": "复制消息",
     "copied": "已复制",
     "details": "消息详情"
@@ -45,7 +47,7 @@
   "unconfirmed": "等待工作区数据",
   "balance": "当前余额",
   "partial": "已知小计",
-  "compose": "输入消息…",
+  "compose": "发消息",
   "send": "发送",
   "older": "查看更早的消息",
   "retryRead": "重新读取消息",

@@ -1,5 +1,7 @@
 {
   "message": {
+    "code": "Code",
+    "copyCode": "Copy code",
     "copy": "Copy message",
     "copied": "Copied",
     "details": "Message details"
@@ -45,7 +47,7 @@
   "unconfirmed": "Waiting for workspace data",
   "balance": "Current balance",
   "partial": "Known subtotal",
-  "compose": "Write a message…",
+  "compose": "Message",
   "send": "Send",
   "older": "Earlier messages",
   "retryRead": "Reload messages",
