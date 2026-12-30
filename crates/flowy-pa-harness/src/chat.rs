@@ -541,13 +541,13 @@ impl Store {
     pub(super) fn task(&self, key: &str) -> Outcome<Task> {
         one(&self.db, "SELECT body FROM task_chat WHERE id=?", [key])
     }
-    pub(super) fn ready(&self, limit: usize) -> Outcome<Vec<String>> {
+    pub(super) fn ready(&self) -> Outcome<Vec<String>> {
         let mut statement=self.db.prepare(
             "SELECT id FROM task_chat WHERE json_extract(body,'$.status')='queued'
-             ORDER BY json_extract(body,'$.queue_position'),rowid LIMIT ?"
+             ORDER BY json_extract(body,'$.queue_position'),rowid"
         ).map_err(err)?;
         statement
-            .query_map([limit], |row| row.get(0))
+            .query_map([], |row| row.get(0))
             .map_err(err)?
             .collect::<Result<_, _>>()
             .map_err(err)

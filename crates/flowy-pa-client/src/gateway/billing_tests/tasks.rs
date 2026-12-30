@@ -274,7 +274,7 @@ pub(in crate::gateway) async fn check_reopened(
             );
             assert_eq!(sample["data"], reference["response"]["data"]);
             let event = json!({"caseId":case,"command":"pa_usage_get","response":sample});
-            println!("\npa_workspace_case={event}");
+            println!("\npa_scenario_case={event}");
         }
         println!(
             "task_projection local={} unassigned={leftover} shares={} cold={} model_requests=0",

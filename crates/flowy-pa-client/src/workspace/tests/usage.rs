@@ -99,7 +99,7 @@ async fn the_billing_calendar_separates_debits_from_calls_and_keeps_gaps() {
             .is_ok_and(|running| running.is_none())
     );
     check_contract("UC05A", &body, &reply);
-    emit("UC05A", "pa_usage_get", &reply);
+    emit_scenario("UC05A", "pa_usage_get", &reply);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -144,7 +144,7 @@ async fn task_usage_does_not_guess_a_local_title_or_open_an_empty_workspace() {
             .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
     );
     check_contract("UC08A", &body, &reply);
-    emit("UC08A", "pa_usage_get", &reply);
+    emit_scenario("UC08A", "pa_usage_get", &reply);
 }
 
 #[tokio::test]
@@ -231,7 +231,7 @@ async fn an_unverified_calendar_does_not_turn_an_empty_series_into_zero_days() {
     )
     .await;
     check_contract("UC05B", &body, &reply);
-    emit("UC05B", "pa_usage_get", &reply);
+    emit_scenario("UC05B", "pa_usage_get", &reply);
     let mut conflicting = daily();
     conflicting[2]["startTime"] = json!("2028-02-17T00:00:00+09:00");
     conflicting[2]["endTime"] = json!("2028-03-01T15:22:01+09:00");

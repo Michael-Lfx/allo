@@ -514,6 +514,14 @@ mod tests {
         reply["data"].clone()
     }
     fn emit(case: &str, command: &str, reply: &Value) {
+        println!("\npa_workspace_case={}", record(case, command, reply));
+    }
+    // The shared workspace suite has a closed list of case IDs. Additional
+    // scenarios carry the same envelope but are checked independently.
+    fn emit_scenario(case: &str, command: &str, reply: &Value) {
+        println!("\npa_scenario_case={}", record(case, command, reply));
+    }
+    fn record(case: &str, command: &str, reply: &Value) -> String {
         let line = json!({"caseId":case,"command":command,"response":reply})
             .to_string();
         for secret in [
@@ -528,12 +536,13 @@ mod tests {
         ] {
             assert!(!line.contains(secret))
         }
-        println!("\npa_workspace_case={line}");
+        line
     }
     mod actions;
     mod answers;
     mod brief;
     mod calendar;
+    mod capacity;
     mod catalog;
     mod locations;
     mod sources;

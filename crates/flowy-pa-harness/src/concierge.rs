@@ -1,5 +1,5 @@
 use super::{Inner, Message, Outcome, Task, live, pi, work};
-use rpi_agent::AgentTool;
+use rpi_agent::{AgentTool, StreamFn};
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Weak,
@@ -209,11 +209,25 @@ enum Selection {
 }
 
 #[derive(Default)]
+enum LimitNotice {
+    #[default]
+    None,
+    Published,
+    InContext,
+}
+
+#[derive(Default)]
+struct MainActions {
+    selection: Selection,
+    limit: LimitNotice,
+}
+
+#[derive(Default)]
 pub(super) struct Effects {
     spoken: AtomicBool,
     direct_answer: AtomicBool,
     lookup_failed: AtomicBool,
-    selection: std::sync::Mutex<Selection>,
+    main: std::sync::Mutex<MainActions>,
     changed: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
@@ -221,17 +235,17 @@ impl Effects {
     pub(super) fn may_start_action(&self) -> bool {
         !self.spoken.load(Ordering::Acquire)
             && !self.lookup_failed.load(Ordering::Acquire)
-            && self.selection.lock().is_ok_and(|state| {
-                !matches!(*state, Selection::Required { .. })
-            })
+            && self.selection_resolved()
+    }
+
+    fn selection_resolved(&self) -> bool {
+        self.main.lock().is_ok_and(|state| {
+            !matches!(state.selection, Selection::Required { .. })
+        })
     }
 
     fn responded(&self) -> bool {
-        if !self
-            .selection
-            .lock()
-            .is_ok_and(|state| !matches!(*state, Selection::Required { .. }))
-        {
+        if !self.selection_resolved() {
             return false;
         }
         self.spoken.load(Ordering::Acquire)
@@ -245,6 +259,24 @@ fn chat_context(message: &Message) -> Value {
         "origin":message.origin, "text":message.text, "status":message.status,
         "upload_count":message.upload_ids.len(), "file_count":message.assets.len()
     })
+}
+
+fn includes_limit(messages: &[rpi_ai::Message]) -> bool {
+    for message in messages.iter().rev() {
+        let rpi_ai::Message::ToolResult(result) = message else {
+            break;
+        };
+        if result.tool_name != "chat_start" || result.is_error {
+            continue;
+        }
+        let text = rpi_ai::Content::text_only(&result.content, "");
+        if serde_json::from_str::<Value>(&text)
+            .is_ok_and(|r| r["error"] == "task_limit" && r["applied"] == false)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn respond(
@@ -308,8 +340,22 @@ async fn respond(
         prompt =
             prompt.with_reference(json!({"attachments":items}).to_string());
     }
+    let send = live(inner)?.stream.clone();
+    let observed = effects.clone();
+    let stream: StreamFn = Arc::new(move |model, ctx, opts| {
+        // A tool batch can include an answer composed before the rejection.
+        // Only a later request carrying the receipt can account for it.
+        if let Ok(mut actions) = observed.main.lock()
+            && matches!(actions.limit, LimitNotice::Published)
+            && includes_limit(&ctx.messages)
+        {
+            actions.limit = LimitNotice::InContext;
+        }
+        send(model, ctx, opts)
+    });
     converse(
         inner,
+        stream,
         system,
         prompt,
         tools,
@@ -323,19 +369,16 @@ async fn respond(
 // result. Neither path is allowed to dispatch a second action on reminder.
 async fn converse(
     inner: &Weak<Inner>,
+    stream: StreamFn,
     system: String,
     prompt: pi::Input,
     tools: Vec<Arc<dyn AgentTool>>,
     session: String,
     accepted: impl Fn() -> bool + Send,
 ) -> Outcome<()> {
-    let (model, stream, signal) = {
+    let (model, signal) = {
         let host = live(inner)?;
-        (
-            host.model.clone(),
-            host.stream.clone(),
-            host.cancel.child_token(),
-        )
+        (host.model.clone(), host.cancel.child_token())
     };
     let reply = pi::run(
         model.clone(),
@@ -492,10 +535,11 @@ fn main_action(
     effects: &Effects,
 ) -> Outcome<String> {
     let host = live(weak)?;
-    let mut selection = effects
-        .selection
+    let mut actions = effects
+        .main
         .lock()
-        .map_err(|_| "selection unavailable")?;
+        .map_err(|_| "main actions unavailable")?;
+    let MainActions { selection, limit } = &mut *actions;
     if let Selection::Required { target, withheld } = &mut *selection {
         // A single assistant response may contain both a start and a
         // premature acknowledgement. Keep the correction turn alive.
@@ -535,13 +579,24 @@ fn main_action(
             "next":"No task was created. End this turn. Never claim this action succeeded."
         }).to_string());
     }
-    let receipt = dispatch(&host, parent, name, &args)?;
+    if name == "say" && matches!(limit, LimitNotice::Published) {
+        return Ok(json!({"applied":false,"error":"premature_reply",
+            "next":"The task limit is already visible. This message was not sent. Answer any independent question now, without repeating the acknowledgement."}).to_string());
+    }
+    if name == "say"
+        && matches!(limit, LimitNotice::InContext)
+        && !matches!(args["kind"].as_str(), Some("answer" | "clarification"))
+    {
+        return Ok(json!({"applied":false,"error":"already_notified","next":"The task limit was already shown. Do not repeat the acknowledgement."}).to_string());
+    }
+    let receipt = dispatch(&host, parent, name, &args, limit)?;
     match name {
         "say" => {
             effects.spoken.store(true, Ordering::Release);
-            effects
-                .direct_answer
-                .store(args["kind"] == "answer", Ordering::Release);
+            effects.direct_answer.store(
+                matches!(limit, LimitNotice::None) && args["kind"] == "answer",
+                Ordering::Release,
+            );
         }
         "chat_read" | "chat_list" => {}
         _ => {
@@ -556,6 +611,10 @@ fn main_action(
                         target: args["task"].as_str().map(str::to_owned),
                         withheld: false,
                     };
+                } else if result["error"] == "task_limit"
+                    && matches!(*selection, Selection::Required { .. })
+                {
+                    *selection = Selection::Corrected;
                 }
                 return Ok(receipt);
             }
@@ -637,6 +696,7 @@ fn dispatch(
     parent: &str,
     name: &str,
     args: &Value,
+    limit: &mut LimitNotice,
 ) -> Outcome<String> {
     let mut db = host.store()?;
     let depth = args
@@ -687,8 +747,25 @@ fn dispatch(
                 return Ok(summary(t).to_string());
             }
             if started.len() >= 4 {
+                if matches!(limit, LimitNotice::None) {
+                    let input =
+                        db.message(parent)?.ok_or("missing user input")?;
+                    let text = if input
+                        .text
+                        .chars()
+                        .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+                    {
+                        "本轮已创建 4 项任务。第五项未创建，超出的任务没有排队，请另发消息交办。"
+                    } else {
+                        "Four tasks were created. The fifth and any additional tasks were not queued or started. Please request them in another message."
+                    };
+                    let mut notice = Message::reply(parent, text, vec![]);
+                    notice.turn_id = input.turn_id;
+                    db.add(&notice)?;
+                }
+                *limit = LimitNotice::Published;
                 return Ok(json!({"applied":false,"error":"task_limit",
-                    "next":"Tell the user this task was not created. Four tasks are the maximum per input. Do not retry or claim it is queued."}).to_string());
+                    "next":"The user has been notified. Further tasks were not created or queued. Do not retry or repeat the acknowledgement."}).to_string());
             }
             let mut task = Task::first(parent, title, brief);
             task.chat_reply = reply;
@@ -854,17 +931,13 @@ pub(super) fn resume_stopped(task: &mut Task) {
 }
 
 pub(super) fn launch(host: &Arc<Inner>, db: &mut super::chat::Store) {
-    const MAX_WORK: usize = 4;
-    if db.active.len() >= MAX_WORK || host.cancel.is_cancelled() {
+    if host.cancel.is_cancelled() {
         return;
     }
-    let Ok(ready) = db.ready(MAX_WORK) else {
+    let Ok(ready) = db.ready() else {
         return;
     };
     for key in ready {
-        if db.active.len() >= MAX_WORK {
-            break;
-        }
         if db.active.contains_key(&key) {
             continue;
         }
@@ -1005,8 +1078,10 @@ async fn report(
         });
         tools.push(pi::tool(name, description, fields, enqueue));
     }
+    let stream = live(inner)?.stream.clone();
     converse(
         inner,
+        stream,
         system,
         prompt.into(),
         tools,
@@ -1212,13 +1287,17 @@ fn finish_report(
 mod tests {
     use super::{Task, needs_reminder, resume_stopped, summary};
 
-    #[tokio::test]
-    async fn only_a_published_reply_closes_new_commissions_for_that_input() {
-        // No await between calls: use the real sequential dispatch and
-        // persisted replies, without giving a provider a turn.
-        let root = tempfile::tempdir().unwrap();
-        let h = crate::Harness::open(
-            root.path(),
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn before_poll(
+        root: &std::path::Path,
+        calls: Arc<AtomicUsize>,
+    ) -> crate::Harness {
+        crate::Harness::open(
+            root,
             "local",
             rpi_ai::Model::new(
                 "local",
@@ -1227,10 +1306,93 @@ mod tests {
                 "local",
                 "",
             ),
-            std::sync::Arc::new(|_, _, _| panic!("no model call expected")),
+            Arc::new(move |_, _, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                panic!("unexpected model call")
+            }),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn reaching_the_start_limit_does_not_block_an_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let h = before_poll(root.path(), Arc::default());
+        let weak = Arc::downgrade(&h.inner);
+        let source = h.submit("分别写五份计划，第一项再加一天").unwrap();
+        let turn = super::Effects::default();
+        let run = |name, args| {
+            let result =
+                super::main_action(&weak, &source, name, args, &turn).unwrap();
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()
+        };
+        let start = |n| {
+            run(
+                "chat_start",
+                serde_json::json!({"title":"计划","brief":format!("第{n}组")}),
+            )
+        };
+        let first = start(1);
+        for n in 2..=4 {
+            assert!(start(n)["id"].is_string());
+        }
+        assert_eq!(start(5)["error"], "task_limit");
+        assert_eq!(start(1)["id"], first["id"]);
+        let target =
+            serde_json::json!({"task":first["id"],"message":"再加一天"});
+        let edit = run("chat_send", target.clone());
+        assert_eq!(edit["id"], first["id"]);
+        assert_eq!(run("chat_send", target)["revision"], edit["revision"]);
+        let s = h.snapshot().unwrap();
+        assert_eq!(s.tasks.len(), 4);
+        assert_eq!(s.tasks[0].requests.len(), 2);
+        assert_eq!(s.tasks[0].requests[1].brief, "再加一天");
+        assert!(s.tasks[1..].iter().all(|t| t.requests.len() == 1));
+    }
+
+    #[tokio::test]
+    async fn reopening_before_work_receipt_never_replays_the_task() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let open = || before_poll(root.path(), calls.clone());
+        let h = open();
+        let input = "整理行程";
+        let id = h.submit(input).unwrap();
+        // Commit a real Main tool action before yielding to the first worker.
+        super::main_action(
+            &std::sync::Arc::downgrade(&h.inner),
+            &id,
+            "chat_start",
+            serde_json::json!({"title":"行程","brief":input}),
+            &super::Effects::default(),
         )
         .unwrap();
-        let weak = std::sync::Arc::downgrade(&h.inner);
+        let pending = &h.snapshot().unwrap().tasks[0];
+        assert_eq!(pending.status, "queued");
+        assert_eq!(pending.received, 0);
+        drop(h);
+        let h = open();
+        let saved = h.input_get(&id).unwrap();
+        assert_eq!(saved.links.len(), 1);
+        assert_eq!(saved.links[0].task_id, pending.id);
+        assert_eq!(saved.links[0].received, "0");
+        assert_eq!(h.submit_once(&id, input).unwrap(), id);
+        tokio::task::yield_now().await;
+        let s = h.snapshot().unwrap();
+        assert_eq!(s.tasks.len(), 1);
+        assert_eq!(s.tasks[0].id, pending.id);
+        assert_eq!(s.tasks[0].status, "interrupted");
+        assert_eq!(s.tasks[0].received, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn only_a_published_reply_closes_new_commissions_for_that_input() {
+        // No await between calls: use the real sequential dispatch and
+        // persisted replies, without giving a provider a turn.
+        let root = tempfile::tempdir().unwrap();
+        let h = before_poll(root.path(), Arc::default());
+        let weak = Arc::downgrade(&h.inner);
         let id = h.submit("两份独立的文档").unwrap();
         let turn = super::Effects::default();
         let run =
