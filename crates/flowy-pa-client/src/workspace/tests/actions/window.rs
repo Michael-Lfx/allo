@@ -531,7 +531,7 @@ async fn application_window() {
     };
     let w = Window::open(seed, Mode::Single).await;
     let emit = |body: Value| {
-        println!("app_frame={body}");
+        println!("\napp_frame={body}");
         std::io::stdout().flush().unwrap();
     };
     let server = w.account.try_clone().unwrap();

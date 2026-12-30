@@ -296,7 +296,7 @@ async fn usage_window() {
     let pair = publish_pair(root.path()).await;
     let (pa, epoch, listener) = login(root.path(), user).await;
     let emit = |value: Value| {
-        println!("app_frame={value}");
+        println!("\napp_frame={value}");
         std::io::stdout().flush().unwrap();
     };
     emit(json!({"epoch":epoch}));
@@ -397,7 +397,7 @@ async fn two_identical_briefs_use_only_their_own_calls_across_reopen() {
             );
             no_request(&listener);
             println!(
-                "brief_usage_wire {}",
+                "\nbrief_usage_wire {}",
                 json!({"request":query,"response":reply})
             );
         }
