@@ -43,7 +43,7 @@ const metric = z.object({ state: id, value: decimal.nullable() }).transform(({st
   return z.NEVER;
 });
 const usage = z.object({
-  scope: z.literal("personal"), period: z.literal("month"),
+  scope: z.literal("personal"), period: z.enum(["month","days14","all"]),
   timeZone: id.nullable(), asOf: z.iso.datetime({offset: true}).nullable(),
   balance: metric, spent: metric, inputTokens: metric, outputTokens: metric, cachedTokens: metric,
 });
@@ -127,12 +127,13 @@ export function decode(command: string, response: unknown) {
 
 // The caller tracks the latest request by object, serializing identity operations.
 export function currentReply(command: string, raw: unknown, request: {
-  epoch: string | null, requestId: string, body: {taskId?: string | null}
+  epoch: string | null, requestId: string, body: {taskId?: string | null;period?:unknown}
 }, activeEpoch: string | null, latestRequestId: string) {
   if (request.epoch !== activeEpoch || request.requestId !== latestRequestId) return null;
   const echo = header.parse(raw);
   if (echo.requestId !== request.requestId || echo.epoch !== activeEpoch) return null;
   const reply = decode(command, raw);
+  if (reply.ok && "period" in reply.data && reply.data.period !== request.body.period) return null;
   if (reply.ok && "features" in reply.data && reply.data.taskId !== (request.body.taskId ?? null)) return null;
   return reply;
 }

@@ -49,7 +49,9 @@ try {
       case "pa_logout":signedIn=false;value=fixture("L3");break;
       case "pa_capabilities_get":value={...fixture("M1"),taskId:body.taskId};break;
       case "pa_snapshot_get":value=fixture("H1");break;
-      case "pa_usage_get":value=data;break;
+      case "pa_usage_get":
+        value=body.period==="all"?{...data,period:"all",spent:{state:"partial",value:"71234567890123456"}}:data;
+        break;
       case "pa_messages_get":value={items:body.taskId?[]:[{taskId:null,messageId:"m-b1",turnId:null,replyTo:null,
         origin:"user",text:locale==="en"?"Plan three days in Shenzhen.":"安排深圳三日行程。",uploadIds:[],assets:[],
         createdAt:data.asOf}],nextCursor:null};break;
@@ -96,6 +98,8 @@ try {
   await capture("usage");
   const periods=page.locator(".usage-dashboard [role=group]").first().locator("button");
   await periods.last().click();
+  await page.getByText("71234567890123456",{exact:true}).waitFor();
+  await page.getByText(/已知小计|Partial/).first().waitFor();
   assert.equal(await page.locator(".recharts-line").count(),0);
   await periods.first().click();
   await page.locator(".usage-dashboard [role=group]").last().locator("button").last().click();

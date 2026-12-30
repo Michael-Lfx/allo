@@ -61,6 +61,18 @@ for(const early of [true,false]){
    }
    await page.click('a[href="#/usage"]');
    await page.getByText("0",{exact:true}).waitFor();
+   if(workspace){
+     for(const [label,period] of [["近 14 天","days14"],["全部时间","all"]]){
+       await page.getByRole("button",{name:label,exact:true}).click();
+       await page.locator(".usage-dashboard progress").waitFor({state:"detached"});
+       const receipt=history.filter(r=>r.name==="pa_usage_get").at(-1);
+       assert.equal(receipt.period,period);
+       assert.equal(receipt.echo,period);
+       assert.equal(await page.locator(".usage-cards output").innerText(),"0");
+       assert.equal(await page.locator(".usage-cards strong").first().innerText(),"—");
+     }
+     await page.getByRole("button",{name:"本月",exact:true}).click();
+   } else assert.equal(await page.getByRole("button",{name:"近 14 天"}).count(),0);
    await page.click(".account-link");
    await page.locator("footer button").first().click();
    const retry=page.getByText("重试退出清理",{exact:true});
@@ -116,7 +128,7 @@ function windowsPort(){
   };
 }
 function record(name,request,{reply,stored}) {
-  return {name,epoch:request.epoch,next:reply.data?.epoch,code:reply.error?.code,stored};
+  return {name,period:request.body?.period,echo:reply.data?.period,epoch:request.epoch,next:reply.data?.epoch,code:reply.error?.code,stored};
 }
 function simulatedPort(){
   const cases=JSON.parse(readFileSync("docs/contract-v1.examples.json","utf8")).cases;

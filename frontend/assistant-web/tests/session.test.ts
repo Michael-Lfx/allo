@@ -566,3 +566,45 @@ test("MB01 historical sources need the latest matching waiting task, revision an
   expect(app.targetTask).toBeUndefined();
   app.stop();
 });
+
+test("UC05 period-specific totals never reuse monthly data, even on a late reply",async()=>{
+  const {app,port,replies,calls}=harness();
+  await app.start();
+  const month=app.view.usage;
+  const send=port.send;
+  const periods:string[]=[];
+  port.send=async(name,envelope)=>{
+    if(name==="pa_usage_get") periods.push(String(envelope.body.period));
+    return send(name,envelope);
+  };
+  replies.pa_usage_get=()=>data("U1");
+  expect(await app.readUsagePeriod("days14")).toBeUndefined();
+  let late!:(value:unknown)=>void;
+  replies.pa_usage_get=()=>new Promise(resolve=>late=resolve);
+  const first=app.readUsagePeriod("days14");
+  replies.pa_usage_get=()=>({...data("U1"),period:"days14",spent:{state:"complete",value:"0"}});
+  expect((await app.readUsagePeriod("days14"))?.spent.value).toBe("0");
+  late({...data("U1"),period:"days14"});
+  expect(await first).toBeUndefined();
+  replies.pa_usage_get=()=>({...data("U1"),period:"all",spent:{state:"partial",value:"450"}});
+  expect((await app.readUsagePeriod("all"))?.spent).toEqual({state:"partial",value:"450"});
+  expect(app.view.usage).toBe(month);
+  expect(periods).toEqual(["days14","days14","days14","all"]);
+  replies.pa_usage_get=()=>new Promise(resolve=>late=resolve);
+  const old=app.readUsagePeriod("all");
+  app.stop();
+  late({...data("U1"),period:"all"});
+  expect(await old).toBeUndefined();
+  const total=calls.length;
+  expect(await app.readUsagePeriod("days14")).toBeUndefined();
+  expect(calls.length).toBe(total);
+});
+
+test("UC04 identity-only account view never requests additional periods",async()=>{
+  const {port,calls}=harness();
+  const app=new SessionController(port,"p0");
+  await app.start();
+  expect(await app.readUsagePeriod("all")).toBeUndefined();
+  expect(calls.filter(c=>c==="pa_usage_get")).toHaveLength(1);
+  app.stop();
+});

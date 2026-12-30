@@ -1,10 +1,10 @@
-import {useContext,useState} from "react";
+import {useContext,useEffect,useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Button} from "@flowy/design-system";
 import {LineChart,Line,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import type {SessionController} from "../assistant-api/session";
-import {DetailContext,full,type Period} from "./model";
+import {DetailContext,full,type Period,type Usage} from "./model";
 import {figures,localDay,series,shares} from "./metrics";
 import {UsageSummaryView} from "./UsageSummaryView";
 
@@ -16,25 +16,41 @@ export function ProjectDashboard({app}:{app:SessionController}) {
   const context=useContext(DetailContext);
   const {usage,session,snapshot}=app.view;
   const data=context && context.epoch===session?.epoch?context.periods[period]:undefined;
-  const today=localDay(new Date().toISOString(),usage?.timeZone??null);
+  const [result,setResult]=useState<{epoch:string;period:Period;value?:Usage}>();
+  const epoch=session?.epoch;
+  const remote=app.phase==="p1" && period!=="month" && !data && !!epoch;
+  useEffect(()=>{
+    setResult(undefined);
+    if(!remote || !epoch)return;
+    let live=true;
+    void app.readUsagePeriod(period).then(value=>{
+      if(live && app.view.session?.epoch===epoch)setResult({epoch,period,value});
+    });
+    return ()=>{live=false;};
+  },[app,epoch,period,remote]);
+  const selected=remote && result?.epoch===epoch && result?.period===period?result:undefined;
+  const totals=period==="month"?usage:data?.totals??selected?.value;
+  const current=selected?.value??usage;
+  const today=localDay(new Date().toISOString(),current?.timeZone??null);
   const points=data?series(data.keys,data[metric],today):[];
   const parts=data?shares(data.sources.map(s=>full(s.spent)),data.complete):null;
   const empty=<p>{t("empty")}</p>;
   return <article className="usage-dashboard">
     <h1>{t("title")}</h1>
-    <div role="group" aria-label={t("period")}>
+    {app.phase==="p1" && <div role="group" aria-label={t("period")}>
       {(["days14","month","all"] as const).map(key=>
         <Button key={key} variant={period===key?"default":"ghost"} aria-pressed={period===key}
           onClick={()=>setPeriod(key)}>{t(key)}</Button>)}
-    </div>
+    </div>}
+    {remote && !selected && <progress aria-label={t("period")}/>}
     {period==="all" && !data?.complete && <p>{t("limited")}</p>}
-    <UsageSummaryView current={usage} totals={period==="month"?usage:data?.totals} period={period}/>
+    <UsageSummaryView current={current} totals={totals} period={period}/>
     <h2>{t("trend")}</h2>
     <div role="group" aria-label={t("trend")}>
       {(["spent","tokens"] as const).map(key=><Button key={key} variant="outline"
         aria-pressed={metric===key} onClick={()=>setMetric(key)}>{t(key)}</Button>)}
     </div>
-    <p>{t(metric==="spent"?"charged":"called")} · {usage?.timeZone??"—"}</p>
+    <p>{t(metric==="spent"?"charged":"called")} · {current?.timeZone??"—"}</p>
     {points.some(p=>p.exact!==null)?<ResponsiveContainer width="100%" height={200} minWidth={0}>
       <LineChart data={points} margin={{left:12,right:18,top:14}}>
         <XAxis dataKey="key" tickFormatter={key=>points.find(p=>p.key===key)?.today?t("today"):key} minTickGap={22}/>

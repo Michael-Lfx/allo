@@ -380,7 +380,7 @@ export class SessionController {
   private async read<C extends keyof typeof success>(command:C, body:Record<string,unknown>): Promise<Data<C>|undefined> {
     const gen = this.generation;
     const {envelope,result} = request(this.port,command,this.epoch,body);
-    const key=JSON.stringify([command,body.taskId]);
+    const key=JSON.stringify([command,body.taskId,body.period]);
     this.latest.set(key,envelope.requestId);
     let raw;
     try { raw = await result; }
@@ -400,6 +400,15 @@ export class SessionController {
       throw Error(reply.error.code);
     }
     return reply.data as Data<C>;
+  }
+  async readUsagePeriod(period:"days14"|"all") {
+    if (this.phase!=="p1" || this.view.session?.state!=="signedIn" || !this.epoch || this.exiting) return;
+    try {
+      return await this.read("pa_usage_get",{period});
+    } catch {
+      // A failed read must not replace the monthly projection or affect chat.
+      return undefined;
+    }
   }
   private async snapshotPages(restart=true):Promise<Data<"pa_snapshot_get">|undefined> {
     const gen=this.generation;

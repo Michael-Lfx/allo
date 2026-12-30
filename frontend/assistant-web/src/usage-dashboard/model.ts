@@ -5,7 +5,7 @@ export type Usage=NonNullable<SessionController["view"]["usage"]>;
 export type Period="month"|"days14"|"all";
 type Amounts=Pick<Usage,"spent"|"inputTokens"|"outputTokens"|"cachedTokens">;
 
-// Presentation input only. The v1 transport currently supplies monthly totals.
+// Presentation input only. The transport supplies period totals, not daily series or attribution.
 export type Details={
   totals:Amounts;
   complete:boolean;
