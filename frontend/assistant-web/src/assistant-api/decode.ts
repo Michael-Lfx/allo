@@ -42,7 +42,23 @@ const metric = z.object({ state: id, value: decimal.nullable() }).transform(({st
   ctx.addIssue({code: "custom", message: "Inconsistent usage metric"});
   return z.NEVER;
 });
+const trend = z.object({
+  from: z.iso.date().nullable(),
+  days: z.array(z.object({ day:z.iso.date(), spent:metric, totalTokens:metric })).max(31),
+}).refine(({from, days}) => {
+  if (from === null) return days.length === 0;
+  return days.length > 0 && days.every(({day}, index) =>
+    Date.parse(day) === Date.parse(from) + index * 86_400_000);
+});
+const amounts = z.object({ calls:metric, spent:metric });
+const taskUsage = z.object({
+  items: z.array(amounts.extend({
+    taskId:id, sharePercent:z.string().regex(/^(?:100|[1-9]?[0-9])$/).nullable(),
+  })).max(16),
+  unassigned: amounts,
+}).refine(({items}) => new Set(items.map(item => item.taskId)).size === items.length);
 const usage = z.object({
+  trend: trend.optional(), taskUsage: taskUsage.optional(),
   scope: z.literal("personal"), period: z.enum(["month","days14","all"]),
   timeZone: id.nullable(), asOf: z.iso.datetime({offset: true}).nullable(),
   balance: metric, spent: metric, inputTokens: metric, outputTokens: metric, cachedTokens: metric,
@@ -127,13 +143,20 @@ export function decode(command: string, response: unknown) {
 
 // The caller tracks the latest request by object, serializing identity operations.
 export function currentReply(command: string, raw: unknown, request: {
-  epoch: string | null, requestId: string, body: {taskId?: string | null;period?:unknown}
+  epoch: string | null, requestId: string, body: {taskId?: string | null;period?:unknown;detail?:unknown;briefMessageId?:unknown}
 }, activeEpoch: string | null, latestRequestId: string) {
   if (request.epoch !== activeEpoch || request.requestId !== latestRequestId) return null;
   const echo = header.parse(raw);
   if (echo.requestId !== request.requestId || echo.epoch !== activeEpoch) return null;
   const reply = decode(command, raw);
-  if (reply.ok && "period" in reply.data && reply.data.period !== request.body.period) return null;
+  if (reply.ok && "period" in reply.data) {
+    const {period, detail} = request.body;
+    if (reply.data.period !== period) return null;
+    if (detail !== undefined && (Object.keys(request.body).length !== 2 ||
+        (detail !== "trend" && detail !== "tasks"))) return null;
+    if ((detail === "trend") !== (reply.data.trend !== undefined) ||
+        (detail === "tasks") !== (reply.data.taskUsage !== undefined)) return null;
+  }
   if (reply.ok && "features" in reply.data && reply.data.taskId !== (request.body.taskId ?? null)) return null;
   return reply;
 }

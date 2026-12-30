@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { checkSource } from "./boundaries";
 import { decode } from "../assistant-web/src/assistant-api/decode";
 
-const cases = JSON.parse(readFileSync("docs/contract-v1.examples.json", "utf8")).cases;
+const examples = JSON.parse(readFileSync("docs/contract-v1.examples.json", "utf8"));
+const cases = examples.cases;
 function sample(id: string) {
   return structuredClone(cases.find((item: {caseId:string}) => item.caseId === id));
 }
@@ -79,3 +80,21 @@ test("PV02 only latest matching request in current epoch may affect the view", (
     expect(accept(request.epoch)).toBeNull();
   }
 });
+
+for (const {caseId, request, response} of [...examples.usageTrendCases, ...examples.usageTaskCases]) {
+  test("U2 preserves only matching usage detail " + caseId, () => {
+    const accept = (body = request.body, raw = response) =>
+      api.currentReply("pa_usage_get", raw, {...request, body}, request.epoch, request.requestId);
+    expect(accept()).toEqual(response);
+    const {period, detail} = request.body;
+    expect(accept({period})).toBeNull();
+    expect(accept({period, detail: detail === "trend" ? "tasks" : "trend"})).toBeNull();
+    expect(accept({period, detail, briefMessageId:"other"})).toBeNull();
+    expect(accept({...request.body, period:"wrong"})).toBeNull();
+    expect(accept(request.body, {...response, epoch:"old"})).toBeNull();
+    expect(accept(request.body, {...response, requestId:"other"})).toBeNull();
+    const data = structuredClone(response.data);
+    delete data[detail === "trend" ? "trend" : "taskUsage"];
+    expect(accept(request.body, {...response, data})).toBeNull();
+  });
+}

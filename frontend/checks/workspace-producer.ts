@@ -1,8 +1,16 @@
-import {decode,type success} from "../assistant-web/src/assistant-api/decode";
+import {isDeepStrictEqual} from "node:util";
+import {currentReply,decode,type success} from "../assistant-web/src/assistant-api/decode";
 
 // The case names come from the controlled PaIpc producers, not from the
 // examples document. Only the cancellation race permits two case names.
+const usageRequests = {
+  UC05A:{period:"days14", detail:"trend"}, UC05B:{period:"all", detail:"trend"},
+  UC08A:{period:"days14", detail:"tasks"}, UC08B:{period:"month", detail:"tasks"},
+  UC08C:{period:"month", detail:"tasks"},
+} as const;
 const names={
+  UC05A:"pa_usage_get", UC05B:"pa_usage_get", UC08A:"pa_usage_get",
+  UC08B:"pa_usage_get", UC08C:"pa_usage_get",
   F1:"pa_upload_select",F2:"pa_upload_accept",F3:"pa_upload_get",F4:"pa_upload_cancel",
   F5:"pa_input_submit",F6:"pa_messages_get",F7:"pa_library_get",F8:"pa_upload_open",
   B1:"pa_input_submit",B2:"pa_input_get",B3:"pa_input_submit","B3-STALE":"pa_input_submit",
@@ -32,6 +40,12 @@ export function workspaceProjections(output:string) {
     verify(Object.hasOwn(names,key) && names[key]===raw.command && !rows.has(key),"case list");
     try {rows.set(key,decode(names[key],raw.response));}
     catch {throw Error("P1 invalid workspace response "+key);}
+    if (Object.hasOwn(usageRequests,key)) {
+      const body = usageRequests[key as keyof typeof usageRequests];
+      const {epoch,requestId} = raw.response;
+      const reply = currentReply(names[key],raw.response,{epoch,requestId,body},epoch,requestId);
+      verify(reply?.ok && isDeepStrictEqual(reply.data,raw.response.data),key+" usage detail");
+    }
     seen.push(raw.caseId);
   }
   for(const key of Object.keys(names) as Case[])verify(rows.has(key),key);
