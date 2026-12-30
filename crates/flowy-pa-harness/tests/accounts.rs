@@ -913,8 +913,8 @@ async fn a_private_attempt_survives_settlement_without_refreshing_the_view() {
 
 #[derive(Default)]
 struct Load {
-    held: [Notify; 6],
-    starts: [AtomicUsize; 6],
+    held: [Notify; 9],
+    starts: [AtomicUsize; 9],
     rejected: AtomicUsize,
     live: std::sync::Mutex<Vec<(usize, tokio_util::sync::CancellationToken)>>,
     peak: AtomicUsize,
@@ -939,13 +939,13 @@ fn load_stream(load: Arc<Load>) -> StreamFn {
             .unwrap();
         let tool = |name: &str, args| Content::tool_call(name, name, args);
         if has("write") {
-            // The queue slot belongs to the initial brief. The latest user
+            // The worker index belongs to the initial brief. The latest user
             // message may be a distinct answer to the task's question.
             let Some(Message::User(first)) = context.messages.first() else {
                 panic!("missing original brief")
             };
             let rpi_ai::UserContent::Text(brief) = &first.content else {
-                panic!("missing slot number")
+                panic!("missing worker index")
             };
             if input == "周五" {
                 assert_eq!(brief, "0");
@@ -1005,6 +1005,9 @@ fn load_stream(load: Arc<Load>) -> StreamFn {
             } else {
                 match (input, count) {
                     ("一轮五件", n) if n < 5 => create(&n.to_string()),
+                    ("再交办四件", n) if n < 4 => {
+                        create(&(n + 4).to_string())
+                    }
                     ("闰年二月和进度", 0) => {
                         tool("chat_list", json!({}))
                     }
@@ -1020,7 +1023,7 @@ fn load_stream(load: Arc<Load>) -> StreamFn {
                         .unwrap();
                         tool(
                             "say",
-                            json!({"text":format!("29天，末项{}",tasks[4]["status"].as_str().unwrap()), "kind":"answer"}),
+                            json!({"text":format!("29天，末项{}",tasks.as_array().unwrap().last().unwrap()["status"].as_str().unwrap()), "kind":"answer"}),
                         )
                     }
                     (_, 0) => create(input),
@@ -1043,7 +1046,14 @@ async fn one_main_input_can_start_at_most_four_distinct_tasks() {
     let s = observe(&h, |s| s.messages[0].status == "done").await;
     assert_eq!(s.tasks.len(), 4);
     assert_eq!(load.rejected.load(Ordering::SeqCst), 1);
-    assert!(s.messages.iter().any(|m| m.text == "第五项未创建"));
+    let notices: Vec<_> = s
+        .messages
+        .iter()
+        .filter(|m| m.reply_to.as_ref() == Some(&key))
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].text.contains("第五项未创建"));
+    assert!(notices[0].text.contains("没有排队"));
     assert_eq!(h.submit_once(&key, "一轮五件").unwrap(), key);
     assert_eq!(h.input_get(&key).unwrap().links.len(), 4);
     assert_eq!(load.starts[4].load(Ordering::SeqCst), 0);
@@ -1051,13 +1061,20 @@ async fn one_main_input_can_start_at_most_four_distinct_tasks() {
     observe(&h, |s| s.tasks.len() == 5).await;
 }
 
-async fn saturate(h: &Harness, load: &Load) -> Snapshot {
-    for n in 0..5 {
+async fn hold_separate_tasks(
+    h: &Harness,
+    load: &Load,
+    count: usize,
+) -> Snapshot {
+    for n in 0..count {
         h.submit(&n.to_string()).unwrap();
     }
     observe(h, |s| {
-        s.tasks.len() == 5
-            && load.starts[..4]
+        s.tasks.len() == count
+            && s.tasks
+                .iter()
+                .all(|t| t.status == "running" && t.received == 1)
+            && load.starts[..count]
                 .iter()
                 .all(|n| n.load(Ordering::SeqCst) == 1)
     })
@@ -1065,12 +1082,32 @@ async fn saturate(h: &Harness, load: &Load) -> Snapshot {
 }
 
 #[tokio::test]
-async fn fifth_work_waits_without_blocking_main_and_starts_once_on_release() {
+async fn independent_turns_do_not_share_a_start_budget_or_block_main() {
     let dir = directory();
     let load = Arc::new(Load::default());
     let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
-    let initial = saturate(&h, &load).await;
-    let queued = std::time::Instant::now();
+    let mut count = 0;
+    for (text, expected) in [("一轮五件", 4), ("再交办四件", 4), ("8", 1)]
+    {
+        let input = h.submit(text).unwrap();
+        count += expected;
+        let view = observe(&h, |s| {
+            s.tasks.len() == count
+                && s.tasks
+                    .iter()
+                    .all(|t| t.received == 1 && t.status == "running")
+                && load.starts[..count]
+                    .iter()
+                    .all(|n| n.load(Ordering::SeqCst) == 1)
+        })
+        .await;
+        assert_eq!(h.input_get(&input).unwrap().links.len(), expected);
+        assert_eq!(
+            view.tasks.iter().filter(|t| t.source == input).count(),
+            expected
+        );
+    }
+    let start = std::time::Instant::now();
     let progress = h.submit("闰年二月和进度").unwrap();
     let s = observe(&h, |s| {
         s.messages
@@ -1078,25 +1115,21 @@ async fn fifth_work_waits_without_blocking_main_and_starts_once_on_release() {
             .any(|m| m.reply_to.as_ref() == Some(&progress))
     })
     .await;
-    let fifth = &s.tasks[4];
-    let response = queued.elapsed();
-    println!("work-overflow {}", json!(fifth.status));
-    assert_eq!(fifth.status, "queued");
-    assert_eq!(fifth.received, 0);
-    assert_eq!(fifth.id, initial.tasks[4].id);
-    assert!(s.messages.iter().any(|m| m.text == "29天，末项queued"));
-    assert_eq!(load.starts[4].load(Ordering::SeqCst), 0);
-    load.held[1].notify_one();
-    observe(&h, |s| {
-        s.tasks[4].received == 1 && load.starts[4].load(Ordering::SeqCst) == 1
-    })
-    .await;
+    let response = start.elapsed();
+    assert!(
+        s.messages
+            .iter()
+            .any(|m| m.reply_to.as_ref() == Some(&progress)
+                && m.text == "29天，末项running")
+    );
+    assert_eq!(load.rejected.load(Ordering::SeqCst), 1);
     let peak = load.peak.load(Ordering::SeqCst);
     println!(
         "work-load {}",
-        json!({"peak":peak,"queuedObservedUs":queued.elapsed().as_micros(),"mainResponseUs":response.as_micros()})
+        json!({"peak":peak,"mainResponseUs":response.as_micros()})
     );
-    assert_eq!(peak, 4);
+    assert_eq!(peak, count);
+    assert!(load.starts.iter().all(|n| n.load(Ordering::SeqCst) == 1));
 }
 
 #[tokio::test]
@@ -1104,20 +1137,32 @@ async fn a_persisted_queue_survives_reopen_without_resend() {
     let dir = directory();
     let load = Arc::new(Load::default());
     let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
-    let initial = saturate(&h, &load).await;
-    let last = &initial.tasks[4];
-    assert_eq!(last.status, "queued");
-    assert_eq!(last.received, 0);
+    let initial = hold_separate_tasks(&h, &load, 1).await;
+    let task = &initial.tasks[0];
+    h.input_submit(control(task, "pause")).unwrap();
+    let paused = h.snapshot().unwrap();
+    let resume = control(&paused.tasks[0], "resume");
+    // The current-thread runtime cannot poll the resumed turn until we yield.
+    let saved = h.input_submit(resume.clone()).unwrap();
+    assert_eq!(saved.disposition, Some("queued"));
+    let queued = h.snapshot().unwrap();
+    assert_eq!(queued.tasks[0].status, "queued");
+    assert_eq!(queued.tasks[0].received, 1);
+    assert_eq!(queued.tasks[0].revision, 2);
     drop(h);
     let calls = Arc::new(AtomicUsize::new(0));
     let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
-    let receipt = h.input_get(&last.source).unwrap();
-    assert_eq!(receipt.links[0].task_id, last.id);
-    assert_eq!(receipt.links[0].received, "0");
+    let receipt = h.input_get(&resume.input_id).unwrap();
+    assert_eq!(receipt.links[0].task_id, task.id);
+    assert_eq!(receipt.links[0].received, "1");
+    assert_eq!(receipt.links[0].revision, "2");
+    assert_eq!(h.input_submit(resume).unwrap(), receipt);
     let s = h.snapshot().unwrap();
-    assert_eq!(s.tasks[4].id, last.id);
-    assert_eq!(s.tasks[4].status, "interrupted");
+    assert_eq!(s.tasks.len(), 1);
+    assert_eq!(s.tasks[0].id, task.id);
+    assert_eq!(s.tasks[0].status, "interrupted");
     tokio::task::yield_now().await;
+    assert_eq!(load.starts[0].load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
@@ -1231,21 +1276,13 @@ async fn app_storage_scope_rollback_and_cursor_survive_restart() {
 }
 
 #[tokio::test]
-async fn application_work_waits_for_a_shared_slot_and_never_restarts() {
+async fn application_work_stays_private_and_starts_once_while_other_tasks_run()
+{
     use flowy_pa_harness::{AppWorkRequest, AppWorkState};
     let dir = directory();
     let load = Arc::new(Load::default());
     let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
-    for n in 0..4 {
-        h.submit(&n.to_string()).unwrap();
-    }
-    observe(&h, |s| {
-        s.tasks.len() == 4
-            && load.starts[..4]
-                .iter()
-                .all(|n| n.load(Ordering::SeqCst) == 1)
-    })
-    .await;
+    hold_separate_tasks(&h, &load, 4).await;
     let gate = Arc::new(Gate::default());
     let calls = Arc::new(AtomicUsize::new(0));
     h.register_work_resolver(Arc::new({
@@ -1284,10 +1321,10 @@ async fn application_work_waits_for_a_shared_slot_and_never_restarts() {
         tokio::task::yield_now().await;
         assert_eq!(store.start_work(&job).unwrap(), saved);
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(h.snapshot().unwrap().tasks.len(), 4);
-    load.held[1].notify_one();
     gate.wait().await;
+    let snapshot = h.snapshot().unwrap();
+    assert_eq!(snapshot.tasks.len(), 4);
+    assert!(snapshot.tasks.iter().all(|t| t.status == "running"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(store.lookup_work(&job).unwrap(), Some(saved));
     drop(h);
@@ -1418,11 +1455,11 @@ fn control(
 }
 
 #[tokio::test]
-async fn pause_releases_a_slot_and_resume_is_subject_to_capacity() {
+async fn pause_and_resume_only_restart_the_selected_task() {
     let dir = directory();
     let load = Arc::new(Load::default());
     let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
-    let initial = saturate(&h, &load).await;
+    let initial = hold_separate_tasks(&h, &load, 5).await;
     let pause = control(&initial.tasks[0], "pause");
     h.input_submit(pause.clone()).unwrap();
     let state = observe(&h, |s| {
@@ -1433,12 +1470,16 @@ async fn pause_releases_a_slot_and_resume_is_subject_to_capacity() {
     h.input_submit(control(&state.tasks[0], "resume")).unwrap();
     assert_eq!(h.snapshot().unwrap().tasks[0].status, "queued");
     assert_eq!(load.starts[0].load(Ordering::SeqCst), 1);
-    load.held[1].notify_one();
     observe(&h, |s| {
         s.tasks[0].status == "running"
             && load.starts[0].load(Ordering::SeqCst) == 2
     })
     .await;
+    assert!(
+        load.starts[1..5]
+            .iter()
+            .all(|n| n.load(Ordering::SeqCst) == 1)
+    );
 }
 
 fn question_stream(name: &'static str) -> StreamFn {
@@ -1666,7 +1707,7 @@ async fn stopping_is_scoped_and_never_closes_the_main_chat() {
     let dir = directory();
     let load = Arc::new(Load::default());
     let h = open(dir.path(), FIRST, load_stream(load.clone())).unwrap();
-    let s = saturate(&h, &load).await;
+    let s = hold_separate_tasks(&h, &load, 5).await;
     let stop = control(&s.tasks[0], "stop");
     let receipt = h.input_submit(stop.clone()).unwrap();
     assert_eq!(receipt.disposition, None);
@@ -2286,8 +2327,7 @@ async fn approvals_do_not_survive_refusal_revision_revocation_or_another_scope()
     }
 }
 #[tokio::test]
-async fn waits_release_the_slot_and_neither_answer_nor_approval_skips_the_queue()
- {
+async fn waits_are_local_and_approval_is_rechecked_before_execution() {
     for (approval, revoke) in [(false, false), (true, false), (true, true)] {
         let dir = directory();
         let load = Arc::new(Load::default());
@@ -2327,8 +2367,9 @@ async fn waits_release_the_slot_and_neither_answer_nor_approval_skips_the_queue(
         gate.wait().await;
         observe(&h, |s| {
             s.tasks.len() == 5
-                && s.tasks[4].received == 0
-                && s.tasks[0..4].iter().all(|t| t.status == "running")
+                && s.tasks
+                    .iter()
+                    .all(|t| t.status == "running" && t.received == 1)
         })
         .await;
         gate.finish().await;
@@ -2347,10 +2388,10 @@ async fn waits_release_the_slot_and_neither_answer_nor_approval_skips_the_queue(
         assert_eq!(h.snapshot().unwrap().tasks[0].status, "queued");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(load.starts[0].load(Ordering::SeqCst), 0);
+        // Revoke synchronously before this runtime can poll the approved turn.
         if revoke {
             enabled.store(false, Ordering::SeqCst);
         }
-        load.held[1].notify_one();
         observe(&h, |s| {
             s.tasks[0].status
                 == if revoke {
@@ -2363,6 +2404,16 @@ async fn waits_release_the_slot_and_neither_answer_nor_approval_skips_the_queue(
         })
         .await;
         h.input_submit(input).unwrap();
+        assert!(
+            h.snapshot().unwrap().tasks[1..]
+                .iter()
+                .all(|t| t.status == "running")
+        );
+        assert!(
+            load.starts[1..5]
+                .iter()
+                .all(|n| n.load(Ordering::SeqCst) == 1)
+        );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             usize::from(approval && !revoke)

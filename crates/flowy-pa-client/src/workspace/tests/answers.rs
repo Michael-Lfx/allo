@@ -64,7 +64,7 @@ async fn chat_answer_is_visible_through_both_public_histories_without_a_phantom_
     let row = task(&reply["data"], parent);
     assert_eq!(row["revision"], row["received"]);
     assert_eq!(row.get("latest"), Some(&Value::Null));
-    emit("message-task", "pa_snapshot_get", &reply);
+    emit_scenario("message-task", "pa_snapshot_get", &reply);
     let again = data(pa.pa_input_submit(request(&epoch, goal)).await.unwrap());
     assert_eq!(again["messageId"], *parent);
     assert_eq!(again["links"].as_array().unwrap().len(), 1);
@@ -96,7 +96,7 @@ async fn chat_answer_is_visible_through_both_public_histories_without_a_phantom_
         assert_eq!(msg["assets"], json!([]));
         assert!(msg["turnId"].is_string());
         turns.push(msg["turnId"].clone());
-        emit(case, "pa_messages_get", &page);
+        emit_scenario(case, "pa_messages_get", &page);
     }
     assert_eq!(turns[0], turns[1]);
     let library = pa
