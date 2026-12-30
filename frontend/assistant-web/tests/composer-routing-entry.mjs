@@ -16,9 +16,10 @@ const files = {
   pick: (...args) => events.push(["pick", ...args]),
 };
 const app = {
+  selectTask: id => window.selected = id,
   files, drafts: new Map(), loadFeatures() {},
-  view: { snapshot: { tasks: [{ taskId: "task", revision:"2", state:"running" }] } },
-  features: target => ({ text: {state:"available"}, upload:{state:target ? "unavailable" : "available"} }),
+  view: { snapshot: { tasks: [{ taskId: "task", title:"Test", received:"2", revision:"2", state:"running" }] } },
+  features: target => ({ text: {state:"available"}, upload:{state:target || window.revoked ? "unavailable" : "available"} }),
 };
 const queue = {
   subscribe, get() {}, answered: () => false, submit: intent => events.push(["submit", intent]),
