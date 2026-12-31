@@ -362,7 +362,7 @@ pub(super) fn live_progress_entries(
         {
             continue;
         }
-        entries.push(json!({
+        let mut entry = json!({
             "task": task.id,
             "title": task.title,
             "version": {
@@ -372,7 +372,15 @@ pub(super) fn live_progress_entries(
             "status": task.status,
             "changes": item.changes,
             "delivered": false,
-        }));
+        });
+        if task.scheduled_run().is_some_and(|run| {
+            run.report == crate::chat::schedule::ReportPolicy::WhenItMatters
+        }) {
+            entry["report"] = json!(
+                crate::chat::schedule::ReportPolicy::WhenItMatters.as_str()
+            );
+        }
+        entries.push(entry);
     }
     entries
 }
@@ -1179,7 +1187,7 @@ fn handle_decision_at(
         return true;
     }
 
-    if review.stale && matches!(action, "say" | "chat_send") {
+    if review.stale && matches!(action, "say" | "chat_send" | "silence") {
         // A public response is not proof of a particular task effect.
         // Reconsider the result via Superseded re-check, never rerun Work.
         review.decision_outcome = Some(RowOutcome::Superseded);

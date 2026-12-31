@@ -1,5 +1,5 @@
 use super::{Inner, Message, Outcome, Task, live, pi, work};
-use crate::chat::schedule::ScheduleInput;
+use crate::chat::schedule::{ReportPolicy, ScheduleInput};
 use jiff::{Timestamp, tz::TimeZone};
 use rpi_agent::{AgentTool, StreamFn};
 use serde_json::{Value, json};
@@ -25,6 +25,58 @@ const REMINDER: &str = "<reminder>Your last turn ended with text outside say, so
 fn needs_reminder(text: &str) -> bool {
     let word = text.trim().replace(['`', '*', '_', '.', '!'], "");
     !word.is_empty() && !word.eq_ignore_ascii_case("done")
+}
+
+fn is_strict_done(text: &str) -> bool {
+    text.trim() == "done"
+}
+
+fn is_when_it_matters_run(task: &Task) -> bool {
+    task.scheduled_run()
+        .is_some_and(|run| run.report == ReportPolicy::WhenItMatters)
+}
+
+fn has_unresolved_inputs(
+    db: &super::chat::Store,
+    task: &Task,
+) -> Outcome<bool> {
+    Ok(task.pending_input.is_some()
+        || db
+            .conversation_since(task.target())?
+            .iter()
+            .any(|m| m.reply_to.is_none() && m.status == "interrupted"))
+}
+
+fn can_silence_scheduled_reply(
+    db: &super::chat::Store,
+    task: &Task,
+) -> Outcome<bool> {
+    if task.archived
+        || task.is_application()
+        || !task.is_origin_here()
+        || !db.is_main_owned(task)?
+        || task.status != "pending_report"
+        || !is_when_it_matters_run(task)
+        || task.active_scheduled_run_binding().is_none()
+        || task.chat_result().is_err()
+        || has_unresolved_inputs(db, task)?
+    {
+        return Ok(false);
+    }
+    if db
+        .reply_update(task)?
+        .is_some_and(|u| !u.allow_reply || u.allow_document)
+    {
+        return Ok(false);
+    }
+    Ok(db.message(task.target())?.is_some_and(|source| {
+        source.is_input()
+            && source.task_id.as_ref().is_none_or(|id| id == &task.id)
+    }))
+}
+
+fn schedule_authorized(host: &Inner, task: &Task) -> bool {
+    super::schedules::is_run_authorized(host, task)
 }
 
 pub enum Turn {
@@ -448,7 +500,8 @@ async fn respond(
         },
         || effects.responded(),
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 struct TurnSpec {
@@ -466,7 +519,7 @@ async fn converse(
     inner: &Weak<Inner>,
     spec: TurnSpec,
     accepted: impl Fn() -> bool + Send,
-) -> Outcome<()> {
+) -> Outcome<Option<String>> {
     let model = live(inner)?.model.clone();
     let reply = pi::run(
         model.clone(),
@@ -497,8 +550,9 @@ async fn converse(
             spec.session,
         )
         .await?;
+        return Ok(None);
     }
-    Ok(())
+    Ok(Some(reply.text))
 }
 
 pub fn param<'a>(args: &'a Value, key: &str) -> Outcome<&'a str> {
@@ -1162,7 +1216,7 @@ fn scheduled_start_receipt(
     receipt["scheduleSaved"] = json!(true);
     receipt["executionAuthorized"] = json!(false);
     receipt["note"] = json!(
-        "Saved schedule only; task is waiting for schedule and still requires separate independent execution authorization. No run started and no payment is authorized. when_it_matters report filtering is not yet in effect."
+        "Saved schedule only; task is waiting for schedule and still requires separate independent execution authorization. No run started and no payment is authorized. With when_it_matters, Main reviews every authorized run and may stay silent in main chat only for completed no-change plain-text reply_in_chat runs (never file deliverables, waits, approvals, or format changes)."
     );
     let dup_note = if deduped {
         " This is the already-saved task for the same commission; nothing new was created."
@@ -1170,7 +1224,7 @@ fn scheduled_start_receipt(
         ""
     };
     receipt["next"] = json!(format!(
-        "Schedule saved only on the original task, now in schedule-wait (status paused). Nothing was started, run, or authorized, and no paid execution can start automatically; separate independent execution authorization from the guardian/host is still required. Acknowledge with say that only the schedule was saved and separate execution authorization is still needed — never say it has started, is running, or is authorized.{dup_note} when_it_matters is policy only and its report filtering is not yet in effect."
+        "Schedule saved only on the original task, now in schedule-wait (status paused). Nothing was started, run, or authorized, and no paid execution can start automatically; separate independent execution authorization from the guardian/host is still required. Acknowledge with say that only the schedule was saved and separate execution authorization is still needed — never say it has started, is running, or is authorized.{dup_note} With when_it_matters, Main reviews every authorized run and may stay silent in main chat only for completed no-change plain-text reply_in_chat runs (never promise silence for file deliverables, waits, approvals, or format changes)."
     ));
     Ok(receipt.to_string())
 }
@@ -1566,6 +1620,11 @@ fn dispatch(
                     // An interrupted writer is not replayed.
                     let file = review_file(&t)?;
                     drop(db);
+                    if t.is_scheduled_revision()
+                        && !schedule_authorized(host, &t)
+                    {
+                        return Err("schedule authorization unavailable".into());
+                    }
                     if let Some(copy) = file {
                         super::assets::open(&host.root, copy)?;
                     }
@@ -1579,6 +1638,8 @@ fn dispatch(
                         || latest.report != t.report
                         || latest.chat_reply != t.chat_reply
                         || latest.staged != t.staged
+                        || (t.is_scheduled_revision()
+                            && !latest.same_scheduled_binding(&t))
                     {
                         return Err("report superseded".into());
                     }
@@ -1683,7 +1744,7 @@ async fn report(
         return Err("review cancelled".into());
     }
     let (key, revision, attempt) = target;
-    let (task, recent, original, update, live_progress) = {
+    let (task, recent, original, update, live_progress, can_silence) = {
         let host = live(inner)?;
         let db = host.store()?;
         let task = db.task(key)?;
@@ -1709,8 +1770,12 @@ async fn report(
         let update = db.reply_update(&task)?;
         let live_progress =
             event_loop::live_progress_entries(&db, &other_progress, Some(key));
+        let can_silence = can_silence_scheduled_reply(&db, &task)?;
         drop(db);
-        (task, recent, original, update, live_progress)
+        if task.is_scheduled_revision() && !schedule_authorized(&host, &task) {
+            return Err("schedule authorization unavailable".into());
+        }
+        (task, recent, original, update, live_progress, can_silence)
     };
     let unanswered: Vec<_> = recent
         .iter()
@@ -1719,6 +1784,9 @@ async fn report(
         .collect();
     let mut facts = json!({"task":key,"title":task.title,"requests":task.requests,
         "unresolved_inputs":unanswered,"answer":task.report,"files":task.staged,"corrections":task.feedback.len()});
+    if is_when_it_matters_run(&task) {
+        facts["report"] = json!(ReportPolicy::WhenItMatters.as_str());
+    }
     if let Some(request) = original {
         facts["reply_in_chat"] = request;
         if let Some(u) = &update {
@@ -1763,7 +1831,11 @@ async fn report(
         verdict["properties"]["text"]["description"] = json!(
             "Omit when approving the original answer. For a gap, quote the unmet requirement, or leave empty."
         );
-        "Approve publication of the entire original Work answer with complete=true and no text. Never rewrite the answer here. Verify the answer covers the bound original goal (reply_in_chat.goal and request), not just the delivery instruction or a progress milestone, and is not a private draft or an unmet file request. For an update follow update.allow_reply and update.reply_for. For a gap use complete=false, or send a private correction with chat_send."
+        if can_silence {
+            "Approve publication of the entire original Work answer with complete=true and no text. Never rewrite the answer here. Verify the answer covers the bound original goal (reply_in_chat.goal and request), not just the delivery instruction or a progress milestone, and is not a private draft or an unmet file request. For an update follow update.allow_reply and update.reply_for. For a gap use complete=false, or send a private correction with chat_send. When <task_events>.report is \"when_it_matters\" and this run brings no new information or issue to share, do not call say: end this review with only the exact lowercase plain text done."
+        } else {
+            "Approve publication of the entire original Work answer with complete=true and no text. Never rewrite the answer here. Verify the answer covers the bound original goal (reply_in_chat.goal and request), not just the delivery instruction or a progress milestone, and is not a private draft or an unmet file request. For an update follow update.allow_reply and update.reply_for. For a gap use complete=false, or send a private correction with chat_send."
+        }
     } else {
         "This is the only way the guardian hears you. End this review with one user-facing message. complete=true publishes the finished file. complete=false stops here, with no file, no correction request and no work continuing. For a fix the task can make, choose chat_send instead if available."
     };
@@ -1814,7 +1886,7 @@ async fn report(
         return Err("review cancelled".into());
     }
     let stream = live(inner)?.stream.clone();
-    converse(
+    let initial_reply = converse(
         inner,
         TurnSpec {
             stream,
@@ -1822,11 +1894,60 @@ async fn report(
             prompt: prompt.into(),
             tools,
             session: format!("report/{key}/{revision}"),
-            signal: cancel,
+            signal: cancel.clone(),
         },
         || decided.load(Ordering::Acquire),
     )
-    .await
+    .await?;
+    if !cancel.is_cancelled()
+        && !decided.load(Ordering::Acquire)
+        && initial_reply.as_deref().is_some_and(is_strict_done)
+    {
+        let host = live(inner)?;
+        let (candidate, allow_silence) = {
+            let db = host.store()?;
+            match db.task(key) {
+                Ok(t)
+                    if t.id == key
+                        && t.revision == revision
+                        && t.review_attempt == attempt
+                        && t.status == "pending_report" =>
+                {
+                    let allow =
+                        can_silence_scheduled_reply(&db, &t).unwrap_or(false);
+                    (Some(t), allow)
+                }
+                _ => (None, false),
+            }
+        };
+        if let Some(t) = candidate
+            && t.is_scheduled_revision()
+        {
+            if !schedule_authorized(&host, &t) {
+                return Err("schedule authorization unavailable".into());
+            }
+            if allow_silence {
+                // Hold the same store lock as submission through enqueue so a
+                // durable user request already on disk always precedes silence.
+                let _store = host.store()?;
+                if !cancel.is_cancelled()
+                    && !decided.swap(true, Ordering::AcqRel)
+                {
+                    host.incoming
+                        .send(Turn::Decision {
+                            batch_id,
+                            task: key.to_owned(),
+                            revision,
+                            attempt,
+                            action: "silence",
+                            args: Value::Null,
+                        })
+                        .map_err(|_| "main chat unavailable".to_owned())?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // The model can identify a gap. Only the committed action tells the user
@@ -1907,8 +2028,8 @@ fn finish_report(
     args: &Value,
 ) -> Outcome<Option<()>> {
     let (key, revision, attempt) = target;
-    let mut db = host.store()?;
-    let mut current = db.task(key)?;
+    let db = host.store()?;
+    let current = db.task(key)?;
     if current.id != key
         || current.archived
         || current.revision != revision
@@ -1931,6 +2052,48 @@ fn finish_report(
         {
             return Err("cannot send back this result".into());
         }
+        let (mut db, mut current) = if current.is_scheduled_revision() {
+            let checked = current;
+            drop(db);
+            if host.cancel.is_cancelled()
+                || !schedule_authorized(host, &checked)
+            {
+                return Err("schedule authorization unavailable".into());
+            }
+            let db = host.store()?;
+            let latest = db.task(key)?;
+            if host.cancel.is_cancelled()
+                || latest.id != key
+                || latest.archived
+                || latest.revision != revision
+                || latest.status != "pending_report"
+                || latest.review_attempt != attempt
+                || latest.staged != checked.staged
+                || latest.report != checked.report
+                || latest.chat_reply != checked.chat_reply
+                || latest.feedback != checked.feedback
+                || latest.received != revision
+                || !latest.same_scheduled_binding(&checked)
+            {
+                return Err("report superseded".into());
+            }
+            if db.queued_input()? {
+                host.incoming
+                    .send(Turn::Decision {
+                        batch_id,
+                        task: key.into(),
+                        revision,
+                        attempt: latest.review_attempt,
+                        action,
+                        args: args.clone(),
+                    })
+                    .map_err(|_| "report queue closed".to_owned())?;
+                return Ok(None);
+            }
+            (db, latest)
+        } else {
+            (db, current)
+        };
         if let Some(target) = args.get("document_for") {
             let change = db
                 .reply_update(&current)?
@@ -1952,17 +2115,113 @@ fn finish_report(
         drop(db);
         return Ok(Some(()));
     }
+    if action == "silence" {
+        if host.cancel.is_cancelled() {
+            return Err("review cancelled".into());
+        }
+        if !args.is_null() {
+            return Err("unexpected silence arguments".into());
+        }
+        if !can_silence_scheduled_reply(&db, &current)? {
+            return Err("silent settlement not allowed".into());
+        }
+        drop(db);
+        if host.cancel.is_cancelled() || !schedule_authorized(host, &current) {
+            return Err("schedule authorization unavailable".into());
+        }
+        let mut db = host.store()?;
+        let mut latest = db.task(key)?;
+        if host.cancel.is_cancelled()
+            || latest.id != key
+            || latest.archived
+            || latest.revision != revision
+            || latest.status != "pending_report"
+            || latest.review_attempt != attempt
+            || latest.staged != current.staged
+            || latest.report != current.report
+            || latest.chat_reply != current.chat_reply
+            || !latest.same_scheduled_binding(&current)
+            || latest.received != revision
+        {
+            return Err("report superseded".into());
+        }
+        if db.queued_input()? {
+            host.incoming
+                .send(Turn::Decision {
+                    batch_id,
+                    task: key.into(),
+                    revision,
+                    attempt: latest.review_attempt,
+                    action,
+                    args: args.clone(),
+                })
+                .map_err(|_| "report queue closed".to_owned())?;
+            return Ok(None);
+        }
+        if !can_silence_scheduled_reply(&db, &latest)? {
+            return Err("silent settlement not allowed".into());
+        }
+        latest.revision_base = None;
+        latest.status = "done".into();
+        db.record_silent_answer(&latest)?;
+        drop(db);
+        return Ok(Some(()));
+    }
+    if action != "say" {
+        return Err("unknown review action".into());
+    }
     let complete = args.get("complete").and_then(Value::as_bool);
     if complete != Some(true) {
-        current.status = "incomplete".into();
+        let (mut db, mut latest) = if current.is_scheduled_revision() {
+            let checked = current;
+            drop(db);
+            if host.cancel.is_cancelled()
+                || !schedule_authorized(host, &checked)
+            {
+                return Err("schedule authorization unavailable".into());
+            }
+            let db = host.store()?;
+            let latest = db.task(key)?;
+            if host.cancel.is_cancelled()
+                || latest.id != key
+                || latest.archived
+                || latest.revision != revision
+                || latest.status != "pending_report"
+                || latest.review_attempt != attempt
+                || latest.staged != checked.staged
+                || latest.report != checked.report
+                || latest.chat_reply != checked.chat_reply
+                || !latest.same_scheduled_binding(&checked)
+                || latest.received != revision
+            {
+                return Err("report superseded".into());
+            }
+            if db.queued_input()? {
+                host.incoming
+                    .send(Turn::Decision {
+                        batch_id,
+                        task: key.into(),
+                        revision,
+                        attempt: latest.review_attempt,
+                        action,
+                        args: args.clone(),
+                    })
+                    .map_err(|_| "report queue closed".to_owned())?;
+                return Ok(None);
+            }
+            (db, latest)
+        } else {
+            (db, current)
+        };
+        latest.status = "incomplete".into();
         let source =
-            db.message(current.target())?.ok_or("missing task input")?;
-        let linked = db.linked(current.target())?;
-        let notice = gap_notice(args, &source.text, &current, &linked);
-        let mut msg = Message::reply(current.target(), &notice, vec![]);
+            db.message(latest.target())?.ok_or("missing task input")?;
+        let linked = db.linked(latest.target())?;
+        let notice = gap_notice(args, &source.text, &latest, &linked);
+        let mut msg = Message::reply(latest.target(), &notice, vec![]);
         msg.origin = "report".into();
         msg.task_id = source.task_id;
-        db.deliver(&current, &msg)?;
+        db.deliver(&latest, &msg)?;
         return Ok(Some(()));
     }
     if let Some(change) = db.reply_update(&current)?
@@ -1975,6 +2234,7 @@ fn finish_report(
                 .into(),
         );
     }
+    let scheduled = current.is_scheduled_revision();
     let file = review_file(&current)?;
     if current.chat_reply.is_some()
         && args
@@ -1984,12 +2244,18 @@ fn finish_report(
         return Err("chat answer changed during review".into());
     }
     drop(db);
+    if scheduled
+        && (host.cancel.is_cancelled() || !schedule_authorized(host, &current))
+    {
+        return Err("schedule authorization unavailable".into());
+    }
     if let Some(copy) = file {
         super::assets::open(&host.root, copy)?;
     }
     let mut db = host.store()?;
     let mut latest = db.task(key)?;
-    if latest.id != key
+    if (scheduled && host.cancel.is_cancelled())
+        || latest.id != key
         || latest.archived
         || latest.revision != revision
         || latest.status != "pending_report"
@@ -1997,6 +2263,8 @@ fn finish_report(
         || latest.staged != current.staged
         || latest.report != current.report
         || latest.chat_reply != current.chat_reply
+        || latest.is_scheduled_revision() != scheduled
+        || (scheduled && !latest.same_scheduled_binding(&current))
         || latest.received != revision
     {
         return Err("report superseded".into());

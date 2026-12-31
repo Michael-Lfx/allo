@@ -185,6 +185,11 @@ async fn run(
             }
             *attempted = t.revision;
             drop(db);
+            if t.is_scheduled_revision()
+                && !super::schedules::is_run_authorized(&host, &t)
+            {
+                return Err("schedule authorization unavailable".into());
+            }
             let (model, stream) =
                 host.resolve_work_route(&t, t.revision, t.depth)?;
             let db = host.store()?;
@@ -197,6 +202,10 @@ async fn run(
                 || current.exact_model() != t.exact_model()
             {
                 continue;
+            }
+            if t.is_scheduled_revision() && !current.same_scheduled_binding(&t)
+            {
+                return Err("schedule authorization unavailable".into());
             }
             t = current;
             let delivered = if t.revision > 1 {
@@ -223,6 +232,11 @@ async fn run(
                     || db.delivered(&current)? != delivered
                 {
                     return Err("editing base changed".into());
+                }
+                if t.is_scheduled_revision()
+                    && !current.same_scheduled_binding(&t)
+                {
+                    return Err("schedule authorization unavailable".into());
                 }
                 drop(db);
                 let label = if Some(base) == delivered.as_ref() {
@@ -303,8 +317,13 @@ async fn run(
         // revision's Pi input without creating a user message or mutating
         // task.requests; other revisions never match scheduled_run().
         if let Some(run) = task.scheduled_run() {
+            let policy_note = if task.chat_reply.is_some() {
+                "Policy note: return a complete, accurate answer as usual; Main reviews every scheduled run and decides whether a completed plain-text reply_in_chat run under when_it_matters has new information or an issue worth sharing (never silence file deliverables, waits, approvals, or format changes)."
+            } else {
+                "Policy note: when_it_matters report filtering for file deliverables is not yet in effect; Main reviews every scheduled run."
+            };
             input.append(&format!(
-                "Scheduled run private instruction (bound to revision {}, local date {}, report policy {}): {}\nPolicy note: when_it_matters report filtering is not yet in effect.",
+                "Scheduled run private instruction (bound to revision {}, local date {}, report policy {}): {}\n{policy_note}",
                 run.revision,
                 run.local_date,
                 run.report.as_str(),
@@ -426,9 +445,23 @@ async fn run(
                 web_help,
             },
         );
-        live(weak)?
-            .store()?
-            .take_turn(&task, &turn.id, Landing::Started)?;
+        {
+            let host = live(weak)?;
+            let mut db = host.store()?;
+            if task.is_scheduled_revision() {
+                let current = db.task(key)?;
+                if current.revision != task.revision {
+                    continue;
+                }
+                if signal.is_cancelled() || current.status != "queued" {
+                    return Ok(());
+                }
+                if !current.same_scheduled_binding(&task) {
+                    return Err("schedule authorization unavailable".into());
+                }
+            }
+            db.take_turn(&task, &turn.id, Landing::Started)?;
+        }
         let answer = pi::run(
             model,
             stream,
@@ -444,7 +477,7 @@ async fn run(
         if signal.is_cancelled() {
             return Ok(());
         }
-        let mut current = db.task(key)?;
+        let current = db.task(key)?;
         if current.revision != turn.revision() {
             // The pending request now owns the next turn. Never publish the late answer.
             continue;
@@ -452,6 +485,33 @@ async fn run(
         if current.status != "running" {
             return Ok(());
         }
+        let (db, mut current) =
+            if answer.is_ok() && current.is_scheduled_revision() {
+                let checked = current;
+                drop(db);
+                if signal.is_cancelled()
+                    || !super::schedules::is_run_authorized(&host, &checked)
+                {
+                    return Err("schedule authorization unavailable".into());
+                }
+                let db = host.store()?;
+                if signal.is_cancelled() {
+                    return Ok(());
+                }
+                let latest = db.task(key)?;
+                if latest.revision != turn.revision() {
+                    continue;
+                }
+                if latest.status != "running" {
+                    return Ok(());
+                }
+                if !latest.same_scheduled_binding(&checked) {
+                    return Err("schedule authorization unavailable".into());
+                }
+                (db, latest)
+            } else {
+                (db, current)
+            };
         if answer.is_ok()
             && source.is_some_and(|read| !read.load(Ordering::Acquire))
         {
@@ -1933,8 +1993,19 @@ mod tests {
                 rx
             })
         };
+        const OWNER: &str = "work-sched-owner";
+        const GENERATION: &str = "work-sched-gen-1";
         let h = crate::Harness::open(root.path(), "work-sched", model, stream)
             .unwrap();
+        h.register_schedule_authorizer(Arc::new(|scope| {
+            Some(crate::ScheduleGrant {
+                owner: OWNER.into(),
+                generation: GENERATION.into(),
+                task_id: scope.task_id.clone(),
+                schedule_version: scope.schedule_version,
+            })
+        }))
+        .unwrap();
         let weak = Arc::downgrade(&h.inner);
         let utc = TimeZone::UTC;
         let now: Timestamp = "2026-04-06T08:00:00Z".parse().unwrap();
@@ -1954,11 +2025,19 @@ mod tests {
             db.save(&task).unwrap();
             let due = db.wakeable_due_tasks(due_at, &utc).unwrap();
             assert_eq!(due.len(), 1);
+            let auth_digest =
+                crate::schedules::grant_digest(&crate::ScheduleGrant {
+                    owner: OWNER.into(),
+                    generation: GENERATION.into(),
+                    task_id: due[0].0.task_id.clone(),
+                    schedule_version: due[0].1,
+                });
             // Independent host-side authorization claims the run for revision 2.
             assert!(matches!(
                 db.claim_authorized_run(
                     &due[0].0,
                     due[0].1,
+                    auth_digest,
                     due_at,
                     &utc,
                     || false,

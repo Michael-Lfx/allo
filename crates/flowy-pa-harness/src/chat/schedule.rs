@@ -211,6 +211,11 @@ impl std::fmt::Debug for TaskSchedule {
     }
 }
 
+pub(crate) fn is_valid_auth_digest(raw: &str) -> bool {
+    raw.len() == 64
+        && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Immutable private instruction bound to one claimed task revision so
 /// subsequent schedule edits cannot contaminate an already-claimed run.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +226,8 @@ pub(crate) struct ScheduledRun {
     #[serde(default)]
     pub(crate) report: ReportPolicy,
     pub(crate) brief: ScheduleBrief,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_digest: Option<String>,
 }
 
 impl ScheduledRun {
@@ -705,6 +712,43 @@ impl Task {
             .filter(|run| run.matches_revision(self.revision))
     }
 
+    pub(crate) fn is_scheduled_revision(&self) -> bool {
+        self.scheduled_run().is_some()
+            || self
+                .schedule
+                .as_ref()
+                .is_some_and(|s| s.last_run_revision == Some(self.revision))
+    }
+
+    /// Returns `(policy_version, auth_digest)` only when this task's active
+    /// revision is a scheduled run whose `schedule_version`, active schedule
+    /// policy, and claim-time auth digest still match the current schedule.
+    pub(crate) fn active_scheduled_run_binding(&self) -> Option<(u64, &str)> {
+        let run = self.scheduled_run()?;
+        let sched = self.schedule.as_ref()?;
+        if self.archived
+            || self.status == "stopped"
+            || sched.policy_version == 0
+            || self.schedule_version != run.schedule_version
+            || sched.report != run.report
+        {
+            return None;
+        }
+        let digest = run.auth_digest.as_deref()?;
+        if !is_valid_auth_digest(digest) {
+            return None;
+        }
+        Some((sched.policy_version, digest))
+    }
+
+    pub(crate) fn same_scheduled_binding(&self, other: &Self) -> bool {
+        self.scheduled_run == other.scheduled_run
+            && self.schedule_version == other.schedule_version
+            && self.schedule_policy_version() == other.schedule_policy_version()
+            && self.active_scheduled_run_binding()
+                == other.active_scheduled_run_binding()
+    }
+
     pub(crate) fn attach_initial_schedule(
         &mut self,
         input: &ScheduleInput,
@@ -809,6 +853,7 @@ fn claim_due_loaded(
     db: &Connection,
     mut task: Task,
     ticket: &ScheduleTicket,
+    auth_digest: Option<String>,
     now: Timestamp,
     local_tz: &TimeZone,
 ) -> Outcome<ClaimOutcome> {
@@ -880,6 +925,7 @@ fn claim_due_loaded(
         local_date: ticket.local_date.to_string(),
         report,
         brief: brief.clone(),
+        auth_digest,
     });
 
     persist(db, &task)?;
@@ -923,6 +969,7 @@ impl Store {
         &mut self,
         ticket: &ScheduleTicket,
         expected_policy_version: u64,
+        auth_digest: String,
         now: Timestamp,
         local_tz: &TimeZone,
         revoked: impl Fn() -> bool,
@@ -933,6 +980,7 @@ impl Store {
         };
         if revoked()
             || expected_policy_version == 0
+            || !is_valid_auth_digest(&auth_digest)
             || task.schedule_policy_version() != Some(expected_policy_version)
         {
             return Ok(ClaimOutcome::Rejected(ClaimRejection::Unauthorized));
@@ -940,7 +988,14 @@ impl Store {
         if self.active.contains_key(&ticket.task_id) {
             return Ok(ClaimOutcome::Rejected(ClaimRejection::TaskBusy));
         }
-        let outcome = claim_due_loaded(&tx, task, ticket, now, local_tz)?;
+        let outcome = claim_due_loaded(
+            &tx,
+            task,
+            ticket,
+            Some(auth_digest),
+            now,
+            local_tz,
+        )?;
         if matches!(outcome, ClaimOutcome::Claimed(_)) {
             if revoked() {
                 return Ok(ClaimOutcome::Rejected(
@@ -1127,7 +1182,7 @@ mod tests {
         let Some(task) = load_task_optional(db, &ticket.task_id)? else {
             return Ok(ClaimOutcome::Rejected(ClaimRejection::MissingTask));
         };
-        claim_due_loaded(db, task, ticket, now, local_tz)
+        claim_due_loaded(db, task, ticket, None, now, local_tz)
     }
 
     impl Store {
@@ -1173,7 +1228,8 @@ mod tests {
             if self.active.contains_key(&ticket.task_id) {
                 return Ok(ClaimOutcome::Rejected(ClaimRejection::TaskBusy));
             }
-            let outcome = claim_due_loaded(&tx, task, ticket, now, local_tz)?;
+            let outcome =
+                claim_due_loaded(&tx, task, ticket, None, now, local_tz)?;
             if matches!(outcome, ClaimOutcome::Claimed(_)) {
                 tx.commit().map_err(err)?;
             }
@@ -2588,10 +2644,18 @@ mod tests {
             .unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].1, 1);
+        let test_digest =
+            crate::schedules::grant_digest(&crate::ScheduleGrant {
+                owner: "test-owner-secret".into(),
+                generation: "test-gen-secret-1".into(),
+                task_id: fresh.id.clone(),
+                schedule_version: due[0].1,
+            });
         let ClaimOutcome::Claimed(wake) = store
             .claim_authorized_run(
                 &due[0].0,
                 due[0].1,
+                test_digest.clone(),
                 ts("2026-04-06T09:00:00Z"),
                 &utc,
                 || false,
@@ -2607,12 +2671,37 @@ mod tests {
         assert_eq!(claimed.revision, 2);
         assert_eq!(claimed.requests.len(), 1);
         assert_eq!(claimed.schedule_policy_version(), Some(1));
+        assert_eq!(
+            claimed.active_scheduled_run_binding(),
+            Some((1, test_digest.as_str()))
+        );
         let bound = claimed.scheduled_run().expect("revision-bound run");
         assert_eq!(bound.revision, 2);
         assert_eq!(bound.brief.as_str(), "首轮私密指令");
         assert_eq!(bound.report, ReportPolicy::WhenItMatters);
+        let bound_json = serde_json::to_string(bound).unwrap();
+        assert!(!bound_json.contains("test-owner-secret"));
+        assert!(!bound_json.contains("test-gen-secret-1"));
+        assert!(!format!("{bound:?}").contains(&test_digest));
 
-        // Editing and even clearing the schedule does not pollute revision 2.
+        // Legacy ScheduledRun without auth_digest loads via serde default,
+        // stays recognized as a scheduled revision, and never binds as authorized.
+        let legacy_run: ScheduledRun = serde_json::from_value(json!({
+            "revision": 2,
+            "schedule_version": claimed.schedule_version(),
+            "local_date": "2026-04-06",
+            "report": "when_it_matters",
+            "brief": "首轮私密指令",
+        }))
+        .unwrap();
+        assert!(legacy_run.auth_digest.is_none());
+        let mut legacy_task = claimed.clone();
+        legacy_task.scheduled_run = Some(legacy_run);
+        assert!(legacy_task.is_scheduled_revision());
+        assert!(legacy_task.active_scheduled_run_binding().is_none());
+
+        // Editing and even clearing the schedule does not pollute revision 2,
+        // while invalidating the active schedule binding for the stale run.
         let edited = store
             .apply_task_patch(
                 &fresh.id,
@@ -2633,6 +2722,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(edited.schedule_policy_version(), Some(3));
+        assert!(edited.active_scheduled_run_binding().is_none());
         assert_eq!(
             edited.scheduled_run().unwrap().brief.as_str(),
             "首轮私密指令"
@@ -2654,19 +2744,24 @@ mod tests {
             )
             .unwrap();
         assert!(cleared.schedule().is_none());
+        assert!(cleared.active_scheduled_run_binding().is_none());
         assert_eq!(
             cleared.scheduled_run().unwrap().brief.as_str(),
             "首轮私密指令"
         );
 
-        // Snapshot JSON & Debug must never leak ScheduledRun or its brief.
+        // Snapshot JSON & Debug must never leak ScheduledRun, its brief, or auth digest.
         let snap = store.snapshot().unwrap();
-        assert!(
-            !serde_json::to_string(&snap)
-                .unwrap()
-                .contains("首轮私密指令")
-        );
-        assert!(!format!("{snap:?}").contains("首轮私密指令"));
+        let snap_json = serde_json::to_string(&snap).unwrap();
+        let snap_debug = format!("{snap:?}");
+        assert!(!snap_json.contains("首轮私密指令"));
+        assert!(!snap_json.contains(&test_digest));
+        assert!(!snap_json.contains("test-owner-secret"));
+        assert!(!snap_json.contains("test-gen-secret-1"));
+        assert!(!snap_debug.contains("首轮私密指令"));
+        assert!(!snap_debug.contains(&test_digest));
+        assert!(!snap_debug.contains("test-owner-secret"));
+        assert!(!snap_debug.contains("test-gen-secret-1"));
 
         // Advancing revision (e.g. a later user amendment) drops the old run.
         let mut amended = cleared;

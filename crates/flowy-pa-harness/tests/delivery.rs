@@ -32,6 +32,9 @@ mod edit_recovery;
 #[path = "delivery/event_batch.rs"]
 mod event_batch;
 
+#[path = "delivery/schedule_report.rs"]
+mod schedule_report;
+
 #[path = "delivery/staged_summary.rs"]
 mod staged_summary;
 

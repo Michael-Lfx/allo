@@ -141,7 +141,7 @@ impl TaskScheduleSpec {
     }
 }
 
-fn validated_grant(
+pub(crate) fn validated_grant(
     grant: Option<ScheduleGrant>,
     scope: &ScheduleAuthScope,
 ) -> Option<ScheduleGrant> {
@@ -157,6 +157,52 @@ fn validated_grant(
         return None;
     }
     Some(grant)
+}
+
+/// Non-sensitive SHA-256 comparison digest over the validated host grant
+/// `(owner, generation, task_id, policy_version)` using unambiguous
+/// length-prefixed bytes so plaintext `owner`/`generation` are never persisted.
+pub(crate) fn grant_digest(grant: &ScheduleGrant) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"flowy-pa-schedule-grant-v1");
+    for field in [
+        grant.owner.as_bytes(),
+        grant.generation.as_bytes(),
+        grant.task_id.as_bytes(),
+    ] {
+        let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
+        hasher.update(len.to_le_bytes());
+        hasher.update(field);
+    }
+    hasher.update(grant.schedule_version.to_le_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// Re-verify that an in-flight scheduled revision still matches the task's
+/// current schedule version, report policy, and the exact host grant bound at
+/// claim time. Must be invoked strictly outside the SQLite store lock.
+pub(crate) fn is_run_authorized(
+    host: &super::Inner,
+    task: &super::Task,
+) -> bool {
+    if host.cancel.is_cancelled() {
+        return false;
+    }
+    let Some(authorizer) = host.schedules.get() else {
+        return false;
+    };
+    let Some((policy_version, expected_digest)) =
+        task.active_scheduled_run_binding()
+    else {
+        return false;
+    };
+    let scope = ScheduleAuthScope {
+        task_id: task.id.clone(),
+        schedule_version: policy_version,
+    };
+    validated_grant(authorizer(&scope), &scope)
+        .is_some_and(|fresh| grant_digest(&fresh) == expected_digest)
 }
 
 impl Harness {
@@ -269,10 +315,12 @@ impl Harness {
                 ScheduleRejection::Unauthorized,
             ));
         }
+        let auth_digest = grant_digest(&fresh);
         let mut db = self.inner.store()?;
         let outcome = db.claim_authorized_run(
             &due.ticket,
             due.policy_version,
+            auth_digest,
             now,
             local_tz,
             || self.inner.cancel.is_cancelled() || revoked(),
@@ -506,5 +554,152 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grant_digest_is_unambiguous_redacted_and_rejects_stale_or_legacy_runs()
+     {
+        let g1 = ScheduleGrant {
+            owner: "ab".into(),
+            generation: "c".into(),
+            task_id: "t1".into(),
+            schedule_version: 1,
+        };
+        let g2 = ScheduleGrant {
+            owner: "a".into(),
+            generation: "bc".into(),
+            task_id: "t1".into(),
+            schedule_version: 1,
+        };
+        let g3 = ScheduleGrant {
+            owner: "ab".into(),
+            generation: "c".into(),
+            task_id: "t1".into(),
+            schedule_version: 2,
+        };
+        assert_ne!(grant_digest(&g1), grant_digest(&g2));
+        assert_ne!(grant_digest(&g1), grant_digest(&g3));
+
+        let dir = tempfile::tempdir().unwrap();
+        let h = test_harness(dir.path());
+        let tz = utc();
+        let mut task = Task::first(&crate::id(), "摘要校验", "原任务委托");
+        task.status = "done".into();
+        task.received = 1;
+        let tid = task.id.clone();
+        h.inner.store().unwrap().save(&task).unwrap();
+
+        let spec = TaskScheduleSpec {
+            at: "09:00".into(),
+            tzid: Some("UTC".into()),
+            days: None,
+            brief: Some("私密周期指令".into()),
+            report: Some("when_it_matters".into()),
+        };
+        assert_eq!(
+            h.set_task_schedule(
+                &tid,
+                Some(&spec),
+                false,
+                ts("2026-04-06T08:00:00Z"),
+                &tz,
+            )
+            .unwrap(),
+            1
+        );
+
+        let state = Arc::new(std::sync::Mutex::new(Some((
+            "owner-alpha".to_owned(),
+            "gen-alpha-1".to_owned(),
+        ))));
+        let state_ref = Arc::clone(&state);
+        let weak_inner = Arc::downgrade(&h.inner);
+        h.register_schedule_authorizer(Arc::new(move |scope| {
+            let host = weak_inner.upgrade().unwrap();
+            assert!(
+                host.db.try_lock().is_ok(),
+                "store lock must not be held during authorization callback"
+            );
+            let (owner, generation) = state_ref.lock().unwrap().clone()?;
+            Some(ScheduleGrant {
+                owner,
+                generation,
+                task_id: scope.task_id.clone(),
+                schedule_version: scope.schedule_version,
+            })
+        }))
+        .unwrap();
+
+        let due = h
+            .due_authorized_tasks(ts("2026-04-06T09:00:00Z"), &tz)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        let (item, grant) = &due[0];
+        let digest = grant_digest(grant);
+        let claim = h
+            .inner
+            .store()
+            .unwrap()
+            .claim_authorized_run(
+                &item.ticket,
+                item.policy_version,
+                digest.clone(),
+                ts("2026-04-06T09:00:00Z"),
+                &tz,
+                || false,
+            )
+            .unwrap();
+        assert!(matches!(claim, ClaimOutcome::Claimed(_)));
+
+        let claimed = h.inner.store().unwrap().task(&tid).unwrap();
+        let persisted_run =
+            serde_json::to_string(claimed.scheduled_run().unwrap()).unwrap();
+        assert!(persisted_run.contains(&digest));
+        assert!(!persisted_run.contains("owner-alpha"));
+        assert!(!persisted_run.contains("gen-alpha-1"));
+        let snap = h.snapshot().unwrap();
+        let snap_json = serde_json::to_string(&snap).unwrap();
+        let snap_debug = format!("{snap:?}");
+        assert!(!snap_json.contains(&digest) && !snap_debug.contains(&digest));
+        assert!(
+            !snap_json.contains("owner-alpha")
+                && !snap_json.contains("gen-alpha-1")
+        );
+        assert!(is_run_authorized(&h.inner, &claimed));
+
+        // Same owner with rotated non-empty generation must be rejected.
+        *state.lock().unwrap() =
+            Some(("owner-alpha".into(), "gen-alpha-2".into()));
+        assert!(!is_run_authorized(&h.inner, &claimed));
+
+        // Different non-empty owner with original generation must be rejected.
+        *state.lock().unwrap() =
+            Some(("owner-beta".into(), "gen-alpha-1".into()));
+        assert!(!is_run_authorized(&h.inner, &claimed));
+
+        // Restoring exact claim grant authorizes again.
+        *state.lock().unwrap() =
+            Some(("owner-alpha".into(), "gen-alpha-1".into()));
+        assert!(is_run_authorized(&h.inner, &claimed));
+
+        // Legacy ScheduledRun missing auth_digest must never authorize.
+        let mut legacy = claimed.clone();
+        legacy.scheduled_run.as_mut().unwrap().auth_digest = None;
+        assert!(!is_run_authorized(&h.inner, &legacy));
+
+        // Replacing the schedule bumps schedule_version & policy_version: rejected.
+        assert_eq!(
+            h.set_task_schedule(
+                &tid,
+                Some(&spec),
+                false,
+                ts("2026-04-06T09:05:00Z"),
+                &tz,
+            )
+            .unwrap(),
+            3
+        );
+        let replaced = h.inner.store().unwrap().task(&tid).unwrap();
+        assert!(!is_run_authorized(&h.inner, &replaced));
     }
 }

@@ -112,7 +112,7 @@ pub(super) fn schedule_schema(allow_null: bool) -> Value {
     };
     json!({
         "type": ty,
-        "description": "Recurring schedule configuration, saved only: never starts a task, grants execution/payment authorization, or decides approvals. Object requires local 24-hour at (no cron). On chat_update pass null to remove the schedule; null is invalid on chat_start. when_it_matters is policy configuration only and its report filtering is not yet in effect.",
+        "description": "Recurring schedule configuration, saved only: never starts a task, grants execution/payment authorization, or decides approvals. Object requires local 24-hour at (no cron). On chat_update pass null to remove the schedule; null is invalid on chat_start. For when_it_matters, Main reviews every authorized run and may stay silent in main chat only for completed no-change plain-text reply_in_chat runs (never file deliverables, waits, approvals, or format changes).",
         "properties": {
             "at": {
                 "type": "string",
@@ -137,7 +137,7 @@ pub(super) fn schedule_schema(allow_null: bool) -> Value {
             "report": {
                 "type": "string",
                 "enum": ["every_run", "when_it_matters"],
-                "description": "Report policy (default every_run). when_it_matters is stored as policy only; report filtering is not yet in effect."
+                "description": "Report policy (default every_run). With when_it_matters, Main reviews every authorized run and may stay silent in main chat only for completed no-change plain-text reply_in_chat runs (never file deliverables, waits, approvals, or format changes)."
             }
         },
         "required": ["at"],
@@ -454,7 +454,7 @@ pub(super) fn update(db: &mut Store, args: &Value) -> Outcome<String> {
     if obj.contains_key("schedule") {
         row["executionAuthorized"] = json!(false);
         row["next"] = json!(
-            "Only the schedule configuration was saved (or removed if schedule was null). Nothing was started or woken and no execution or payment authorization was granted; separate independent execution authorization is still required. Setting a schedule places an eligible idle/unstarted task into schedule wait (status paused, never an automatic paid run). when_it_matters is policy only and its report filtering is not yet in effect."
+            "Only the schedule configuration was saved (or removed if schedule was null). Nothing was started or woken and no execution or payment authorization was granted; separate independent execution authorization is still required. Setting a schedule places an eligible idle/unstarted task into schedule wait (status paused, never an automatic paid run). With when_it_matters, Main reviews every authorized run and may stay silent in main chat only for completed no-change plain-text reply_in_chat runs (never promise silence for file deliverables, waits, approvals, or format changes)."
         );
     }
     Ok(row.to_string())
