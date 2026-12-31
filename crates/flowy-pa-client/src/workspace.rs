@@ -930,6 +930,63 @@ mod tests {
         let latest = &task(&after["data"], &b_id)["latest"];
         assert_eq!(latest["parentId"], original);
         assert_ne!(latest["assetId"], right["latest"]["assetId"]);
+        // Replay the real, post-reopen envelopes independently of the closed
+        // D1-D5 list. The two tasks share a title, never an asset or upload.
+        for (case, target, parent, uploads) in [
+            ("BG042-main", Value::Null, &b_id, json!([])),
+            (
+                "BG042-a",
+                left["taskId"].clone(),
+                &a_id,
+                a["uploadIds"].clone(),
+            ),
+            ("BG042-b", right["taskId"].clone(), &b_id, json!([])),
+        ] {
+            let page = pa
+                .pa_messages_get(request(
+                    &next,
+                    json!({"taskId":target,"cursor":null}),
+                ))
+                .await
+                .unwrap();
+            let rows = page["data"]["items"].as_array().unwrap();
+            assert!(rows.iter().all(|row| row["taskId"] == target));
+            if !target.is_null() {
+                let relay = rows
+                    .iter()
+                    .find(|row| {
+                        row["origin"] == "forward"
+                            && &row["messageId"] == parent
+                    })
+                    .expect("forwarded brief");
+                assert_eq!(relay["uploadIds"], uploads);
+                assert_eq!(relay["assets"], json!([]));
+            }
+            let outputs = rows
+                .iter()
+                .filter(|row| !row["assets"].as_array().unwrap().is_empty())
+                .collect::<Vec<_>>();
+            let expected = if target.is_null() {
+                vec![&left["latest"], &right["latest"]]
+            } else if target == right["taskId"] {
+                vec![latest]
+            } else {
+                vec![]
+            };
+            assert_eq!(outputs.len(), expected.len());
+            for asset in expected {
+                assert!(
+                    outputs.iter().any(|row| row["origin"] == "report"
+                        && row["replyTo"] == asset["parentId"]
+                        && row["assets"] == json!([asset])),
+                    "missing {case} report"
+                );
+            }
+            println!(
+                "\npa_asset_scope={}",
+                record(case, "pa_messages_get", &page)
+            );
+        }
         for (case, asset, text) in [
             ("D3", latest, "# 修改后的 SQLite 正文"),
             ("D4", &right["latest"], "# SQLite 正文"),
