@@ -1,4 +1,6 @@
-use super::{Inner, Outcome, Task, Value, assets, replace_within};
+use super::{
+    EditError, Inner, Outcome, Task, Value, assets, replace_within_typed,
+};
 use sha2::{Digest, Sha256};
 
 /// One Work invocation owns this state. The immutable file on disk remains
@@ -63,7 +65,7 @@ impl FirstDraft {
         host: &Inner,
         t: &Task,
         args: &Value,
-    ) -> Outcome<String> {
+    ) -> Result<String, EditError> {
         let file = self
             .file
             .as_ref()
@@ -89,23 +91,33 @@ impl FirstDraft {
         if file.last_edit.as_ref() == Some(&edit) {
             return Err("duplicate draft edit".into());
         }
+        let check_current = || -> Result<(), EditError> {
+            let db = host.store()?;
+            let current = super::current_work(&db, &t.id, t.revision)?;
+            if !current.staged.is_empty()
+                || current.revision_base.is_some()
+                || db.delivered(&current)?.is_some()
+            {
+                return Err("this edit is no longer current".into());
+            }
+            Ok(())
+        };
+        check_current()?;
         let name = &file.name;
-        let content = replace_within(
-            self.read(host, t, name)?,
-            args,
-            assets::EDIT_BYTES as u64,
-        )?;
+        let base = self.read(host, t, name)?;
+        let content =
+            match replace_within_typed(base, args, assets::EDIT_BYTES as u64) {
+                Ok(content) => content,
+                Err(EditError::Recoverable(mismatch)) => {
+                    check_current()?;
+                    return Err(EditError::Recoverable(mismatch));
+                }
+                Err(err) => return Err(err),
+            };
         if !assets::valid_text(&content) {
             return Err("invalid corrected document".into());
         }
-        let db = host.store()?;
-        let current = super::current_work(&db, &t.id, t.revision)?;
-        if !current.staged.is_empty()
-            || current.revision_base.is_some()
-            || db.delivered(&current)?.is_some()
-        {
-            return Err("this edit is no longer current".into());
-        }
+        check_current()?;
         let file = self.file.as_mut().ok_or("missing draft")?;
         file.correction = Some(content);
         file.last_edit = Some(edit);

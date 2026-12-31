@@ -82,6 +82,7 @@ fn tool_and_depth_section(
             if notes.has_draft {
                 out.push_str(" Prefer `edit` over `write` on the supplied base for a targeted change.");
             }
+            out.push_str(" Call `edit` alone and inspect its receipt before staging. If `edit` returns `applied:false`, nothing changed: re-read the exact editing base and retry with a unique verbatim `old_string`, and never claim an unapplied edit succeeded.");
         }
         if can_read {
             out.push_str("\n\nUse `read` only to check the exact filename already created in this revision; never guess a filename or read an older revision's file.");

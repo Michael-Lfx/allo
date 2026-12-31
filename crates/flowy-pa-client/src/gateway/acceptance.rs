@@ -25,7 +25,9 @@ fn tool_trace(context: &Context, call: &rpi_ai::types::ToolCall) -> Value {
             "",
         ))
         .ok()?;
-        receipt["path"].as_str().map(str::to_owned)
+        (receipt["applied"] != false)
+            .then(|| receipt["path"].as_str().map(str::to_owned))
+            .flatten()
     });
     let validated = context
         .tools
@@ -42,6 +44,93 @@ fn tool_trace(context: &Context, call: &rpi_ai::types::ToolCall) -> Value {
         "show":args["action_name"]=="core:show_file","object":args["json_args"].is_object(),"string":args["json_args"].is_string(),
         "fields":args.as_object().map(serde_json::Map::len),"nested":args["json_args"].as_object().map(serde_json::Map::len),
         "relative":path.as_str().is_some_and(|s|s.starts_with("./")||s.starts_with(".\\"))})
+}
+
+fn edit_trace(context: &Context, call: &rpi_ai::types::ToolCall) -> Value {
+    let mut prior_write = false;
+    let mut prior_read = false;
+    let mut prior_edit_rejected = 0usize;
+    for message in &context.messages {
+        let rpi_ai::Message::ToolResult(result) = message else {
+            continue;
+        };
+        if result.is_error {
+            continue;
+        }
+        let text = rpi_ai::Content::text_only(&result.content, "");
+        let parsed = serde_json::from_str::<Value>(&text).ok();
+        match result.tool_name.as_str() {
+            "write" => {
+                if parsed.as_ref().is_some_and(|v| v["path"].is_string()) {
+                    prior_write = true;
+                }
+            }
+            "read" | "read_previous" => {
+                if !parsed.as_ref().is_some_and(|v| v["status"] == "error") {
+                    prior_read = true;
+                }
+            }
+            "edit"
+                if parsed.as_ref().is_some_and(|v| v["applied"] == false) =>
+            {
+                prior_edit_rejected += 1;
+            }
+            _ => {}
+        }
+    }
+    let validated = context
+        .tools
+        .iter()
+        .find(|t| t.name == call.name)
+        .and_then(|t| rpi_ai::validate_tool_arguments(t, call).ok());
+    let raw = &call.arguments;
+    let edits = raw.get("edits").and_then(Value::as_array);
+    let top_fields = raw.as_object().map(serde_json::Map::len);
+    let only_edits_key = raw
+        .as_object()
+        .is_some_and(|map| map.len() == 1 && map.contains_key("edits"));
+    let items_valid = edits.is_some_and(|items| {
+        !items.is_empty()
+            && items.iter().all(|item| {
+                item.as_object().is_some_and(|map| {
+                    map.get("old_string")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+                        && map.get("new_string").is_some_and(Value::is_string)
+                        && map.get("replace_all").is_none_or(Value::is_boolean)
+                        && map.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "old_string" | "new_string" | "replace_all"
+                            )
+                        })
+                })
+            })
+    });
+    let item_fields = edits.map(|items| {
+        items
+            .iter()
+            .map(|item| item.as_object().map(serde_json::Map::len))
+            .collect::<Vec<_>>()
+    });
+    let replace_all_count = edits.map(|items| {
+        items
+            .iter()
+            .filter(|item| item.get("replace_all") == Some(&Value::Bool(true)))
+            .count()
+    });
+    json!({
+        "valid": validated.is_some() && only_edits_key && items_valid,
+        "schema_valid": validated.is_some(),
+        "items_valid": items_valid,
+        "fields": top_fields,
+        "edit_count": edits.map(Vec::len),
+        "item_fields": item_fields,
+        "replace_all_count": replace_all_count,
+        "prior_write": prior_write,
+        "prior_read": prior_read,
+        "prior_edit_rejected": prior_edit_rejected
+    })
 }
 
 pub(super) fn call_shape(
@@ -86,6 +175,14 @@ pub(super) fn call_shape(
                 "live_file_shape {}",
                 json!({"turn":turn,"kind":call.name,"shape":tool_trace(context,call)})
             );
+        }
+        if call.name == "edit" {
+            let shape = edit_trace(context, call);
+            println!(
+                "live_file_shape {}",
+                json!({"turn":turn,"kind":"edit","shape":shape})
+            );
+            outcome["editShape"] = shape;
         }
         if call.name == "execute_action"
             && call.arguments["action_name"] == "morning-brief:generate"
@@ -189,6 +286,172 @@ fn leap_answer_distinguishes_numbers_and_negation() {
     ] {
         assert!(!leap_answer(invalid), "{invalid}");
     }
+}
+
+#[test]
+fn edit_call_shape_records_redacted_structure_and_prior_steps() {
+    let (model, _) = crate::fixture::sample();
+    let edit_tool = || rpi_ai::types::Tool {
+        name: "edit".into(),
+        description: "edit".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean"}
+                        },
+                        "required": ["old_string", "new_string"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["edits"],
+            "additionalProperties": false
+        })
+        .into(),
+        constrained_sampling: None,
+    };
+    let tool_msg = |id: &str, name: &str, is_error: bool, text: String| {
+        let msg: rpi_ai::Message = serde_json::from_value(json!({
+            "role": "toolResult",
+            "toolCallId": id,
+            "toolName": name,
+            "timestamp": 1,
+            "isError": is_error,
+            "content": [{"type": "text", "text": text}]
+        }))
+        .unwrap();
+        msg
+    };
+
+    let mut ctx = Context::new(vec![
+        tool_msg(
+            "w1",
+            "write",
+            false,
+            json!({"path": "secret-name.md"}).to_string(),
+        ),
+        tool_msg("r1", "read", false, "SECRET_BODY_73c".into()),
+    ]);
+    ctx.tools.push(edit_tool());
+    let mut valid_msg = AssistantMessage::empty(
+        model.api.clone(),
+        model.provider.clone(),
+        model.id.clone(),
+        0,
+    );
+    valid_msg.content.push(rpi_ai::Content::tool_call(
+        "e1",
+        "edit",
+        json!({"edits": [{"old_string": "SECRET_OLD_91a", "new_string": "SECRET_NEW_82b"}]}),
+    ));
+    let outcome = call_shape("t1", &ctx, &valid_msg, json!({}));
+    assert_eq!(
+        outcome["editShape"],
+        json!({
+            "valid": true,
+            "schema_valid": true,
+            "items_valid": true,
+            "fields": 1,
+            "edit_count": 1,
+            "item_fields": [2],
+            "replace_all_count": 0,
+            "prior_write": true,
+            "prior_read": true,
+            "prior_edit_rejected": 0
+        })
+    );
+    let dumped = outcome.to_string();
+    for secret in [
+        "SECRET_OLD_91a",
+        "SECRET_NEW_82b",
+        "SECRET_BODY_73c",
+        "secret-name.md",
+    ] {
+        assert!(!dumped.contains(secret), "leaked {secret} in {dumped}");
+    }
+
+    let mut bad_ctx = Context::new(vec![
+        tool_msg(
+            "w1",
+            "write",
+            false,
+            json!({"path": "secret-name.md"}).to_string(),
+        ),
+        tool_msg(
+            "r_err",
+            "read",
+            false,
+            json!({"status": "error", "error": "missing"}).to_string(),
+        ),
+        tool_msg(
+            "e_rej",
+            "edit",
+            false,
+            json!({"applied": false, "error": "old_string_not_found"})
+                .to_string(),
+        ),
+    ]);
+    bad_ctx.tools.push(edit_tool());
+    let mut bad_msg = AssistantMessage::empty(
+        model.api.clone(),
+        model.provider.clone(),
+        model.id.clone(),
+        0,
+    );
+    bad_msg.content.push(rpi_ai::Content::tool_call(
+        "e2",
+        "edit",
+        json!({
+            "path": "secret-name.md",
+            "edits": [{
+                "old_string": "SECRET_OLD_91a",
+                "new_string": "SECRET_NEW_82b",
+                "replace_all": "true"
+            }]
+        }),
+    ));
+    let bad_outcome = call_shape("t2", &bad_ctx, &bad_msg, json!({}));
+    assert_eq!(bad_outcome["editShape"]["valid"], false);
+    assert_eq!(bad_outcome["editShape"]["items_valid"], false);
+    assert_eq!(bad_outcome["editShape"]["fields"], 2);
+    assert_eq!(bad_outcome["editShape"]["edit_count"], 1);
+    assert_eq!(bad_outcome["editShape"]["item_fields"], json!([3]));
+    assert_eq!(bad_outcome["editShape"]["replace_all_count"], 0);
+    assert_eq!(bad_outcome["editShape"]["prior_write"], true);
+    assert_eq!(bad_outcome["editShape"]["prior_read"], false);
+    assert_eq!(bad_outcome["editShape"]["prior_edit_rejected"], 1);
+    let bad_dumped = bad_outcome.to_string();
+    for secret in ["SECRET_OLD_91a", "SECRET_NEW_82b", "secret-name.md"] {
+        assert!(
+            !bad_dumped.contains(secret),
+            "leaked {secret} in {bad_dumped}"
+        );
+    }
+
+    // Rejected edit alone must not be counted as a written path by tool_trace.
+    let only_rejected = Context::new(vec![tool_msg(
+        "e_rej",
+        "edit",
+        false,
+        json!({"applied": false, "path": "secret-name.md"}).to_string(),
+    )]);
+    let rpi_ai::Content::ToolCall(show_call) = rpi_ai::Content::tool_call(
+        "s1",
+        "execute_action",
+        json!({"action_name": "core:show_file", "json_args": {"path": "secret-name.md"}}),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(tool_trace(&only_rejected, &show_call)["written"], false);
 }
 
 mod audit;

@@ -342,7 +342,9 @@ impl AgentEmitter for Turn {
                                     if reminders::writes(&c.name)
                                         || matches!(
                                             c.name.as_str(),
-                                            "search_routine" | "read_task_file"
+                                            "search_routine"
+                                                | "read_task_file"
+                                                | "edit"
                                         )
                             )
                         }))
@@ -446,7 +448,9 @@ fn config(
                     && serde_json::from_str::<Value>(&Content::text_only(
                         &t.content, "",
                     ))
-                    .is_ok_and(|r| r["corrected"] == true)
+                    .is_ok_and(|r| {
+                        r["applied"] != false && r["corrected"] == true
+                    })
             });
             let update = (sealed || corrected).then(|| {
                 let mut context=ctx.context.clone();
@@ -1461,5 +1465,130 @@ mod tests {
         assert!(param.contains("shortest"), "{param}");
         assert!(desc.contains("one"), "{desc}");
         assert!(desc.contains("retryable"), "{desc}");
+    }
+
+    #[tokio::test]
+    async fn edit_must_run_alone_and_unapplied_edit_keeps_write_tool() {
+        for batch in [
+            vec!["edit", "execute_action"],
+            vec!["write", "edit"],
+            vec!["read", "edit"],
+            vec!["edit", "edit"],
+            vec!["edit"],
+        ] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let tools = ["write", "read", "edit", "execute_action"]
+                .into_iter()
+                .map(|name| {
+                    let log = log.clone();
+                    tool(
+                        name,
+                        "test edit batch",
+                        json!({"type":"object","properties":{},"additionalProperties":false}),
+                        Arc::new(move |_| {
+                            log.lock().unwrap().push(name);
+                            Ok(json!({"applied":false,"error":"old_string_not_found"}).to_string())
+                        }),
+                    )
+                })
+                .collect();
+            let calls = batch
+                .iter()
+                .enumerate()
+                .map(|(idx, name)| {
+                    Content::tool_call(idx.to_string(), *name, json!({}))
+                })
+                .collect();
+            let result = run(
+                local(),
+                stream(vec![
+                    (StopReason::ToolUse, calls),
+                    (StopReason::Stop, vec![Content::text("finished")]),
+                ]),
+                "local".into(),
+                "draft".to_owned().into(),
+                tools,
+                CancellationToken::new(),
+                "work/task/1".into(),
+            )
+            .await;
+            if batch.len() == 1 {
+                assert_eq!(*log.lock().unwrap(), batch);
+                assert!(result.is_ok());
+            } else {
+                assert!(
+                    log.lock().unwrap().is_empty(),
+                    "mixed edit batch ran tools: {batch:?}"
+                );
+                assert!(result.is_err());
+            }
+        }
+
+        let write_available = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let seen = write_available.clone();
+        let step = Arc::new(AtomicUsize::new(0));
+        let inspect: StreamFn = Arc::new(move |model, ctx, _opts| {
+            let turn = step.fetch_add(1, Ordering::SeqCst);
+            seen.lock()
+                .unwrap()
+                .push(ctx.tools.iter().any(|t| t.name == "write"));
+            let (mut tx, rx) = create_assistant_message_event_stream();
+            let mut message =
+                AssistantMessage::empty(model.api.clone(), "local", "test", 0);
+            let event = if turn == 0 {
+                message.stop_reason = StopReason::ToolUse;
+                message.content =
+                    vec![Content::tool_call("e0", "edit", json!({}))];
+                AssistantMessageEvent::Done {
+                    reason: DoneReason::ToolUse,
+                    message,
+                }
+            } else {
+                message.stop_reason = StopReason::Stop;
+                message.content = vec![Content::text("done")];
+                AssistantMessageEvent::Done {
+                    reason: DoneReason::Stop,
+                    message,
+                }
+            };
+            tokio::spawn(async move {
+                tx.push(event).await;
+            });
+            rx
+        });
+        let tools = vec![
+            tool(
+                "write",
+                "write",
+                json!({"type":"object","properties":{},"additionalProperties":false}),
+                Arc::new(|_| Ok("ok".into())),
+            ),
+            tool(
+                "edit",
+                "edit",
+                json!({"type":"object","properties":{},"additionalProperties":false}),
+                Arc::new(|_| {
+                    Ok(json!({
+                        "applied": false,
+                        "corrected": true,
+                        "error": "old_string_not_found"
+                    })
+                    .to_string())
+                }),
+            ),
+        ];
+        let reply = run(
+            local(),
+            inspect,
+            "local".into(),
+            "draft".to_owned().into(),
+            tools,
+            CancellationToken::new(),
+            "work/task/1".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, "done");
+        assert_eq!(*write_available.lock().unwrap(), vec![true, true]);
     }
 }

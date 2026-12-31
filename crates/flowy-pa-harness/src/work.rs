@@ -13,7 +13,7 @@ use crate::chat::turn::Landing;
 use draft::FirstDraft;
 use std::sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio_util::sync::CancellationToken;
 use turn::WorkTurn;
@@ -442,6 +442,7 @@ fn tools(
     ));
     let first = (!has_previous && task.revision_base.is_none())
         .then(|| Arc::new(Mutex::new(FirstDraft::default())));
+    let edit_rejections = Arc::new(AtomicUsize::new(0));
     let specs = [
         (
             "request_input",
@@ -498,6 +499,8 @@ fn tools(
             let key = task.id.clone();
             let rev = task.revision;
             let first = first.clone();
+            let first_draft = first.is_some();
+            let edit_rejections = edit_rejections.clone();
             let required = source
                 .filter(|_| matches!(name, "write" | "edit" | "execute_action"))
                 .cloned();
@@ -522,14 +525,28 @@ fn tools(
                         .map(|state| state.lock())
                         .transpose()
                         .map_err(|_| "draft unavailable")?;
-                    execute(
+                    match execute_inner(
                         &live(&inner)?,
                         &key,
                         rev,
                         name,
                         &args,
                         draft.as_deref_mut(),
-                    )
+                    ) {
+                        Ok(output) => Ok(output),
+                        Err(EditError::Recoverable(mismatch))
+                            if name == "edit" =>
+                        {
+                            let used = edit_rejections
+                                .fetch_add(1, Ordering::AcqRel)
+                                + 1;
+                            if used > MAX_EDIT_REJECTIONS {
+                                return Err(mismatch.message().into());
+                            }
+                            Ok(mismatch.receipt(first_draft, has_previous))
+                        }
+                        Err(error) => Err(error.into_message()),
+                    }
                 }),
             )
         })
@@ -581,6 +598,99 @@ fn report_progress(
 }
 
 const EDIT_LIMIT: usize = 64;
+const MAX_EDIT_REJECTIONS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EditMismatch {
+    OldStringNotFound,
+    OldStringNotUnique,
+    OverlappingEdits,
+    NoChange,
+}
+
+impl EditMismatch {
+    fn code(self) -> &'static str {
+        match self {
+            Self::OldStringNotFound => "old_string_not_found",
+            Self::OldStringNotUnique => "old_string_not_unique",
+            Self::OverlappingEdits => "overlapping_edits",
+            Self::NoChange => "no_change",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::OldStringNotFound => "old_string absent from editing base",
+            Self::OldStringNotUnique => {
+                "old_string is ambiguous in editing base"
+            }
+            Self::OverlappingEdits => "overlapping replacements",
+            Self::NoChange => "edits produced no change",
+        }
+    }
+
+    fn receipt(self, first_draft: bool, has_previous: bool) -> String {
+        let reread = if first_draft {
+            "Call read on the returned filename to inspect the exact latest text"
+        } else if has_previous {
+            "Inspect the supplied editing base (or call read_previous if no newer private draft was supplied)"
+        } else {
+            "Inspect the supplied editing base"
+        };
+        let fallback = if first_draft {
+            ", or leave the draft unchanged if no change is needed"
+        } else {
+            ""
+        };
+        let next = match self {
+            Self::OldStringNotFound => format!(
+                "No changes were applied and the editing base is unchanged. {reread}, then retry edit with a verbatim old_string copied from that text{fallback}. Never claim this edit succeeded."
+            ),
+            Self::OldStringNotUnique => format!(
+                "No changes were applied and the editing base is unchanged. {reread}, then quote a longer unique verbatim old_string (or set replace_all to true only when every occurrence refers to the same requested change). Never claim this edit succeeded."
+            ),
+            Self::OverlappingEdits => format!(
+                "No changes were applied and the editing base is unchanged. {reread}, then combine overlapping changes or quote disjoint non-overlapping verbatim old_string spans and retry edit. Never claim this edit succeeded."
+            ),
+            Self::NoChange => format!(
+                "No changes were applied and the editing base is unchanged. {reread}, then supply a verbatim old_string that differs from new_string{fallback}. Never claim this edit succeeded."
+            ),
+        };
+        json!({
+            "applied": false,
+            "error": self.code(),
+            "next": next
+        })
+        .to_string()
+    }
+}
+
+#[cfg_attr(test, derive(Debug))]
+pub(super) enum EditError {
+    Recoverable(EditMismatch),
+    Fatal(String),
+}
+
+impl EditError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Recoverable(mismatch) => mismatch.message().to_owned(),
+            Self::Fatal(message) => message,
+        }
+    }
+}
+
+impl From<String> for EditError {
+    fn from(message: String) -> Self {
+        Self::Fatal(message)
+    }
+}
+
+impl From<&str> for EditError {
+    fn from(message: &str) -> Self {
+        Self::Fatal(message.to_owned())
+    }
+}
 
 pub(super) fn edit_schema() -> Value {
     let mut item = schema(&["old_string", "new_string"]);
@@ -590,11 +700,17 @@ pub(super) fn edit_schema() -> Value {
 
 // Resolve the entire batch against the same immutable bytes. Never match a
 // replacement in the result of a previous substitution, or normalize CRLF.
+#[cfg(test)]
 fn replace_once(text: String, args: &Value) -> Outcome<String> {
-    replace_within(text, args, assets::MAX_BYTES)
+    replace_within_typed(text, args, assets::MAX_BYTES)
+        .map_err(EditError::into_message)
 }
 
-fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
+pub(super) fn replace_within_typed(
+    text: String,
+    args: &Value,
+    limit: u64,
+) -> Result<String, EditError> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Change<'a> {
@@ -614,19 +730,32 @@ fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
     if !(1..=EDIT_LIMIT).contains(&edits.len()) {
         return Err("expected a bounded list of edits".into());
     }
+    // Check fatal structural/limit constraints across all entries before any
+    // recoverable mismatch can be reported.
+    for change in &edits {
+        if change.old_string.trim().is_empty() {
+            return Err("expected a nonempty exact change".into());
+        }
+        if change.new_string.contains('\0') {
+            return Err("invalid corrected document".into());
+        }
+        if change.new_string.len() as u64 > limit {
+            return Err("expected local edits within the document limit".into());
+        }
+    }
     let mut spans = Vec::new();
+    let mut first_mismatch = None;
     for Change {
         old_string: old,
         new_string: new,
         replace_all: all,
     } in edits
     {
-        if old.trim().is_empty() || old == new {
-            return Err("expected a nonempty exact change".into());
-        }
-        let mut at = text
-            .find(old)
-            .ok_or("old_string absent from editing base")?;
+        let Some(mut at) = text.find(old) else {
+            first_mismatch.get_or_insert(EditMismatch::OldStringNotFound);
+            continue;
+        };
+        let mut ambiguous = false;
         loop {
             if spans.len() == EDIT_LIMIT {
                 return Err("too many replacements".into());
@@ -639,10 +768,18 @@ fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
                 break;
             };
             if !all {
-                return Err("old_string is ambiguous in editing base".into());
+                ambiguous = true;
+                first_mismatch.get_or_insert(EditMismatch::OldStringNotUnique);
+                break;
             }
             at = after + next;
         }
+        if !ambiguous && old == new {
+            first_mismatch.get_or_insert(EditMismatch::NoChange);
+        }
+    }
+    if let Some(mismatch) = first_mismatch {
+        return Err(EditError::Recoverable(mismatch));
     }
     spans.sort_unstable_by_key(|s| s.0);
     let mut removed = 0;
@@ -650,7 +787,7 @@ fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
     let mut end = 0;
     for &(start, stop, new) in &spans {
         if start < end {
-            return Err("overlapping replacements".into());
+            return Err(EditError::Recoverable(EditMismatch::OverlappingEdits));
         }
         removed += stop - start;
         added += new.len() as u64;
@@ -668,8 +805,11 @@ fn replace_within(text: String, args: &Value, limit: u64) -> Outcome<String> {
         cursor = end;
     }
     result.push_str(&text[cursor..]);
+    if !assets::valid_text(&result) {
+        return Err("invalid corrected document".into());
+    }
     if result == text {
-        return Err("edits produced no change".into());
+        return Err(EditError::Recoverable(EditMismatch::NoChange));
     }
     Ok(result)
 }
@@ -683,6 +823,7 @@ fn receipt(name: &str, editable: bool) -> Value {
     json!({"path":name, "next":next})
 }
 
+#[cfg(test)]
 fn execute(
     host: &Arc<Inner>,
     key: &str,
@@ -691,9 +832,21 @@ fn execute(
     args: &Value,
     first: Option<&mut FirstDraft>,
 ) -> Outcome<String> {
+    execute_inner(host, key, rev, tool, args, first)
+        .map_err(EditError::into_message)
+}
+
+fn execute_inner(
+    host: &Arc<Inner>,
+    key: &str,
+    rev: u64,
+    tool: &str,
+    args: &Value,
+    first: Option<&mut FirstDraft>,
+) -> Result<String, EditError> {
     if tool == "progress_report" {
         let db = host.store()?;
-        return report_progress(&db, key, rev, args);
+        return Ok(report_progress(&db, key, rev, args)?);
     }
     if tool == "request_input" {
         let prompt = param(args, "prompt")?.trim();
@@ -715,7 +868,7 @@ fn execute(
             .store()?
             .delivered(&t)?
             .ok_or_else(|| "no prior delivery for this task".to_owned())?;
-        return host.document(&asset);
+        return Ok(host.document(&asset)?);
     }
     match tool {
         "edit" => {
@@ -725,12 +878,36 @@ fn execute(
                 result["corrected"] = json!(true);
                 return Ok(result.to_string());
             }
+            if !t.staged.is_empty() {
+                return Err("this edit is no longer current".into());
+            }
             let delivered = host.store()?.delivered(&t)?;
             let base = draft_for_edit(&t, delivered.as_ref())?
                 .or(delivered.as_ref())
                 .filter(|a| a.task == key && (1..rev).contains(&a.revision))
                 .ok_or("no earlier document for this task")?;
-            let content = replace_once(host.document(base)?, args)?;
+            if assets::exists(&host.root, key, rev, &base.name)? {
+                return Err("document already created in this revision".into());
+            }
+            let base_text = host.document(base)?;
+            let content = match replace_within_typed(
+                base_text,
+                args,
+                assets::MAX_BYTES,
+            ) {
+                Ok(content) => content,
+                Err(EditError::Recoverable(mismatch)) => {
+                    let current = current_work(&*host.store()?, key, rev)?;
+                    if !current.staged.is_empty()
+                        || current.revision_base != t.revision_base
+                        || assets::exists(&host.root, key, rev, &base.name)?
+                    {
+                        return Err("this edit is no longer current".into());
+                    }
+                    return Err(EditError::Recoverable(mismatch));
+                }
+                Err(err) => return Err(err),
+            };
             let current = current_work(&*host.store()?, key, rev)?;
             if !current.staged.is_empty()
                 || current.revision_base != t.revision_base
@@ -758,10 +935,10 @@ fn execute(
             if !assets::exists(&host.root, key, rev, name)? {
                 return Ok(json!({"status":"error","error":"File does not exist in this revision. Follow this turn's editing instructions. Only read the exact name returned when the file was created in this revision."}).to_string());
             }
-            match first {
-                Some(draft) => draft.read(host, &t, name),
-                None => assets::read(&host.root, key, rev, name),
-            }
+            Ok(match first {
+                Some(draft) => draft.read(host, &t, name)?,
+                None => assets::read(&host.root, key, rev, name)?,
+            })
         }
         "list_actions" | "search_actions" | "read_action" => {
             // A rejected lookup has made no change. Let Pi correct the query.
@@ -823,7 +1000,7 @@ fn execute(
             }})
             .to_string())
         }
-        "execute_action" => super::grants::propose(host, key, rev, args),
+        "execute_action" => Ok(super::grants::propose(host, key, rev, args)?),
         _ => Err("unknown action".into()),
     }
 }
@@ -1338,5 +1515,183 @@ mod tests {
             db.task(&key).unwrap().progress,
             Some(format!("phase_done: {}", "📄".repeat(300)))
         );
+    }
+
+    #[tokio::test]
+    async fn edit_preconditions_fail_fatal_even_when_old_string_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let harness = isolated(root.path());
+        let host = &harness.inner;
+        let name = "paper.md";
+        let text = "SECRET_BODY\r\n9:00\r\n9:00\r\n";
+        let missing =
+            json!({"edits":[{"old_string":"absent","new_string":"10:00"}]});
+        let ambiguous =
+            json!({"edits":[{"old_string":"9:00","new_string":"10:00"}]});
+        let overlapping = json!({"edits":[
+            {"old_string":"SECRET_BODY","new_string":"a"},
+            {"old_string":"BODY\r\n9:00","new_string":"b"}
+        ]});
+        let no_change = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"SECRET_BODY"}]});
+        let show =
+            json!({"action_name":"core:show_file","json_args":{"path":name}});
+        let write = json!({"name": name, "content": text});
+        let begin = || {
+            let mut task = Task::first("parent", "Note", "Make a note");
+            task.received = 1;
+            task.status = "running".into();
+            let mut db = host.store().unwrap();
+            db.save(&task).unwrap();
+            db.active.insert(task.id.clone(), CancellationToken::new());
+            task
+        };
+
+        let a = begin();
+        let mut draft = FirstDraft::default();
+        assert!(matches!(
+            execute_inner(host, &a.id, 1, "edit", &missing, Some(&mut draft)),
+            Err(EditError::Fatal(_))
+        ));
+        execute_inner(host, &a.id, 1, "write", &write, Some(&mut draft))
+            .unwrap();
+        for (args, expected) in [
+            (&missing, EditMismatch::OldStringNotFound),
+            (&ambiguous, EditMismatch::OldStringNotUnique),
+            (&overlapping, EditMismatch::OverlappingEdits),
+            (&no_change, EditMismatch::NoChange),
+        ] {
+            assert!(matches!(
+                execute_inner(host, &a.id, 1, "edit", args, Some(&mut draft)),
+                Err(EditError::Recoverable(got)) if got == expected
+            ));
+            let receipt: Value =
+                serde_json::from_str(&expected.receipt(true, false)).unwrap();
+            assert_eq!(receipt["applied"], false);
+            assert_eq!(receipt["error"], expected.code());
+            assert!(receipt.get("path").is_none());
+            assert!(receipt.get("corrected").is_none());
+            assert!(!receipt.to_string().contains("SECRET_BODY"));
+        }
+        assert!(!draft.corrected());
+        assert_eq!(assets::read(&host.root, &a.id, 1, name).unwrap(), text);
+
+        // Fatal parameter violations stay fatal even when paired with a missing old_string.
+        for fatal in [
+            json!({"edits":[{"old_string":"absent","new_string":"x"},{"old_string":"   ","new_string":"y"}]}),
+            json!({"edits":[{"old_string":"absent","new_string":"x"},{"old_string":"9:00","new_string":"nul\0"}]}),
+            json!({"edits":[{"old_string":"absent","new_string":"x"},{"old_string":"9:00","new_string":"x".repeat(assets::EDIT_BYTES + 1)}]}),
+            json!({"edits":[{"old_string":"9:00","new_string":"10:00","extra":true}]}),
+            json!({"edits":[{"old_string":text,"new_string":"rewritten"}]}),
+        ] {
+            assert!(matches!(
+                execute_inner(host, &a.id, 1, "edit", &fatal, Some(&mut draft)),
+                Err(EditError::Fatal(_))
+            ));
+        }
+
+        // Sealed, tampered, cancelled, and amended states fail fatal even on a missing old_string.
+        let sealed = begin();
+        let mut sealed_draft = FirstDraft::default();
+        execute_inner(
+            host,
+            &sealed.id,
+            1,
+            "write",
+            &write,
+            Some(&mut sealed_draft),
+        )
+        .unwrap();
+        execute_inner(
+            host,
+            &sealed.id,
+            1,
+            "execute_action",
+            &show,
+            Some(&mut sealed_draft),
+        )
+        .unwrap();
+        assert!(matches!(
+            execute_inner(
+                host,
+                &sealed.id,
+                1,
+                "edit",
+                &missing,
+                Some(&mut sealed_draft),
+            ),
+            Err(EditError::Fatal(_))
+        ));
+
+        let tampered = begin();
+        let mut tampered_draft = FirstDraft::default();
+        execute_inner(
+            host,
+            &tampered.id,
+            1,
+            "write",
+            &write,
+            Some(&mut tampered_draft),
+        )
+        .unwrap();
+        std::fs::write(
+            host.root
+                .join("work")
+                .join(&tampered.id)
+                .join("1")
+                .join(name),
+            "TAMPERED",
+        )
+        .unwrap();
+        assert!(matches!(
+            execute_inner(
+                host,
+                &tampered.id,
+                1,
+                "edit",
+                &missing,
+                Some(&mut tampered_draft),
+            ),
+            Err(EditError::Fatal(_))
+        ));
+
+        host.store().unwrap().active[&a.id].cancel();
+        assert!(matches!(
+            execute_inner(host, &a.id, 1, "edit", &missing, Some(&mut draft)),
+            Err(EditError::Fatal(_))
+        ));
+
+        // Revision 2: missing old_string is recoverable before write, but fatal
+        // once a file exists, once sealed, or if the editing base is corrupted.
+        let mut rev = Task::first("parent-rev", "Rev", "Revise");
+        let key = rev.id.clone();
+        assets::write(&host.root, &key, 1, name, text).unwrap();
+        let v1 = assets::show(&host.root, &key, 1, name).unwrap();
+        let reply = crate::Message::reply("parent-rev", "Ready", vec![v1]);
+        rev.status = "done".into();
+        host.store().unwrap().deliver(&rev, &reply).unwrap();
+        rev.advance_revision();
+        rev.status = "running".into();
+        rev.received = 2;
+        host.store().unwrap().save(&rev).unwrap();
+        host.store()
+            .unwrap()
+            .active
+            .insert(key.clone(), CancellationToken::new());
+        assert!(matches!(
+            execute_inner(host, &key, 2, "edit", &missing, None),
+            Err(EditError::Recoverable(EditMismatch::OldStringNotFound))
+        ));
+        assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
+        let valid = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"UPDATED"}]});
+        execute_inner(host, &key, 2, "edit", &valid, None).unwrap();
+        assert!(matches!(
+            execute_inner(host, &key, 2, "edit", &missing, None),
+            Err(EditError::Fatal(_))
+        ));
+        execute_inner(host, &key, 2, "execute_action", &show, None).unwrap();
+        assert!(matches!(
+            execute_inner(host, &key, 2, "edit", &missing, None),
+            Err(EditError::Fatal(_))
+        ));
     }
 }
