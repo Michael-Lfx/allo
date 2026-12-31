@@ -35,4 +35,13 @@ export { ArrowUp, Paperclip, FileText, File, FileCode, FileSpreadsheet, FileArch
 export { Menu, ChevronsLeft, ChevronsRight, PanelLeftClose, PanelLeftOpen, Palette, Monitor,
   Languages, UserRound, Search, X } from "lucide-react";
 export { Kbd } from "./components/kbd";
-export { Command, CommandInput, CommandList, CommandItem, CommandEmpty } from "./components/command";
+export { Command, CommandInput, CommandList, CommandItem, CommandEmpty, CommandGroup, stopEnterPropagation } from "./components/command";
+export {
+  AlertCircle, ArrowDown, ArrowLeft, ChevronDown, ChevronRight, Circle, CircleAlert,
+  CircleCheck, CircleHelp, CirclePause, CircleSlash, CircleStop, CircleX, Clock,
+  FileCode2, Info, LayoutGrid, ListTodo, Lock, MessageSquare, PanelRightClose,
+  PanelRightOpen, SearchX, TriangleAlert, type LucideIcon,
+} from "lucide-react";
+export { HamburgerMenuIcon, ChatBubbleIcon, Pencil2Icon, GearIcon } from "@radix-ui/react-icons";
+export { toast } from "sonner";
+export { Toaster } from "./components/sonner";

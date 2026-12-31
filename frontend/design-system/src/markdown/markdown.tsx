@@ -426,9 +426,21 @@ function firstTokenValue(root: Element, token: string | readonly string[]): stri
 }
 
 function rgbToHex(color: string): string {
+  // Computed modern colors (including Slate's OKLCH) retain their color space.
+  // Let the browser map them into an sRGB pixel before serializing for Pele.
+  const hex = (n: number) => Math.round(n).toString(16).padStart(2, "0");
+  if (!/^rgba?\(/.test(color)) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d", { colorSpace: "srgb" });
+    if (!ctx) return color;
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return "#" + hex(r) + hex(g) + hex(b) + (a === 255 ? "" : hex(a));
+  }
   const parts = color.match(/[\d.]+/g)?.map(Number);
   if (!parts || parts.length < 3) return color;
-  const hex = (n: number) => Math.round(n).toString(16).padStart(2, "0");
   const [r, g, b, a] = parts;
   const base = `#${hex(r)}${hex(g)}${hex(b)}`;
   return a === undefined || a >= 1 ? base : `${base}${hex(a * 255)}`;

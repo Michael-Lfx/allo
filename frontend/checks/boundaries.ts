@@ -25,6 +25,7 @@ const allowed: Record<Layer, string[]> = {
     "@radix-ui/react-dialog",
     "@radix-ui/react-dropdown-menu",
     "@radix-ui/react-hover-card",
+    "@radix-ui/react-icons",
     "@radix-ui/react-popover",
     "@radix-ui/react-radio-group",
     "@radix-ui/react-scroll-area",

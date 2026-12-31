@@ -68,6 +68,10 @@ try {
     await page.locator('section [data-slot="button"]:focus').waitFor();
   }
   assert.equal(colors.size,4);
+  await page.setViewportSize({width:360,height:800});
+  const main = page.locator("main");
+  assert.equal(await main.evaluate(el => getComputedStyle(el).minHeight), "720px");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors,[]);
   console.log("Rome kit verified in four modes, 14 local fonts, zero external requests");
 } finally {

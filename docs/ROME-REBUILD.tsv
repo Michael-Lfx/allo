@@ -1,174 +1,488 @@
-目录批次	验收批次	源文件	PA目标	初始动作	负责人	正式入口	源码差异	交互验证	视觉验证	业务缺口	复核人
-D1	R1	packages/rome-node-ui/src/styles.css	frontend/design-system/src/theme/node.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/alert.tsx	frontend/design-system/src/components/alert.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/avatar.tsx	frontend/design-system/src/components/avatar.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/badge.tsx	frontend/design-system/src/components/badge.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/breadcrumb.tsx	frontend/design-system/src/components/breadcrumb.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/button-group.tsx	frontend/design-system/src/components/button-group.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/button.tsx	frontend/design-system/src/components/button.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/calendar.tsx	frontend/design-system/src/components/calendar.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/card.tsx	frontend/design-system/src/components/card.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/checkbox.tsx	frontend/design-system/src/components/checkbox.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/cn.ts	frontend/design-system/src/components/cn.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/code-highlighter.ts	frontend/design-system/src/markdown/code-highlighter.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/code-highlighter.worker.ts	frontend/design-system/src/markdown/code-highlighter.worker.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/command.tsx	frontend/design-system/src/components/command.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/context-menu.tsx	frontend/design-system/src/components/context-menu.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/control-size.ts	frontend/design-system/src/components/control-size.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/diagram-renderer.ts	frontend/design-system/src/markdown/diagram-renderer.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/dialog.tsx	frontend/design-system/src/components/dialog.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/dropdown-menu.tsx	frontend/design-system/src/components/dropdown-menu.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/empty-state.tsx	frontend/design-system/src/components/empty-state.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/field.tsx	frontend/design-system/src/components/field.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/filter-chip-group.tsx	frontend/design-system/src/components/filter-chip-group.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/hover-card.tsx	frontend/design-system/src/components/hover-card.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/icon-button.tsx	frontend/design-system/src/components/icon-button.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/index.ts	frontend/design-system/src/components/index.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/input-otp.tsx	frontend/design-system/src/components/input-otp.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/input.tsx	frontend/design-system/src/components/input.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/keyboard-submit.ts	frontend/design-system/src/components/keyboard-submit.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/layout-form.tsx	frontend/design-system/src/components/layout-form.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/layout-list.tsx	frontend/design-system/src/components/layout-list.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/list-row.tsx	frontend/design-system/src/components/list-row.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/markdown-plugins.ts	frontend/design-system/src/markdown/markdown-plugins.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/markdown.css	frontend/design-system/src/markdown/markdown.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/markdown.tsx	frontend/design-system/src/markdown/markdown.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/mermaid-download-menu.tsx	frontend/design-system/src/markdown/mermaid-download-menu.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/page.tsx	frontend/design-system/src/components/page.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/popover.tsx	frontend/design-system/src/components/popover.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/portal-container.ts	frontend/design-system/src/components/portal-container.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/portal.tsx	frontend/design-system/src/components/portal.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/progressive-blur.tsx	frontend/design-system/src/components/progressive-blur.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/radio-group.tsx	frontend/design-system/src/components/radio-group.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/scroll-area.tsx	frontend/design-system/src/components/scroll-area.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/scroll-edges.tsx	frontend/design-system/src/components/scroll-edges.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/segmented-control.tsx	frontend/design-system/src/components/segmented-control.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/select.tsx	frontend/design-system/src/components/select.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/separator.tsx	frontend/design-system/src/components/separator.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/shadow-scroll.ts	frontend/design-system/src/components/shadow-scroll.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/sheet.tsx	frontend/design-system/src/components/sheet.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/skeleton.tsx	frontend/design-system/src/components/skeleton.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/sonner.tsx	frontend/design-system/src/components/sonner.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/spinner.tsx	frontend/design-system/src/components/spinner.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/style-modules.ts	frontend/design-system/src/theme/style-modules.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/styles.css	frontend/design-system/src/theme/styles.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/switch.tsx	frontend/design-system/src/components/switch.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/table.tsx	frontend/design-system/src/components/table.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/tabs.tsx	frontend/design-system/src/components/tabs.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/textarea.tsx	frontend/design-system/src/components/textarea.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/timestamp.tsx	frontend/design-system/src/components/timestamp.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/toggle.tsx	frontend/design-system/src/components/toggle.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/token-contract.ts	frontend/design-system/src/theme/token-contract.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/toolbar.tsx	frontend/design-system/src/components/toolbar.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/tooltip.tsx	frontend/design-system/src/components/tooltip.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/typography-roles.ts	frontend/design-system/src/theme/typography-roles.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/ui/src/ui-scale.tsx	frontend/design-system/src/components/ui-scale.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/web-content/src/news-item/styles.css	frontend/design-system/src/theme/news.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/form-row-skeleton.tsx	frontend/design-system/src/components/form-row-skeleton.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/inline-skeleton.tsx	frontend/design-system/src/components/inline-skeleton.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/language-switcher.tsx	frontend/assistant-web/src/components/language-switcher.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/logo/index.tsx	frontend/assistant-web/src/components/logo/index.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/reveal-toggle.tsx	frontend/design-system/src/components/reveal-toggle.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/rome-confirm-dialog.tsx	frontend/design-system/src/components/confirm-dialog.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/rome-input-dialog.tsx	frontend/design-system/src/components/input-dialog.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/slot.tsx	frontend/assistant-web/src/components/slot.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/ui/data-table.tsx	frontend/design-system/src/components/data-table.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/ui/kbd.tsx	frontend/design-system/src/components/kbd.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/ui/mobile-backdrop.tsx	frontend/design-system/src/components/mobile-backdrop.tsx | frontend/assistant-web/src/components/ui/mobile-backdrop.tsx	复核多目标	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/ui/stepper.tsx	frontend/design-system/src/components/stepper.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R1	packages/web/src/components/ui/tile.tsx	frontend/design-system/src/components/tile.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D1	R1	packages/web/src/globals.css	frontend/design-system/src/theme/globals.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/hooks/use-chat-list-width.ts	frontend/assistant-web/src/hooks/use-chat-list-width.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/hooks/use-coarse-pointer.ts	frontend/assistant-web/src/hooks/use-coarse-pointer.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/hooks/use-desktop.ts	frontend/assistant-web/src/hooks/use-desktop.ts	只读核对	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/hooks/use-media-query.ts	frontend/assistant-web/src/hooks/use-media-query.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/hooks/use-pane-resize.ts	frontend/assistant-web/src/hooks/use-pane-resize.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/hooks/use-theme.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/en/auth.json	frontend/assistant-web/src/locales/en/auth.json	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/en/chat.json	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/en/common.json	frontend/assistant-web/src/locales/en/common.json	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/en/files.json	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/en/settings.json	frontend/assistant-web/src/locales/en/settings.json	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/zh-CN/auth.json	frontend/assistant-web/src/locales/zh-CN/auth.json	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/zh-CN/chat.json	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/zh-CN/common.json	frontend/assistant-web/src/locales/zh-CN/common.json	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/zh-CN/files.json	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/i18n/locales/zh-CN/settings.json	frontend/assistant-web/src/locales/zh-CN/settings.json	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/lib/chat-search-shortcut.ts	frontend/assistant-web/src/lib/chat-search-shortcut.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/lib/media-query.ts	frontend/assistant-web/src/lib/media-query.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/lib/platform.ts	frontend/assistant-web/src/lib/platform.ts	只读核对	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/lib/stored-preference.ts	frontend/assistant-web/src/lib/stored-preference.ts	只读核对	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/lib/theme.ts	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D2	R1	packages/web/src/lib/themes.ts	frontend/design-system/src/theme/themes.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R2	packages/web/src/components/concierge/TaskGlyph.tsx	frontend/assistant-web/src/tasks/TaskGlyph.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R2	packages/web/src/components/concierge/TaskList.tsx	frontend/assistant-web/src/tasks/TaskList.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R3	packages/web/src/components/app-tile-icon.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/pages/free/FreeGrid.tsx	frontend/assistant-web/src/shell/FreeGrid.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/pages/free/FreePage.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/AppGrid.tsx	frontend/assistant-web/src/shell/AppGrid.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/ChatListEdge.tsx	frontend/assistant-web/src/shell/ChatListEdge.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/ChatSearchDialog.tsx	frontend/assistant-web/src/shell/ChatSearchDialog.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/PageShell.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/RecentChats.tsx	frontend/assistant-web/src/shell/RecentChats.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/RomeShellLayout.tsx	frontend/assistant-web/src/shell/FlowyShellLayout.tsx | frontend/assistant-web/src/shell/RomeShellLayout.tsx	复核多目标	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/builtin-nav.ts	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/sidebar-shared.ts	frontend/assistant-web/src/shell/sidebar-shared.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/use-chat-peek.ts	frontend/assistant-web/src/shell/use-chat-peek.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R3	packages/web/src/shell/use-swipe-sidebar.ts	frontend/assistant-web/src/shell/use-swipe-sidebar.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R4	packages/web/src/components/chat/approval/ApprovalCard.tsx	frontend/assistant-web/src/tasks/ApprovalCard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R4	packages/web/src/components/chat/entries/QuestionCard.tsx	frontend/assistant-web/src/tasks/QuestionCard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R4	packages/web/src/components/chat/entries/SettledCard.tsx	frontend/assistant-web/src/tasks/SettledCard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R4	packages/web/src/components/chat/entries/TaskChatCard.tsx	frontend/assistant-web/src/tasks/TaskChatCard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R4	packages/web/src/components/concierge/quick-bar/ConciergeQuickBar.tsx	frontend/assistant-web/src/chat/ConciergeQuickBar.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R4	packages/web/src/components/concierge/quick-bar/QuickTaskList.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D3	R4	packages/web/src/pages/free/ToolWorkspace.tsx	frontend/assistant-web/src/tasks/ToolWorkspace.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R4	packages/web/src/pages/free/tool-tab-fit.ts	frontend/assistant-web/src/tasks/tool-tab-fit.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R4	packages/web/src/pages/free/tool-tasks.ts	frontend/assistant-web/src/tasks/tool-tasks.ts	只读核对	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/chat/FileChip.tsx	frontend/assistant-web/src/files/FileChip.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/chat/outputs/OutputsPanel.tsx	frontend/assistant-web/src/files/OutputsPanel.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/concierge/quick-bar/QuickOutputList.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/file-browser/FileView.tsx	frontend/assistant-web/src/files/FileView.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/file-detail.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/file-preview.tsx	frontend/assistant-web/src/files/FilePreview.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R5	packages/web/src/components/files-pane.tsx	frontend/assistant-web/src/library/FileRow.tsx | frontend/assistant-web/src/library/Library.tsx	复核多目标	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ChatBubble.tsx	frontend/assistant-web/src/chat/ChatBubble.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ChatCodeBlock.tsx	frontend/assistant-web/src/chat/ChatCodeBlock.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ChatEdgeBlur.tsx	frontend/assistant-web/src/chat/ChatEdgeBlur.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ChatEmptyState.tsx	frontend/assistant-web/src/chat/ChatEmptyState.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ChatMarkdown.tsx	frontend/assistant-web/src/chat/ChatMarkdown.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/CollapsibleCard.tsx	frontend/assistant-web/src/chat/CollapsibleCard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ConciergeBubble.tsx	frontend/assistant-web/src/chat/ConciergeBubble.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ConciergeEmptyState.tsx	frontend/assistant-web/src/chat/ConciergeEmptyState.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ConciergeGroup.tsx	frontend/assistant-web/src/chat/ConciergeGroup.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ConciergeMessageMeta.tsx	frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ConciergeTimeSeparator.tsx	frontend/assistant-web/src/chat/ConciergeTimeSeparator.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ConciergeTranscript.tsx	frontend/assistant-web/src/chat/ConciergeTranscript.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/CopyMessageButton.tsx	frontend/assistant-web/src/chat/CopyMessageButton.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/MessageList.tsx	frontend/assistant-web/src/chat/MessageList.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/ProviderOutageNotice.tsx	frontend/assistant-web/src/chat/ProviderOutageNotice.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/UserMessageBubble.tsx	frontend/assistant-web/src/chat/UserMessageBubble.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/entries/ErrorEventView.tsx	frontend/assistant-web/src/chat/ErrorEventView.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/chat/entries/ProviderFailureCard.tsx	frontend/assistant-web/src/chat/ProviderFailureCard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R6	packages/web/src/components/concierge/ConciergeHeaderStatus.tsx	frontend/assistant-web/src/chat/ConciergeHeaderStatus.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R6	packages/web/src/hooks/use-copy-feedback.ts	frontend/assistant-web/src/chat/use-copy-feedback.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R6	packages/web/src/hooks/use-stick-to-bottom.ts	frontend/assistant-web/src/chat/use-stick-to-bottom.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R6	packages/web/src/lib/message-timestamp.ts	frontend/assistant-web/src/chat/message-timestamp.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R6	packages/web/src/lib/scroll-container.ts	frontend/assistant-web/src/chat/scroll-container.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/chat/Chat.tsx	frontend/assistant-web/src/chat/Chat.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/chat/ChatComposer.tsx	frontend/assistant-web/src/chat/ChatComposer.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/chat/composer/ComposerChip.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/chat/composer/ConciergeComposer.tsx	frontend/assistant-web/src/chat/ConciergeComposer.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/chat/composer/PendingUploadsList.tsx	frontend/assistant-web/src/files/PendingUploadsList.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/chat/composer/composer-field.tsx	frontend/assistant-web/src/chat/composer-field.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R7	packages/web/src/components/file-browser/DropOverlay.tsx	frontend/assistant-web/src/files/DropOverlay.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D2	R7	packages/web/src/hooks/use-file-drop-area.ts	frontend/assistant-web/src/files/use-file-drop-area.ts	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R8	packages/web/src/components/auth-screen.tsx	frontend/assistant-web/src/components/auth-screen.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R8	packages/web/src/components/chat/entries/UsageSummaryView.tsx	frontend/assistant-web/src/usage-dashboard/UsageSummaryView.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R8	packages/web/src/components/projects/ProjectDashboard.tsx	frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D4	R8	packages/web/src/components/settings-group.tsx	frontend/assistant-web/src/components/settings-group.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R8	packages/web/src/pages/LoginPage.tsx	frontend/assistant-web/src/auth/LoginPage.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R8	packages/web/src/pages/SettingsDialog.tsx	待确认	核对内部源码消费者	待分配	待查	待查	未验	未验	待查	待分配
-D3	R8	packages/web/src/pages/SettingsTabPage.tsx	frontend/assistant-web/src/shell/SettingsDialog.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R8	packages/web/src/pages/settings-flat.css	frontend/assistant-web/src/shell/settings-flat.css	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
-D3	R8	packages/web/src/shell/AuthGate.tsx	frontend/assistant-web/src/auth/AuthGate.tsx	只读核对	待分配	待查	待查	未验	未验	待查	待分配
-D3	R8	packages/web/src/shell/ProfileMenu.tsx	frontend/assistant-web/src/shell/ProfileMenu.tsx	比对已有实现	待分配	待查	待查	未验	未验	待查	待分配
+目录批次	原验收批次	源文件	PA目标	初始动作	负责人	正式入口	源码差异	交互验证	视觉验证	业务缺口	复核人	执行阶段	职责分类	保护项或复核点	P0裁决	PA消费者或原引用方	回归入口
+D1	R1	packages/rome-node-ui/src/styles.css	frontend/design-system/src/theme/node.css	比对已有实现	前端 #881	移除无消费者入口	仅含归档扫描，删除文件与导入	B1 来源检查	P1 全局样式矩阵	—	暂缓	P1	2	主题、双语、许可与导出	P1 移除跨归档 @source，只留可用样式	globals.css	visual.test.ts,rome-kit.mjs
+D1	R1	packages/ui/src/alert.tsx	frontend/design-system/src/components/alert.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/avatar.tsx	frontend/design-system/src/components/avatar.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/badge.tsx	frontend/design-system/src/components/badge.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts,kbd.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/breadcrumb.tsx	frontend/design-system/src/components/breadcrumb.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/button-group.tsx	frontend/design-system/src/components/button-group.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/button.tsx	frontend/design-system/src/components/button.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	calendar.tsx,confirm-dialog.tsx,index.ts,index.tsx,input-dialog.tsx,toggle.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/calendar.tsx	frontend/design-system/src/components/calendar.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/card.tsx	frontend/design-system/src/components/card.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/checkbox.tsx	frontend/design-system/src/components/checkbox.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/cn.ts	frontend/design-system/src/components/cn.ts	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	alert.tsx,avatar.tsx,badge.tsx,breadcrumb.tsx,button-group.tsx,button.tsx,calendar.tsx,card.tsx,checkbox.tsx,command.tsx,context-menu.tsx,data-table.tsx,dialog.tsx,dropdown-menu.tsx,empty-state.tsx,field.tsx,filter-chip-group.tsx,hover-card.tsx,icon-button.tsx,index.ts,inline-skeleton.tsx,input-otp.tsx,input.tsx,kbd.tsx,layout-form.tsx,layout-list.tsx,list-row.tsx,markdown.tsx,mobile-backdrop.tsx,page.tsx,popover.tsx,progressive-blur.tsx,radio-group.tsx,scroll-area.tsx,scroll-edges.tsx,segmented-control.tsx,select.tsx,separator.tsx,sheet.tsx,skeleton.tsx,sonner.tsx,spinner.tsx,stepper.tsx,switch.tsx,table.tsx,tabs.tsx,textarea.tsx,tile.tsx,timestamp.tsx,toggle.tsx,toolbar.tsx,tooltip.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/code-highlighter.ts	frontend/design-system/src/markdown/code-highlighter.ts	比对已有实现	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	code-highlighter.worker.ts,markdown-plugins.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/code-highlighter.worker.ts	frontend/design-system/src/markdown/code-highlighter.worker.ts	比对已有实现	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	code-highlighter.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/command.tsx	frontend/design-system/src/components/command.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/context-menu.tsx	frontend/design-system/src/components/context-menu.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/control-size.ts	frontend/design-system/src/components/control-size.ts	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	button.tsx,input.tsx,select.tsx,toggle.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/diagram-renderer.ts	frontend/design-system/src/markdown/diagram-renderer.ts	比对已有实现	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	markdown-plugins.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/dialog.tsx	frontend/design-system/src/components/dialog.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	confirm-dialog.tsx,index.ts,input-dialog.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/dropdown-menu.tsx	frontend/design-system/src/components/dropdown-menu.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/empty-state.tsx	frontend/design-system/src/components/empty-state.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/field.tsx	frontend/design-system/src/components/field.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts,input-dialog.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/filter-chip-group.tsx	frontend/design-system/src/components/filter-chip-group.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/hover-card.tsx	frontend/design-system/src/components/hover-card.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/icon-button.tsx	frontend/design-system/src/components/icon-button.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	dialog.tsx,index.ts,reveal-toggle.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/index.ts	frontend/design-system/src/components/index.ts	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.tsx,styles.css	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/input-otp.tsx	frontend/design-system/src/components/input-otp.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/input.tsx	frontend/design-system/src/components/input.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	command.tsx,index.ts,input-dialog.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/keyboard-submit.ts	frontend/design-system/src/components/keyboard-submit.ts	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/layout-form.tsx	frontend/design-system/src/components/layout-form.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	form-row-skeleton.tsx,index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/layout-list.tsx	frontend/design-system/src/components/layout-list.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/list-row.tsx	frontend/design-system/src/components/list-row.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/markdown-plugins.ts	frontend/design-system/src/markdown/markdown-plugins.ts	比对已有实现	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	markdown.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/markdown.css	frontend/design-system/src/markdown/markdown.css	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	2	主题、双语、许可与导出	保留 PA 数据、回调及状态，仅适配展示	globals.css	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/markdown.tsx	frontend/design-system/src/markdown/markdown.tsx	比对已有实现	前端 #881	仅预览静态可达	保留 PA 惰性内容限制，现代颜色转 sRGB	四模式 22 色值、SVG 8 槽通过	P1 配色取证，消息保持代码块	—	暂缓	P1	2	主题、双语、许可与导出	保留 PA 数据、回调及状态，仅适配展示	ChatMarkdown.tsx,FilePreview.tsx	settings-dialog.mjs,chat-workspace.mjs
+D1	R1	packages/ui/src/mermaid-download-menu.tsx	frontend/design-system/src/markdown/mermaid-download-menu.tsx	比对已有实现	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	markdown.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/page.tsx	frontend/design-system/src/components/page.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/popover.tsx	frontend/design-system/src/components/popover.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts,mermaid-download-menu.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/portal-container.ts	frontend/design-system/src/components/portal-container.ts	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	portal.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/portal.tsx	frontend/design-system/src/components/portal.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	context-menu.tsx,dialog.tsx,dropdown-menu.tsx,hover-card.tsx,popover.tsx,select.tsx,sheet.tsx,tooltip.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/progressive-blur.tsx	frontend/design-system/src/components/progressive-blur.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/radio-group.tsx	frontend/design-system/src/components/radio-group.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/scroll-area.tsx	frontend/design-system/src/components/scroll-area.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/scroll-edges.tsx	frontend/design-system/src/components/scroll-edges.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	filter-chip-group.tsx,page.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/segmented-control.tsx	frontend/design-system/src/components/segmented-control.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/select.tsx	frontend/design-system/src/components/select.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/separator.tsx	frontend/design-system/src/components/separator.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	button-group.tsx,index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/shadow-scroll.ts	frontend/design-system/src/components/shadow-scroll.ts	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	dialog.tsx,sheet.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/sheet.tsx	frontend/design-system/src/components/sheet.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/skeleton.tsx	frontend/design-system/src/components/skeleton.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	form-row-skeleton.tsx,index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/sonner.tsx	frontend/design-system/src/components/sonner.tsx	比对已有实现	前端 #881	公共出口，无业务挂载	保留本地实现，DS 导出 toast 与 Toaster	公共出口测试通过	待实际消费	—	暂缓	P1	2	主题、双语、许可与导出	复核共享 Toaster 和 toast，不为缺失业务添加通知	设计系统公共出口	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/spinner.tsx	frontend/design-system/src/components/spinner.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/style-modules.ts	frontend/design-system/src/theme/style-modules.ts	比对已有实现	前端 #881	公共出口，无业务挂载	保留本地实现，DS 导出 toast 与 Toaster	公共出口测试通过	待实际消费	—	暂缓	P1	2	主题、双语、许可与导出	保留共享样式声明	sonner.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/styles.css	frontend/design-system/src/theme/styles.css	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	主题与组件回归通过	P1 四模式及三尺寸矩阵	—	暂缓	P1	2	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	globals.css	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/switch.tsx	frontend/design-system/src/components/switch.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/table.tsx	frontend/design-system/src/components/table.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	data-table.tsx,index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/tabs.tsx	frontend/design-system/src/components/tabs.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/textarea.tsx	frontend/design-system/src/components/textarea.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/timestamp.tsx	frontend/design-system/src/components/timestamp.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/toggle.tsx	frontend/design-system/src/components/toggle.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/token-contract.ts	frontend/design-system/src/theme/token-contract.ts	比对已有实现	前端 #881	无直接接入	对照原件一致，保留	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/toolbar.tsx	frontend/design-system/src/components/toolbar.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts,layout-list.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/tooltip.tsx	frontend/design-system/src/components/tooltip.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts,segmented-control.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/typography-roles.ts	frontend/design-system/src/theme/typography-roles.ts	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	cn.ts	rome-kit.mjs,matrix.mjs
+D1	R1	packages/ui/src/ui-scale.tsx	frontend/design-system/src/components/ui-scale.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	主题与组件回归通过	P1 四模式及三尺寸矩阵	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.ts,input.tsx,portal.tsx,textarea.tsx	rome-kit.mjs,matrix.mjs
+D1	R1	packages/web-content/src/news-item/styles.css	frontend/design-system/src/theme/news.css	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	主题与组件回归通过	P1 四模式及三尺寸矩阵	—	暂缓	P1	2	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	globals.css	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/form-row-skeleton.tsx	frontend/design-system/src/components/form-row-skeleton.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/inline-skeleton.tsx	frontend/design-system/src/components/inline-skeleton.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	form-row-skeleton.tsx	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/language-switcher.tsx	frontend/assistant-web/src/components/language-switcher.tsx	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	auth-screen.tsx	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/logo/index.tsx	frontend/assistant-web/src/components/logo/index.tsx	比对已有实现	前端 #881	正式及预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	ChatEmptyState.tsx,ConciergeHeaderStatus.tsx,RomeShellLayout.tsx,auth-screen.tsx	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/reveal-toggle.tsx	frontend/design-system/src/components/reveal-toggle.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/rome-confirm-dialog.tsx	frontend/design-system/src/components/confirm-dialog.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/rome-input-dialog.tsx	frontend/design-system/src/components/input-dialog.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/slot.tsx	frontend/assistant-web/src/components/slot.tsx	比对已有实现	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	RomeShellLayout.tsx	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/ui/data-table.tsx	frontend/design-system/src/components/data-table.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	2	主题、双语、许可与导出	仅对照用量表格展示，不导入上游排序与查询	ProjectDashboard	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/ui/kbd.tsx	frontend/design-system/src/components/kbd.tsx	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	index.tsx	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/ui/mobile-backdrop.tsx	frontend/design-system/src/components/mobile-backdrop.tsx | frontend/assistant-web/src/components/ui/mobile-backdrop.tsx	复核多目标	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	3	主题、双语、许可与导出	按现有消费者分段复用	RomeShellLayout.tsx	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/ui/stepper.tsx	frontend/design-system/src/components/stepper.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D4	R1	packages/web/src/components/ui/tile.tsx	frontend/design-system/src/components/tile.tsx	比对已有实现	前端 #881	无直接接入	保留 W09 已登记的本地适配	无消费者，暂不挂载	未验	—	暂缓	P1	4	主题、双语、许可与导出	无现行导入链，保留已有实现，不新增入口	无静态消费者	rome-kit.mjs,matrix.mjs
+D1	R1	packages/web/src/globals.css	frontend/design-system/src/theme/globals.css	比对已有实现	前端 #881	正式及预览静态可达	移除 node.css 导入，保留本地样式	主题与组件回归通过	P1 四模式及三尺寸矩阵	—	暂缓	P1	2	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	styles.css	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/hooks/use-chat-list-width.ts	frontend/assistant-web/src/hooks/use-chat-list-width.ts	比对已有实现	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	2	主题、双语、许可与导出	保留 PA 数据、回调及状态，仅适配展示	RomeShellLayout.tsx	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/hooks/use-coarse-pointer.ts	frontend/assistant-web/src/hooks/use-coarse-pointer.ts	比对已有实现	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	ConciergeComposer.tsx,RomeShellLayout.tsx	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/hooks/use-desktop.ts	frontend/assistant-web/src/hooks/use-desktop.ts	只读核对	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	2	主题、双语、许可与导出	只读保留 PA 实现，不迁上游逻辑	FreeGrid.tsx,RomeShellLayout.tsx	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/hooks/use-media-query.ts	frontend/assistant-web/src/hooks/use-media-query.ts	比对已有实现	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	ConciergeBubble.tsx,use-coarse-pointer.ts,use-desktop.ts	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/hooks/use-pane-resize.ts	frontend/assistant-web/src/hooks/use-pane-resize.ts	比对已有实现	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	2	主题、双语、许可与导出	保留 PA 数据、回调及状态，仅适配展示	ChatListEdge.tsx,FreeGrid.tsx,use-chat-list-width.ts	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/hooks/use-theme.tsx	frontend/assistant-web/src/hooks/use-theme.tsx	核对内部源码消费者	前端 #881	正式及预览静态可达	本地偏好、静态双主题及根缩放	系统跟随、设置切换、重载通过	P1 登录及设置矩阵	—	暂缓	P1	2	主题、双语、许可与导出	迁展示 Hook，保留 PA 主题初始化和偏好键	main.tsx、Workspace.tsx、SettingsDialog.tsx	settings-dialog.mjs,rome-kit.mjs
+D2	R1	packages/web/src/i18n/locales/en/auth.json	frontend/assistant-web/src/locales/en/auth.json	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/en/chat.json	frontend/assistant-web/src/locales/en/chat.json	核对内部源码消费者	前端 #881	双入口注册，预览消费	按消费者提取 markdown.code	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/en/common.json	frontend/assistant-web/src/locales/en/common.json	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/en/files.json	frontend/assistant-web/src/locales/en/files.json	核对内部源码消费者	前端 #881	双入口注册，预览消费	按消费者提取 view.noRowsToPreview	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/en/settings.json	frontend/assistant-web/src/locales/en/settings.json	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/zh-CN/auth.json	frontend/assistant-web/src/locales/zh-CN/auth.json	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/zh-CN/chat.json	frontend/assistant-web/src/locales/zh-CN/chat.json	核对内部源码消费者	前端 #881	双入口注册，预览消费	按消费者提取 markdown.code	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/zh-CN/common.json	frontend/assistant-web/src/locales/zh-CN/common.json	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/zh-CN/files.json	frontend/assistant-web/src/locales/zh-CN/files.json	核对内部源码消费者	前端 #881	双入口注册，预览消费	按消费者提取 view.noRowsToPreview	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/i18n/locales/zh-CN/settings.json	frontend/assistant-web/src/locales/zh-CN/settings.json	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	PV04 双语键与占位符通过	P1 中英矩阵，非逐键截图	—	暂缓	P1	2	主题、双语、许可与导出	按消费者合并同名命名空间，保留 PA 词条	i18n.ts	i18n.test.ts,matrix.mjs
+D2	R1	packages/web/src/lib/chat-search-shortcut.ts	frontend/assistant-web/src/lib/chat-search-shortcut.ts	比对已有实现	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	AppGrid.tsx,ChatSearchDialog.tsx	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/lib/media-query.ts	frontend/assistant-web/src/lib/media-query.ts	比对已有实现	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	1	主题、双语、许可与导出	原文件比对，等价保留，差异按展示迁移	use-coarse-pointer.ts,use-media-query.ts,use-swipe-sidebar.ts	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/lib/platform.ts	frontend/assistant-web/src/lib/platform.ts	只读核对	前端 #881	仅预览静态可达	对照原件一致，保留	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	2	主题、双语、许可与导出	只读保留 PA 实现，不迁上游逻辑	RomeShellLayout.tsx,chat-search-shortcut.ts	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/lib/stored-preference.ts	frontend/assistant-web/src/lib/stored-preference.ts	只读核对	前端 #881	仅预览静态可达	保留 W09 已登记的本地适配	P1 共享回归，逐项随页面验	P1 场景矩阵，非单件签收	—	暂缓	P1	2	主题、双语、许可与导出	只读保留 PA 实现，不迁上游逻辑	RomeShellLayout.tsx,use-chat-list-width.ts	rome-kit.mjs,matrix.mjs
+D2	R1	packages/web/src/lib/theme.ts	frontend/assistant-web/src/lib/theme.ts	核对内部源码消费者	前端 #881	正式及预览静态可达	本地偏好、静态双主题及根缩放	系统跟随、设置切换、重载通过	P1 登录及设置矩阵	—	暂缓	P1	2	主题、双语、许可与导出	只取本地明暗和配色工具，禁远程主题与上游缓存	use-theme.tsx	settings-dialog.mjs,rome-kit.mjs
+D2	R1	packages/web/src/lib/themes.ts	frontend/design-system/src/theme/themes.css	比对已有实现	前端 #881	正式及预览静态可达	保留 W09 已登记的本地适配	主题与组件回归通过	P1 四模式及三尺寸矩阵	—	暂缓	P1	2	主题、双语、许可与导出	保留 PA 数据、回调及状态，仅适配展示	styles.css	rome-kit.mjs,matrix.mjs
+D4	R2	packages/web/src/components/concierge/TaskGlyph.tsx	frontend/assistant-web/src/tasks/TaskGlyph.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P2	2	BP01；PA 八态，paused 与 unknown 不合并	保留 PA 八态，P1 补 6 个图标，P2 只迁图形	TaskList.tsx,ToolWorkspace.tsx	composer-routing.mjs
+D4	R2	packages/web/src/components/concierge/TaskList.tsx	frontend/assistant-web/src/tasks/TaskList.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	G002	暂缓	P2	4	仅完整面板无入口；保留 PA 快捷列表	保留现有快捷容器，排除独立面板与上游查询	ConciergeQuickBar.tsx	composer-routing.mjs
+D4	R3	packages/web/src/components/app-tile-icon.tsx	frontend/assistant-web/src/shell/app-tile-icon.tsx	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	仅迁图标外观，禁外链及动态应用	AppGrid	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/pages/free/FreeGrid.tsx	frontend/assistant-web/src/shell/FreeGrid.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	保留任务选择、紧凑模式、拖拽与焦点，只迁布局遮罩	FlowyShellLayout.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/pages/free/FreePage.tsx	frontend/assistant-web/src/shell/FreeGrid.tsx	核对内部源码消费者	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	3	BP10；快捷键与焦点	仅对照 FreeGrid 展示，不迁页面路由或工作区存储	FreeGrid	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/AppGrid.tsx	frontend/assistant-web/src/shell/AppGrid.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	保留 PA 路由、可见性和权限，排除动态应用	RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/ChatListEdge.tsx	frontend/assistant-web/src/shell/ChatListEdge.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	1	BP10；快捷键与焦点	原文件比对，等价保留，差异按展示迁移	RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/ChatSearchDialog.tsx	frontend/assistant-web/src/shell/ChatSearchDialog.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	使用原有 PA 检索范围和跳转，迁高亮和焦点，禁上游查会话	AppGrid.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/PageShell.tsx	frontend/assistant-web/src/shell/FlowyShellLayout.tsx	核对内部源码消费者	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	提取页面框架，保留 PA 路由、订阅、应用注册	FlowyShellLayout	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/RecentChats.tsx	frontend/assistant-web/src/shell/RecentChats.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	仅传 PA 已有列表和选择动作，不迁归档、改名、删除	RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/RomeShellLayout.tsx	frontend/assistant-web/src/shell/FlowyShellLayout.tsx | frontend/assistant-web/src/shell/RomeShellLayout.tsx	复核多目标	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	3	BP10；快捷键与焦点	保留 PA 偏好键、导航与订阅，只迁外壳及抽屉	FlowyShellLayout.tsx,Workspace.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/builtin-nav.ts	frontend/assistant-web/src/shell/builtin-nav.ts	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	仅抽取现有 PA 导航元数据，权限与路径留在 AppGrid	AppGrid,ChatSearchDialog	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/sidebar-shared.ts	frontend/assistant-web/src/shell/sidebar-shared.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	1	BP10；快捷键与焦点	原文件比对，等价保留，差异按展示迁移	AppGrid.tsx,RecentChats.tsx,RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/use-chat-peek.ts	frontend/assistant-web/src/shell/use-chat-peek.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	保留 PA 数据、回调及状态，仅适配展示	AppGrid.tsx,RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D3	R3	packages/web/src/shell/use-swipe-sidebar.ts	frontend/assistant-web/src/shell/use-swipe-sidebar.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	1	BP10；快捷键与焦点	原文件比对，等价保留，差异按展示迁移	RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D4	R4	packages/web/src/components/chat/approval/ApprovalCard.tsx	frontend/assistant-web/src/tasks/ApprovalCard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留 waitId、revision、受理与执行分离及防重提	TaskChatCard.tsx	task-cards.mjs,split-pane.mjs
+D4	R4	packages/web/src/components/chat/entries/QuestionCard.tsx	frontend/assistant-web/src/tasks/QuestionCard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留 waitId、revision、受理与执行分离及防重提	TaskChatCard.tsx	task-cards.mjs,split-pane.mjs
+D4	R4	packages/web/src/components/chat/entries/SettledCard.tsx	frontend/assistant-web/src/tasks/SettledCard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留 waitId、revision、受理与执行分离及防重提	TaskChatCard.tsx	task-cards.mjs,split-pane.mjs
+D4	R4	packages/web/src/components/chat/entries/TaskChatCard.tsx	frontend/assistant-web/src/tasks/TaskChatCard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留 bindTask 和权限，复用 PA 错误显示	Chat.tsx	task-cards.mjs,split-pane.mjs
+D4	R4	packages/web/src/components/concierge/quick-bar/ConciergeQuickBar.tsx	frontend/assistant-web/src/chat/ConciergeQuickBar.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P2	3	BP01；保留快捷入口和全部任务	保留能力、资料库及选择回调，裁掉模型、目录、记忆和全局产出	ChatComposer.tsx	composer-routing.mjs
+D4	R4	packages/web/src/components/concierge/quick-bar/QuickTaskList.tsx	frontend/assistant-web/src/tasks/QuickTaskList.tsx	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P2	3	BP01；保留快捷入口和全部任务	迁列表展示，输入取 PA tasks，保留全部任务和原 ID	ConciergeQuickBar	composer-routing.mjs
+D3	R4	packages/web/src/pages/free/ToolWorkspace.tsx	frontend/assistant-web/src/tasks/ToolWorkspace.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留标签集合、切换与关闭回退，迁轨道展示	FreeGrid.tsx	task-cards.mjs,split-pane.mjs
+D3	R4	packages/web/src/pages/free/tool-tab-fit.ts	frontend/assistant-web/src/tasks/tool-tab-fit.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	1	BP02/03/09/11	原文件比对，等价保留，差异按展示迁移	ToolWorkspace.tsx	task-cards.mjs,split-pane.mjs
+D3	R4	packages/web/src/pages/free/tool-tasks.ts	frontend/assistant-web/src/tasks/tool-tasks.ts	只读核对	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	只读保留 PA 实现，不迁上游逻辑	FreeGrid.tsx,TaskList.tsx,ToolWorkspace.tsx	task-cards.mjs,split-pane.mjs
+D4	R5	packages/web/src/components/chat/FileChip.tsx	frontend/assistant-web/src/files/FileChip.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留 PA 数据、回调及状态，仅适配展示	OutputsPanel.tsx	library-preview.mjs,journey.mjs
+D4	R5	packages/web/src/components/chat/outputs/OutputsPanel.tsx	frontend/assistant-web/src/files/OutputsPanel.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	3	BP02/03/09/11	保留 messageId、uploadIds、assets、sourceId、latest 与报告去重	ConciergeGroup.tsx,FlowyShellLayout.tsx,MessageList.tsx	library-preview.mjs,journey.mjs
+D4	R5	packages/web/src/components/concierge/quick-bar/QuickOutputList.tsx	—	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	G003	暂缓	P5	4	BP02/03/09/11	无全聊成果查询与打开入口，排除聚合列表，保留逐消息成果	无，保留 OutputsPanel	library-preview.mjs,journey.mjs
+D4	R5	packages/web/src/components/file-browser/FileView.tsx	frontend/assistant-web/src/files/FileView.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	保留 FileStore、请求版本和焦点恢复	FlowyShellLayout.tsx	library-preview.mjs,journey.mjs
+D4	R5	packages/web/src/components/file-detail.tsx	frontend/assistant-web/src/files/file-detail.tsx	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	仅取头部及布局，操作由 FileView 传入	FileView	library-preview.mjs,journey.mjs
+D4	R5	packages/web/src/components/file-preview.tsx	frontend/assistant-web/src/files/FilePreview.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	仅迁框架，保留 reader/static、2 MiB、CSP	FileView.tsx	library-preview.mjs,journey.mjs
+D4	R5	packages/web/src/components/files-pane.tsx	frontend/assistant-web/src/library/FileRow.tsx | frontend/assistant-web/src/library/Library.tsx	复核多目标	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P5	3	BP02/03/09/11	保留精确版本和只读库，迁双栏网格	FlowyShellLayout.tsx,Library.tsx	library-preview.mjs,journey.mjs
+D4	R6	packages/web/src/components/chat/ChatBubble.tsx	frontend/assistant-web/src/chat/ChatBubble.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ConciergeGroup.tsx,UserMessageBubble.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ChatCodeBlock.tsx	frontend/assistant-web/src/chat/ChatCodeBlock.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ChatMarkdown.tsx,MessageList.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ChatEdgeBlur.tsx	frontend/assistant-web/src/chat/ChatEdgeBlur.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ChatComposer.tsx,ConciergeHeaderStatus.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ChatEmptyState.tsx	frontend/assistant-web/src/chat/ChatEmptyState.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	Chat.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ChatMarkdown.tsx	frontend/assistant-web/src/chat/ChatMarkdown.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留惰性 Markdown、链接隔离和 PA 代码块	ConciergeGroup.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/CollapsibleCard.tsx	frontend/assistant-web/src/chat/CollapsibleCard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ChatCodeBlock.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ConciergeBubble.tsx	frontend/assistant-web/src/chat/ConciergeBubble.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ConciergeGroup.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ConciergeEmptyState.tsx	frontend/assistant-web/src/chat/ConciergeEmptyState.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	Chat.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ConciergeGroup.tsx	frontend/assistant-web/src/chat/ConciergeGroup.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ConciergeTranscript.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ConciergeMessageMeta.tsx	frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ConciergeBubble.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ConciergeTimeSeparator.tsx	frontend/assistant-web/src/chat/ConciergeTimeSeparator.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ConciergeTranscript.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ConciergeTranscript.tsx	frontend/assistant-web/src/chat/ConciergeTranscript.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 分组及每条消息锚点	MessageList.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/CopyMessageButton.tsx	frontend/assistant-web/src/chat/CopyMessageButton.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ConciergeMessageMeta.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/MessageList.tsx	frontend/assistant-web/src/chat/MessageList.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留前插锚点、加载与流式事件顺序	Chat.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/ProviderOutageNotice.tsx	frontend/assistant-web/src/chat/ProviderOutageNotice.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	MessageList.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/UserMessageBubble.tsx	frontend/assistant-web/src/chat/UserMessageBubble.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ConciergeGroup.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/entries/ErrorEventView.tsx	frontend/assistant-web/src/chat/ErrorEventView.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PV07 分类、去重和可见性	ChatComposer.tsx,TaskChatCard.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/chat/entries/ProviderFailureCard.tsx	frontend/assistant-web/src/chat/ProviderFailureCard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ErrorEventView.tsx	chat-workspace.mjs,scroll.mjs
+D4	R6	packages/web/src/components/concierge/ConciergeHeaderStatus.tsx	frontend/assistant-web/src/chat/ConciergeHeaderStatus.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	Chat.tsx	chat-workspace.mjs,scroll.mjs
+D2	R6	packages/web/src/hooks/use-copy-feedback.ts	frontend/assistant-web/src/chat/use-copy-feedback.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ChatCodeBlock.tsx,CopyMessageButton.tsx	chat-workspace.mjs,scroll.mjs
+D2	R6	packages/web/src/hooks/use-stick-to-bottom.ts	frontend/assistant-web/src/chat/use-stick-to-bottom.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留历史前插与主动离底，迁布局测量和滚动交互	MessageList.tsx	chat-workspace.mjs,scroll.mjs
+D2	R6	packages/web/src/lib/message-timestamp.ts	frontend/assistant-web/src/chat/message-timestamp.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ConciergeMessageMeta.tsx,ConciergeTimeSeparator.tsx	chat-workspace.mjs,scroll.mjs
+D2	R6	packages/web/src/lib/scroll-container.ts	frontend/assistant-web/src/chat/scroll-container.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	use-stick-to-bottom.ts	chat-workspace.mjs,scroll.mjs
+D4	R7	packages/web/src/components/chat/Chat.tsx	frontend/assistant-web/src/chat/Chat.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 openChat、任务绑定、订阅及销毁	FreeGrid.tsx,ToolWorkspace.tsx	chat-workspace.mjs,scroll.mjs
+D4	R7	packages/web/src/components/chat/ChatComposer.tsx	frontend/assistant-web/src/chat/ChatComposer.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 bindTask、queue.submit、目标键、上传 ID 和失败留稿	Chat.tsx	composer.mjs,composer-routing.mjs
+D4	R7	packages/web/src/components/chat/composer/ComposerChip.tsx	frontend/assistant-web/src/chat/composer/ComposerChip.tsx	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	仅供 PendingUploadsList 展示，不引入 Agent 或 Skill	PendingUploadsList	composer.mjs,composer-routing.mjs
+D4	R7	packages/web/src/components/chat/composer/ConciergeComposer.tsx	frontend/assistant-web/src/chat/ConciergeComposer.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留组字与发送防重，禁语音和新写入	ChatComposer.tsx	composer.mjs,composer-routing.mjs
+D4	R7	packages/web/src/components/chat/composer/PendingUploadsList.tsx	frontend/assistant-web/src/files/PendingUploadsList.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 FileStore、目标和移除动作，禁本地缩略图与缩放	ChatComposer.tsx	composer.mjs,composer-routing.mjs
+D4	R7	packages/web/src/components/chat/composer/composer-field.tsx	frontend/assistant-web/src/chat/composer-field.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	1	BP04/05/08/12	原文件比对，等价保留，差异按展示迁移	ConciergeComposer.tsx	composer.mjs,composer-routing.mjs
+D4	R7	packages/web/src/components/file-browser/DropOverlay.tsx	frontend/assistant-web/src/files/DropOverlay.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ChatComposer.tsx	composer.mjs,composer-routing.mjs
+D2	R7	packages/web/src/hooks/use-file-drop-area.ts	frontend/assistant-web/src/files/use-file-drop-area.ts	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	保留 PA 数据、回调及状态，仅适配展示	ChatComposer.tsx	composer.mjs,composer-routing.mjs
+D4	R8	packages/web/src/components/auth-screen.tsx	frontend/assistant-web/src/components/auth-screen.tsx	比对已有实现	前端 #881	正式及预览静态可达	未迁移	未验	未验	—	暂缓	P6	1	BP06/07/10	原文件比对，等价保留，差异按展示迁移	AuthGate.tsx,LoginPage.tsx	identity.mjs
+D4	R8	packages/web/src/components/chat/entries/UsageSummaryView.tsx	frontend/assistant-web/src/usage-dashboard/UsageSummaryView.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P6	2	BP06/07/10	保留 PA 数据、回调及状态，仅适配展示	ProjectDashboard.tsx	usage-period.mjs
+D4	R8	packages/web/src/components/projects/ProjectDashboard.tsx	frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P6	2	BP06/07/10	保留周期、epoch、latestBalance、selectTask，仅迁图表和表格	FlowyShellLayout.tsx	usage-period.mjs
+D4	R8	packages/web/src/components/settings-group.tsx	frontend/assistant-web/src/components/settings-group.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P6	1	BP06/07/10	原文件比对，等价保留，差异按展示迁移	SettingsDialog.tsx	settings-dialog.mjs
+D3	R8	packages/web/src/pages/LoginPage.tsx	frontend/assistant-web/src/auth/LoginPage.tsx	比对已有实现	前端 #881	正式及预览静态可达	未迁移	未验	未验	G001	暂缓	P6	2	BP06/07/10	保留邮箱验证码、busy、app 门控与错误	AuthGate.tsx,main.tsx	identity.mjs
+D3	R8	packages/web/src/pages/SettingsDialog.tsx	frontend/assistant-web/src/shell/SettingsDialog.tsx	核对内部源码消费者	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P6	2	BP06/07/10	与 SettingsTabPage 分段合入现有容器，保持路由和主聊挂载	FlowyShellLayout	settings-dialog.mjs
+D3	R8	packages/web/src/pages/SettingsTabPage.tsx	frontend/assistant-web/src/shell/SettingsDialog.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P6	2	BP06/07/10	只迁 PA 已有设置项与布局	FlowyShellLayout.tsx	settings-dialog.mjs
+D3	R8	packages/web/src/pages/settings-flat.css	frontend/assistant-web/src/shell/settings-flat.css	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P6	1	BP06/07/10	原文件比对，等价保留，差异按展示迁移	SettingsDialog.tsx	settings-dialog.mjs
+D3	R8	packages/web/src/shell/AuthGate.tsx	frontend/assistant-web/src/auth/AuthGate.tsx	只读核对	前端 #881	仅预览静态可达	未迁移	未验	未验	G001	暂缓	P6	2	BP06/07/10	只读保留 PA 实现，不迁上游逻辑	Workspace.tsx	identity.mjs
+D3	R8	packages/web/src/shell/ProfileMenu.tsx	frontend/assistant-web/src/shell/ProfileMenu.tsx	比对已有实现	前端 #881	仅预览静态可达	未迁移	未验	未验	—	暂缓	P3	2	BP10；快捷键与焦点	保留 PA 账号与退出，排除设备和供应商分支	RomeShellLayout.tsx	identity.mjs,split-pane.mjs
+D4	—	packages/web/src/components/chat/HorizontalScrollRail.tsx	frontend/assistant-web/src/tasks/HorizontalScrollRail.tsx	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	仅接任务标签横向交互，不改 fitTabs	ToolWorkspace	task-cards.mjs,split-pane.mjs
+D4	—	packages/web/src/components/chat/task-link/TaskLink.tsx	frontend/assistant-web/src/tasks/TaskLink.tsx	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P5	2	BP02/03/09/11	仅用已有 sourceId→taskId 关联及 selectTask	OutputsPanel	task-cards.mjs,split-pane.mjs
+D4	—	packages/web/src/components/chat/ChatPendingCardJump.tsx	—	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	G004	暂缓	P4	4	BP04/05/08/12	无消息级待处理卡关系，禁止推断锚点	无消息级锚点	chat-workspace.mjs,scroll.mjs
+D4	—	packages/web/src/components/chat/composer/use-fitted-placeholder.ts	frontend/assistant-web/src/chat/composer/use-fitted-placeholder.ts	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	输入框宽度测量，不改草稿	ConciergeComposer	composer.mjs,composer-routing.mjs
+D4	—	packages/web/src/components/concierge/quick-bar/QuickListParts.tsx	frontend/assistant-web/src/tasks/QuickListParts.tsx	核对内部源码消费者	前端 #881	无直接接入	隔离试转仅合并导入	未验	未验	—	暂缓	P2	1	BP01；保留快捷入口和全部任务	原版试转通过，仅接 Note 与 Skeleton，未接入的 Footer 不展示	QuickTaskList	composer-routing.mjs
+D4	—	packages/web/src/components/concierge/quick-bar/quick-tasks.ts	只读对照	只读核对	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P2	3	BP01；禁止引入分组过滤与六条截断	只读反例，拒绝筛组和六条截断	BP01 对照	composer-routing.mjs
+D2	—	packages/web/src/hooks/use-composed-input.ts	frontend/assistant-web/src/hooks/use-composed-input.ts	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P4	2	BP04/05/08/12	只迁本地组字处理，保留 Enter 和防重提判断	ConciergeComposer	composer.mjs,composer-routing.mjs
+D2	—	packages/web/src/hooks/use-settings-backdrop.ts	frontend/assistant-web/src/hooks/use-settings-backdrop.ts	核对内部源码消费者	前端 #881	无直接接入	未迁移	未验	未验	—	暂缓	P6	2	BP06/07/10	仅迁覆盖层行为，保留 PA 主聊挂载与路由	SettingsDialog	settings-dialog.mjs
+REF	—	packages/web/src/components/ConnectionsSection.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/agent-trace/AgentTrace.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	MessageList	—
+REF	—	packages/web/src/components/agent-trace/TraceDrawer.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,MessageList	—
+REF	—	packages/web/src/components/ai-tools-panel.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/app-keys-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/backend-unreachable.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	AuthGate	—
+REF	—	packages/web/src/components/brand-icons/ai-tool-icons.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ProjectDashboard	—
+REF	—	packages/web/src/components/brand-icons/connector-icon.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat,ConciergeGroup	—
+REF	—	packages/web/src/components/chat-list-layout-row.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/chat/AgentAvatar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat,MessageList	—
+REF	—	packages/web/src/components/chat/ChatComponent.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	FreeGrid	—
+REF	—	packages/web/src/components/chat/ChatImage.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ChatMarkdown	—
+REF	—	packages/web/src/components/chat/ChatLink.tsx	frontend/assistant-web/src/chat/ChatMarkdown.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	只取外观，禁止上游路由和文件访问	局部对照	ChatMarkdown	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/chat/ChatNotice.tsx	frontend/assistant-web/src/chat/ChatNotice.tsx	展示适配	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	错误和中断提示布局，保留 PV07	展示适配	ProviderFailureCard,ProviderOutageNotice	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/chat/ChatPictureSet.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ChatCodeBlock	—
+REF	—	packages/web/src/components/chat/ChatTimelineRail.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/chat/ConciergeUnreadDivider.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeTranscript	—
+REF	—	packages/web/src/components/chat/ConciergeUnreadPill.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/DelegatedSubagentGroup.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	MessageList	—
+REF	—	packages/web/src/components/chat/ElementPickCard.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatCodeBlock,UserMessageBubble	—
+REF	—	packages/web/src/components/chat/LiveTail.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	MessageList	—
+REF	—	packages/web/src/components/chat/MessageRow.tsx	frontend/assistant-web/src/chat/MessageRow.tsx	展示适配	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	仅取行结构，保留 PA 消息锚点	展示适配	MessageList	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/chat/ModelSwitchNotice.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ConciergeTranscript,MessageList	—
+REF	—	packages/web/src/components/chat/PinnedModelHint.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat	—
+REF	—	packages/web/src/components/chat/ProviderSignIn.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProviderFailureCard	—
+REF	—	packages/web/src/components/chat/QuickEntryGrid.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatEmptyState	—
+REF	—	packages/web/src/components/chat/SelectableRow.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ConciergeGroup,MessageList	—
+REF	—	packages/web/src/components/chat/SenderAvatar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat,ConciergeGroup	—
+REF	—	packages/web/src/components/chat/SessionAvatar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	FreeGrid	—
+REF	—	packages/web/src/components/chat/SessionLoadingTitle.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	FreeGrid	—
+REF	—	packages/web/src/components/chat/ShareBar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/ShareMessageButton.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat,ConciergeMessageMeta	—
+REF	—	packages/web/src/components/chat/TraceTrigger.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	MessageList	—
+REF	—	packages/web/src/components/chat/TurnActions.tsx	frontend/assistant-web/src/chat/CopyMessageButton.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	只保留已有复制动作	局部对照	MessageList	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/chat/TurnFeedbackButtons.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeMessageMeta	—
+REF	—	packages/web/src/components/chat/TurnSummaryGroup.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	MessageList	—
+REF	—	packages/web/src/components/chat/UploadFiles.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	UserMessageBubble	—
+REF	—	packages/web/src/components/chat/UserMessage.tsx	frontend/assistant-web/src/chat/UserMessageBubble.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	复用气泡外层，不接分享、置顶和消息重写	局部对照	MessageList	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/chat/VoiceCallNotice.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	ConciergeTranscript	—
+REF	—	packages/web/src/components/chat/VoiceHeardBubble.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	Chat	—
+REF	—	packages/web/src/components/chat/VoiceSpokenBubble.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	Chat	—
+REF	—	packages/web/src/components/chat/approval/ApprovalPreviewBody.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ApprovalCard	—
+REF	—	packages/web/src/components/chat/approval/SecretAccessCard.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	ApprovalCard	—
+REF	—	packages/web/src/components/chat/approval/secret-names.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	ApprovalCard,SettledCard	—
+REF	—	packages/web/src/components/chat/approval/use-approval-card.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	ApprovalCard	—
+REF	—	packages/web/src/components/chat/chat-message-cache.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/chat/chat-timeline.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/chat/chat-view.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat,ConciergeGroup,ConciergeTranscript,MessageList	—
+REF	—	packages/web/src/components/chat/composer/AgentMentionChip.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer,ChatSearchDialog	—
+REF	—	packages/web/src/components/chat/composer/AgentMentionMenu.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer	—
+REF	—	packages/web/src/components/chat/composer/ImagePreviewContent.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	PendingUploadsList	—
+REF	—	packages/web/src/components/chat/composer/ModelSelectorMenu.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ChatComposer,ConciergeQuickBar	—
+REF	—	packages/web/src/components/chat/composer/ReasoningEffortMenu.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatComposer	—
+REF	—	packages/web/src/components/chat/composer/SkillCommandChip.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/SlashSkillMenu.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/TaskRunsAt.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	ChatComposer	—
+REF	—	packages/web/src/components/chat/composer/VideoPreviewContent.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	PendingUploadsList	—
+REF	—	packages/web/src/components/chat/composer/VoiceInputControl.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/VoiceInputSpokenText.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/WorkspaceContextChips.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer	—
+REF	—	packages/web/src/components/chat/composer/composer-hints.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatComposer	—
+REF	—	packages/web/src/components/chat/composer/pending-image-preview.css	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	PendingUploadsList	—
+REF	—	packages/web/src/components/chat/composer/use-chat-draft.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/use-pending-attachments.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ChatComposer,ConciergeComposer,PendingUploadsList	—
+REF	—	packages/web/src/components/chat/composer/use-slash-skill.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/use-slot-tap.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/use-token-picker.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ChatComposer	—
+REF	—	packages/web/src/components/chat/composer/use-voice-conversation.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	Chat,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/use-voice-input.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/composer/video-poster.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	PendingUploadsList	—
+REF	—	packages/web/src/components/chat/concierge-groups.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ConciergeGroup,ConciergeTranscript	—
+REF	—	packages/web/src/components/chat/concierge-unread.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/entries/TracePayload.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	UsageSummaryView	—
+REF	—	packages/web/src/components/chat/entries/index.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat,ConciergeGroup,MessageList	—
+REF	—	packages/web/src/components/chat/entries/live-task-cards.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	Chat	—
+REF	—	packages/web/src/components/chat/entries/parse-entries.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ConciergeGroup,ConciergeTranscript,MessageList,UserMessageBubble	—
+REF	—	packages/web/src/components/chat/entries/render.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ConciergeTranscript	—
+REF	—	packages/web/src/components/chat/entries/widget-ui/CardBoundary.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	QuestionCard,TaskChatCard	—
+REF	—	packages/web/src/components/chat/entries/widget-ui/WidgetCard.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,QuestionCard,TaskChatCard	—
+REF	—	packages/web/src/components/chat/entries/widget-ui/drawable.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	QuestionCard	—
+REF	—	packages/web/src/components/chat/entries/widget-ui/turn-fields.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,TaskChatCard	—
+REF	—	packages/web/src/components/chat/message-actions.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ConciergeMessageMeta	—
+REF	—	packages/web/src/components/chat/outputs/OutputActions.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	OutputsPanel	—
+REF	—	packages/web/src/components/chat/outputs/OutputEditor.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	OutputsPanel,ToolWorkspace	—
+REF	—	packages/web/src/components/chat/outputs/OutputsPane.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	Chat	—
+REF	—	packages/web/src/components/chat/outputs/chat-outputs.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	Chat,OutputsPanel,QuickOutputList	—
+REF	—	packages/web/src/components/chat/outputs/use-output-share.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	OutputsPanel	—
+REF	—	packages/web/src/components/chat/pin/PinMessageButton.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeMessageMeta	—
+REF	—	packages/web/src/components/chat/pin/PinnedMessageTab.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/pin/pinned-messages.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/reaction.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat,ConciergeGroup	—
+REF	—	packages/web/src/components/chat/reply/AskRomeSelection.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/reply/ChainFocusLayer.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/reply/QuoteScope.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	MessageList	—
+REF	—	packages/web/src/components/chat/reply/QuotedReply.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeGroup,UserMessageBubble	—
+REF	—	packages/web/src/components/chat/reply/ReplyBar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ChatComposer,ConciergeComposer	—
+REF	—	packages/web/src/components/chat/reply/ReplyButton.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeMessageMeta	—
+REF	—	packages/web/src/components/chat/reply/SentComment.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	UserMessageBubble	—
+REF	—	packages/web/src/components/chat/reply/SourceLabel.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeGroup	—
+REF	—	packages/web/src/components/chat/reply/comment-sources.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat,FreeGrid	—
+REF	—	packages/web/src/components/chat/reply/quote-scope.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeBubble	—
+REF	—	packages/web/src/components/chat/reply/reply-draft.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat,ChatComposer,ConciergeComposer,composer-field	—
+REF	—	packages/web/src/components/chat/reply/reply-drawing.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeGroup,ConciergeTranscript	—
+REF	—	packages/web/src/components/chat/reply/reply-source.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat,ChatPendingCardJump,ConciergeBubble,ConciergeGroup,ConciergeMessageMeta,MessageList	—
+REF	—	packages/web/src/components/chat/reply/thread-anchor.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/reply/use-chain-focus.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	Chat	—
+REF	—	packages/web/src/components/chat/shared-files.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	FileChip	—
+REF	—	packages/web/src/components/chat/task-chat.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	Chat	—
+REF	—	packages/web/src/components/chat/task-link/task-links.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	Chat,ChatSearchDialog,TaskLink,ToolWorkspace	—
+REF	—	packages/web/src/components/chat/use-bubble-arrivals.ts	frontend/assistant-web/src/chat/use-bubble-arrivals.ts	展示适配	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	只标记已到达消息的入场动画	展示适配	ConciergeGroup,ConciergeTranscript	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/chat/use-older-messages.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/chat/use-session-identity.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat,FreeGrid	—
+REF	—	packages/web/src/components/chat/use-simulated-typing.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ConciergeTranscript	—
+REF	—	packages/web/src/components/chat/use-spoken-reply.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	Chat	—
+REF	—	packages/web/src/components/chat/use-turn-poll.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/chat/waiting-task-cards.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	ChatPendingCardJump,TaskChatCard	—
+REF	—	packages/web/src/components/cloud-login-button.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	LoginPage	—
+REF	—	packages/web/src/components/computer-use-grant-hint.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ProfileMenu	—
+REF	—	packages/web/src/components/computer-use-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/concierge/ChatHeaderActions.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/concierge/RomeMascot.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	ConciergeHeaderStatus	—
+REF	—	packages/web/src/components/concierge/TaskListPane.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	Chat	—
+REF	—	packages/web/src/components/concierge/TopicChatArchiveDialog.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/concierge/TopicChatDeleteDialog.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat,FreeGrid	—
+REF	—	packages/web/src/components/concierge/VoiceCallHeader.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	ConciergeHeaderStatus	—
+REF	—	packages/web/src/components/concierge/chat-settings-saves.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat	—
+REF	—	packages/web/src/components/concierge/concierge-jump.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/concierge/quick-bar/ChatMemoryLayer.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ConciergeQuickBar	—
+REF	—	packages/web/src/components/concierge/quick-bar/WorkingFoldersLayer.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ConciergeQuickBar	—
+REF	—	packages/web/src/components/concierge/quick-bar/quick-outputs.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	QuickOutputList	—
+REF	—	packages/web/src/components/concierge/quick-bar/use-working-folders.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	Chat,ConciergeQuickBar	—
+REF	—	packages/web/src/components/concierge/task-list-words.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	TaskList	—
+REF	—	packages/web/src/components/concierge/tasks.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	任务与审批保留 PA 快照、权限与 waitId	排除	TaskList	—
+REF	—	packages/web/src/components/concierge/use-concierge-activity.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	Chat	—
+REF	—	packages/web/src/components/connections/search-field.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsDialog	—
+REF	—	packages/web/src/components/default-provider.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProviderFailureCard,ProviderOutageNotice	—
+REF	—	packages/web/src/components/devices-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/docx-preview-pane.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	file-preview	—
+REF	—	packages/web/src/components/file-actions.tsx	frontend/assistant-web/src/files/FileView.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P5	2	仅对照头部现有按钮，禁新增操作	局部对照	FileView,file-detail	library-preview.mjs,journey.mjs
+REF	—	packages/web/src/components/file-ask-rome.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	Chat,FileView,FreeGrid,OutputsPanel,file-preview	—
+REF	—	packages/web/src/components/file-browser/ContextMenu.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	files-pane	—
+REF	—	packages/web/src/components/file-browser/PreviewNeedsReload.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	file-preview	—
+REF	—	packages/web/src/components/file-browser/store/context.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	DropOverlay,FileView,files-pane	—
+REF	—	packages/web/src/components/file-browser/store/utils.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	DropOverlay,FileView,files-pane	—
+REF	—	packages/web/src/components/image-steps.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	FileView,OutputsPanel	—
+REF	—	packages/web/src/components/markdown.tsx	frontend/assistant-web/src/chat/ChatMarkdown.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P4	2	只对照排版，链接保留 PA 静态规则	局部对照	ChatMarkdown,file-preview	chat-workspace.mjs,scroll.mjs
+REF	—	packages/web/src/components/monaco-file-editor.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	FileView	—
+REF	—	packages/web/src/components/newer-frontend-banner.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	RomeShellLayout	—
+REF	—	packages/web/src/components/profile-names.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/project-selector.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer	—
+REF	—	packages/web/src/components/relay-owner-failures.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/rome-credits-row.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProviderFailureCard	—
+REF	—	packages/web/src/components/share-feedback.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ProfileMenu	—
+REF	—	packages/web/src/components/shortcuts-group.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/spoken-recaps-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/spreadsheet-preview-pane.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	file-preview	—
+REF	—	packages/web/src/components/sync/SyncStatusPanel.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProjectDashboard	—
+REF	—	packages/web/src/components/system-diagnosis-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	当前 PA 无对应独立展示入口，按原引用方保留 PA 行为	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/system-upgrade-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/team-section.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/this-mac-settings.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/ui/alert.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ChatComposer,ErrorEventView,SettingsTabPage	rome-kit.mjs
+REF	—	packages/web/src/components/ui/avatar.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ProfileMenu	rome-kit.mjs
+REF	—	packages/web/src/components/ui/badge.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	SettingsTabPage,kbd	rome-kit.mjs
+REF	—	packages/web/src/components/ui/breadcrumb.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	files-pane	rome-kit.mjs
+REF	—	packages/web/src/components/ui/button.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ApprovalCard,Chat,ChatComposer,ChatPendingCardJump,ChatSearchDialog,ConciergeComposer,ErrorEventView,FileView,FreePage,LoginPage,OutputsPanel,ProjectDashboard,ProviderFailureCard,RecentChats,SettingsDialog,SettingsTabPage,TaskChatCard,ToolWorkspace,auth-screen,files-pane,rome-confirm-dialog,rome-input-dialog	rome-kit.mjs
+REF	—	packages/web/src/components/ui/card.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	SettingsTabPage	rome-kit.mjs
+REF	—	packages/web/src/components/ui/command.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ChatSearchDialog	rome-kit.mjs
+REF	—	packages/web/src/components/ui/context-menu.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	AppGrid	rome-kit.mjs
+REF	—	packages/web/src/components/ui/dialog.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ChatSearchDialog,SettingsDialog,SettingsTabPage,rome-confirm-dialog,rome-input-dialog	rome-kit.mjs
+REF	—	packages/web/src/components/ui/dropdown-menu.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	FreeGrid,ProfileMenu,RecentChats,TaskList,ToolWorkspace,files-pane	rome-kit.mjs
+REF	—	packages/web/src/components/ui/empty-state.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	FreePage,OutputsPanel,ToolWorkspace	rome-kit.mjs
+REF	—	packages/web/src/components/ui/field.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	LoginPage,SettingsTabPage,rome-input-dialog	rome-kit.mjs
+REF	—	packages/web/src/components/ui/filter-chip-group.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	OutputsPanel	rome-kit.mjs
+REF	—	packages/web/src/components/ui/icon-button.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	Chat,ChatSearchDialog,ConciergeBubble,CopyMessageButton,FileView,FreeGrid,OutputsPanel,RecentChats,RomeShellLayout,SettingsDialog,SettingsTabPage,ToolWorkspace,files-pane,reveal-toggle	rome-kit.mjs
+REF	—	packages/web/src/components/ui/input.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	LoginPage,SettingsTabPage,files-pane,rome-input-dialog	rome-kit.mjs
+REF	—	packages/web/src/components/ui/popover.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ConciergeQuickBar	rome-kit.mjs
+REF	—	packages/web/src/components/ui/progressive-blur.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ChatEdgeBlur	rome-kit.mjs
+REF	—	packages/web/src/components/ui/scroll-area.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	Chat,RecentChats,RomeShellLayout,SettingsDialog	rome-kit.mjs
+REF	—	packages/web/src/components/ui/segmented-control.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ChatSearchDialog,ProjectDashboard,RecentChats,files-pane	rome-kit.mjs
+REF	—	packages/web/src/components/ui/select.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	SettingsTabPage,language-switcher	rome-kit.mjs
+REF	—	packages/web/src/components/ui/separator.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	AppGrid,RomeShellLayout	rome-kit.mjs
+REF	—	packages/web/src/components/ui/sheet.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	SettingsTabPage	rome-kit.mjs
+REF	—	packages/web/src/components/ui/skeleton.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	OutputsPanel,ProjectDashboard,QuickListParts,RecentChats,SettingsTabPage,TaskList,form-row-skeleton	rome-kit.mjs
+REF	—	packages/web/src/components/ui/switch.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ProfileMenu,SettingsTabPage,UsageSummaryView	rome-kit.mjs
+REF	—	packages/web/src/components/ui/table.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	SettingsTabPage,data-table	rome-kit.mjs
+REF	—	packages/web/src/components/ui/tabs.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	ToolWorkspace	rome-kit.mjs
+REF	—	packages/web/src/components/ui/tooltip.tsx	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	AppGrid,Chat,ProfileMenu,RecentChats,SettingsTabPage,TaskList,UsageSummaryView	rome-kit.mjs
+REF	—	packages/web/src/components/upgrade-countdown-banner.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	RomeShellLayout	—
+REF	—	packages/web/src/components/voice-conversation-return-bar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	RomeShellLayout	—
+REF	—	packages/web/src/components/voice-conversation-rows.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/voice-input-row.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	SettingsTabPage	—
+REF	—	packages/web/src/components/voice-terms-row.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	SettingsTabPage	—
+REF	—	packages/web/src/hooks/live-text.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	MessageList	—
+REF	—	packages/web/src/hooks/theme-context.ts	frontend/assistant-web/src/hooks/theme-context.ts	展示适配	前端 #881	正式及预览静态可达	本地偏好、静态双主题及根缩放	系统跟随、设置切换、重载通过	P1 登录及设置矩阵	—	暂缓	P1	2	仅本地主题上下文，禁止增加远端状态	展示适配	use-theme.tsx	settings-dialog.mjs,rome-kit.mjs
+REF	—	packages/web/src/hooks/use-app-catalog-events.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	AppGrid	—
+REF	—	packages/web/src/hooks/use-apps.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid,Chat,ChatSearchDialog,FreeGrid	—
+REF	—	packages/web/src/hooks/use-chat-kind.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	FreeGrid	—
+REF	—	packages/web/src/hooks/use-chat-list-mode.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid,ChatSearchDialog,FreePage,RecentChats,RomeShellLayout	—
+REF	—	packages/web/src/hooks/use-chat-locations.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ChatComposer	—
+REF	—	packages/web/src/hooks/use-chat-sessions.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid,Chat,ChatSearchDialog,FreePage,RecentChats,TaskChatCard	—
+REF	—	packages/web/src/hooks/use-computer-use-grant.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ProfileMenu	—
+REF	—	packages/web/src/hooks/use-concierge.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid,Chat,ChatSearchDialog,FreeGrid,FreePage,RecentChats,RomeShellLayout	—
+REF	—	packages/web/src/hooks/use-dashboard-activity.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	RomeShellLayout	—
+REF	—	packages/web/src/hooks/use-dashboard-identity.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat,ProfileMenu	—
+REF	—	packages/web/src/hooks/use-default-provider.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ChatComposer,ConciergeQuickBar,ProviderFailureCard,ProviderOutageNotice	—
+REF	—	packages/web/src/hooks/use-document-title.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	FreeGrid,RomeShellLayout,SettingsDialog	—
+REF	—	packages/web/src/hooks/use-list-end.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ProjectDashboard	—
+REF	—	packages/web/src/hooks/use-live-events.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,RecentChats,RomeShellLayout,TaskChatCard,TaskList	—
+REF	—	packages/web/src/hooks/use-long-press-menu.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	files-pane	—
+REF	—	packages/web/src/hooks/use-other-romes.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ProfileMenu	—
+REF	—	packages/web/src/hooks/use-project-creator.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatComposer	—
+REF	—	packages/web/src/hooks/use-recent-apps.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid	—
+REF	—	packages/web/src/hooks/use-remembered-count.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	SettingsTabPage	—
+REF	—	packages/web/src/hooks/use-rename-in-place.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	RecentChats	—
+REF	—	packages/web/src/hooks/use-settings-back.ts	frontend/assistant-web/src/hooks/use-settings-back.ts	展示适配	前端 #881	引用核对	未迁移	—	—	—	暂缓	P6	2	仅弹窗内返回，不能替换 PA 路由	展示适配	SettingsDialog	settings-dialog.mjs
+REF	—	packages/web/src/hooks/use-settings-connections.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/hooks/use-settings.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AppGrid,ChatComposer,ConciergeComposer,RomeShellLayout,SettingsTabPage	—
+REF	—	packages/web/src/hooks/use-stable-map.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat	—
+REF	—	packages/web/src/hooks/use-streaming-sessions.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat	—
+REF	—	packages/web/src/hooks/use-tab-status.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ApprovalCard,Chat	—
+REF	—	packages/web/src/hooks/use-this-device.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProfileMenu	—
+REF	—	packages/web/src/hooks/use-voice-input-info.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	SettingsTabPage	—
+REF	—	packages/web/src/i18n/index.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ProfileMenu,RomeShellLayout,SettingsTabPage,language-switcher	—
+REF	—	packages/web/src/lib/account-switch.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProfileMenu	—
+REF	—	packages/web/src/lib/add-to-desktop.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AppGrid	—
+REF	—	packages/web/src/lib/advanced-easter-egg.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	SettingsTabPage	—
+REF	—	packages/web/src/lib/agent-catalog-filter.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatSearchDialog	—
+REF	—	packages/web/src/lib/agent-name.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,ChatSearchDialog,FreeGrid	—
+REF	—	packages/web/src/lib/api-error.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	SettingsTabPage	—
+REF	—	packages/web/src/lib/app-chat.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	AppGrid	—
+REF	—	packages/web/src/lib/app-display-name.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,ChatSearchDialog,FreeGrid	—
+REF	—	packages/web/src/lib/app-manifest-read.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	AuthGate	—
+REF	—	packages/web/src/lib/artifact-name.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ApprovalCard,Chat,FreeGrid,SettingsTabPage	—
+REF	—	packages/web/src/lib/asset-links.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	UserMessageBubble	—
+REF	—	packages/web/src/lib/auth-routing.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AuthGate	—
+REF	—	packages/web/src/lib/auth-state.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AppGrid,AuthGate,LoginPage,RomeShellLayout	—
+REF	—	packages/web/src/lib/builtin-app-icons.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ChatSearchDialog	—
+REF	—	packages/web/src/lib/chat-api.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid,Chat,ChatComposer,ChatSearchDialog,FreeGrid,QuestionCard,RecentChats,RomeShellLayout,TaskChatCard	—
+REF	—	packages/web/src/lib/chat-constants.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ChatComposer,ChatSearchDialog,ConciergeComposer,ConciergeQuickBar,RecentChats	—
+REF	—	packages/web/src/lib/chat-draft-storage.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ChatComposer,ConciergeComposer,ProfileMenu	—
+REF	—	packages/web/src/lib/chat-helpers.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ChatComposer,ConciergeComposer,ConciergeQuickBar,FreeGrid	—
+REF	—	packages/web/src/lib/chat-list-mode.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	AppGrid,FreePage,RecentChats,RomeShellLayout	—
+REF	—	packages/web/src/lib/chat-message-merge.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat	—
+REF	—	packages/web/src/lib/chat-search-events.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	RomeShellLayout	—
+REF	—	packages/web/src/lib/chat-search-jump.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ChatSearchDialog	—
+REF	—	packages/web/src/lib/chat-session.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ChatSearchDialog,FreeGrid,FreePage,RecentChats,RomeShellLayout,sidebar-shared,use-settings-backdrop	—
+REF	—	packages/web/src/lib/chat-sse.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat	—
+REF	—	packages/web/src/lib/chat-types.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ApprovalCard,Chat,ChatComposer,ChatPendingCardJump,ChatSearchDialog,ConciergeComposer,ConciergeGroup,ConciergeTranscript,ErrorEventView,FreeGrid,MessageList,PendingUploadsList,RecentChats,TaskChatCard,UserMessageBubble,composer-field	—
+REF	—	packages/web/src/lib/clipboard-files.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	Chat,composer-field,use-file-drop-area	—
+REF	—	packages/web/src/lib/cloud-login.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProfileMenu	—
+REF	—	packages/web/src/lib/connection-chat.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat,ConciergeGroup	—
+REF	—	packages/web/src/lib/connection-status.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	SettingsTabPage	—
+REF	—	packages/web/src/lib/device-folder.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat,ChatComposer,ConciergeQuickBar,FreeGrid,RecentChats	—
+REF	—	packages/web/src/lib/electron-shell.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AppGrid,LoginPage,ProfileMenu,RomeShellLayout,SettingsTabPage	—
+REF	—	packages/web/src/lib/element-pick.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ChatCodeBlock,UserMessageBubble	—
+REF	—	packages/web/src/lib/fetch-json.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ProfileMenu,SettingsTabPage,TaskList	—
+REF	—	packages/web/src/lib/file-browser-tree.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	files-pane	—
+REF	—	packages/web/src/lib/file-preview.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	FileView,file-preview	—
+REF	—	packages/web/src/lib/first-read.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	SettingsTabPage	—
+REF	—	packages/web/src/lib/guardian-timezone.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AuthGate	—
+REF	—	packages/web/src/lib/lazy-with-reload.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	file-preview	—
+REF	—	packages/web/src/lib/login-autostart.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	LoginPage,ProfileMenu	—
+REF	—	packages/web/src/lib/login-return.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AuthGate,LoginPage	—
+REF	—	packages/web/src/lib/model-display.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat,ConciergeQuickBar,ProviderFailureCard	—
+REF	—	packages/web/src/lib/model-options.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ChatComposer,ConciergeQuickBar	—
+REF	—	packages/web/src/lib/new-chat-draft-storage.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ChatComposer,ProfileMenu	—
+REF	—	packages/web/src/lib/page-title.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	RomeShellLayout	—
+REF	—	packages/web/src/lib/picture-set.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ChatCodeBlock	—
+REF	—	packages/web/src/lib/pinned-message-storage.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不增加回复、分享、标记或未读动作	排除	ProfileMenu	—
+REF	—	packages/web/src/lib/plain-click.ts	frontend/assistant-web/src/tasks/QuickTaskList.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P2	2	仅对照鼠标语义，行用 PA 按钮回调，不接 Link	局部对照	OutputsPanel,QuickTaskList,TaskLink,TaskList	composer-routing.mjs
+REF	—	packages/web/src/lib/presentation-mode.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,SettingsTabPage	—
+REF	—	packages/web/src/lib/project-chat-preview.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ProjectDashboard	—
+REF	—	packages/web/src/lib/project-usage-totals.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ProjectDashboard	—
+REF	—	packages/web/src/lib/random-uuid.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ChatComposer,ChatSearchDialog,ConciergeComposer	—
+REF	—	packages/web/src/lib/reload-holds.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	ChatSearchDialog	—
+REF	—	packages/web/src/lib/routine-language.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	SettingsTabPage	—
+REF	—	packages/web/src/lib/session-events.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不引入上游 Hook、工具或存储，使用 PA 本地实现和公开投影	排除	Chat,ChatSearchDialog,FreeGrid,ProviderFailureCard,RecentChats	—
+REF	—	packages/web/src/lib/upgrade-under-way.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	Chat	—
+REF	—	packages/web/src/lib/use-project-dashboard.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ProjectDashboard	—
+REF	—	packages/web/src/lib/utils.ts	@flowy/design-system	映射	前端 #881	引用核对	映射公共出口，不建转接层	—	—	—	暂缓	P1	2	已有 UI 再导出，映射公共出口，不建转接文件	映射	Chat,ChatBubble,ChatComposer,ChatEdgeBlur,ChatEmptyState,ChatMarkdown,ChatSearchDialog,CollapsibleCard,ComposerChip,ConciergeBubble,ConciergeComposer,ConciergeEmptyState,ConciergeGroup,ConciergeHeaderStatus,ConciergeQuickBar,CopyMessageButton,ErrorEventView,FileChip,OutputsPanel,PageShell,PendingUploadsList,ProjectDashboard,ProviderFailureCard,ProviderOutageNotice,QuickTaskList,RomeShellLayout,SettingsDialog,SettingsTabPage,TaskGlyph,TaskList,UserMessageBubble,app-tile-icon,auth-screen,data-table,files-pane,inline-skeleton,kbd,mobile-backdrop,settings-group,stepper,tile	rome-kit.mjs
+REF	—	packages/web/src/lib/visitor-login.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	LoginPage	—
+REF	—	packages/web/src/lib/voice-conversation/call.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	Chat,ChatComposer,ConciergeComposer,RomeShellLayout	—
+REF	—	packages/web/src/lib/voice-conversation/conversation.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	Chat,ConciergeComposer	—
+REF	—	packages/web/src/lib/voice-input/dictation.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	语音与通话超出范围	排除	ChatComposer	—
+REF	—	packages/web/src/pages/free/AppWidget.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	FreeGrid	—
+REF	—	packages/web/src/pages/free/ChatWidget.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	FreeGrid	—
+REF	—	packages/web/src/pages/free/DesktopWidget.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	FreeGrid	—
+REF	—	packages/web/src/pages/free/ProjectsWidget.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	FreeGrid	—
+REF	—	packages/web/src/pages/free/WidgetPicker.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ToolWorkspace	—
+REF	—	packages/web/src/pages/free/tool-outputs.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	文件、上传和成果由 PA FileStore 与静态阅读承接	排除	ToolWorkspace	—
+REF	—	packages/web/src/pages/free/tool-trace.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,FreeGrid,ToolWorkspace	—
+REF	—	packages/web/src/pages/free/use-free-cells.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,FreeGrid,ToolWorkspace	—
+REF	—	packages/web/src/pages/free/use-session-names.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	ToolWorkspace	—
+REF	—	packages/web/src/pages/free/widget-links.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	FreeGrid	—
+REF	—	packages/web/src/pages/free/workspace-context.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,FreeGrid	—
+REF	—	packages/web/src/pages/free/workspace-event-bus.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,FreeGrid	—
+REF	—	packages/web/src/pages/free/workspace-store.ts	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	不迁上游工具、项目、应用与工作区模型	排除	Chat,FreeGrid	—
+REF	—	packages/web/src/shell/AgentOnlyPrompt.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	RecentChats	—
+REF	—	packages/web/src/shell/ChatSearchHost.tsx	frontend/assistant-web/src/shell/AppGrid.tsx	局部对照	前端 #881	引用核对	未迁移	—	—	—	暂缓	P3	2	保留 PA 现有快捷键和弹窗容器	局部对照	RomeShellLayout	identity.mjs,split-pane.mjs
+REF	—	packages/web/src/shell/ConciergeEntry.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	RecentChats	—
+REF	—	packages/web/src/shell/DesktopTitlebar.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	RomeShellLayout,ToolWorkspace	—
+REF	—	packages/web/src/shell/RecentAppsRail.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	AppGrid	—
+REF	—	packages/web/src/shell/SwitchRomeItem.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	ProfileMenu	—
+REF	—	packages/web/src/shell/UpgradeIndicator.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	RomeShellLayout	—
+REF	—	packages/web/src/shell/desktop-tray.tsx	—	排除	前端 #881	引用核对	未迁移	—	—	—	暂缓	—	4	排除上游宿主、账号或设置能力，沿用 PA 外壳与登录门	排除	RomeShellLayout	—

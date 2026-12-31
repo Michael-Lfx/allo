@@ -9,6 +9,10 @@ import auth from "./locales/en/auth.json";
 import zhCommon from "./locales/zh-CN/common.json";
 import zhSettings from "./locales/zh-CN/settings.json";
 import zhAuth from "./locales/zh-CN/auth.json";
+import chat from "./locales/en/chat.json";
+import zhChat from "./locales/zh-CN/chat.json";
+import files from "./locales/en/files.json";
+import zhFiles from "./locales/zh-CN/files.json";
 
 const detector = new Detector();
 detector.addDetector({
@@ -24,8 +28,8 @@ detector.addDetector({
 
 void i18n.use(detector).use(initReactI18next).init({
   resources: {
-    en: { common, settings, auth, usage },
-    "zh-CN": { common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
+    en: { files, chat, common, settings, auth, usage },
+    "zh-CN": { files: zhFiles, chat: zhChat, common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
   },
   detection: {
     order: ["preference", "navigator"], caches: [],

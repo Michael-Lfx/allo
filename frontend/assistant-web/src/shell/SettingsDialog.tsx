@@ -9,11 +9,10 @@ import {Dialog, DialogTitle, IconButton, ScrollArea, X, cn, Page, Measure, Secti
  Select,SelectTrigger, SelectValue, SelectContent, SelectItem, Sun, Moon, Monitor, Languages, Palette, Button,
  type UiScalePreference, LogOut} from "@flowy/design-system";
 
-type ThemePreference="light"|"dark"|"system";
-type ScaleProps={scale:UiScalePreference;onScale:(value:UiScalePreference)=>void};
-const themes=[{id:"ember",label:"Ember"},{id:"slate",label:"Slate"}];
+import { useTheme } from "../hooks/use-theme";
+import type { ThemePreference } from "../lib/theme";
 
-export function SettingsDialog({app,scale,onScale}:ScaleProps & {app:SessionController}) {
+export function SettingsDialog({app}:{app:SessionController}) {
   const {t}=useTranslation("settings");
   const navigate=useNavigate();
   const close=()=>navigate("/",{replace:true});
@@ -67,7 +66,7 @@ export function SettingsDialog({app,scale,onScale}:ScaleProps & {app:SessionCont
                     <p>{profile?.plan ?? "—"}</p>
                   </SettingsGroup>
                 ) : (
-                  <AppearanceRows scale={scale} onScale={onScale}/>
+                  <AppearanceRows/>
                 )}
                 <footer className="flex flex-wrap gap-2">
                   <Button variant="outline" onClick={()=>navigate("/usage")}>{t("usage:title")}</Button>
@@ -86,33 +85,9 @@ export function SettingsDialog({app,scale,onScale}:ScaleProps & {app:SessionCont
   );
 }
 
-function useTheme(){
-  const root=document.documentElement;
-  const [theme,change]=useState(root.dataset.theme ?? "ember");
-  const [preference,update]=useState<ThemePreference>(()=>{
-    try {
-      const value=localStorage.getItem("flowy-theme");
-      if(value==="light" || value==="dark") return value;
-    } catch { /* ephemeral */ }
-    return "system";
-  });
-  function setTheme(name:string){
-    if(!themes.some(t=>t.id===name)) return;
-    root.dataset.theme=name;
-    change(name);
-    try {localStorage.setItem("flowy-theme-name",name);} catch { /* ephemeral */ }
-  }
-  function setPreference(value:ThemePreference){
-    update(value);
-    root.classList.toggle("dark",value==="dark" || (value==="system" && matchMedia("(prefers-color-scheme: dark)").matches));
-    try {localStorage.setItem("flowy-theme",value);} catch { /* ephemeral */ }
-  }
-  return {theme,setTheme,themes,preference,setPreference};
-}
-
-function AppearanceRows({scale,onScale}:ScaleProps) {
+function AppearanceRows() {
   const { t, i18n } = useTranslation("settings");
-  const { theme, setTheme, themes, preference, setPreference } = useTheme();
+  const { scale, onScale, theme, setTheme, themes, preference, setPreference } = useTheme();
   const uid = useId();
 
   const currentLang: SupportedLanguage = (SUPPORTED_LANGUAGES as readonly string[]).includes(

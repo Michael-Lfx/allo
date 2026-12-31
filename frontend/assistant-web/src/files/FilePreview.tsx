@@ -28,7 +28,7 @@ export function FilePreview({file}:{file:Reading}) {
     return (
       <div className="h-full overflow-auto bg-surface p-4 md:p-6">
         {delimitedRows.length === 0 ? (
-          <p className="text-ui text-muted-foreground">{t("files.noRowsToPreview")}</p>
+          <p className="text-ui text-muted-foreground">{t("files:view.noRowsToPreview")}</p>
         ) : (
           <table className="min-w-full border-collapse text-left text-ui">
             <thead className="sticky top-0 bg-surface-muted">

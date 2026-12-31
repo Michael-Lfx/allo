@@ -1,97 +1,97 @@
-包名	Rome根	Rome web	Rome ui	PA根	PA assistant-web	PA design-system	核对项	本轮决定	消费者与理由
-@a2ui/react	—	dependencies ^0.15.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@a2ui/web_core	—	dependencies ^0.15.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@biomejs/biome	devDependencies 2.3.6	—	—	—	—	—	未直接声明，核对用途	待审	待查
-@inquirer/prompts	devDependencies ^8.4.2	—	—	—	—	—	未直接声明，核对用途	待审	待查
-@mdx-js/loader	—	devDependencies ^3.1.1	—	—	—	—	未直接声明，核对用途	待审	待查
-@monaco-editor/react	—	dependencies ^4.7.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@novnc/novnc	—	dependencies 1.7.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@playwright/test	—	devDependencies 1.62.1	—	—	—	—	未直接声明，核对用途	待审	待查
-@radix-ui/react-avatar	—	—	dependencies ^1.1.12	—	—	dependencies ^1.1.12	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-checkbox	—	—	dependencies ^1.3.11	—	—	dependencies ^1.3.11	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-context-menu	—	—	dependencies 2.2.16	—	—	dependencies 2.2.16	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-dialog	—	dependencies 1.1.15	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-dropdown-menu	—	—	dependencies 2.1.16	—	—	dependencies 2.1.16	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-hover-card	—	—	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-icons	—	dependencies ^1.3.2	—	—	—	—	未直接声明，核对用途	待审	待查
-@radix-ui/react-popover	—	—	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-radio-group	—	—	dependencies ^1.4.0	—	—	dependencies ^1.4.0	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-scroll-area	—	—	dependencies 1.2.10	—	—	dependencies 1.2.10	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-select	—	—	dependencies 2.2.6	—	—	dependencies 2.2.6	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-slot	—	—	dependencies ^1.2.4	—	—	dependencies ^1.2.4	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-switch	—	—	dependencies ^1.2.6	—	—	dependencies ^1.2.6	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-tabs	—	—	dependencies ^1.1.13	—	—	dependencies ^1.1.13	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-toolbar	—	—	dependencies ^1.1.19	—	—	dependencies ^1.1.19	已有声明，核对范围与归属	待审	待查
-@radix-ui/react-tooltip	—	—	dependencies 1.2.8	—	—	dependencies 1.2.8	已有声明，核对范围与归属	待审	待查
-@rome-os/node-ui	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
-@rome-os/rome-web-components	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
-@rome-os/ui	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
-@rome/api-types	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
-@rsbuild/core	—	devDependencies 2.2.3	—	—	—	—	未直接声明，核对用途	待审	待查
-@rsbuild/plugin-react	—	devDependencies ^2.0.0	devDependencies ^2.0.1	—	—	—	未直接声明，核对用途	待审	待查
-@rsbuild/plugin-svgr	—	devDependencies ^2.0.2	—	—	—	—	未直接声明，核对用途	待审	待查
-@rstest/core	devDependencies ^0.11.11	devDependencies ^0.11.11	devDependencies ^0.11.11	—	—	—	未直接声明，核对用途	待审	待查
-@rstest/coverage-v8	devDependencies ^0.11.11	—	—	—	—	—	未直接声明，核对用途	待审	待查
-@storybook/addon-mcp	—	devDependencies 10.6.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@streamdown/cjk	—	—	dependencies ^1.0.4	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
-@streamdown/code	—	dependencies ^1.1.1	peerDependencies ^1.1.1 | devDependencies ^1.1.1	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
-@streamdown/math	—	dependencies ^1.0.2	peerDependencies ^1.0.2 | devDependencies ^1.0.2	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
-@tailwindcss/postcss	—	devDependencies ^4.1.0	—	devDependencies ^4.1.0	—	—	已有声明，核对范围与归属	待审	待查
-@tailwindcss/typography	—	dependencies ^0.5.19	—	devDependencies ^0.5.19	—	—	已有声明，核对范围与归属	待审	待查
-@tanstack/react-form	—	dependencies ^1.33.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@tanstack/react-query	—	dependencies ^5.62.0	—	—	dependencies 5	—	已有声明，核对范围与归属	待审	待查
-@testing-library/react	—	devDependencies ^16.3.2	devDependencies ^16.3.2	—	—	—	未直接声明，核对用途	待审	待查
-@testing-library/user-event	—	devDependencies ^14.6.1	devDependencies ^14.6.1	—	—	—	未直接声明，核对用途	待审	待查
-@types/better-sqlite3	devDependencies ^7.6.13	—	—	—	—	—	未直接声明，核对用途	待审	待查
-@types/mdx	—	devDependencies ^2.0.14	—	—	—	—	未直接声明，核对用途	待审	待查
-@types/node	devDependencies ^25.2.3	devDependencies ^25.2.3	—	devDependencies 22.19.7	—	—	已有声明，核对范围与归属	待审	待查
-@types/novnc__novnc	—	devDependencies 1.6.0	—	—	—	—	未直接声明，核对用途	待审	待查
-@types/qrcode	devDependencies ^1.5.6	—	—	—	—	—	未直接声明，核对用途	待审	待查
-@types/react	—	devDependencies ^19.1.0	devDependencies ^19.1.0	devDependencies 19.2.18	—	—	已有声明，核对范围与归属	待审	待查
-@types/react-dom	—	devDependencies ^19.1.0	devDependencies ^19.1.0	devDependencies 19.2.5	—	—	已有声明，核对范围与归属	待审	待查
-@types/semver	devDependencies ^7.7.1	—	—	—	—	—	未直接声明，核对用途	待审	待查
-@types/ws	devDependencies ^8.18.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
-ajv	—	dependencies ^8.18.0	—	—	—	—	未直接声明，核对用途	待审	待查
-better-sqlite3	devDependencies ^13.0.3	—	—	—	—	—	未直接声明，核对用途	待审	待查
-class-variance-authority	—	—	dependencies ^0.7.1	—	—	dependencies ^0.7.1	已有声明，核对范围与归属	待审	待查
-clsx	—	—	dependencies ^2.1.1	—	—	dependencies ^2.1.1	已有声明，核对范围与归属	待审	待查
-cmdk	—	dependencies ^1.1.1	peerDependencies ^1.1.1 | devDependencies ^1.1.1	—	—	dependencies ^1.1.1	已有声明，核对范围与归属	待审	待查
-date-fns	—	dependencies ^4.4.0	—	—	—	—	未直接声明，核对用途	待审	待查
-docx-preview	—	dependencies ^0.3.7	—	—	—	—	未直接声明，核对用途	待审	待查
-drizzle-kit	devDependencies ^0.31.9	—	—	—	—	—	未直接声明，核对用途	待审	待查
-fake-indexeddb	—	devDependencies ^6.2.8	—	—	—	—	未直接声明，核对用途	待审	待查
-husky	devDependencies ^9.1.7	—	—	—	—	—	未直接声明，核对用途	待审	待查
-i18next	—	dependencies ^26.0.10	—	—	dependencies 26.7.2	—	已有声明，核对范围与归属	待审	待查
-i18next-browser-languagedetector	—	dependencies ^8.2.1	—	—	dependencies 8.3.2	—	已有声明，核对范围与归属	待审	待查
-input-otp	—	dependencies ^1.4.2	peerDependencies ^1.4.2 | devDependencies ^1.4.2	—	—	dependencies ^1.4.2	已有声明，核对范围与归属	待审	待查
-jsdom	—	devDependencies ^29.1.1	devDependencies ^29.1.1	—	—	—	未直接声明，核对用途	待审	待查
-katex	—	dependencies ^0.16.27	peerDependencies ^0.16.27 | devDependencies ^0.16.27	—	—	dependencies 0.16	已有声明，核对范围与归属	待审	待查
-knip	devDependencies 6.34.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
-lint-staged	devDependencies ^17.0.8	—	—	—	—	—	未直接声明，核对用途	待审	待查
-lucide-react	—	dependencies ^0.468.0	peerDependencies >=0.468.0 | devDependencies ^0.468.0	—	—	dependencies 0.468.0	已有声明，核对范围与归属	待审	待查
-monaco-editor	—	dependencies ^0.55.1	—	—	—	—	未直接声明，核对用途	待审	待查
-motion	—	dependencies ^12.38.0	—	—	—	—	未直接声明，核对用途	待审	待查
-msw	—	devDependencies ^2.15.0	—	—	—	—	未直接声明，核对用途	待审	待查
-opencc-js	—	devDependencies ^1.4.2	—	—	—	—	未直接声明，核对用途	待审	待查
-pele	—	dependencies ^1.8.0	peerDependencies ^1.8.0 | devDependencies ^1.8.0	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
-postcss-value-parser	devDependencies ^4.2.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
-react	—	dependencies ^19.1.0	peerDependencies >=19 | devDependencies ^19.1.0	—	dependencies 19.2.8	peerDependencies ^19.0.0	已有声明，核对范围与归属	待审	待查
-react-day-picker	—	dependencies ^9.14.0	peerDependencies ^9.14.0 | devDependencies ^9.14.0	—	—	dependencies 9.14.0	已有声明，核对范围与归属	待审	待查
-react-dom	—	dependencies ^19.1.0	peerDependencies >=19 | devDependencies ^19.1.0	—	dependencies 19.2.8	peerDependencies ^19.0.0	已有声明，核对范围与归属	待审	待查
-react-i18next	—	dependencies ^17.0.7	—	—	dependencies 17.1.13	—	已有声明，核对范围与归属	待审	待查
-react-medium-image-zoom	—	dependencies ^5.4.5	—	—	—	—	未直接声明，核对用途	待审	待查
-react-router-dom	—	dependencies ^7.1.0	—	—	dependencies 7	—	已有声明，核对范围与归属	待审	待查
-recharts	—	dependencies ^3.9.2	—	—	dependencies 3	—	已有声明，核对范围与归属	待审	待查
-remark-gfm	—	devDependencies ^4.0.1	—	—	—	—	未直接声明，核对用途	待审	待查
-sonner	—	dependencies ^2.0.7	peerDependencies ^2.0.7 | devDependencies ^2.0.7	—	—	dependencies ^2.0.7	已有声明，核对范围与归属	待审	待查
-storybook	—	devDependencies 10.6.0	—	—	—	—	未直接声明，核对用途	待审	待查
-storybook-react-rsbuild	—	devDependencies 3.4.2	—	—	—	—	未直接声明，核对用途	待审	待查
-streamdown	—	dependencies ^2.6.0	peerDependencies ^2.6.0 | devDependencies ^2.6.0	—	—	dependencies 2	已有声明，核对范围与归属	待审	待查
-tailwind-merge	—	—	dependencies ^3.6.0	—	—	dependencies ^3.6.0	已有声明，核对范围与归属	待审	待查
-tailwindcss	—	devDependencies ^4.1.0	devDependencies ^4.1.0	devDependencies ^4.1.0	—	—	已有声明，核对范围与归属	待审	待查
-tsx	devDependencies ^4.21.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
-typescript	devDependencies ^5.9.3	devDependencies ^5.9.3	devDependencies ^5.9.3	devDependencies 5.9.3	—	—	已有声明，核对范围与归属	待审	待查
-wrangler	devDependencies 4.130.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
-xlsx	—	dependencies https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz	—	—	—	—	外部下载地址	待审	待查
-zod	—	dependencies ^4.3.6	—	—	dependencies 4.6.7	—	已有声明，核对范围与归属	待审	待查
-zustand	—	dependencies ^5.0.2	—	—	—	—	未直接声明，核对用途	待审	待查
+包名	Rome根	Rome web	Rome ui	PA根	PA assistant-web	PA design-system	核对项	本轮决定	消费者与理由	计划引用数	含递归引用数	版本依据	许可	分发地址	安装钩子	React peer
+@a2ui/react	—	dependencies ^0.15.0	—	—	—	—	未直接声明，核对用途	排除	仅递归命中，未确认 PA 消费者，不安装	0	2	—	—	—	—	—
+@a2ui/web_core	—	dependencies ^0.15.0	—	—	—	—	未直接声明，核对用途	排除	仅递归命中，未确认 PA 消费者，不安装	0	2	—	—	—	—	—
+@biomejs/biome	devDependencies 2.3.6	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@inquirer/prompts	devDependencies ^8.4.2	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@mdx-js/loader	—	devDependencies ^3.1.1	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@monaco-editor/react	—	dependencies ^4.7.0	—	—	—	—	未直接声明，核对用途	排除	仅递归命中，未确认 PA 消费者，不安装	0	2	—	—	—	—	—
+@novnc/novnc	—	dependencies 1.7.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@playwright/test	—	devDependencies 1.62.1	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@radix-ui/react-avatar	—	—	dependencies ^1.1.12	—	—	dependencies ^1.1.12	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 avatar.tsx	1	1	PA 锁 1.3.7	MIT	https://registry.npmmirror.com/@radix-ui/react-avatar/-/react-avatar-1.3.7.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-checkbox	—	—	dependencies ^1.3.11	—	—	dependencies ^1.3.11	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 checkbox.tsx	1	1	PA 锁 1.4.8	MIT	https://registry.npmmirror.com/@radix-ui/react-checkbox/-/react-checkbox-1.4.8.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-context-menu	—	—	dependencies 2.2.16	—	—	dependencies 2.2.16	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 context-menu.tsx	1	1	PA 锁 2.2.16	MIT	https://registry.npmmirror.com/@radix-ui/react-context-menu/-/react-context-menu-2.2.16.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-dialog	—	dependencies 1.1.15	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	保留 PA	根 overrides 锁 1.1.15 单实例；例 dialog.tsx	2	3	PA 锁 1.1.15	MIT	https://registry.npmmirror.com/@radix-ui/react-dialog/-/react-dialog-1.1.15.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-dropdown-menu	—	—	dependencies 2.1.16	—	—	dependencies 2.1.16	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 dropdown-menu.tsx	1	1	PA 锁 2.1.16	MIT	https://registry.npmmirror.com/@radix-ui/react-dropdown-menu/-/react-dropdown-menu-2.1.16.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-hover-card	—	—	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 hover-card.tsx	1	1	PA 锁 1.1.15	MIT	https://registry.npmmirror.com/@radix-ui/react-hover-card/-/react-hover-card-1.1.15.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-icons	—	dependencies ^1.3.2	—	—	—	dependencies 1.3.2	已核对设计系统专用、peer 与 MIT	P1 已新增	仅设计系统精确锁版，专项 B1 测试；HamburgerMenuIcon、ChatBubbleIcon、Pencil2Icon、GearIcon，排除无入口的 ActivityLogIcon、ArchiveIcon、CalendarIcon、DashboardIcon	3	12	PA 与 Rome 锁 1.3.2，完整性一致	MIT	https://registry.npmmirror.com/@radix-ui/react-icons/-/react-icons-1.3.2.tgz	无	^16.x || ^17.x || ^18.x || ^19.0.0 || ^19.0.0-rc
+@radix-ui/react-popover	—	—	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 popover.tsx	1	1	PA 锁 1.1.15	MIT	https://registry.npmmirror.com/@radix-ui/react-popover/-/react-popover-1.1.15.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-radio-group	—	—	dependencies ^1.4.0	—	—	dependencies ^1.4.0	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 filter-chip-group.tsx	3	3	PA 锁 1.5.8	MIT	https://registry.npmmirror.com/@radix-ui/react-radio-group/-/react-radio-group-1.5.8.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-scroll-area	—	—	dependencies 1.2.10	—	—	dependencies 1.2.10	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 scroll-area.tsx	1	1	PA 锁 1.2.10	MIT	https://registry.npmmirror.com/@radix-ui/react-scroll-area/-/react-scroll-area-1.2.10.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-select	—	—	dependencies 2.2.6	—	—	dependencies 2.2.6	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 select.tsx	1	1	PA 锁 2.2.6	MIT	https://registry.npmmirror.com/@radix-ui/react-select/-/react-select-2.2.6.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-slot	—	—	dependencies ^1.2.4	—	—	dependencies ^1.2.4	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 badge.tsx	6	6	PA 锁 1.5.6	MIT	https://registry.npmmirror.com/@radix-ui/react-slot/-/react-slot-1.5.6.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-switch	—	—	dependencies ^1.2.6	—	—	dependencies ^1.2.6	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 switch.tsx	1	1	PA 锁 1.4.8	MIT	https://registry.npmmirror.com/@radix-ui/react-switch/-/react-switch-1.4.8.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-tabs	—	—	dependencies ^1.1.13	—	—	dependencies ^1.1.13	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 tabs.tsx	1	1	PA 锁 1.2.8	MIT	https://registry.npmmirror.com/@radix-ui/react-tabs/-/react-tabs-1.2.8.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-toolbar	—	—	dependencies ^1.1.19	—	—	dependencies ^1.1.19	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 toolbar.tsx	1	1	PA 锁 1.2.8	MIT	https://registry.npmmirror.com/@radix-ui/react-toolbar/-/react-toolbar-1.2.8.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@radix-ui/react-tooltip	—	—	dependencies 1.2.8	—	—	dependencies 1.2.8	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 tooltip.tsx	1	1	PA 锁 1.2.8	MIT	https://registry.npmmirror.com/@radix-ui/react-tooltip/-/react-tooltip-1.2.8.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc
+@rome-os/node-ui	—	dependencies workspace:*	—	—	—	—	内部包映射	排除	去节点分支，隔离 node.css 的 @source；例 globals.css	2	5	—	—	—	—	—
+@rome-os/rome-web-components	—	dependencies workspace:*	—	—	—	—	内部包映射	排除	裁剪新闻与外部应用引用，不引入 SDK；例 globals.css	2	7	—	—	—	—	—
+@rome-os/ui	—	dependencies workspace:*	—	—	—	—	内部包映射	映射	组件经 @flowy/design-system，Markdown 与 CSS 保留分入口；例 form-row-skeleton.tsx	17	113	—	—	—	—	—
+@rome/api-types	—	dependencies workspace:*	—	—	—	—	内部包映射	排除	只消费 PA 公开类型，禁止引入上游业务；例 TaskGlyph.tsx	37	221	—	—	—	—	—
+@rsbuild/core	—	devDependencies 2.2.3	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@rsbuild/plugin-react	—	devDependencies ^2.0.0	devDependencies ^2.0.1	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@rsbuild/plugin-svgr	—	devDependencies ^2.0.2	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@rstest/core	devDependencies ^0.11.11	devDependencies ^0.11.11	devDependencies ^0.11.11	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@rstest/coverage-v8	devDependencies ^0.11.11	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@storybook/addon-mcp	—	devDependencies 10.6.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@streamdown/cjk	—	—	dependencies ^1.0.4	—	—	dependencies 1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 markdown-plugins.ts	1	1	PA 锁 1.0.8	Apache-2.0	https://registry.npmmirror.com/@streamdown/cjk/-/cjk-1.0.8.tgz	无	^18.0.0 || ^19.0.0
+@streamdown/code	—	dependencies ^1.1.1	peerDependencies ^1.1.1 | devDependencies ^1.1.1	—	—	dependencies 1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 code-highlighter.ts	2	2	PA 锁 1.1.1	Apache-2.0	https://registry.npmmirror.com/@streamdown/code/-/code-1.1.1.tgz	无	^18.0.0 || ^19.0.0
+@streamdown/math	—	dependencies ^1.0.2	peerDependencies ^1.0.2 | devDependencies ^1.0.2	—	—	dependencies 1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 markdown-plugins.ts	1	1	PA 锁 1.1.0	Apache-2.0	https://registry.npmmirror.com/@streamdown/math/-/math-1.1.0.tgz	无	^18.0.0 || ^19.0.0
+@tailwindcss/postcss	—	devDependencies ^4.1.0	—	devDependencies ^4.1.0	—	—	已有声明，核对范围与归属	保留 PA	维持现有 PA 工具或运行依赖，无计划文件直接引用	0	0	PA 锁 4.3.5	MIT	https://registry.npmmirror.com/@tailwindcss/postcss/-/postcss-4.3.5.tgz	无	—
+@tailwindcss/typography	—	dependencies ^0.5.19	—	devDependencies ^0.5.19	—	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 globals.css	1	1	PA 锁 0.5.20	MIT	https://registry.npmmirror.com/@tailwindcss/typography/-/typography-0.5.20.tgz	无	—
+@tanstack/react-form	—	dependencies ^1.33.0	—	—	—	—	未直接声明，核对用途	排除	登录与输入弹窗保留 PA 表单和防重提；例 rome-input-dialog.tsx	2	2	—	—	—	—	—
+@tanstack/react-query	—	dependencies ^5.62.0	—	—	dependencies 5	—	已有声明，核对范围与归属	保留 PA	沿用 Workspace 的 QueryClientProvider，移除上游查询；例 TaskList.tsx	10	75	PA 锁 5.109.0	MIT	https://registry.npmmirror.com/@tanstack/react-query/-/react-query-5.109.0.tgz	无	^18 || ^19
+@testing-library/react	—	devDependencies ^16.3.2	devDependencies ^16.3.2	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@testing-library/user-event	—	devDependencies ^14.6.1	devDependencies ^14.6.1	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@types/better-sqlite3	devDependencies ^7.6.13	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@types/mdx	—	devDependencies ^2.0.14	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@types/node	devDependencies ^25.2.3	devDependencies ^25.2.3	—	devDependencies 22.19.7	—	—	已有声明，核对范围与归属	保留 PA	维持现有 PA 工具或运行依赖，无计划文件直接引用	0	0	PA 锁 22.19.7	MIT	https://registry.npmmirror.com/@types/node/-/node-22.19.7.tgz	无	—
+@types/novnc__novnc	—	devDependencies 1.6.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@types/qrcode	devDependencies ^1.5.6	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@types/react	—	devDependencies ^19.1.0	devDependencies ^19.1.0	devDependencies 19.2.18	—	—	已有声明，核对范围与归属	保留 PA	维持现有 PA 工具或运行依赖，无计划文件直接引用	0	0	PA 锁 19.2.18	MIT	https://registry.npmmirror.com/@types/react/-/react-19.2.18.tgz	无	—
+@types/react-dom	—	devDependencies ^19.1.0	devDependencies ^19.1.0	devDependencies 19.2.5	—	—	已有声明，核对范围与归属	保留 PA	维持现有 PA 工具或运行依赖，无计划文件直接引用	0	0	PA 锁 19.2.5	MIT	https://registry.npmmirror.com/@types/react-dom/-/react-dom-19.2.5.tgz	无	—
+@types/semver	devDependencies ^7.7.1	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+@types/ws	devDependencies ^8.18.0	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+ajv	—	dependencies ^8.18.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+better-sqlite3	devDependencies ^13.0.3	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+class-variance-authority	—	—	dependencies ^0.7.1	—	—	dependencies ^0.7.1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 button-group.tsx	6	6	PA 锁 0.7.1	Apache-2.0	https://registry.npmmirror.com/class-variance-authority/-/class-variance-authority-0.7.1.tgz	无	—
+clsx	—	—	dependencies ^2.1.1	—	—	dependencies ^2.1.1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 cn.ts	1	1	PA 锁 2.1.1	MIT	https://registry.npmmirror.com/clsx/-/clsx-2.1.1.tgz	无	—
+cmdk	—	dependencies ^1.1.1	peerDependencies ^1.1.1 | devDependencies ^1.1.1	—	—	dependencies ^1.1.1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 command.tsx	1	1	PA 锁 1.1.1	MIT	https://registry.npmmirror.com/cmdk/-/cmdk-1.1.1.tgz	无	^18 || ^19 || ^19.0.0-rc
+date-fns	—	dependencies ^4.4.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+docx-preview	—	dependencies ^0.3.7	—	—	—	—	未直接声明，核对用途	排除	仅递归命中，未确认 PA 消费者，不安装	0	1	—	—	—	—	—
+drizzle-kit	devDependencies ^0.31.9	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+fake-indexeddb	—	devDependencies ^6.2.8	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+husky	devDependencies ^9.1.7	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+i18next	—	dependencies ^26.0.10	—	—	dependencies 26.7.2	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 TaskList.tsx	5	22	PA 锁 26.7.2	MIT	https://registry.npmmirror.com/i18next/-/i18next-26.7.2.tgz	无	—
+i18next-browser-languagedetector	—	dependencies ^8.2.1	—	—	dependencies 8.3.2	—	已有声明，核对范围与归属	保留 PA	维持现有 PA 工具或运行依赖，无计划文件直接引用	0	1	PA 锁 8.3.2	MIT	https://registry.npmmirror.com/i18next-browser-languagedetector/-/i18next-browser-languagedetector-8.3.2.tgz	无	—
+input-otp	—	dependencies ^1.4.2	peerDependencies ^1.4.2 | devDependencies ^1.4.2	—	—	dependencies ^1.4.2	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 input-otp.tsx	2	2	PA 锁 1.5.0	MIT	https://registry.npmmirror.com/input-otp/-/input-otp-1.5.0.tgz	无	^16.8 || ^17.0 || ^18.0 || ^19.0.0 || ^19.0.0-rc
+jsdom	—	devDependencies ^29.1.1	devDependencies ^29.1.1	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+katex	—	dependencies ^0.16.27	peerDependencies ^0.16.27 | devDependencies ^0.16.27	—	—	dependencies 0.16	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 markdown.css	1	1	PA 锁 0.16.47	MIT	https://registry.npmmirror.com/katex/-/katex-0.16.47.tgz	无	—
+knip	devDependencies 6.34.0	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+lint-staged	devDependencies ^17.0.8	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+lucide-react	—	dependencies ^0.468.0	peerDependencies >=0.468.0 | devDependencies ^0.468.0	—	—	dependencies 0.468.0	已有声明，核对范围与归属	映射	沿用设计系统版本，展示所需图标按缺失清单复核；例 breadcrumb.tsx	48	149	PA 锁 0.468.0	ISC	https://registry.npmmirror.com/lucide-react/-/lucide-react-0.468.0.tgz	无	^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0-rc
+monaco-editor	—	dependencies ^0.55.1	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+motion	—	dependencies ^12.38.0	—	—	—	—	未直接声明，核对用途	排除	仅递归命中，未确认 PA 消费者，不安装	0	2	—	—	—	—	—
+msw	—	devDependencies ^2.15.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+opencc-js	—	devDependencies ^1.4.2	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+pele	—	dependencies ^1.8.0	peerDependencies ^1.8.0 | devDependencies ^1.8.0	—	—	dependencies 1	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 diagram-renderer.ts	1	1	PA 锁 1.13.0	MIT	https://registry.npmmirror.com/pele/-/pele-1.13.0.tgz	无	—
+postcss-value-parser	devDependencies ^4.2.0	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+react	—	dependencies ^19.1.0	peerDependencies >=19 | devDependencies ^19.1.0	—	dependencies 19.2.8	peerDependencies ^19.0.0	已有声明，核对范围与归属	保留 PA	复用 19.2.8 与设计系统 peer ^19.0.0；例 alert.tsx	128	407	PA 锁 19.2.8	MIT	https://registry.npmmirror.com/react/-/react-19.2.8.tgz	无	—
+react-day-picker	—	dependencies ^9.14.0	peerDependencies ^9.14.0 | devDependencies ^9.14.0	—	—	dependencies 9.14.0	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 calendar.tsx	1	1	PA 锁 9.14.0	MIT	Bun 默认源	无	>=16.8.0
+react-dom	—	dependencies ^19.1.0	peerDependencies >=19 | devDependencies ^19.1.0	—	dependencies 19.2.8	peerDependencies ^19.0.0	已有声明，核对范围与归属	保留 PA	复用 19.2.8 与设计系统 peer ^19.0.0；例 slot.tsx	3	6	PA 锁 19.2.8	MIT	https://registry.npmmirror.com/react-dom/-/react-dom-19.2.8.tgz	无	^19.2.8
+react-i18next	—	dependencies ^17.0.7	—	—	dependencies 17.1.13	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 language-switcher.tsx	47	218	PA 锁 17.1.13	MIT	https://registry.npmmirror.com/react-i18next/-/react-i18next-17.1.13.tgz	无	>= 16.8.0
+react-medium-image-zoom	—	dependencies ^5.4.5	—	—	—	—	未直接声明，核对用途	排除	PA PendingUploadsList 仅获名称和生命周期，无浏览器 File 缩略图来源；例 Chat.tsx	3	7	—	—	—	—	—
+react-router-dom	—	dependencies ^7.1.0	—	—	dependencies 7	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 TaskList.tsx	21	48	PA 锁 7.18.8	MIT	https://registry.npmmirror.com/react-router-dom/-/react-router-dom-7.18.8.tgz	无	>=18
+recharts	—	dependencies ^3.9.2	—	—	dependencies 3	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 ProjectDashboard.tsx	1	1	PA 锁 3.11.3	MIT	https://registry.npmmirror.com/recharts/-/recharts-3.11.3.tgz	无	^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+remark-gfm	—	devDependencies ^4.0.1	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+sonner	—	dependencies ^2.0.7	peerDependencies ^2.0.7 | devDependencies ^2.0.7	—	—	dependencies ^2.0.7	已有声明，核对范围与归属	映射	沿用设计系统版本，核实 toast 与 Toaster 以及主题；例 sonner.tsx	7	37	PA 锁 2.0.8	MIT	https://registry.npmmirror.com/sonner/-/sonner-2.0.8.tgz	无	^18.0.0 || ^19.0.0 || ^19.0.0-rc
+storybook	—	devDependencies 10.6.0	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+storybook-react-rsbuild	—	devDependencies 3.4.2	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+streamdown	—	dependencies ^2.6.0	peerDependencies ^2.6.0 | devDependencies ^2.6.0	—	—	dependencies 2	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 code-highlighter.ts	7	7	PA 锁 2.8.4	Apache-2.0	https://registry.npmmirror.com/streamdown/-/streamdown-2.8.4.tgz	无	^18.0.0 || ^19.0.0
+tailwind-merge	—	—	dependencies ^3.6.0	—	—	dependencies ^3.6.0	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 cn.ts	1	1	PA 锁 3.7.3	MIT	https://registry.npmmirror.com/tailwind-merge/-/tailwind-merge-3.7.3.tgz	无	—
+tailwindcss	—	devDependencies ^4.1.0	devDependencies ^4.1.0	devDependencies ^4.1.0	—	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 globals.css	1	1	PA 锁 4.3.5	MIT	https://registry.npmmirror.com/tailwindcss/-/tailwindcss-4.3.5.tgz	无	—
+tsx	devDependencies ^4.21.0	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+typescript	devDependencies ^5.9.3	devDependencies ^5.9.3	devDependencies ^5.9.3	devDependencies 5.9.3	—	—	已有声明，核对范围与归属	保留 PA	维持现有 PA 工具或运行依赖，无计划文件直接引用	0	0	PA 锁 5.9.3	Apache-2.0	https://registry.npmmirror.com/typescript/-/typescript-5.9.3.tgz	无	—
+wrangler	devDependencies 4.130.0	—	—	—	—	—	未直接声明，核对用途	排除	无计划引用，沿用 PA 工具链	0	0	—	—	—	—	—
+xlsx	—	dependencies https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz	—	—	—	—	外部下载地址	排除	仅递归命中，未确认 PA 消费者，不安装	0	1	—	—	—	—	—
+zod	—	dependencies ^4.3.6	—	—	dependencies 4.6.7	—	已有声明，核对范围与归属	保留 PA	复用当前声明与锁，不跟随上游升级；例 TaskList.tsx	6	22	PA 锁 4.6.7	MIT	https://registry.npmmirror.com/zod/-/zod-4.6.7.tgz	无	—
+zustand	—	dependencies ^5.0.2	—	—	—	—	未直接声明，核对用途	排除	仅递归命中，未确认 PA 消费者，不安装	0	2	—	—	—	—	—

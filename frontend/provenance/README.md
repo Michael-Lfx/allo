@@ -78,15 +78,15 @@
 | packages/web/src/shell/AuthGate.tsx | frontend/assistant-web/src/auth/AuthGate.tsx | Gate on confirmed PA session without upstream bootstrap | frontend/assistant-web/tests/gate.test.ts | MIT |
 | packages/web/src/pages/LoginPage.tsx | frontend/assistant-web/src/auth/LoginPage.tsx | Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/shell/ProfileMenu.tsx | frontend/assistant-web/src/shell/ProfileMenu.tsx | PA profile, settings and session logout. Omit unsupported Rome account switching and device grants. | frontend/checks/rome-shell.test.ts | MIT |
-| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/FlowyShellLayout.tsx | PA route and session lifecycle host for original RomeShellLayout | frontend/assistant-web/tests/gate.test.ts | MIT |
-| packages/web/src/pages/SettingsTabPage.tsx | frontend/assistant-web/src/shell/SettingsDialog.tsx | Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/RomeShellLayout.tsx | frontend/assistant-web/src/shell/FlowyShellLayout.tsx | PA route and session lifecycle host for original RomeShellLayout. Delegate scale to ThemeProvider. | frontend/assistant-web/tests/gate.test.ts | MIT |
+| packages/web/src/pages/SettingsTabPage.tsx | frontend/assistant-web/src/shell/SettingsDialog.tsx | Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. Consume shared local theme and scale preferences. | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/components/chat/Chat.tsx | frontend/assistant-web/src/chat/Chat.tsx | Mount an epoch-scoped transcript and composer | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/ChatComposer.tsx | frontend/assistant-web/src/chat/ChatComposer.tsx | Use PA drafts and one-shot intents only | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/composer/ConciergeComposer.tsx | frontend/assistant-web/src/chat/ConciergeComposer.tsx | Rome concierge row and ChatComposer task grid with PA capability gates | frontend/assistant-web/tests/composer.test.ts | MIT |
 | packages/web/src/components/chat/ConciergeTranscript.tsx | frontend/assistant-web/src/chat/ConciergeTranscript.tsx | Adapt components/chat/concierge-groups.ts five-minute grouping while preserving PA message anchors and ephemeral previews | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
 | packages/web/src/components/chat/ConciergeGroup.tsx | frontend/assistant-web/src/chat/ConciergeGroup.tsx | Preserve every origin and raw message | frontend/assistant-web/tests/input.test.ts | MIT |
 | packages/web/src/components/chat/MessageList.tsx | frontend/assistant-web/src/chat/MessageList.tsx | Use IPC pages and cumulative live text | frontend/assistant-web/tests/scroll.test.ts | MIT |
-| packages/ui/src/markdown.tsx | frontend/design-system/src/markdown/markdown.tsx | Use non-loading HTML, image and link rendering with local plugins | frontend/checks/markdown.test.ts | MIT |
+| packages/ui/src/markdown.tsx | frontend/design-system/src/markdown/markdown.tsx | Use non-loading HTML, image and link rendering with local plugins. Convert modern computed colors to sRGB for Mermaid. | frontend/checks/markdown.test.ts | MIT |
 | packages/ui/src/markdown.css | frontend/design-system/src/markdown/markdown.css | Scan workspace package sources and use bundled KaTeX | frontend/checks/markdown.test.ts | MIT |
 | packages/ui/src/markdown-plugins.ts | frontend/design-system/src/markdown/markdown-plugins.ts | Local dynamic imports only | frontend/checks/markdown.test.ts | MIT |
 | packages/ui/src/code-highlighter.ts | frontend/design-system/src/markdown/code-highlighter.ts | Resolve Vite TS worker | frontend/checks/markdown.test.ts | MIT |
@@ -100,7 +100,7 @@
 | packages/web/src/components/chat/entries/SettledCard.tsx | frontend/assistant-web/src/tasks/SettledCard.tsx | Show intake without implying execution | frontend/assistant-web/tests/task-cards.test.ts | MIT |
 | packages/web/src/pages/free/FreeGrid.tsx | frontend/assistant-web/src/shell/FreeGrid.tsx | Main plus one selected independent task | frontend/assistant-web/tests/split-pane.test.ts | MIT |
 | packages/web/src/pages/free/ToolWorkspace.tsx | frontend/assistant-web/src/tasks/ToolWorkspace.tsx | Responsive workspace by taskId | frontend/assistant-web/tests/split-pane.test.ts | MIT |
-| packages/web/src/components/file-preview.tsx | frontend/assistant-web/src/files/FilePreview.tsx | Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering | frontend/assistant-web/tests/file-preview.test.ts | MIT |
+| packages/web/src/components/file-preview.tsx | frontend/assistant-web/src/files/FilePreview.tsx | Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering. Use files:view.noRowsToPreview. | frontend/assistant-web/tests/file-preview.test.ts | MIT |
 | packages/web/src/components/file-browser/FileView.tsx | frontend/assistant-web/src/files/FileView.tsx | Remove path operations and editor. Show exact revision or scoped error. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/chat/FileChip.tsx | frontend/assistant-web/src/files/FileChip.tsx | Open controlled IDs only. | frontend/assistant-web/tests/files.test.ts | MIT |
 | packages/web/src/components/chat/composer/PendingUploadsList.tsx | frontend/assistant-web/src/files/PendingUploadsList.tsx | Align attachment tray and retain PA upload IDs, parsing and permission states | frontend/assistant-web/tests/composer.test.ts | MIT |
@@ -115,8 +115,7 @@
 | packages/ui/src/calendar.tsx | frontend/design-system/src/components/calendar.tsx | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
 | packages/ui/src/shadow-scroll.ts | frontend/design-system/src/components/shadow-scroll.ts | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
 | packages/web-content/src/news-item/styles.css | frontend/design-system/src/theme/news.css | Exact Rome original | frontend/checks/rome-kit.test.ts | MIT |
-| packages/rome-node-ui/src/styles.css | frontend/design-system/src/theme/node.css | Point Tailwind at original device components | frontend/checks/rome-kit.test.ts | MIT |
-| packages/web/src/globals.css | frontend/design-system/src/theme/globals.css | Local CSS imports and explicit PA sources instead of scanning mock bundles | frontend/checks/rome-kit.test.ts | MIT |
+| packages/web/src/globals.css | frontend/design-system/src/theme/globals.css | Local CSS imports and explicit PA sources instead of scanning mock bundles. Remove unused node UI scan and use local CSS sources. | frontend/checks/rome-kit.test.ts | MIT |
 | packages/web/src/components/auth-screen.tsx | frontend/assistant-web/src/components/auth-screen.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/components/logo/index.tsx | frontend/assistant-web/src/components/logo/index.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
 | packages/web/src/components/language-switcher.tsx | frontend/assistant-web/src/components/language-switcher.tsx | Local kit and PA imports | frontend/checks/rome-shell.test.ts | MIT |
@@ -153,7 +152,7 @@
 | packages/web/src/hooks/use-copy-feedback.ts | frontend/assistant-web/src/chat/use-copy-feedback.ts | Reuse Rome message utility | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
 | packages/web/src/lib/message-timestamp.ts | frontend/assistant-web/src/chat/message-timestamp.ts | Reuse Rome message utility | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
 | packages/web/src/components/files-pane.tsx | frontend/assistant-web/src/library/FileRow.tsx | Use PA exact version reference and source jump without path actions | frontend/assistant-web/tests/file-preview.test.ts | MIT |
-| packages/web/src/components/chat/ChatCodeBlock.tsx | frontend/assistant-web/src/chat/ChatCodeBlock.tsx | Render inert message content and collapsible code with local copy controls | frontend/assistant-web/tests/chat-history.test.ts | MIT |
+| packages/web/src/components/chat/ChatCodeBlock.tsx | frontend/assistant-web/src/chat/ChatCodeBlock.tsx | Render inert message content and collapsible code with local copy controls. Use chat:markdown.code. | frontend/assistant-web/tests/chat-history.test.ts | MIT |
 | packages/web/src/components/chat/ChatMarkdown.tsx | frontend/assistant-web/src/chat/ChatMarkdown.tsx | Render inert message content and collapsible code with local copy controls | frontend/assistant-web/tests/chat-history.test.ts | MIT |
 | packages/web/src/components/chat/CollapsibleCard.tsx | frontend/assistant-web/src/chat/CollapsibleCard.tsx | Render inert message content and collapsible code with local copy controls | frontend/assistant-web/tests/chat-history.test.ts | MIT |
 | packages/web/src/components/concierge/ConciergeHeaderStatus.tsx | frontend/assistant-web/src/chat/ConciergeHeaderStatus.tsx | Show the PA identity without synthetic activity | frontend/assistant-web/tests/chat-bubbles.test.ts | MIT |
@@ -165,3 +164,10 @@
 | packages/web/src/pages/free/tool-tab-fit.ts | frontend/assistant-web/src/tasks/tool-tab-fit.ts | Fit visible tabs including the active task | frontend/assistant-web/tests/split-pane.test.ts | MIT |
 | packages/web/src/pages/free/tool-tasks.ts | frontend/assistant-web/src/tasks/tool-tasks.ts | Use public task IDs and states for tabs, groups and pane layout | frontend/assistant-web/tests/split-pane.test.ts | MIT |
 | packages/web/src/components/concierge/TaskGlyph.tsx | frontend/assistant-web/src/tasks/TaskGlyph.tsx | Map projected task states to local design system icons | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/hooks/theme-context.ts | frontend/assistant-web/src/hooks/theme-context.ts | Local Ember and Slate, PA preferences and resolved UI scale. No remote registry. | frontend/checks/visual.test.ts | MIT |
+| packages/web/src/hooks/use-theme.tsx | frontend/assistant-web/src/hooks/use-theme.tsx | Local Ember and Slate, PA preferences and resolved UI scale. No remote registry. | frontend/checks/visual.test.ts | MIT |
+| packages/web/src/lib/theme.ts | frontend/assistant-web/src/lib/theme.ts | Local Ember and Slate, PA preferences and resolved UI scale. No remote registry. | frontend/checks/visual.test.ts | MIT |
+| packages/web/src/i18n/locales/en/chat.json | frontend/assistant-web/src/locales/en/chat.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/en/files.json | frontend/assistant-web/src/locales/en/files.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/chat.json | frontend/assistant-web/src/locales/zh-CN/chat.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/i18n/locales/zh-CN/files.json | frontend/assistant-web/src/locales/zh-CN/files.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |

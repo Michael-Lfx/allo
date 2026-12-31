@@ -56,7 +56,7 @@ export function ChatCodeBlock({ children, node }: ComponentProps<"pre"> & {
           if (key) saved?.set(key, next);
           setOpen(next);
         }}
-        title={<span className="truncate text-aux text-muted-foreground">{language ?? t("message.code", "Code")}</span>}
+        title={<span className="truncate text-aux text-muted-foreground">{language ?? t("chat:markdown.code")}</span>}
         bodyClassName="relative"
         className="group/code relative [&>button]:pr-9"
       >

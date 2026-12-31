@@ -25,11 +25,45 @@ try {
       return route.abort();
     });
     await page.goto(origin + "/tests/preview.html");
+    const mismatches = await page.evaluate(async () => {
+      const { readMarkdownMermaidTheme } = await import("/tests/theme-probe.ts");
+      const root = document.documentElement;
+      const original = [root.dataset.theme, root.classList.contains("dark")];
+      const ctx = document.createElement("canvas").getContext("2d");
+      const errors = [];
+      for (const name of ["ember","slate"]) for (const dark of [false,true]) {
+        root.dataset.theme = name;
+        root.classList.toggle("dark",dark);
+        const { themeVariables } = readMarkdownMermaidTheme();
+        for (const [token, keys] of Object.entries({
+          surface: ["mainBkg","primaryColor","edgeLabelBackground"],
+          foreground: ["primaryTextColor","secondaryTextColor","tertiaryTextColor","textColor","titleColor","noteTextColor"],
+          "surface-muted": ["secondaryColor","tertiaryColor","clusterBkg","noteBkgColor"],
+          primary: ["activationBkgColor","activationBorderColor"],
+          "muted-foreground": ["primaryBorderColor","secondaryBorderColor","tertiaryBorderColor","lineColor","actorLineColor","clusterBorder","noteBorderColor"],
+        })) {
+          ctx.fillStyle = getComputedStyle(root).getPropertyValue("--" + token).trim();
+          ctx.fillRect(0,0,1,1);
+          const expected = "#" + [...ctx.getImageData(0,0,1,1).data.slice(0,3)]
+            .map(n => n.toString(16).padStart(2,"0")).join("");
+          for (const key of keys) if (themeVariables[key] !== expected)
+            errors.push([name,dark,key,themeVariables[key],expected]);
+        }
+      }
+      root.dataset.theme = original[0];
+      root.classList.toggle("dark",original[1]);
+      return errors;
+    });
+    assert.deepEqual(mismatches, []);
     await page.fill("#email", "example@example.invalid");
     await page.click("button[type=submit]");
     await page.fill("#otp", "000000");
     await page.click("button[type=submit]");
     await page.locator(".chat-page textarea").waitFor();
+    const root = page.locator("html");
+    assert.equal(await root.getAttribute("data-ui-scale"), hasTouch ? "large" : "medium");
+    await page.emulateMedia({colorScheme: hasTouch ? "light" : "dark"});
+    await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, !hasTouch);
     await page.keyboard.press("Control+,");
     const theme = page.locator('[role="combobox"][id$="-theme"]');
     await theme.waitFor();
@@ -44,6 +78,10 @@ try {
     const first = await tabs.first().boundingBox();
     const second = await tabs.nth(1).boundingBox();
     assert.ok(hasTouch ? first.x < second.x : first.y < second.y);
+    const scale = dialog.locator('[id$="-scale"][role="combobox"]');
+    await scale.click();
+    await page.getByRole("option").nth(hasTouch ? 1 : 2).click();
+    await page.waitForFunction(size => document.documentElement.dataset.uiScale === size, hasTouch ? "medium" : "large");
     await theme.click();
     await page.getByRole("option", {name:"Slate"}).waitFor();
     await page.keyboard.press("Escape");

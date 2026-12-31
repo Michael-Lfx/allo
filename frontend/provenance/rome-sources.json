@@ -595,7 +595,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RomeShellLayout.tsx",
     "target": "frontend/assistant-web/src/shell/FlowyShellLayout.tsx",
-    "changes": "PA route and session lifecycle host for original RomeShellLayout",
+    "changes": "PA route and session lifecycle host for original RomeShellLayout. Delegate scale to ThemeProvider.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -603,7 +603,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsTabPage.tsx",
     "target": "frontend/assistant-web/src/shell/SettingsDialog.tsx",
-    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls.",
+    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. Consume shared local theme and scale preferences.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -659,7 +659,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/ui/src/markdown.tsx",
     "target": "frontend/design-system/src/markdown/markdown.tsx",
-    "changes": "Use non-loading HTML, image and link rendering with local plugins",
+    "changes": "Use non-loading HTML, image and link rendering with local plugins. Convert modern computed colors to sRGB for Mermaid.",
     "tests": "frontend/checks/markdown.test.ts",
     "license": "MIT"
   },
@@ -771,7 +771,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-preview.tsx",
     "target": "frontend/assistant-web/src/files/FilePreview.tsx",
-    "changes": "Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering",
+    "changes": "Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering. Use files:view.noRowsToPreview.",
     "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
   },
@@ -889,18 +889,10 @@
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/rome-node-ui/src/styles.css",
-    "target": "frontend/design-system/src/theme/node.css",
-    "license": "MIT",
-    "changes": "Point Tailwind at original device components",
-    "tests": "frontend/checks/rome-kit.test.ts"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/globals.css",
     "target": "frontend/design-system/src/theme/globals.css",
     "license": "MIT",
-    "changes": "Local CSS imports and explicit PA sources instead of scanning mock bundles",
+    "changes": "Local CSS imports and explicit PA sources instead of scanning mock bundles. Remove unused node UI scan and use local CSS sources.",
     "tests": "frontend/checks/rome-kit.test.ts"
   },
   {
@@ -1195,7 +1187,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatCodeBlock.tsx",
     "target": "frontend/assistant-web/src/chat/ChatCodeBlock.tsx",
-    "changes": "Render inert message content and collapsible code with local copy controls",
+    "changes": "Render inert message content and collapsible code with local copy controls. Use chat:markdown.code.",
     "tests": "frontend/assistant-web/tests/chat-history.test.ts",
     "license": "MIT"
   },
@@ -1285,6 +1277,62 @@
     "target": "frontend/assistant-web/src/tasks/TaskGlyph.tsx",
     "changes": "Map projected task states to local design system icons",
     "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/theme-context.ts",
+    "target": "frontend/assistant-web/src/hooks/theme-context.ts",
+    "changes": "Local Ember and Slate, PA preferences and resolved UI scale. No remote registry.",
+    "tests": "frontend/checks/visual.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-theme.tsx",
+    "target": "frontend/assistant-web/src/hooks/use-theme.tsx",
+    "changes": "Local Ember and Slate, PA preferences and resolved UI scale. No remote registry.",
+    "tests": "frontend/checks/visual.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/theme.ts",
+    "target": "frontend/assistant-web/src/lib/theme.ts",
+    "changes": "Local Ember and Slate, PA preferences and resolved UI scale. No remote registry.",
+    "tests": "frontend/checks/visual.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/chat.json",
+    "target": "frontend/assistant-web/src/locales/en/chat.json",
+    "changes": "Only the PA-consumed presentation key.",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/files.json",
+    "target": "frontend/assistant-web/src/locales/en/files.json",
+    "changes": "Only the PA-consumed presentation key.",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/chat.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/chat.json",
+    "changes": "Only the PA-consumed presentation key.",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/files.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/files.json",
+    "changes": "Only the PA-consumed presentation key.",
+    "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   }
 ]

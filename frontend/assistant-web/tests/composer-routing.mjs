@@ -215,6 +215,9 @@ try {
     window.setTasks([
       { taskId: "task", title: "Test", received: "2", revision: "2", state: "running" },
       { taskId: "task-b", title: "Waiting task", received: "1", revision: "1", state: "waiting" },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        taskId: "extra-" + (i + 3), title: "Extra " + (i + 3), received: "1", revision: "1", state: "running",
+      })),
     ]);
     window.quickEvents = [];
     window.mountQuickBar({
@@ -233,6 +236,18 @@ try {
   await page.locator("[data-quick-tasks-all]").click();
   assert.deepEqual(await page.evaluate(() => window.quickEvents), [["openTask", "task-b"], ["openTasks"]]);
   assert.equal(await qTasks.getAttribute("aria-expanded"), "false");
+  // BP01: PA has no separate panel to recover rows hidden by a six-task limit.
+  const expected = [["openTask", "task-b"], ["openTasks"]];
+  for (const n of [7, 8]) {
+    await qTasks.click();
+    await page.getByText("Waiting task", { exact: true }).first().waitFor();
+    const row = page.getByRole("button", { name: new RegExp("^Extra " + n + "\\b") });
+    assert.equal(await row.count(), 1, "BP01 missing task " + n);
+    await row.click();
+    expected.push(["openTask", "extra-" + n]);
+    assert.deepEqual(await page.evaluate(() => window.quickEvents), expected);
+    assert.equal(await qTasks.getAttribute("aria-expanded"), "false");
+  }
   await page.evaluate(() => window.unmountQuickBar());
 
   console.log("V04 attachment controls, transport failure, drop area, drafts and quick-bar passed");

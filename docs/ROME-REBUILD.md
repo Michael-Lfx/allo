@@ -1,6 +1,15 @@
-# #881 · Rome 前端目录迁移与逐文件改造
+# #881 · Rome 前端迁移执行记录
 
-**先集中处理包依赖，再按目录批量复制源码，逐文件修改，按功能验收。** [包对照表](ROME-PACKAGES.tsv)管第三方包与工作区引用，[源码执行表](ROME-REBUILD.tsv)管内部文件。先完成 R0 盘点和包处理，再提取目录，首个端到端试点见[任务列表](#首个试点)。PA 业务缺口只登记。
+执行顺序与验收要求以 [v3 主计划](ROME-1TO1-PLAN.md) 为准。这里只记录基线、清单口径、缺口和证据。旧 R 编号仅供追溯，实际执行看 [源码表](ROME-REBUILD.tsv) 的执行阶段，包名裁决见 [依赖表](ROME-PACKAGES.tsv)。
+
+## 提交索引
+
+| 阶段 | Commit subject | 范围 |
+|---|---|---|
+| P0 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | v3 主计划、基线、源码和依赖清单、扫描工具与任务数量回归 |
+| P1 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | 公共组件、依赖、双主题、双语与 Markdown 配色 |
+
+P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
 ## 基线和恢复
 
@@ -15,88 +24,125 @@
 | feat/pa-chat-rome-parity | backup/rome-rebuild/pa-chat-rome-parity-6ee6784e8 |
 | feat/pa-rome-v01-v10 | backup/rome-rebuild/pa-rome-v01-v10-31ec29744 |
 
-## 第一步 · 集中处理包依赖
+## 清单口径
 
-基线对照 [Rome 根](../frontend/rome/package.json)、[web](../frontend/rome/packages/web/package.json)、[ui](../frontend/rome/packages/ui/package.json) 与 [PA 根](../package.json)、[assistant-web](../frontend/assistant-web/package.json)、[design-system](../frontend/design-system/package.json)。[包对照表](ROME-PACKAGES.tsv)汇总 Rome 这三份清单的 96 个不同包名。45 个在 PA 三份清单中有同名声明，另 51 个没有直接声明。表内记录声明范围，实际解析版本另查各自锁文件。破折号表示该清单没有直接声明。
+初始 W09 的 161 条映射对应 158 个不同源文件，另有 15 个待核消费者。P0 新列 8 项，共 181 个执行起点。另附 306 行 REF，仅作直接引用核对，不重复计入起点。源路径相对 frontend/rome，PA 目标相对仓根，竖线分隔多目标。新增路径是候选，不表示文件已迁入。职责初判按主计划 3.3 编号，须逐项核对。P1–P6 分别有 101、6、14、34、16、10 行，含只读和暂缓项，不表示工时占比。
 
-1. 先扫描全部计划目录的导入、动态导入、样式、构建插件与测试用途，再集中决定保留、补入、映射或排除。若使用其他共享包的源码，先将其清单涉及的依赖纳入核对。检查 peerDependenciesMeta 中的可选项、许可证、下载地址与脚本。记录消费者和版本理由。
-2. 直接使用的展示包由相应 PA 包声明，构建工具沿用根工具链。核实 React 与 React DOM 版本、UI 的 peer 范围和重复实例。现有兼容版本优先，避免无关升级。示例包括 react-i18next、lucide-react 和 recharts。
-3. Rome web 的四个 workspace 引用单独映射。@rome-os/ui 对照 @flowy/design-system。@rome-os/node-ui 和 @rome-os/rome-web-components 仅取需要的展示文件。@rome/api-types 不作为 PA 业务类型来源。去掉上游数据查询后不为其引入 React Query。不得带入宿主、后端 SDK 或无消费者的工具。
-4. Rome 使用 pnpm，PA 使用 Bun。由同一负责人一次更新必要的 PA 清单及根 bun.lock，复核锁差异，运行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run build`。若无缺包则保留原锁。后续发现遗漏时回到包表统一处理，不在每个页面单独装包。此表初始状态为待审，未执行安装。
-
-## 第二步 · 按目录批量复制
-
-从只读归档按下表提取文件，在本工作树中使用不参与工作区解析、编译、路由、Tailwind 扫描和发布的临时目录，保持原相对路径。先核对目标冲突，再批量复制无冲突的展示文件。已存在的目标先对照差异，包含 PA 业务的目标只移植展示段。未经清理的副本不得接入入口或提交为第二份归档。
-
-| 目录批次 | 归档内来源 | 目标与排除项 |
+| 组 | 归档范围 | 候选归属 |
 |---|---|---|
 | D1 | packages/ui/src、packages/web/src/globals.css、web-content 与 rome-node-ui 的已选样式和资源 | design-system 组件、主题、Markdown 与本地资源。保留 PA 主题启动和离线字体策略 |
 | D2 | packages/web/src 下的 i18n、hooks、lib | assistant-web 的 locales、hooks、lib 等现有目标。只取翻译、展示工具和本地交互，排除服务、凭据、业务状态与网络 Hook |
 | D3 | packages/web/src 下的 shell、pages | 按已有 shell、auth、tasks 等职责分配，核对路由入口，保留登录门和应用注册 |
 | D4 | packages/web/src/components，按 concierge、chat、projects 等子目录成批提取 | 按执行表落入 tasks、chat、files、library、usage-dashboard 等目录。先处理任务列表依赖，后处理聊天总装 |
 
-以目录批次筛选执行表，源路径与目标路径逐项对应。发现目录里有表外文件时，按实际消费者补行或登记排除理由。保留测试作对照，演示、夹具、测试、上游入口与环境文件不进入生产。D 表示复制范围，R 表示验收顺序，同一目录只提取一次。选择试点所需目录可以提前提取，不必提前切换整个目录的正式入口。
-
-## 第三步 · 复制后逐文件修改
-
-| 修改面 | 具体工作 | 必须保留 |
-|---|---|---|
-| 导入与构建 | 修正相对路径、@/ 别名、包导出、动态导入、Worker、资源 URL 和 Tailwind 扫描范围 | PA 的 Vite 生产边界、离线资源和现有工作区 |
-| 样式与资源 | 核对全局 CSS 顺序、主题变量、字体、图标、断点、Portal 层级与动画 | 原 JSX、类名、尺寸和交互细节，避免全局覆盖 |
-| 文案与语言 | 合并 en、zh-CN 的命名空间与键，检查插值、复数、品牌文字 | 现有 PA 词条与语言切换 |
-| 入口与组件参数 | 连接正式页面、调整 props 和回调签名，区分完整列表与快捷列表 | 既有导航、登录门、焦点回归和可用入口 |
-| 上游业务清理 | 去除 Rome 请求、订阅、缓存写入、乐观状态、Electron 和路径操作。只读已有投影，透传已有动作 | PA 状态、权限、版本和请求语义。缺失项只登记 |
-| 验证与来源 | 更新 W09，检查真实入口、生产包、键盘、滚动及同状态视觉对照 | 原有业务测试和非作者复核 |
-
-### 文件如何处理
-
-| 对照结果 | 允许的操作 |
-|---|---|
-| 现有实现与上游一致或已等价适配 | 沿正式入口验证，记录证据，不重复复制 |
-| 纯展示、依赖已齐 | 整文件复制，保留内部子组件、DOM 层级、类名、尺寸、动效、焦点和快捷键 |
-| 缺展示依赖 | 顺着静态与动态导入、CSS、字体、图标、翻译键追踪。已有等价组件改导入，否则按消费者逐文件补行。核实包版本和许可，不覆盖根配置、锁或安装上游整包 |
-| UI 与 Rome 服务混合 | 先在未接入入口的副本上裁剪。移除 HTTP、SSE、查询缓存、Electron、路径访问和乐观写入。只传递已有 PA 公开属性、状态及原回调。不得改变调用次数、参数语义或时序 |
-| 一个源文件对应多个目标，或目标含 PA 业务 | 在同一行列出所有消费者，先对照各目标职责。保留 PA 逻辑，只移植原展示段并记录拆分原因。不得用源文件直接覆盖混合目标 |
-| 缺少 PA 能力 | 登记缺口，保持现有行为。不能独立接入时暂不切换该入口，继续其他文件 |
-
-可以调整展示文件、局部样式、翻译、纯交互 Hook、展示测试及来源记录。业务逻辑按职责识别，即便写在 TSX 内也只读。不得改会话、输入队列、任务状态与授权、文件安全与版本、计费归因、登录门、应用注册、业务模型、解码、桥接、IPC/RPC、宿主、Rust 或应用业务。不得给生产界面填入示例、占位数值或空操作按钮。
-
-## 第四步 · 按功能验收
-
-| 批次 | 文件与顺序 | 首个核验点 |
-|---|---|---|
-| R0 | 对照来源和旧分支。查明每个目标由哪个正式入口渲染 | 文件只在归档或测试中出现时不能记为接入 |
-| R1 | 复验 UI 库、CSS、主题、字体、Markdown、双语词条 | 从真实页面检查样式加载，切换语言和明暗后无缺键、无异常覆盖 |
-| R2 | TaskGlyph → TaskList | 任务分组、折叠、当前项、键盘及状态可见性 |
-| R3 | PageShell、RomeShellLayout、FreeGrid、RecentChats、ChatSearchDialog、AppGrid | 窄屏导航，关闭搜索后焦点回到触发处 |
-| R4 | QuickTaskList、ConciergeQuickBar、任务卡、ToolWorkspace | 双栏切换和返回保留主聊位置，操作仅使用已有权限 |
-| R5 | FileChip、file-detail、file-preview、FileView、OutputsPanel、files-pane | 同名版本打开准确，关闭返回原入口。保留消息附件和资料库两类消费者 |
-| R6 | 消息气泡、Markdown、ConciergeGroup、Transcript、MessageList | 历史前插、流式结束和长表格不破坏阅读位置 |
-| R7 | ComposerChip、PendingUploadsList、ConciergeComposer、ChatComposer、Chat | 输入法、附件、草稿和失败保留，无新增发送或重试 |
-| R8 | LoginPage、ProfileMenu、SettingsDialog、ProjectDashboard | 登录门保持原样，短窗口可用。只展示已有用量维度 |
-| R9 | 按正式路由复查全部已接入文件 | 核对生产导入链、桌面行为、未验项和非作者结论 |
-
-R 编号只表示本轮复刻顺序。[v6 批次](FRONTEND-VISUAL.md)用于追溯旧证据。每个目标同一时间只由一人写入，跨批依赖先确定归属。按可独立回退的文件组交付，避免一次替换所有页面。
-
-## 首个试点
-
-1. 认领 [TaskGlyph](../frontend/rome/packages/web/src/components/concierge/TaskGlyph.tsx) 和 [TaskList](../frontend/rome/packages/web/src/components/concierge/TaskList.tsx)，目标为 [tasks](../frontend/assistant-web/src/tasks/)。先查 [ConciergeQuickBar](../frontend/assistant-web/src/chat/ConciergeQuickBar.tsx) 等调用者，区分快速列表和完整列表。
-2. 首个待验证反例为列表已有选中项时折叠再展开，核对选中项、焦点和可访问状态。先用相同输入观察两端，记录真实差异及失败断言。若一致则保留，不能预填失败或通过。
-3. 上游 TaskList 使用 React Query、Rome 任务类型和事件主题。保留原行布局与交互，沿用 PA 的 tasks、selected、open、variant 和现有分组结果。不得引入第二套查询或状态判断。先核对菜单所需操作是否已有公开回调。
-4. 同输入复跑，附上差异与可见证据，再扩展至 R3。R2 业务缺口不得阻塞无关文件。
-
-## 清单和验收
-
-[执行表](ROME-REBUILD.tsv)初始包含 [W09](../frontend/provenance/rome-sources.json) 中 161 条映射涉及的 158 个不同源文件，另列 15 个待核对的内部源码文件，均不代表要新增 npm 包。每一行源路径相对 frontend/rome，目标相对仓根，多目标用竖线分隔。待核对文件须先确认消费者，未使用时记录排除理由。新增内部源码按源路径去重补行。初始映射不代表已经验证。
-
-- 开工时填负责人、非作者、实际入口与首个反例。源码差异列记录原样、适配、保留、排除或受阻，附补丁及原因。实际迁入后同步 W09 来源与许可。
-- 交互和视觉分别记录未验、通过、失败或受阻及证据路径。按 [V01–V11](FRONTEND-VISUAL.md) 适用场景，用相同窗口、语言、主题和状态对照 Rome 与 PA，检查 DOM、键盘、错误态、空态、长内容和焦点。隔离测试数据不得进入生产。
-- 仓根运行 `bun frontend/checks/rome.ts` 核验归档，`bun frontend/checks/provenance.ts` 核验来源。它们不能证明真实页面用了原版。另按 [TDD](TDD.md) 执行受影响的类型、构建、组件与桌面验证，冻结时执行适用的 B1–B9。未跑、环境失败和业务阻塞分列。
-- 按 [TEAM](TEAM.md) 交接候选、首败、同输入复跑、实物与未验证项。正式入口、源码差异、交互、视觉及独立复核齐备后才签收。缺口留在表内，不以删除测试或降低要求换取通过。
-
 ## 业务缺口
 
-初始未做逐项业务核验。缺口只在确认现有公开能力不足后编号为 G001、G002 等，回填执行表。先查真实消费者，不凭上游菜单或文件名判定缺失。业务补齐需另行立项。
+| 编号 | 源与入口 | 现有证据及影响 | 保留行为与归属 |
+|---|---|---|---|
+| G001 | LoginPage / main.tsx | 正式入口渲染 LoginPage，无 app 时表单禁用。预览 mount.tsx 注入端口、SessionController、DetailContext，Workspace 负责 QueryClientProvider、HashRouter、AuthGate、焦点与在线恢复及挂起 | 保留正式登录门和预览隔离，待 #885 独立合入后验切号、订阅、主题和正式路由 |
+| G002 | TaskList / ChatComposer → ConciergeQuickBar | 主聊只传 app，未提供 onOpenTasks。TaskList 仅以快捷模式呈现，测试注入回调不等于产品提供独立面板 | 保留 PA 可见任务及既有选择动作，禁止照搬分组过滤和六条上限。独立面板待产品另立项 |
+| G003 | QuickOutputList / ConciergeQuickBar | Rome 按 chatId 汇总子任务产出并按 outputId 打开。PA 快捷栏只有能力、资料库和任务，FileStore 只有上传、库和精确资源读取，OutputsPanel 按消息关联 | 不新增全聊聚合入口，保留逐消息成果和资料库。业务另立项 |
+| G004 | ChatPendingCardJump / MessageList | Rome 按待处理卡 messageId 跳转。PA 消息投影没有待审批卡 ID，任务 sourceId 指向来源消息，waitId 属任务 | 不推测消息锚点，保留任务红点、选择与已有消息定位。业务另立项 |
 
-| 编号 | 源文件与正式入口 | 复现条件和期望 | 现有能力及证据 | 缺少字段或动作 | 受影响展示与保留行为 | 后续归属与状态 |
-|---|---|---|---|---|---|---|
+## P0 · 首轮基线（历史记录，后续以本页末尾复跑为准）
+
+候选为 feat/pa-rome-rebuild@3500b077c 加本轮工作树差异。远端 main-latest 为 a94a6e766，较分叉点多一项签收规则文档变更。#885 远端头为 858a6a521。未切换基线、未修改生产代码、依赖或锁。写集限 AGENTS、四份 Rome 文档与表、scripts/rome-p0 源及测试、composer-routing 浏览器用例。非作者待指定。
+
+### 执行证据
+
+本地原始日志位于 .scratch/rome-p0/，不入库。Windows、Bun 1.4.0、Node 26.5.0。Playwright 默认查找的 shell 1248 缺失，改用当前进程 B1_PLAYWRIGHT 指向本机 playwright-core、B1_HEADLESS 指向已装 shell 1234（Chromium 151.0.7922.34）。未改全局配置。跨机复跑需显式指定兼容路径。
+
+| 检查 | 结果及限制 |
+|---|---|
+| bun run test:migration | 编辑浏览器用例前整套批次 0–6 通过，见 baseline.log。锁定安装无变化、归档 2108 项、W09、类型、生产与预览构建通过，224 项 DOM 检查通过。构建有压缩后分块超过 500 kB 的提示，保留原阈值 |
+| bun run test:frontend | 216 通过、0 失败、2 跳过。运行中 Rust 宿主解码与已发布晨报个人金额 Rust 传输用例未验 |
+| BP01 数量与选择 | .scratch 中临时 Vite 转换只给 TaskList 增加 slice(0,6)，同一组 8 条输入报 BP01 missing task 7（bp01-red.log）。去掉注入后原行为通过（bp01-green.log），正式测试文件复跑通过（bp01-final.log）。这是模拟故障，未发现 PA 本身截断。已验第 7、8 条选择、事件顺序与关闭。焦点、长列表可见区域、结束态和留稿组合待 P2 |
+| bun test scripts/rome-p0.test.ts | 首次无模块，增补反例后未映射路径与 CSS inline 识别两项失败（ast-red.log、ast-red2.log）。路径计算先报缺少导出（routes-red.log），修正后 6 项通过，扫描复跑输出逐字节一致，单独 strict tsc 通过 |
+| PA 预览取证 | 本机 evidence.mjs 复用 matrix.mjs 的合成输入、断外联和断言，增加截图并调整端口、尺寸和预期总数。screens.log 共 168 项通过。登录、用量、任务、草稿、中断、资料库、设置 × 3 尺寸 × 8 组合，.scratch/rome-evidence/P0/场景/主题-明暗-语言-宽度/PA-before.png。预览默认缩放、DPR 1。尚未与 Rome 原版逐图对照或验正式入口 |
+
+### 扫描与依赖
+
+在仓根运行 bun scripts/rome-p0.ts > .scratch/rome-p0/scan.json（先创建输出目录）。扫描只读归档和 TS 导出，不执行上游代码。files 为递归路径，refs 中 planned 指引用方在计划内，target 为本地解析路径，missing 为相对设计系统根出口缺项，review 标出已知风险。包表引用次数含类型、样式和子路径，含递归列已包含直接次数。CSS 的 @source 及动态表达式需人工核查，不展开通配符或执行构建插件。外部包按包名止步，扫描结果不能作为安装清单。
+
+- 181 个起点，1357 条直接引用。沿相对路径及 Web 别名递归共 702 个文件、3865 条引用。306 个表外源被计划文件直接指向，含上游业务。按可达展示消费者复核后再增行，禁止全量复制。
+- 96 个包初审为 43 保留 PA、3 映射、49 排除、1 暂缓。Radix 图标需核对 HamburgerMenuIcon、ActivityLogIcon、ArchiveIcon、CalendarIcon、DashboardIcon、GearIcon、Pencil2Icon、ChatBubbleIcon。未决定放开边界。新包许可、脚本、下载地址与 peer 如需引入须先复核。
+- Web 计划文件相对设计系统根出口缺 77 个不同符号，包含 74 个 Lucide 名称（含类型）、toast、CommandGroup、stopEnterPropagation。后两者已有内部实现。仅对保留的展示消费者补导出。完整候选按 scan.json 的 planned 与 missing 筛选。
+- rewrite 仅对内存文本作命名导入合并和显式路径替换，已测别名、类型、重复执行与拒绝路径。尚未在真实批次执行转换。relativeRoutes 可按已审定的同包目标重算相对路径，拒绝跨包、越界及多目标。15 行 PA 目标待确认，混合文件逐项人工定案及测试映射仍待完成。
+
+### 未验与交接
+
+按主计划第八节继续跟进相同输入下的逐图对照、其余状态、正式接线、真机 WebView2/IME、测试授权和独立复核。没有执行真实云端业务请求。P0 未关闭，未启动 P1。
+
+### Rome 参考采集 · P0 第一批
+
+独立 Rome 仓库 HEAD 为 7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b，与归档一致。使用该仓自己的 pnpm build:kit 和 mock/rsbuild.e2e.config.ts，仅监听回环地址。禁用后端代理，通过严格 MSW 模拟数据和浏览器请求拦截隔离外联。未把独立仓源码或构建输出接入 PA。模拟入口包装了输入框、滚动与工作区，不能据此签收真实服务或滚动时序。
+
+- 本机 .scratch/rome-evidence/P0/场景/主题-明暗-语言-宽度/Rome.png 共 168 张。main-chat、quick-tasks、quick-outputs、search 使用 /message，quick-empty 使用 /chat/mock-topic-travel，settings 使用 /settings/general，login 使用 /login。各场景 24 组合，同主计划三尺寸、两主题、明暗和中英。已核实文档语言、主题、明暗、视口及 PNG 尺寸。索引在 .scratch/rome-p0/reference.json 与 login-refs.json。
+- 模拟环境默认已登录，直接访问 /login 跳回主聊。仅在独立测试上下文令 /api/bootstrap 返回 needs-signin，采集真实 LoginPage。原版用户名和密码与 PA 邮箱验证码属于产品差异，保留 PA 字段和流程。没有提交表单。
+- quick-tasks/ember-light-zh-CN-1024/interaction.webm 记录红点、打开、悬停、Escape 关闭、再开与选择。实测 Escape 后焦点返回任务按钮，选中后浮层关闭。窄窗抽查可见六行及全部任务入口。按 G002 保留 PA 已有可访问任务，禁止照搬六条上限。
+- 两套截图数量相同，场景及数据不完全对应。仍需同输入复验，尤其是 PA 快捷任务、文件预览、用量及异常场景。不据此判定视觉通过。
+
+## P0 技术交接 · 2026-12-31
+
+**技术准备完成，独立复核暂缓，未签收。** 负责人为 #881 前端。仍在 3500b077c 的隔离工作树，候选为本轮八个文件的暂存差异。重新获取的 origin/main-latest 为 e101575d0，分叉后四个提交，未变更 frontend、根 package.json 和 bun.lock。合入前同步重验。未动业务、锁、B1、W09、生产文件与只读归档。
+
+### 文件与引用
+
+- 源码表 D1–D4 仍为 181 个起点，原 15 项未定目标均有裁决。类型 1–4 依次为 85、77、8、11 个。空目标用破折号标明无消费者。新目标表示获准在对应批次按消费者迁入，不表示已创建。PA 入口按 main.tsx 和 mount.tsx 分别递归查本地导入、再导出、样式及共享出口，69 项两端静态可达、81 项仅预览、31 项无当前路径。包含类型和桶导出，不能据此认定页面已使用。原始图见本地 edges.json。
+- 修正 Worker 扫描后，181 个起点共 1358 条引用，递归 702 个文件、3866 条引用。306 个额外直接源均在 REF 行登记。28 个 UI 转发映射至共享出口，5 个展示适配为 ChatNotice、MessageRow、use-bubble-arrivals、theme-context、use-settings-back，7 个仅局部对照，266 个排除。其余 215 个仅间接可达，不单独引入。五个展示适配的直接依赖仅涉及 React、已映射 utils 和 theme。REF 的引用方为上游组件名，D 行的消费者为 PA 导入者或计划接入点。真正落地时按源去重并更新 W09。
+- 两个非字面动态加载均在已排除的 AppComponentView、rome-app-host。@rome-os/app-runtime 仅从上游应用 settings.ts 间接可达，不安装。三个无文件目标的局部样式引用是 node-ui 通配符、streamdown 目录和 mock 排除路径。P1 清除 theme/node.css 跨归档扫描，沿用 PA 的 PostCSS、typography 和本地 Markdown 扫描目录。禁运行归档或导入上游构建、测试工具。
+
+### 包与出口裁决
+
+[依赖表](ROME-PACKAGES.tsv)共 96 包，43 保留、3 映射、49 排除、1 在 P1 引入。45 个同名 PA 包核实了现装版本、锁文件分发地址、许可、React peer 与安装钩子。三个工作区声明位置未发现同包不同版本，React 与 React DOM 19.2.8，Dialog 1.1.15 单实例。现有版本不随 Rome 升级。不把仅递归命中的包加入锁。
+
+唯一计划新增为 @radix-ui/react-icons 1.3.2。为保留原始图形，P1 先测设计系统允许、应用直引拒绝及未知包拒绝，随后只在设计系统精确声明并统一导出。已比对 Rome 锁与 npm 元数据的 tarball integrity，MIT，兼容 React 19，无安装钩子。P1 随包保留声明，单次更新锁，复验冻结安装与重复实例。HamburgerMenuIcon 用于外壳、ChatBubbleIcon 用于任务卡、Pencil2Icon 和 GearIcon 用于已有对话及设置。无对应导航的 ActivityLogIcon、ArchiveIcon、CalendarIcon、DashboardIcon 排除。
+
+77 个缺失符号按消费者裁决如下。P1 仅随保留的展示使用补出口，禁止为凑齐候选新增产品动作。
+
+| 消费者 | 预留公共出口 |
+|---|---|
+| P2 TaskGlyph | Circle、CircleAlert、CircleCheck、CircleStop、CircleX、Clock |
+| P3 外壳、搜索、分栏 | CommandGroup、stopEnterPropagation、SearchX、MessageSquare、ListTodo、PanelRightClose、PanelRightOpen、AlertCircle |
+| P4 消息、错误和输入 | CircleHelp、CircleSlash、CirclePause、Info、TriangleAlert、Lock |
+| P5 文件、任务、资料库 | ChevronDown、ChevronRight、LayoutGrid、FileCode2、LucideIcon（仅类型） |
+| P6 表格、设置与共享提示 | ArrowDown、ArrowLeft、toast。Toaster 已有内部实现，统一从共享层导出 |
+
+其余 49 项不预先导出。按 scan-final.json 中计划文件的 missing 去重后扣除上表。主要来自供应商、动态应用、分享、管理操作、无独立列表和无预览权限的分支。已核对 lucide-react 0.468.0 的 73 个运行时符号，LucideIcon 只作类型。不得用 toast 覆盖 PV07 错误分类。
+
+### 试转与验证
+
+- 原始记录位于 .scratch/rome-p0/。final-red.log 保留动态引用与静态同名误放行、漏扫 Worker 和公共出口读取缺失的首败。table-red.log 为清单测试分隔符写错，已修复。bun test scripts/rome-p0.test.ts 覆盖 10 项，包括直接引用覆盖、包引用计数、真实源试转和拒绝用例。运行 bun scripts/rome-p0.ts 输出 JSON，REF 不作为扫描起点，重复扫描应一致。
+- 暂存根 .scratch/rome-staging/P0/。六个归档原件按相对路径复制，只有 QuickListParts.tsx 在暂存根额外生成转换件。仅合并 ArrowRight 与 Skeleton，ReactNode 的 type 导入和原展示正文保留，二次输出不变。bunx --no-install tsc -p .scratch/rome-staging/P0 --noEmit 通过。TaskGlyph 缺 Circle 等、ConciergeQuickBar 缺 Brain 且含上游模型分支、TaskList 依赖上游查询、QuickTaskList 和 quick-tasks 含上游业务类型，均停止自动转换。P2 先裁剪已排除分支并保留 PA 快照与绑定，再迁展示，不将五项拒绝记作已迁移。
+- 完整复跑 bun run test:migration 返回 0，批次 0–6 和 224 项 DOM 检查通过，单测 216 通过、2 项 Rust 联调跳过、0 失败，见 p0-final.log。未验证真实云端、桌面 WebView2、真机输入法或正式登录后工作区。分块提示不改阈值。
+- BP01 追加工作区预览取证。按 matrix.mjs 受控端口和 H1 结构隔离构造 8 条任务，包含一条等待与末项已完成。三尺寸八组合均存在 8 行。初始末项在滚动区外，滚轮下滚 560 后用 elementFromPoint 检查末行中心可命中，Escape 后焦点回到任务按钮。24 组均通过，见 quick.mjs、wheel.mjs、quick.log、wheel.log 及 .scratch/rome-evidence/P0/quick-tasks/各组合/PA-before.png、PA-wheel.png。首屏容纳行数有限，不等于丢失任务。Rome 截图仅作视觉参照，PA 不照搬六条截断。
+- BP02/03 由 files.test.ts、library-preview.mjs 和 journey.mjs 复验。BP04/05 由 composer.mjs 和 composer-routing.mjs 覆盖。BP06/10 由 session.test.ts、input.test.ts、identity.mjs 覆盖。BP07 设置与 BP08 滚动分别查 settings-dialog.mjs、scroll.mjs。BP09 查 task.test.ts、task-cards.mjs，BP11 查 file-preview.test.ts、library-preview.mjs，BP12 查 chat-bubbles.test.ts、task-cards.test.ts 和会话错误。此处为回归入口，各阶段仍需按主计划 8.3 确认具体故障输入与预期。
+
+### 外部事项
+
+按本轮安排暂缓 #881 非作者复核，正式签收前由集成负责人协调。查询 #885 为 OPEN，作者 @runcyt，未指定 assignee、里程碑或合入窗口。保留 G001，P2 再核，正式入口关闭前不得签收 P6。P0 技术工作不依赖 #885 合入，未改动该 PR。
+
+## P1 公共组件、依赖与主题
+
+基于 #881 工作树 3500b077c 和 P0 候选。技术回归通过，暂缓非作者复核。正式入口仅验证锁定登录页，工作区仍用受控预览。G001 和 #885 继续独立跟踪。没有修改登录受理、会话生命周期、文件权限、业务请求或桌面协议。
+
+### 逐文件与包
+
+- 按台账将 101 个起点和 29 个 REF 复制至本机 .scratch/rome-staging/P1/，保留相对路径。63 个目标与源文本一致（统一换行），其余按 W09 记录本地导入、被动渲染、文案或主题差异。28 个再导出映射至公共包，theme-context 单独落地。移除只含归档扫描指令的 node.css 及其导入。W09 共 167 个目标。已有但未挂载的组件保留，逐页交互随真实消费者验收。
+- 设计系统精确新增 @radix-ui/react-icons 1.3.2，Bun 锁只增加该包声明与解析，SHA-512 与 Rome 锁匹配。B1 仅放行设计系统包根。公开四个 Radix 图标和 Toaster，另补齐 P0 列明的 28 项。scan.json 对比 P0 的 scan-final.json，计划源缺失符号由 77 降为 49，剩余均属 P0 排除分支。未挂载全局通知或替换 PA 错误反馈。
+- 登录与预览共用 ThemeProvider，保留 theme-boot.js、flowy 偏好键及静态双主题。切换色板保留系统跟随，手动明暗单独持久化。自动密度按指针解析，根节点同步 data-ui-scale，卸载恢复旧值。原设置选择器保持不变。新增 chat:markdown.code 和 files:view.noRowsToPreview，保留原 common 键。六个命名空间比较中英键、占位符和禁用文案。
+- Markdown 保留 PA 禁用外链、图片与不可信 HTML 的处理。常规 RGB 沿用原转换，现代颜色经浏览器 sRGB 画布转换。计划的 14 组未列具体键，按固定源实际返回的全部 22 个颜色变量测试，另用本地图表验证 8 个 Pele SVG 色槽。聊天中的 Mermaid 仍为被动代码块。
+
+### 首败、复跑与证据
+
+原始日志位于本机 .scratch/rome-p1/，截图位于 .scratch/rome-evidence/P1/场景/组合/。均为隔离测试材料，不提交。
+
+| 检查 | 首败与修复 | 复跑 |
+|---|---|---|
+| B1 与 PV04 | red.log 记录设计系统导入被拒、跨归档扫描和两个缺失命名空间 | final-check.log 冻结安装、来源、221 项单测、类型及构建通过，2 项 Rust 联调跳过。scantest.log 另有 10 项通过 |
+| 缩放与交互 | settings-red.log 根缩放缺失。首次测试的下拉键盘选择未稳定落到目标，改点明确选项。test.log 中 W09 与 V09 失败后保留原选择器，直接序列化像素 | settings2.log 桌面及触屏通过，migration.log 另测主题持久化与焦点恢复 |
+| Mermaid | markdown-red.log 中 Ember 暗色背景从 OKLCH 错转为 #000037，预期 #14110f | settings-dialog.mjs 在中英两种环境分别核对四套配色，chart.mjs 与 chart.log 另验实际 SVG |
+| 窄窗 | narrow-red.log 中新增缩放容器导致登录页 360×800 下最小高度从 720 变为 800，更新 shell.css 选择器 | narrow-green.log 正式构建复跑通过，四模式、14 个本地字体、零外部请求 |
+| 完整回归 | bun run test:migration | migration.log 批次 0–6 和 224 项 DOM 检查通过。此后对正式登录页窄窗修复另跑 check:frontend 和 rome-kit.mjs。保留预览大块提示，不放宽阈值 |
+
+evidence.mjs 在 1440×900、1024×768、360×800 下采集登录、用量、任务、草稿、中断、文件与设置，覆盖双主题、明暗和中英。对照 P0 的 PA-before.png，168 张 PA-after.png 中 166 张逐像素相同。pixels.json 记录初次结果。Slate 浅色 1024 下，中断中文页 14 个像素不同，复拍一致。用量英文页复拍仍有 21 个像素不同，RGB 单通道最大差值 1，保留 PA-repeat.png 供 P6 复核。此处只比较 PA 前后，Rome 与 PA 场景输入不同，未作整页像素一致签收。未验证 WebView2、真实账号或云端调用。

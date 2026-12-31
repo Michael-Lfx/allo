@@ -8,5 +8,5 @@
   #root { display: flex; flex-direction: column; }
   .preferences { order: -2; }
   .runtime-status { order: -1; }
-  #root > main { min-height: calc(100dvh - 5rem); }
+  #root > [data-ui-scale] > main { min-height: calc(100dvh - 5rem); }
 }
