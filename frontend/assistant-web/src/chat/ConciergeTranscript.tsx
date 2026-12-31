@@ -1,3 +1,4 @@
+import { useBubbleArrivals } from "./use-bubble-arrivals";
 import { Fragment } from "react";
 import { ConciergeTimeSeparator } from "./ConciergeTimeSeparator";
 
@@ -31,7 +32,9 @@ export function ConciergeTranscript({ messages, previews = [] }: {
   previews?: { messageId: string; text: string }[];
 }) {
   const groups = groupMessages(messages);
-  const saved = new Set(messages.map(message => message.messageId));
+  const ids = messages.map(message => message.messageId);
+  const saved = new Set(ids);
+  const arrival = useBubbleArrivals(ids, previews);
   return (
     <div className="flex-1 px-3 pt-4 @lg/chat:px-6">
       <div
@@ -43,7 +46,13 @@ export function ConciergeTranscript({ messages, previews = [] }: {
           <Fragment key={group[0].messageId}>
             <ConciergeTimeSeparator at={group[0].createdAt} previous={groups[index - 1]?.at(-1)?.createdAt} />
             <div data-concierge-group={group[0].origin} className="flex min-w-0 flex-col gap-2">
-              {group.map(message => <ConciergeGroup key={message.messageId} message={message}/>)}
+              {group.map(message => (
+                <ConciergeGroup
+                  key={message.messageId}
+                  message={message}
+                  arrival={arrival(message.messageId)["data-arrival"]}
+                />
+              ))}
             </div>
           </Fragment>
         ))}

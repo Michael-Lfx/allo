@@ -1,4 +1,4 @@
-import { Button, cn } from "@flowy/design-system";
+import { Button, CircleAlert, cn } from "@flowy/design-system";
 import { useTranslation } from "react-i18next";
 import { ProviderFailureCard, resolveFailure } from "./ProviderFailureCard";
 
@@ -7,25 +7,6 @@ export interface ErrorEventViewProps {
   presentation?: "inline" | "block" | "status";
   onAction?: () => void;
   className?: string;
-}
-
-function StatusAlertIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <circle cx="12" cy="12" r="10" />
-      <line x1="12" x2="12" y1="8" y2="12" />
-      <line x1="12" x2="12.01" y1="16" y2="16" />
-    </svg>
-  );
 }
 
 /**
@@ -80,7 +61,7 @@ export function ErrorEventView({
             warning ? "bg-warning-bg text-warning-fg" : "bg-destructive/10 text-destructive",
           )}
         >
-          <StatusAlertIcon className="size-4" />
+          <CircleAlert aria-hidden className="size-4" />
         </span>
         <div className="min-w-0 flex-1 sm:flex sm:items-baseline sm:gap-2">
           {!sameLine ? (

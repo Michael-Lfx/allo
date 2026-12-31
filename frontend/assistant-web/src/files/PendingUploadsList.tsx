@@ -12,6 +12,7 @@ import {
   X,
 } from "@flowy/design-system";
 import { useTranslation } from "react-i18next";
+import { UploadRing } from "../chat/composer/ComposerChip";
 import type { FileStore } from "../assistant-api/files";
 
 // PA exposes the selected name and lifecycle only. Never read a path or
@@ -142,10 +143,12 @@ export function PendingUploadsList({
                     )}
                   >
                     <span className="relative flex min-h-0 w-full flex-1 flex-col items-center justify-end gap-0.5 overflow-hidden bg-surface-muted px-0.5 pb-1">
-                      <span className="relative">
-                        <Icon className="size-5 text-muted-foreground" strokeWidth={1.5} aria-hidden />
-                        <span aria-hidden className={cn("absolute bottom-0 right-0 size-1.5 rounded-full", tone.dot)} />
-                      </span>
+                      {file.state !== "receiving" && (
+                        <span className="relative">
+                          <Icon className="size-5 text-muted-foreground" strokeWidth={1.5} aria-hidden />
+                          <span aria-hidden className={cn("absolute bottom-0 right-0 size-1.5 rounded-full", tone.dot)} />
+                        </span>
+                      )}
                       <span aria-live="polite" className={cn("flex w-full flex-col text-center text-aux", tone.text)}>
                         <span className="truncate">{t("files." + file.state)}</span>
                         <span className="truncate">{t("files.parse." + file.parseState)}</span>
@@ -162,6 +165,13 @@ export function PendingUploadsList({
                   >
                     {order}
                   </span>
+                  {file.state === "receiving" && (
+                    <UploadRing
+                      progress={null}
+                      label={`#${order} · ${file.name} · ${t("files.receiving")}`}
+                      className="pointer-events-none absolute left-1/2 top-2 m-0 -translate-x-1/2 text-info-fg"
+                    />
+                  )}
                   <button
                     type="button"
                     data-pending-card-overlay

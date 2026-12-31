@@ -1,4 +1,4 @@
-import { Button, cn } from "@flowy/design-system";
+import { Button, CirclePause, cn, TriangleAlert } from "@flowy/design-system";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
@@ -135,42 +135,7 @@ export function resolveFailure(
   return { code, tone: spec.tone, statusLabel, reasonText, actionLabel };
 }
 
-function FailureIcon({ tone }: { tone: FailureTone }) {
-  if (tone === "warning") {
-    return (
-      <svg
-        className="size-3.5 shrink-0"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-      >
-        <circle cx="12" cy="12" r="10" />
-        <line x1="12" x2="12" y1="8" y2="12" />
-        <line x1="12" x2="12.01" y1="16" y2="16" />
-      </svg>
-    );
-  }
-  return (
-    <svg
-      className="size-3.5 shrink-0"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2.25}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-      <path d="M12 9v4" />
-      <path d="M12 17h.01" />
-    </svg>
-  );
-}
+const STATUS_ICON = { wait: CirclePause, account: TriangleAlert };
 
 export interface ProviderFailureCardProps {
   code: string;
@@ -207,6 +172,8 @@ export function ProviderFailureCard({
   }
 
   const warning = failure.tone === "warning";
+  const kind = warning ? "wait" : "account";
+  const StatusIcon = STATUS_ICON[kind];
   const sameLine = failure.statusLabel === failure.reasonText;
 
   return (
@@ -215,7 +182,7 @@ export function ProviderFailureCard({
       data-provider-failure={code}
       data-error-event={code}
       data-error-presentation="block"
-      data-card={warning ? "wait" : "account"}
+      data-card={kind}
       className={cn(
         "w-full max-w-md rounded-12 border border-border bg-surface p-4 border-l-3",
         warning ? "border-l-warning" : "border-l-destructive",
@@ -229,7 +196,7 @@ export function ProviderFailureCard({
           warning ? "text-warning-fg" : "text-destructive-fg",
         )}
       >
-        <FailureIcon tone={failure.tone} />
+        <StatusIcon className="size-3.5 shrink-0" aria-hidden />
         <span className="min-w-0 wrap-anywhere">{failure.statusLabel}</span>
       </p>
       {!sameLine ? (

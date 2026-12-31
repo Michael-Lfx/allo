@@ -118,6 +118,7 @@ try {
   }));
   const unknownStatus = page.locator("#root [data-submission-status='unknown']");
   await unknownStatus.waitFor();
+  assert.deepEqual(await cards.evaluateAll(items => items.map(el => el.dataset.uploadId)), ["u0", "u1"]);
   assert.ok(await unknownStatus.getByRole("button",{name:"lookup"}).isEnabled());
   assert.equal(await field.inputValue(), "main draft", "transport failure must retain draft");
   assert.equal(await field.evaluate(el => el.readOnly), true);
@@ -147,6 +148,7 @@ try {
     error: "STALE_REVISION",
   }));
   await page.locator("#root [data-submission-status='notAccepted']").waitFor();
+  assert.deepEqual(await cards.evaluateAll(items => items.map(el => el.dataset.uploadId)), ["u0", "u1"]);
   assert.equal(await field.inputValue(), "main draft");
   assert.equal(await field.evaluate(el => el.readOnly), false);
   await page.evaluate(() => window.setAttempt(null, undefined));
@@ -159,6 +161,18 @@ try {
   assert.equal(await page.locator("#root [data-attach]").isDisabled(), true);
   assert.equal(await page.locator("#root button[type=submit]").isDisabled(), true);
   await page.evaluate(() => window.setTextState("available"));
+
+  await page.evaluate(() => window.setUploads([
+    { name: "资料.md", uploadId: "u0", state: "receiving", parseState: "pending" },
+  ]));
+  const receiving = page.locator('#root [data-upload-state="receiving"]');
+  await receiving.waitFor();
+  const ring = receiving.getByRole("progressbar");
+  assert.equal(await ring.count(), 1, "receiving shows indeterminate progress");
+  assert.equal(await receiving.getByRole("button").first().locator("svg").count(), 0, "no file icon behind progress");
+  assert.equal(await ring.getAttribute("aria-valuenow"), null);
+  assert.ok((await ring.getAttribute("aria-label")).includes("资料.md"));
+  assert.equal(await receiving.getByRole("button").count(), 2, "keep check and cancel");
 
   // Non-ready upload blocks sending without disabling draft editing.
   await page.evaluate(() => window.setUploads([

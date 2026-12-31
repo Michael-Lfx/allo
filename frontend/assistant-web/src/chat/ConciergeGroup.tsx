@@ -10,17 +10,25 @@ import { ConciergeBubble } from "./ConciergeBubble";
 
 const GUARDIAN_BUBBLE_GAP = "mt-4";
 
-export function AgentEntry({ text, messageId, createdAt, streaming = !messageId }: { streaming?: boolean; text: string; messageId?: string; createdAt?: string }) {
+export function AgentEntry({
+  text, messageId, createdAt, arrival, streaming = !messageId,
+}: {
+  streaming?: boolean;
+  arrival?: number;
+  text: string;
+  messageId?: string;
+  createdAt?: string;
+}) {
   return (
     <ConciergeBubble side="start" anchorId={streaming ? undefined : messageId} createdAt={streaming ? undefined : createdAt} copyText={text}>
-      <ChatBubble tone="received" data-concierge-bubble data-chat-streaming={streaming || undefined}>
+      <ChatBubble tone="received" data-arrival={arrival} data-concierge-bubble data-chat-streaming={streaming || undefined}>
         <ChatMarkdown text={text} messageId={messageId} complete={!streaming} />
       </ChatBubble>
     </ConciergeBubble>
   );
 }
 
-export const ConciergeGroup = memo(function ConciergeGroup({ message }: { message: Message }) {
+export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival }: { message: Message; arrival?: number }) {
   const { t } = useTranslation();
   const sent = message.origin === "user";
   const side = sent ? "items-end" : "items-start";
@@ -36,10 +44,10 @@ export const ConciergeGroup = memo(function ConciergeGroup({ message }: { messag
       <div className={cn("flex w-full flex-col gap-2 empty:hidden", side)}>
         {message.text && (sent ? (
           <ConciergeBubble side="end" anchorId={message.messageId} createdAt={message.createdAt} copyText={message.text} className={GUARDIAN_BUBBLE_GAP}>
-            <UserMessageBubble text={message.text}/>
+            <UserMessageBubble text={message.text} arrival={arrival} />
           </ConciergeBubble>
         ) : (
-          <AgentEntry text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
+          <AgentEntry arrival={arrival} text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
         ))}
         <OutputsPanel message={message}/>
       </div>

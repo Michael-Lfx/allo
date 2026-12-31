@@ -619,7 +619,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatComposer.tsx",
     "target": "frontend/assistant-web/src/chat/ChatComposer.tsx",
-    "changes": "Use PA drafts and one-shot intents only",
+    "changes": "Preserve PA drafts, one-shot intents and status banners with CircleAlert.",
     "tests": "frontend/assistant-web/tests/input.test.ts",
     "license": "MIT"
   },
@@ -627,7 +627,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/ConciergeComposer.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeComposer.tsx",
-    "changes": "Rome concierge row and ChatComposer task grid with PA capability gates",
+    "changes": "Use fitted hints and local IME composition with PA capability and submit guards.",
     "tests": "frontend/assistant-web/tests/composer.test.ts",
     "license": "MIT"
   },
@@ -635,7 +635,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ConciergeTranscript.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeTranscript.tsx",
-    "changes": "Adapt components/chat/concierge-groups.ts five-minute grouping while preserving PA message anchors and ephemeral previews",
+    "changes": "Adapt components/chat/concierge-groups.ts five-minute grouping while preserving PA message anchors and ephemeral previews; apply arrival steps to new messages only.",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   },
@@ -643,7 +643,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ConciergeGroup.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeGroup.tsx",
-    "changes": "Preserve every origin and raw message",
+    "changes": "Preserve every origin and raw message; apply arrival steps to new messages only.",
     "tests": "frontend/assistant-web/tests/input.test.ts",
     "license": "MIT"
   },
@@ -795,7 +795,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/PendingUploadsList.tsx",
     "target": "frontend/assistant-web/src/files/PendingUploadsList.tsx",
-    "changes": "Align attachment tray and retain PA upload IDs, parsing and permission states",
+    "changes": "Retain PA upload IDs, check and cancel. Show indeterminate progress while receiving.",
     "tests": "frontend/assistant-web/tests/composer.test.ts",
     "license": "MIT"
   },
@@ -827,7 +827,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ProviderFailureCard.tsx",
     "target": "frontend/assistant-web/src/chat/ProviderFailureCard.tsx",
-    "changes": "Map structured E codes to localized reasons without provider controls.",
+    "changes": "Use Rome wait and account icons with PA codes and no provider controls.",
     "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
@@ -835,7 +835,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ErrorEventView.tsx",
     "target": "frontend/assistant-web/src/chat/ErrorEventView.tsx",
-    "changes": "Reuse existing attempt status for conflicts and unconfirmed writes.",
+    "changes": "Use CircleAlert and preserve PA inline deduplication for conflicts and unconfirmed writes.",
     "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
@@ -1155,7 +1155,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/UserMessageBubble.tsx",
     "target": "frontend/assistant-web/src/chat/UserMessageBubble.tsx",
-    "changes": "Preserve exact user text with separate PA outputs",
+    "changes": "Preserve exact user text with separate PA outputs; apply arrival steps to new messages only.",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   },
@@ -1373,6 +1373,46 @@
     "target": "frontend/assistant-web/src/shell/PageShell.tsx",
     "changes": "Shared page frame and header for the account overview",
     "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/ComposerChip.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/ComposerChip.tsx",
+    "changes": "Keep UploadRing only for receiving files with no numeric progress.",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/use-fitted-placeholder.ts",
+    "target": "frontend/assistant-web/src/chat/composer/use-fitted-placeholder.ts",
+    "changes": "Measure the localized PA placeholder without changing draft text.",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-composed-input.ts",
+    "target": "frontend/assistant-web/src/hooks/use-composed-input.ts",
+    "changes": "Keep textarea composition local until commit and expose a synchronous submit guard.",
+    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/use-bubble-arrivals.ts",
+    "target": "frontend/assistant-web/src/chat/use-bubble-arrivals.ts",
+    "changes": "Do not animate older pages or already visible PA previews on finalization.",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatNotice.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatNotice.tsx",
+    "changes": "Use the PA alert role for a failed history read and retain manual retry.",
+    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   }
 ]

@@ -74,6 +74,15 @@ try {
     `older prepend preserved reading anchor (${anchorTopBefore} -> ${anchorTopAfter})`);
   assert.equal(await jump.isVisible(), true, "older prepend never forces jump to bottom");
 
+  const readingTop = await anchorMsg.evaluate(el => el.getBoundingClientRect().top);
+  await page.evaluate(() => window.finalizePreview("preview", "Finalized while reading"));
+  await log.locator('[data-chat-card-message="preview"]').waitFor();
+  await settle();
+  assert.ok(Math.abs(await anchorMsg.evaluate(el => el.getBoundingClientRect().top) - readingTop) <= 1);
+  assert.equal(await jump.isVisible(), true, "finalization preserves reading mode");
+
+  assert.equal(await log.locator("[data-arrival]").count(), 0, "history and finalized previews do not animate");
+
   // Incoming assistant message while scrolled up must not hijack reading position.
   const readingScrollTop = await log.evaluate(el => el.scrollTop);
   await page.evaluate(() => window.appendMessage("bg-main", "main", "background reply"));
@@ -81,12 +90,14 @@ try {
   await settle();
   assert.equal(await log.evaluate(el => el.scrollTop), readingScrollTop, "assistant reply preserves history position");
 
+  assert.equal(await log.locator('[data-chat-card-message="bg-main"] [data-arrival="0"]').count(), 1);
+
   // Clicking jump-to-latest recovers stick-to-bottom immediately and follows new streams.
   await jump.click();
   await settle();
   assert.equal(await distance(), 0, "jump-to-latest scrolls to bottom immediately");
   assert.equal(await jump.isVisible(), false, "jump-to-latest hides after reaching bottom");
-  await page.evaluate(() => window.stream(30));
+  await page.evaluate(() => window.stream(30, "after-jump"));
   await log.getByText("line 29", { exact: true }).waitFor();
   await settle();
   assert.equal(await distance(), 0, "stick-to-bottom resumes after jump-to-latest");
@@ -108,6 +119,8 @@ try {
   await settle();
   assert.equal(await distance(), 0, "new user message re-engages bottom");
   assert.equal(await jump.isVisible(), false, "jump-to-latest hides after user send");
+
+  assert.equal(await log.locator('[data-chat-card-message="user-send"] [data-arrival="0"]').count(), 1);
 
   // Streaming -> finalized transition keeps geometry steady and preserves collapsed code blocks.
   await page.evaluate(() => window.streamText("live-plain", "Seamless transition check"));

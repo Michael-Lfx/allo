@@ -364,3 +364,12 @@ test("V06 PV07 header TaskChatCard avoids duplicating ChatComposer attempt alert
   expect(explicitHtml).toContain('data-error-event="STALE_REVISION"');
   expect(explicitHtml).toContain("任务版本有变化，请核对草稿。");
 });
+
+test("P4 structured failure cards use Rome status icons and keep PA codes", () => {
+  for (const [code, icon] of [["STALE_WAIT", "circle-pause"], ["INVALID_INPUT", "triangle-alert"]] as const) {
+    const html = renderToStaticMarkup(createElement(ProviderFailureCard, { code, presentation: "block" }));
+    expect(html).toContain('data-provider-failure="' + code + '"');
+    expect(html).toContain("lucide-" + icon);
+    expect(html).not.toContain("<button");
+  }
+});

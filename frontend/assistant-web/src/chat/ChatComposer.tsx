@@ -1,7 +1,7 @@
 import { ChatEdgeBlur } from "./ChatEdgeBlur";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, cn } from "@flowy/design-system";
+import { Button, CircleAlert, cn } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
@@ -111,23 +111,13 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
                 attempt.status === "unknown" ? "py-1.5 @max-[21rem]/chat:px-1 @max-[21rem]/chat:gap-1" : "py-2",
               )}
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <CircleAlert
                 aria-hidden
                 className={cn(
                   "size-4 shrink-0",
                   attempt.status === "unknown" ? "text-warning-fg @max-[21rem]/chat:hidden" : "text-destructive",
                 )}
-              >
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" x2="12" y1="8" y2="12" />
-                <line x1="12" x2="12.01" y1="16" y2="16" />
-              </svg>
+              />
               <span className="min-w-0 flex-1 break-words">
                 {t("submission." + attempt.status)}
                 {attempt.error && <ErrorEventView code={attempt.error} />}

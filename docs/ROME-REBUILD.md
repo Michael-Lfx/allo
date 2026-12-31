@@ -10,6 +10,7 @@
 | P1 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | 公共组件、依赖、双主题、双语与 Markdown 配色 |
 | P2 | `feat(frontend): align Rome quick task popover and preserve all PA tasks (#881)` | 快捷任务弹窗、八态图标、全部任务保序与 BP01 回归 |
 | P3 | `feat(frontend): align Rome shell, navigation and task search (#881)` | 外壳与导航、分类搜索、抽屉、分栏与焦点恢复 |
+| P4 | `feat(frontend): align Rome main chat, composer and uploads (#881)` | 主聊气泡、组字保护、附件进度与滚动锚点 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -188,3 +189,24 @@ P2 复核 #885 仍为 OPEN，头 858a6a521。该候选在桌面分支以 mount(t
 - final.log 中 360 窗口资料库跳转 task-file 的焦点等待超时。FreeGrid 在存在消息定位或任务栏内已有焦点时跳过默认返回按钮聚焦，不改原件选择与加载。verified.log 同输入复验。scan.log 为 10 项扫描测试。
 
 最终执行 bun run test:migration 2 4，verified.log 的两个批次和 224 项 DOM 检查通过。223 项单测通过、0 失败、2 项 Rust 联调跳过。类型、来源、正式构建、预览构建通过，保留预览大块和 zod 注释提示。journey-repeat.log 再验 1280 和 360 原件定位通过。verify.log 的 24 组搜索关闭均恢复输入焦点，检查 12 项初始结果、2 处匹配、无匹配、其他分类命中及外部请求。共 80 张 PA-before 和 155 张 PA-after，含 3 张专项截图。未验真实滑动手势、WebView2、正式登录和云端调用。
+
+## P4 主聊与输入体系
+
+候选为 #881 工作树，基线 77004ba0b。P3 标题已与 Git 核对。按[逐文件表](ROME-REBUILD.tsv)从只读镜像提取 34 个起点及 7 条直接引用到 .scratch/rome-staging/P4/。33 个起点有 PA 消费者，ChatPendingCardJump 只核对 G004。新增 5 个来源目标，W09 合计 177 项。原件比对、首败、预览脚本和复跑日志位于 .scratch/rome-p4/。
+
+| 子批 | 保留与调整 | 复验 |
+|---|---|---|
+| P4.1 气泡与元信息 | 保留用户原文、来源、五分钟分组、时间和复制。按 Rome useBubbleArrivals 标记新增收发气泡，前插历史和已显示的预览转终态不重复入场。PA 没有 MessageRow 所需头像与轨迹，沿用 ConciergeGroup 和逐消息锚点 | chat-bubbles.test.ts、chat-geometry.mjs、scroll.mjs |
+| P4.2 Markdown、代码和错误 | 保持静态链接、惰性内容及按消息和位置保存的折叠状态。错误卡复用 CirclePause、TriangleAlert 和 CircleAlert，历史读取失败用 ChatNotice 保留 alert 与手动重读。保留 PV07 分类和重复提示抑制 | chat-history.test.ts、task-cards.test.ts、chat-workspace.mjs、messages.mjs |
+| P4.3 消息列表与滚动 | 保留 PA 分页、消息定位、流式顺序和主动离底。验证前插与离底收尾的锚点偏移不超过 1 px，粘底收尾气泡几何偏差不超过 0.5 px | scroll.mjs、journey.mjs |
+| P4.4 输入与快捷键 | 组字候选留在当前输入框，结束后交回原编辑回调。键盘与表单提交共用同步组字标记。宽度变化时按字素测量提示，截断时保留完整标题 | composer.mjs 的桌面与触控模拟、composer.test.ts |
+| P4.5 附件与发送 | 从 ComposerChip 只取原托盘使用的 UploadRing。接收时没有进度数值，显示不定进度，保留检查、取消和同名序号。保留原任务、修订、附件 ID、目标与一次提交路径 | composer-routing.mjs、after.mjs、remount.mjs，拒绝和断连留稿留附件。隔离端口下重复点击、卸载重挂仅一次提交 |
+
+### P4 首败与复跑
+
+- unit-red.log、composer-red.log、composer-routing-red.log 分别记录错误图标不符、组字时直接提交表单仍发出文本、接收态无进度环。首轮宽度用例错误假设触控 Enter 不换行，改为比较调整宽度前后的真实值。360 宽截图发现进度环叠在文件图标上，改为接收时替换图标并补断言。
+- scroll-green.log 的测试复用了已落盘消息 ID，PA 正确去重后等不到下一段流。改用独立 ID。arrival-red.log 与 full.log 记录新增气泡缺少入场标记。verified.log 记录原版 findLastIndex 超出现有 TS 库范围，改用等价逆向查找，不提升编译目标。
+- 取证脚本初版缺少异步回调，已修正。消息样本按接口倒序返回，在页面验证原文先于回复。before.mjs、after.mjs 和 messages.mjs 覆盖 Ember 与 Slate、明暗、中英及 1440、1024、360 三种宽度。证据在 .scratch/rome-evidence/P4/，按 main-chat、draft、receiving、unknown、outage、code、folded 分目录。对照 P0 主聊参考，抽查窄屏附件、读取重试和代码折叠，未作整页像素一致签收。
+- #885 查询时仍为 OPEN，目标 main-latest，头部 858a6a521。本分支 main.tsx 仍显示登录入口，隔离预览使用 mount.tsx。未验正式工作区、WebView2、真实输入法、原生拖放和云端调用。非作者复核暂缓。G004 不从 waitId 或 sourceId 推断消息级待处理卡。
+
+final.log 记录 bun run test:migration 0–6 全量通过，224 项单测通过、两项 Rust 联调跳过，DOM 224 项。scan.log 记录 10 项扫描通过。48 张改造前截图和 168 张改造后截图以本地隔离数据生成，复跑见 after-verified.log、messages-final.log 和 remount.log。

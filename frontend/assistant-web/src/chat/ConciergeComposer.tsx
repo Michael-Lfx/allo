@@ -1,6 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Button, cn, Paperclip } from "@flowy/design-system";
+import { useComposedInput } from "../hooks/use-composed-input";
+import { useFittedPlaceholder } from "./composer/use-fitted-placeholder";
 import { useCoarsePointer } from "../hooks/use-coarse-pointer";
 import { clampTextareaHeight, handleFieldKeyDown, TEXTAREA_MAX_HEIGHT } from "./composer-field";
 
@@ -36,7 +38,11 @@ export function ConciergeComposer({
   const coarsePointer = useCoarsePointer();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const textareaFocusedAtPressRef = useRef(false);
-  const composingRef = useRef(false);
+  const input = useComposedInput(text, next => {
+    if (!busy && !fieldDisabled) edit(next);
+  });
+  const hint = placeholder ?? t("compose");
+  const fitted = useFittedPlaceholder(textareaRef, hint, value => value);
   const attachmentTrayRef = useRef<HTMLDivElement>(null);
   const [textareaMaxHeight, setTextareaMaxHeight] = useState(TEXTAREA_MAX_HEIGHT);
 
@@ -58,7 +64,7 @@ export function ConciergeComposer({
 
   useLayoutEffect(() => {
     if (textareaRef.current) clampTextareaHeight(textareaRef.current, textareaMaxHeight);
-  }, [text, textareaMaxHeight]);
+  }, [input.value, textareaMaxHeight]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -97,22 +103,15 @@ export function ConciergeComposer({
   const field = (
     <textarea
       ref={textareaRef}
-      value={text}
-      onChange={(event) => {
-        if (busy || fieldDisabled) return;
-        edit(event.target.value);
-      }}
+      value={input.value}
+      onChange={input.onChange}
       onInput={(event) => clampTextareaHeight(event.currentTarget, textareaMaxHeight)}
-      onCompositionStart={() => {
-        composingRef.current = true;
-      }}
-      onCompositionEnd={() => {
-        composingRef.current = false;
-      }}
+      onCompositionStart={input.onCompositionStart}
+      onCompositionEnd={input.onCompositionEnd}
       onKeyDown={(event) =>
         handleFieldKeyDown(event, {
           enterSends: !coarsePointer,
-          composing: composingRef.current,
+          composing: input.composing.current,
           send: () => {
             if (!blocked) send();
           },
@@ -124,7 +123,8 @@ export function ConciergeComposer({
           pick("paste");
         }
       }}
-      placeholder={placeholder ?? t("compose")}
+      placeholder={fitted ?? hint}
+      title={fitted !== hint ? hint : undefined}
       aria-label={t("compose")}
       aria-busy={busy || undefined}
       rows={1}
@@ -173,7 +173,7 @@ export function ConciergeComposer({
       )}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!blocked) send();
+        if (!input.composing.current && !blocked) send();
       }}
     >
       <div

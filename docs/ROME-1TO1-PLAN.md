@@ -163,6 +163,10 @@ P3 [外壳与导航](ROME-REBUILD.md#p3-外壳与导航)已通过预览批次 2�
 
 P3 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome shell, navigation and task search (#881)`。
 
+P4 [主聊与输入体系](ROME-REBUILD.md#p4-主聊与输入体系)完成预览迁移及全量回归。G004 仅核对。正式入口合入和真机验收另列。
+
+P4 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome main chat, composer and uploads (#881)`。
+
 ## 六、分层测试策略、六维 1:1 验收与工程红线
 
 ### 6.1 测试分层执行（业务测试每批常绿，绝不拖延）
