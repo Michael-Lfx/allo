@@ -659,7 +659,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/ui/src/markdown.tsx",
     "target": "frontend/design-system/src/markdown/markdown.tsx",
-    "changes": "Use non-loading HTML, image and link rendering with local plugins. Convert modern computed colors to sRGB for Mermaid.",
+    "changes": "W0 offline diagrams and inert URL copy. Use non-loading HTML, image and link rendering with local plugins. Convert modern computed colors to sRGB for Mermaid.",
     "tests": "frontend/checks/markdown.test.ts",
     "license": "MIT"
   },
@@ -771,7 +771,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-preview.tsx",
     "target": "frontend/assistant-web/src/files/FilePreview.tsx",
-    "changes": "Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering. Use files:view.noRowsToPreview.",
+    "changes": "W0 offline diagrams and inert URL copy. Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering. Use files:view.noRowsToPreview.",
     "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
   },
@@ -1187,7 +1187,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatCodeBlock.tsx",
     "target": "frontend/assistant-web/src/chat/ChatCodeBlock.tsx",
-    "changes": "Render inert message content and collapsible code with local copy controls. Use chat:markdown.code.",
+    "changes": "W0 offline diagrams and inert URL copy. Render inert message content and collapsible code with local copy controls. Use chat:markdown.code.",
     "tests": "frontend/assistant-web/tests/chat-history.test.ts",
     "license": "MIT"
   },
@@ -1195,7 +1195,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatMarkdown.tsx",
     "target": "frontend/assistant-web/src/chat/ChatMarkdown.tsx",
-    "changes": "Render inert message content and collapsible code with local copy controls",
+    "changes": "W0 offline diagrams and inert URL copy. Render inert message content and collapsible code with local copy controls",
     "tests": "frontend/assistant-web/tests/chat-history.test.ts",
     "license": "MIT"
   },
@@ -1307,7 +1307,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/chat.json",
     "target": "frontend/assistant-web/src/locales/en/chat.json",
-    "changes": "Only the PA-consumed presentation key.",
+    "changes": "W0 offline diagrams and inert URL copy. Only the PA-consumed presentation key.",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1323,7 +1323,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/chat.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/chat.json",
-    "changes": "Only the PA-consumed presentation key.",
+    "changes": "W0 offline diagrams and inert URL copy. Only the PA-consumed presentation key.",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1445,6 +1445,14 @@
     "target": "frontend/assistant-web/src/hooks/use-settings-backdrop.ts",
     "changes": "Preserve PA route behind settings, replace the settings entry on close and restore focus without scrolling.",
     "tests": "frontend/assistant-web/tests/session.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/pending-image-preview.css",
+    "target": "frontend/assistant-web/src/chat/composer/pending-image-preview.css",
+    "changes": "Omit external react-medium-image-zoom CSS import; keep all Rome pending image and document thumbnail preview rules verbatim.",
+    "tests": "frontend/checks/rome-kit.test.ts",
     "license": "MIT"
   }
 ]

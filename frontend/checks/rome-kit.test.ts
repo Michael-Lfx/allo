@@ -15,6 +15,12 @@ test("B1 Rome dashboard CSS and original component entry are active", () => {
   const canonical = (path: string) => read(path).slice(read(path).indexOf("@custom-variant dark"));
   expect(canonical(kit + "theme/styles.css")).toBe(canonical(rome + "ui/src/styles.css"));
   expect(read(kit + "theme/news.css")).toBe(read(rome + "web-content/src/news-item/styles.css"));
+  const pendingCss = (path: string) =>
+    read(path).replaceAll("\r\n", "\n").replace(/^@import "react-medium-image-zoom\/dist\/styles\.css";\n\n/, "");
+  expect(pendingCss("frontend/assistant-web/src/chat/composer/pending-image-preview.css"))
+    .toBe(pendingCss(rome + "web/src/components/chat/composer/pending-image-preview.css"));
+  expect(read("frontend/assistant-web/src/workspace.css"))
+    .toContain('@import "./chat/composer/pending-image-preview.css"');
   expect(read(kit + "index.tsx")).toContain('export * from "./components/index"');
   for (const file of ["button.tsx","input.tsx","calendar.tsx","index.ts","sheet.tsx","shadow-scroll.ts","dialog.tsx"]) {
     expect(read(kit + "components/" + file)).toEqual(read(rome + "ui/src/" + file));

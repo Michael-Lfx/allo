@@ -1,0 +1,30 @@
+export { BACKEND_GAPS, ALL_BACKEND_GAP_IDS } from "./registry";
+export {
+  BackendStubsProvider,
+  createBackendStubs,
+  useBackendStubs,
+  type BackendStubsOverrides,
+} from "./client";
+export type {
+  AssistantSummary,
+  BackendGapId,
+  BackendGapMeta,
+  BackendPhase,
+  BackendStubs,
+  ChannelSummary,
+  ConnectionSummary,
+  InstalledAppSummary,
+  MemoryItem,
+  OutputArtifactSummary,
+  PinnedMessageItem,
+  RoutineSummary,
+  SessionActivitySummary,
+  SlashSkillSummary,
+  StubFailureResult,
+  StubResult,
+  StubSuccessResult,
+  StubUnavailableResult,
+  TopicSummary,
+  TraceRunSummary,
+  WorkingFolderItem,
+} from "./types";

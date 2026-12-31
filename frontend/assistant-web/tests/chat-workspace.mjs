@@ -44,6 +44,15 @@ try {
     await reply.locator('[data-streamdown="strong"]').filter({ hasText: "Local" }).waitFor();
     assert.equal(await reply.locator("img,iframe,script,a").count(), 0);
     assert.equal(await page.locator(".chat-page .output-files:empty:visible").count(),0);
+    const links = reply.locator("[data-copy-url]");
+    const diagram = reply.locator('[data-chat-code-block="mermaid"] svg text');
+    await diagram.first().waitFor();
+    assert.deepEqual([await links.count(), await diagram.count() > 0], [2, true]);
+    for (const [i, url] of ["https://example.invalid/a?x=1&b=2#c", "https://example.invalid/b"].entries()) {
+      assert.equal((await reply.innerText()).split(url).length, 2);
+      await links.nth(i).click();
+      assert.deepEqual(await page.evaluate(() => window.copies.splice(0)), [url]);
+    }
     const bubble = reply.locator("[data-chat-bubble]");
     const fence = reply.locator('[data-chat-code-block="code"]');
     // Local Shiki worker highlights fenced JS tokens without any external request.
@@ -97,6 +106,16 @@ try {
     await userMsg.getByRole("button", { name: "Copy message" }).click();
     await userMsg.getByRole("button", { name: "Copied" }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.copies.splice(0)), [unsafeUserText]);
+    await page.evaluate(() => import("/tests/markdown-states.tsx"));
+    for (const state of ["stream", "complete", "reopened", "file"]) {
+      const view = page.locator('[data-view="' + state + '"]');
+      await view.scrollIntoViewIfNeeded();
+      await view.locator("svg text").first().waitFor();
+      assert.equal(await view.locator("a,img,iframe,script,foreignObject,image").count(), 0);
+      assert.equal(await view.locator("[data-copy-url]").count(), 2);
+      await view.locator("[data-copy-url]").first().click();
+      assert.deepEqual(await page.evaluate(() => window.copies.splice(0)), ["https://example.invalid/a?x=1&b=2#c"]);
+    }
     assert.deepEqual(errors, []);
     console.log("V03/V04 empty chat, Shiki highlight, inert Markdown and copy isolation passed", {hasTouch});
     await page.close();

@@ -35,7 +35,7 @@ export function ChatCodeBlock({ children, node }: ComponentProps<"pre"> & {
   }>(children) ? children : null;
   const language = /(?:^|\s)language-([^\s]+)/.exec(code?.props.className ?? "")?.[1];
   const saved = useContext(ChatCodeBlockStateContext);
-  // Keep diagrams and other special fences as inert source. Streamdown adds
+  // Streamdown adds
   // one terminating newline to the code element, including unlabelled fences.
   const source = typeof code?.props.children === "string"
     ? code.props.children.replace(/\n$/, "")
@@ -56,11 +56,17 @@ export function ChatCodeBlock({ children, node }: ComponentProps<"pre"> & {
           if (key) saved?.set(key, next);
           setOpen(next);
         }}
-        title={<span className="truncate text-aux text-muted-foreground">{language ?? t("chat:markdown.code")}</span>}
+        title={<span className="truncate text-aux text-muted-foreground">{language === "mermaid" ? t("chat:markdown.mermaid") : language ?? t("chat:markdown.code")}</span>}
         bodyClassName="relative"
         className="group/code relative [&>button]:pr-9"
       >
         {open && (code ? cloneElement(code, { "data-block": "true" }) : children)}
+        {open && complete && language === "mermaid" && source && (
+          <details className="text-aux text-muted-foreground">
+            <summary className="cursor-pointer">{t("chat:markdown.code")}</summary>
+            <pre className="overflow-auto">{source}</pre>
+          </details>
+        )}
         {open && complete && source && (
           <IconButton
             data-copy-code

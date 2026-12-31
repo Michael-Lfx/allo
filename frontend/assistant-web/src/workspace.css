@@ -1,3 +1,5 @@
+@import "./chat/composer/pending-image-preview.css";
+
 .pa-route article { max-width: 52rem; padding: clamp(1.5rem,5vw,4rem); margin: auto; }
 .pa-route output:not(.usage-dashboard *) { font: 400 2rem "IBM Plex Mono",monospace; overflow-wrap: anywhere; }
 .pa-route h2:not(.usage-dashboard *) { margin-top: 2rem; font-weight: 600; }

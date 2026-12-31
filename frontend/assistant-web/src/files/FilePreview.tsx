@@ -11,7 +11,7 @@ export function FilePreview({file}:{file:Reading}) {
   if (kind === "md") {
     return (
       <div className="h-full overflow-auto bg-surface p-4 md:p-6">
-        <Markdown className="text-foreground" complete inert controls={false}>
+        <Markdown className="text-foreground" complete inert allowMermaid copyUrlLabel={t("chat:markdown.copyUrl")} controls={false}>
           {text}
         </Markdown>
       </div>

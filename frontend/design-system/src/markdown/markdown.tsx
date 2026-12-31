@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  memo,
+  memo, createContext, useContext,
   useCallback,
   useEffect,
   useMemo,
@@ -19,6 +19,7 @@ import {
   type PluginConfig,
   type StreamdownProps,
 } from "streamdown";
+import { Copy, Check } from "lucide-react";
 import { cn } from "../components/cn.js";
 import {
   getMarkdownPlugins,
@@ -184,6 +185,8 @@ export interface MarkdownProps {
    * `linkComponent`, `imageComponent` and `controls`.
    */
   inert?: boolean;
+  allowMermaid?: boolean;
+  copyUrlLabel?: string;
   /** Parse the whole document at once without completing unfinished Markdown. */
   complete?: boolean;
   /**
@@ -381,20 +384,55 @@ const INERT_REHYPE_PLUGINS: NonNullable<StreamdownProps["rehypePlugins"]> = [
   rehypeTrimListItemWhitespace,
 ];
 
-function InertLink({ children }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
-  return <span>{children}</span>;
+const CopyUrlLabel = createContext("Copy URL");
+
+function safeInertUrl(value?: string) {
+  if (!value || !/^https?:\/\/[^/\\?#\s]/i.test(value) || /[\s\\\u0000-\u001f]/.test(value)) return "";
+  try {
+    return new URL(value).hostname ? value : "";
+  } catch {
+    return "";
+  }
+}
+
+function InertLink({ children, href }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+  const url = safeInertUrl(href);
+  const label = useContext(CopyUrlLabel);
+  const [copied, setCopied] = useState("");
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(""), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  if (!url) return <span>{children}</span>;
+  return (
+    <span className="[overflow-wrap:anywhere]">
+      {children}{children !== url && <> ({url})</>}
+      <button type="button" data-copy-url aria-label={label} title={label}
+        className="mx-1 inline-flex align-middle text-muted-foreground hover:text-foreground"
+        onClick={async event => {
+          event.stopPropagation();
+          try {
+            await navigator.clipboard.writeText(url);
+            setCopied(url);
+          } catch {
+            setCopied("");
+          }
+        }}>
+        {copied === url ? <Check size={14} /> : <Copy size={14} />}
+      </button>
+    </span>
+  );
 }
 
 function InertImage({ alt }: ComponentPropsWithoutRef<"img"> & { node?: unknown }) {
   return alt ? <span>{alt}</span> : null;
 }
 
-// Diagrams draw their own SVG, links and images included, out of reach of the
-// `a` and `img` overrides, and math can link too, so inert Markdown keeps
-// neither plugin.
-function inertPlugins(plugins: PluginConfig): PluginConfig {
-  const { mermaid: _mermaid, math: _math, ...rest } = plugins;
-  return rest;
+// Only opt in to the local SVG renderer. Math can still introduce links.
+function inertPlugins(plugins: PluginConfig, allowMermaid: boolean): PluginConfig {
+  const { mermaid, math: _math, ...rest } = plugins;
+  return allowMermaid ? { ...rest, mermaid } : rest;
 }
 
 const DEFAULT_TOKENS: MarkdownThemeTokens = {
@@ -660,12 +698,14 @@ function MarkdownImpl({
   lineNumbers,
   urlTransform,
   inert = false,
+  allowMermaid = false,
+  copyUrlLabel = "Copy URL",
   complete = false,
   sourceLines = false,
 }: MarkdownProps) {
   const markLines = sourceLines && !inert;
   // Keep the check conservative so nested and still-streaming fences are included.
-  const hasMermaidFence = !inert && /(?:```|~~~)[ \t]*mermaid\b/.test(children);
+  const hasMermaidFence = (!inert || allowMermaid) && /(?:```|~~~)[ \t]*mermaid\b/.test(children);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const setRootFromMarker = useCallback((marker: HTMLSpanElement | null) => {
     setRoot(marker?.previousElementSibling as HTMLDivElement | null);
@@ -677,8 +717,8 @@ function MarkdownImpl({
     getMarkdownPlugins,
   );
   const plugins = useMemo(
-    () => (inert ? inertPlugins(allPlugins) : allPlugins),
-    [allPlugins, inert],
+    () => (inert ? inertPlugins(allPlugins, allowMermaid) : allPlugins),
+    [allPlugins, inert, allowMermaid],
   );
   const { fontFamily, themeVariables } = useMarkdownMermaidTheme(theme, hasMermaidFence);
   const mermaidOptions = useMemo<MermaidOptions>(() => {
@@ -720,7 +760,7 @@ function MarkdownImpl({
   );
 
   return (
-    <>
+    <CopyUrlLabel.Provider value={copyUrlLabel}>
       <Streamdown
         className={wrapperClass}
         components={components}
@@ -737,7 +777,7 @@ function MarkdownImpl({
         // inside the table. Rome sets a table as text in the column, so it
         // grows to its full height like a paragraph.
         tableMaxHeight={0}
-        urlTransform={() => ""}
+        urlTransform={(url, key) => key === "href" ? safeInertUrl(url) : ""}
       >
         {children}
       </Streamdown>
@@ -747,7 +787,7 @@ function MarkdownImpl({
           <MermaidDownloadMenuLayer root={root} />
         </>
       )}
-    </>
+    </CopyUrlLabel.Provider>
   );
 }
 
