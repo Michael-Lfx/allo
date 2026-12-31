@@ -1642,11 +1642,20 @@ async fn chat_host_card_fallback_and_receipt_are_bound_to_the_visible_epoch() {
         })),
         ..Default::default()
     }));
+    let turns = std::sync::atomic::AtomicUsize::new(0);
     let stream = rpi_agent::stream_fn(move |m, c, _| {
         let action = match c.messages.last() {
             Some(Message::ToolResult(t)) => {
                 let result = Content::text_only(&t.content, "");
-                if result.contains("messageId") {
+                if result.contains("chatId") {
+                    Content::tool_call(
+                        "ack",
+                        "say",
+                        json!({"text":"话题已创建"}),
+                    )
+                } else if result.contains("messageId")
+                    || result.contains("posted")
+                {
                     Content::text("done")
                 } else {
                     assert!(
@@ -1661,6 +1670,31 @@ async fn chat_host_card_fallback_and_receipt_are_bound_to_the_visible_epoch() {
                 }
             }
             _ => {
+                match turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                    0 => {}
+                    1 => {
+                        return crate::fixture::reply(
+                            m,
+                            Content::tool_call(
+                                "topic",
+                                "topic_start",
+                                json!({"name":"项目"}),
+                            ),
+                            None,
+                        );
+                    }
+                    _ => {
+                        return crate::fixture::reply(
+                            m,
+                            Content::tool_call(
+                                "respond",
+                                "say",
+                                json!({"text":"仅本话题"}),
+                            ),
+                            None,
+                        );
+                    }
+                }
                 assert!(c.tools.iter().any(|t| t.name == "topic_start"));
                 assert!(!c.tools.iter().any(|t| t.name == "propose_routine"));
                 Content::tool_call(
@@ -1695,7 +1729,89 @@ async fn chat_host_card_fallback_and_receipt_are_bound_to_the_visible_epoch() {
     assert_eq!(snap.messages[0].status, "done");
     assert_eq!(snap.messages.len(), 2);
     assert_eq!(*seen.lock().unwrap(), vec![snap.messages[1].id.clone()]);
-    assert_eq!(h.chats().unwrap().len(), 1);
+    let e = epoch.as_str().unwrap();
+    let card_id = &snap.messages[1].id;
+    let card = pa.host_decoration(e, "main", card_id).unwrap().unwrap();
+    assert_eq!(card["type"], "widget");
+    assert!(card.get("toolUseId").is_none());
+    assert_eq!(pa.host_topics(e).unwrap().len(), 1);
+    h.submit("新建项目话题").unwrap();
+    let topic = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = pa
+                .host_topics(e)
+                .unwrap()
+                .into_iter()
+                .find(|t| t.name == "项目")
+            {
+                break t;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let chat = &topic.chat_id;
+    assert!(pa.host_decoration(e, chat, card_id).is_err());
+    let request: Input =
+        serde_json::from_value(super::input("只在项目话题")).unwrap();
+    let actor = pa.clone();
+    let q = request.clone();
+    let id = chat.clone();
+    let visible = e.to_owned();
+    let submit = tokio::task::spawn_blocking(move || {
+        actor.host_topic_submit(&visible, &id, q)
+    });
+    super::catalog::catalog_reply(
+        account_request(&account).await.unwrap(),
+        Some(1),
+    );
+    let receipt = submit.await.unwrap().unwrap();
+    assert_eq!(receipt.input_id, request.input_id);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !pa
+            .host_topic_snapshot(e, chat)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.text == "仅本话题")
+        {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(h.snapshot().unwrap().messages.iter().all(|m| {
+        !m.text.contains("话题")
+            || m.text == "新建项目话题"
+            || m.text == "话题已创建"
+    }));
+    pa.host_archive_topic(e, chat, topic.version, true).unwrap();
+    assert!(
+        pa.host_archive_topic(e, chat, topic.version, false)
+            .is_err()
+    );
+    assert_eq!(
+        pa.host_topic_submit(e, chat, request.clone())
+            .unwrap()
+            .input_id,
+        request.input_id
+    );
+    assert!(matches!(
+        pa.host_topic_submit(
+            e,
+            chat,
+            serde_json::from_value(super::input("归档后拒绝")).unwrap()
+        ),
+        Err(InputError::NotFound)
+    ));
+    assert_no_account_request(&account);
     assert!(pa.gate.logout(epoch.as_str().unwrap()).is_ok());
+    assert!(pa.host_topics(e).is_err());
+    assert!(pa.host_decoration(e, "main", card_id).is_err());
     assert!(h.chats().is_err());
+    assert!(
+        h.message_presentation(&snap.messages[1].id).is_err(),
+        "old epoch must not read the card"
+    );
 }

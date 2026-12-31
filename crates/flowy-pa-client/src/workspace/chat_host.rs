@@ -4,6 +4,140 @@ use super::*;
 use crate::ipc::{ChatHost, PaIpc};
 use flowy_pa_harness::{ChatSurface, Proposal, TopicHost};
 impl PaIpc {
+    // Native callers use this API directly. No command or additional field
+    // is accepted by the v1 transport.
+    fn host_actor(&self, epoch: &str) -> Result<Arc<Running>, InputError> {
+        self.gate
+            .authorized(epoch)
+            .map_err(|_| InputError::Unavailable)?;
+        self.gate
+            .running(epoch)
+            .ok()
+            .flatten()
+            .filter(|r| {
+                !r.gateway.is_revoked()
+                    && self.gate.workspace.chat_host.get().is_some()
+            })
+            .ok_or(InputError::Unavailable)
+    }
+    fn host_read<T>(
+        &self,
+        epoch: &str,
+        read: impl FnOnce(&Harness) -> Result<T, String>,
+    ) -> Result<T, InputError> {
+        let actor = self.host_actor(epoch)?;
+        let result =
+            read(&actor.harness).map_err(|_| InputError::Unavailable)?;
+        if !Arc::ptr_eq(&actor, &self.host_actor(epoch)?) {
+            return Err(InputError::Unavailable);
+        }
+        Ok(result)
+    }
+    pub fn host_topics(
+        &self,
+        epoch: &str,
+    ) -> Result<Vec<flowy_pa_harness::Topic>, InputError> {
+        self.host_read(epoch, Harness::chats)
+    }
+    pub fn host_topic_snapshot(
+        &self,
+        epoch: &str,
+        topic: &str,
+    ) -> Result<Snapshot, InputError> {
+        self.host_read(epoch, |h| h.topic_snapshot(topic))
+    }
+    pub fn host_archive_topic(
+        &self,
+        epoch: &str,
+        topic: &str,
+        version: u64,
+        archive: bool,
+    ) -> Result<(), InputError> {
+        let actor = self.host_actor(epoch)?;
+        actor
+            .harness
+            .archive_topic(topic, version, archive)
+            .map_err(|_| InputError::Unconfirmed)?;
+        if !self
+            .host_actor(epoch)
+            .is_ok_and(|now| Arc::ptr_eq(&now, &actor))
+        {
+            return Err(InputError::Unconfirmed);
+        }
+        Ok(())
+    }
+    /// Trusted native display data. Action arguments and tool identities
+    /// are private even when a display is restored from local history.
+    pub fn host_decoration(
+        &self,
+        epoch: &str,
+        topic: &str,
+        message: &str,
+    ) -> Result<Option<Value>, InputError> {
+        self.host_read(epoch, |h| {
+            let view = if topic == "main" {
+                h.snapshot()?
+            } else {
+                h.topic_snapshot(topic)?
+            };
+            if !view.messages.iter().any(|m| m.id == message) {
+                return Err("unknown message".into());
+            }
+            let Some(mut v) = h.message_presentation(message)? else {
+                return Ok(None);
+            };
+            if v["type"] == "routine" {
+                return Ok(Some(
+                    json!({"type":"routine","text":v["draft"]["sentence"]}),
+                ));
+            }
+            if let Some(o) = v.as_object_mut() {
+                o.remove("toolUseId");
+            }
+            Ok(Some(v))
+        })
+    }
+    /// Blocking, like Workspace::submit. Replays are local and scoped by
+    /// topic, new submissions require a fresh authorized route.
+    pub fn host_topic_submit(
+        &self,
+        epoch: &str,
+        topic: &str,
+        input: Input,
+    ) -> Result<flowy_pa_harness::Receipt, InputError> {
+        if topic == "main"
+            || input.task_id.is_some()
+            || !input.upload_ids.is_empty()
+            || input.kind != InputKind::Message
+        {
+            return Err(InputError::InvalidInput);
+        }
+        let actor = self.host_actor(epoch)?;
+        let view = self.host_topic_snapshot(epoch, topic)?;
+        if let Some(prior) = view.replay(&input)? {
+            return Ok(prior);
+        }
+        if !self
+            .host_topics(epoch)?
+            .iter()
+            .any(|t| t.chat_id == topic && !t.archived)
+        {
+            return Err(InputError::NotFound);
+        }
+        if !self.gate.workspace.dispatch_allowed(&self.gate, &actor)
+            || !Arc::ptr_eq(&actor, &self.host_actor(epoch)?)
+        {
+            return Err(InputError::Unavailable);
+        }
+        let receipt = actor.harness.topic_submit(topic, input)?;
+        if !self
+            .host_actor(epoch)
+            .is_ok_and(|now| Arc::ptr_eq(&now, &actor))
+        {
+            return Err(InputError::Unconfirmed);
+        }
+        Ok(receipt)
+    }
     /// Install before opening the workspace. All callbacks receive the epoch
     /// they must verify before any display or action takes effect.
     pub fn on_chat_host(&self, host: ChatHost) -> bool {

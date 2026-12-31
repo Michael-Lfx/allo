@@ -125,7 +125,33 @@ fn schedule(a: &Value) -> Result<Value> {
         if !recurrence(rule) {
             return Err("invalid recurrence");
         }
-        trigger["rrule"] = json!(rule);
+        // The host sees the same normalized trigger we reserve for activation.
+        // Preserve the action arguments verbatim; only RRULE fields are unordered.
+        let upper = rule.to_ascii_uppercase();
+        let fields: BTreeMap<_, _> = upper
+            .split(';')
+            .filter_map(|pair| pair.split_once('='))
+            .collect();
+        let mut canonical = format!("FREQ={}", fields["FREQ"]);
+        for (key, v) in fields {
+            if key == "FREQ" {
+                continue;
+            }
+            let value = if key == "BYDAY" {
+                let mut days: Vec<_> = v.split(',').map(str::trim).collect();
+                days.sort_unstable();
+                days.dedup();
+                days.join(",")
+            } else {
+                let n = v.parse::<u32>().map_err(|_| "invalid recurrence")?;
+                if key == "INTERVAL" && n == 1 {
+                    continue;
+                }
+                n.to_string()
+            };
+            canonical.push_str(&format!(";{key}={value}"));
+        }
+        trigger["rrule"] = json!(canonical);
     }
     Ok(trigger)
 }
@@ -183,6 +209,19 @@ pub(super) fn draft(a: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn equivalent_rules_have_one_activation_identity() {
+        let rule = |r: &str| {
+            schedule(&json!({"tzid":"UTC","localTime":"9:00","rrule":r}))
+                .unwrap()
+        };
+        assert_eq!(
+            rule("FREQ=WEEKLY;BYDAY=MO,WE"),
+            rule("byday=we,mo;freq=weekly")
+        );
+        assert_eq!(rule("FREQ=DAILY"), rule("INTERVAL=01;FREQ=DAILY"));
+        assert_ne!(rule("FREQ=DAILY"), rule("INTERVAL=2;FREQ=DAILY"));
+    }
     #[test]
     fn invalid_triggers_cannot_be_silently_broadened() {
         let base = json!({"kind":"schedule","tzid":"UTC","localTime":"9:00","date":"2096-02-29","name":"check","watchLabel":"time","thenSummary":"read","actionName":"local:read","args":{},"sentence":"read at nine"});

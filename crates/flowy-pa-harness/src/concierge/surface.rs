@@ -44,7 +44,18 @@ impl crate::Harness {
         &self,
         message_id: &str,
     ) -> Outcome<Option<Value>> {
-        self.inner.store()?.decoration(message_id)
+        let active = || {
+            !self.inner.cancel.is_cancelled()
+                && self.inner.surface.get().is_some_and(|p| (p.active)())
+        };
+        if !active() {
+            return Err("inactive chat host".into());
+        }
+        let decoration = self.inner.store()?.decoration(message_id)?;
+        if !active() {
+            return Err("inactive chat host".into());
+        }
+        Ok(decoration)
     }
 }
 
