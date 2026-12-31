@@ -415,3 +415,39 @@ Through C8 246 mappings, 0 failures
 | **合计** | **全量 Rome 源文件 1:1 复刻** | **246 / 246 (100.0%)** | **✅ 达标** |
 
 > 说明：上述 246/246 达标为源码忠实度与前端工程门禁的作者自测结果；真实后端写能力（详见 `#895` 分批缺口清单）、非作者签收、推送合入与真实桌面/账号端到端视觉验收仍待后续跟进。
+
+## 终验全量回归与静态可达性审计（基于 `3f39c4b5c`）
+
+### 1. 全量工程与端到端回归（12/12 + 前端门禁全绿）
+
+| 检查项 | 结果 | 实测摘要 |
+|---|---|---|
+| `bun scripts/check-source-fidelity.ts` | ✅ 通过 | `Through C8 246 mappings, 0 failures`（246/246 = 100.0%） |
+| `bun run check:frontend` | ✅ 通过 | 279 pass / 2 skip / 0 fail；B1 边界 27/27；W09 来源 483 条；PV04 国际化；`tsc`；离线生产构建 |
+| `workspace-routes.mjs` | ✅ 通过 | 桌面与触屏双通 |
+| `settings-dialog.mjs` | ✅ 通过 | V09 946×760 & 360×800 双通 |
+| `composer-routing.mjs` | ✅ 通过 | V04 附件、拖拽遮罩、草稿、快捷栏全通 |
+| `chat-workspace.mjs` | ✅ 通过 | V03/V04 空聊、Shiki、惰性 Markdown、复制隔离，桌面与触屏双通 |
+| `library-preview.mjs` | ✅ 通过 | LIB01 同名 v2/v1 精确读取、版本、焦点、移动端搜索与空态 |
+| `task-cards.mjs` | ✅ 通过 | V06 ember 浅色 zh-CN 1280 & slate 暗色 en 360 |
+| `usage-period.mjs` | ✅ 通过 | UC04/UC05/V10/BG-017/018 全通 |
+| `bun run test:matrix` | ✅ 通过 | 224 项多主题/明暗/语言/断点 DOM 矩阵全通 |
+| `bun run test:rome-kit` | ✅ 通过 | 4 模式、14 个本地字体、零外部请求 |
+| `bun run test:rome-shell` | ✅ 通过 | early/late synthetic 8 命令、拒绝清理、null-epoch 读、显式重试 |
+| `bun run test:brief` | ✅ 通过 | 1280 & 360 晨报 MB01–03 模拟宿主双通 |
+| `bun run test:brief:rust` | ✅ 通过 | 受控 Rust 宿主 empty/source/payer/different 四项全通 |
+
+### 2. 246 个映射文件的静态入口可达性审计
+
+- **`main.tsx` 正式入口可达**：`0 / 246`（当前 `main.tsx` 仍为前置登录门，工作区预览与全部前端回归均通过 `Workspace.tsx` 挂载；登录接线按边界留待独立任务合入）。
+- **`Workspace.tsx` 工作区入口静态可达**：**`158 / 246`（64.2%）**。
+- **已 1:1 迁入并通过编译/边界/单测但暂未切入当前预览路由**：`88 / 246`（35.8%），按阶段分布为：
+  - C1（2）：`rome-input-dialog`、`backend-unreachable`
+  - C2（13）：`AgentMentionChip`、`WorkspaceContextChips`、`TaskRunsAt`、`composer-hints`、`SourceLabel`、`reply-draft-harness`、`TurnActions`、`TurnBranchButton`、`TurnSummaryGroup`、`ChatImage`、`ChatPictureSet`、`PictureWindow`、`LinkPreview`
+  - C3（12）：`ToolCallView`、`ToolUseBlock`、`ToolResultBlock`、`SubagentCallView`、`AgentCallView`、`TurnRecapView`、`TraceJsonView`、`AiToolsCard`、`ConnectCard`、`RoutineDraftCard`、`live-task-cards`、`DelegatedSubagentGroup`
+  - C4（3）：`TaskListPane`、`TopicChatArchiveDialog`、`TopicChatDeleteDialog`
+  - C5（32）：C5d 完整文件浏览器（26）与 C5e 工作区变更同步（6）
+  - C6（18）：`RecentAppsRail`、C6b 应用中心全量页面与组件（15）、C6c 连接二级详情与接入页（2）
+  - C7（6）：`SettingsPage`、`computer-use-grant-hint`、`upgrade-dialog`、`upgrade-countdown-banner`、`upgrade-whats-new`、`voice-conversation-return-bar`
+  - C8（2）：`ProjectsPage`、`project-selector`
+- **只读业务边界核查**：基线 `cf107d2a2..HEAD` 下 `frontend/assistant-web/src/assistant-api/` 仅新增只读投影文件 `workspace-reads.ts`（87 行），原有 3 个核心业务文件保持零改动。
