@@ -11,6 +11,8 @@ mod locations;
 mod projects;
 pub use projects::{ProjectOpener, ProjectTarget, ProjectView};
 mod children;
+mod commands;
+pub use commands::CommandHost;
 mod pi;
 mod schedules;
 mod skills;
@@ -76,6 +78,7 @@ struct Inner {
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
+    commands: std::sync::OnceLock<CommandHost>,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
     projects: std::sync::OnceLock<ProjectOpener>,
@@ -195,6 +198,7 @@ impl Harness {
             incoming,
             runtime,
             cancel: CancellationToken::new(),
+            commands: Default::default(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
             projects: Default::default(),

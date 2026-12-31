@@ -62,7 +62,15 @@ const ROLES: [Role; 3] = [
         description: "General-purpose assistant for quick tasks.",
         skills: SkillRole::Assistant,
         instructions: "You are a general-purpose assistant agent. Handle quick tasks efficiently, including web searches, scheduling drafts, information lookup and simple file operations. Return routine proposals to the parent without activating them.",
-        allowed: &["read", "write", "Glob", "Grep", "WebSearch", "WebFetch"],
+        allowed: &[
+            "Bash",
+            "read",
+            "write",
+            "Glob",
+            "Grep",
+            "WebSearch",
+            "WebFetch",
+        ],
     },
     Role {
         name: "assistant:explore",
@@ -77,6 +85,7 @@ const ROLES: [Role; 3] = [
         skills: SkillRole::Coding,
         instructions: "You are a coding agent. Before building an integration, notification, schedule or cross-app feature, check the available actions and skills. Prefer existing actions over new code. Report the changes and verification you actually performed.",
         allowed: &[
+            "Bash",
             "read",
             "write",
             "edit",

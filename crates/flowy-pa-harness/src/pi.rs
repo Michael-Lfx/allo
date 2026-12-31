@@ -34,7 +34,7 @@ struct LocalTool {
     call: Handler,
 }
 
-type ChildCall = Arc<
+type AsyncCall = Arc<
     dyn Fn(
             String,
             Value,
@@ -46,12 +46,20 @@ type ChildCall = Arc<
 pub(super) fn child_tool(
     name: &str,
     description: &str,
-    call: ChildCall,
+    call: AsyncCall,
 ) -> Arc<dyn AgentTool> {
     let parameters = serde_json::json!({"type":"object","properties":{
         "prompt":{"type":"string","minLength":1,"description":"Task for the subagent"},
         "resumeSessionId":{"type":"string","minLength":1,"description":"Explicit child session ID to resume. Omit to start a fresh session."}},
         "required":["prompt"],"additionalProperties":false});
+    async_tool(name, description, parameters, call)
+}
+pub(super) fn async_tool(
+    name: &str,
+    description: &str,
+    parameters: Value,
+    call: AsyncCall,
+) -> Arc<dyn AgentTool> {
     Arc::new(LocalTool {
         schema: Tool {
             name: name.to_owned(),
@@ -59,11 +67,11 @@ pub(super) fn child_tool(
             parameters: parameters.into(),
             constrained_sampling: None,
         },
-        call: Handler::Child(call),
+        call: Handler::Async(call),
     })
 }
 enum Handler {
-    Child(ChildCall),
+    Async(AsyncCall),
     Local(IdentifiedCall),
     Application(Arc<super::Applications>, Arc<super::concierge::Effects>),
     Web {
@@ -214,6 +222,9 @@ impl AgentTool for LocalTool {
                 _ => {}
             }
         }
+        if self.schema.name == "Bash" && !args["command"].is_string() {
+            return Err(AgentError::Tool("command must be a string".into()));
+        }
         reminders::validate(&self.schema.name, &args)
             .map_err(AgentError::Tool)?;
         if let Handler::Application(actions, _) = &self.call {
@@ -319,7 +330,7 @@ impl AgentTool for LocalTool {
                 response
             }
             Handler::Local(call) => call(id, params),
-            Handler::Child(call) => {
+            Handler::Async(call) => {
                 let response =
                     call(id.to_owned(), params, signal.clone()).await;
                 if signal.is_cancelled() {
@@ -432,7 +443,7 @@ impl AgentEmitter for Turn {
                                     if reminders::writes(&c.name)
                                         || matches!(
                                             c.name.as_str(),
-                                            "search_routine"
+                                            "search_routine"|"Bash"
                                                 | "read_task_file"
                                                 | "edit"
                                         )

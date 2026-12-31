@@ -470,6 +470,15 @@ async fn run(
                 (false, false) => None,
             };
         }
+        if !task.is_scheduled_revision() {
+            crate::commands::install(
+                weak,
+                key,
+                Some(task.revision),
+                None,
+                &mut tools,
+            );
+        }
         crate::wake::work_tools(weak, &task, &mut tools);
         let reads = actions::work::bind(weak, &task, &mut tools);
         super::children::install(
@@ -1368,6 +1377,65 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn offline_command_reads_only_its_revision_and_revocation_stops_the_runner()
+     {
+        use rpi_agent::AgentTool;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root = tempfile::tempdir().unwrap();
+        let h = isolated(root.path());
+        let host = &h.inner;
+        let weak = Arc::downgrade(host);
+        let mut t = Task::first("parent", "note", "read");
+        t.received = 1;
+        t.status = "running".into();
+        let token = CancellationToken::new();
+        {
+            let mut db = host.store().unwrap();
+            db.save(&t).unwrap();
+            db.active.insert(t.id.clone(), token.clone());
+        }
+        crate::assets::write(&host.root, &t.id, 1, "note.md", "one\ntwo\n")
+            .unwrap();
+        let mut tools: Vec<Arc<dyn AgentTool>> = Vec::new();
+        crate::commands::install(&weak, &t.id, Some(1), None, &mut tools);
+        assert!(tools.is_empty());
+        let approvals = Arc::new(AtomicUsize::new(0));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let count = starts.clone();
+        let prompt = approvals.clone();
+        h.register_command_host(crate::CommandHost {
+            active: Arc::new(|| true),
+            confirm: Arc::new(move |_, cmd| {
+                assert_eq!(cmd, "wc -l note.md");
+                if prompt.fetch_add(1, Ordering::SeqCst) > 0 {
+                    token.cancel();
+                }
+                true
+            }),
+            run: Arc::new(move |program, body| {
+                assert_eq!(program, "wc -l");
+                assert_eq!(body, "one\ntwo\n");
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok("2".into())
+            }),
+        })
+        .unwrap();
+        crate::commands::install(&weak, &t.id, Some(1), None, &mut tools);
+        for cmd in ["wc -l ../other.md", "wc -l note.md", "wc -l note.md"] {
+            tools[0]
+                .execute(
+                    "case",
+                    json!({"command":cmd}),
+                    CancellationToken::new(),
+                    Arc::new(|_| {}),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(approvals.load(Ordering::SeqCst), 2);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
     #[tokio::test]
     async fn working_files_remain_bound_to_the_current_task_and_turn() {
         let root = tempfile::tempdir().unwrap();

@@ -16,6 +16,35 @@ use tauri_runtime_wry::{
 
 type Selection = Result<Vec<PathBuf>, &'static str>;
 
+pub(super) fn confirm_command<R: Runtime>(
+    app: &AppHandle<R>,
+    epoch: &str,
+    label: &str,
+    command: &str,
+) -> Option<bool> {
+    let window = app.get_webview_window(MAIN)?;
+    let state = app.state::<Host>();
+    let _dialog = state.dialog.try_lock().ok()?;
+    if !window.is_focused().ok()?
+        || state.ipc.selection_epoch()?.as_str() != epoch
+    {
+        return None;
+    }
+    let prompt = format!(
+        "允许这一次本机只读检查吗？\n{label}\n\n{command}\n\n仅处理指定的工作文件、记忆文本或本机时间。不会修改原件，检查结果会发回模型。"
+    );
+    let choice = rfd::MessageDialog::new()
+        .set_parent(&window)
+        .set_title("Flowy · 本机检查")
+        .set_description(prompt)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    Some(
+        choice == rfd::MessageDialogResult::Yes
+            && state.ipc.selection_epoch()?.as_str() == epoch,
+    )
+}
+
 pub(super) fn confirm_watch<R: Runtime>(
     app: &AppHandle<R>,
     epoch: &str,

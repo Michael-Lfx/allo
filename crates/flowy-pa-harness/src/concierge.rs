@@ -419,6 +419,13 @@ async fn respond(
         (history, live_progress)
     };
     let mut tools = main_tools(inner, message, effects);
+    crate::commands::install(
+        inner,
+        &message.id,
+        None,
+        Some(effects),
+        &mut tools,
+    );
     let memory = message.is_input()
         && message.task_id.is_none()
         && super::chat::memory::install(

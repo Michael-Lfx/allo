@@ -293,6 +293,15 @@ impl Turn {
     }
 }
 
+pub(crate) fn command_input(host: &Inner, path: &str) -> Outcome<String> {
+    let grant = host.memory.get().ok_or("memory unavailable")?;
+    if !(grant.active)() {
+        return Err("memory expired".into());
+    }
+    contents(&*host.store()?, &grant.owner, path)?
+        .map(|(_, body)| body)
+        .ok_or_else(|| "memory input unavailable".into())
+}
 pub(crate) fn read_for_work(
     host: &Arc<Inner>,
     key: &str,

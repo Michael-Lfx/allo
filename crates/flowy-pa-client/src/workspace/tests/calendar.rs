@@ -1531,3 +1531,93 @@ async fn schedule_saved_in_main_uses_the_installed_host_for_independent_consent(
         assert_no_account_request(&account);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_command_requires_current_approval_and_receives_no_paths() {
+    use rpi_ai::{Content, Message};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    for (request, confirm, retain) in [
+        ("date -u", true, false),
+        ("date -u", false, true),
+        ("date -u", true, true),
+        ("date -u; printenv", true, true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let confirmed = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
+        let state = active.clone();
+        let requests = confirmed.clone();
+        let count = started.clone();
+        let current = active.clone();
+        let ok = request == "date -u" && confirm && retain;
+        let stream = rpi_agent::stream_fn(move |m, c, _| {
+            let action = match c.messages.last() {
+                Some(Message::ToolResult(t)) if t.tool_name == "Bash" => {
+                    let out = Content::text_only(&t.content, "");
+                    assert_eq!(out.contains("15:04 UTC"), ok, "{out}");
+                    Content::tool_call(
+                        "answer",
+                        "say",
+                        json!({"text":if ok{"checked"}else{"unavailable"}}),
+                    )
+                }
+                Some(Message::ToolResult(_)) => Content::text(""),
+                _ => {
+                    assert!(c.tools.iter().any(|t| t.name == "Bash"));
+                    Content::tool_call(
+                        "inspect",
+                        "Bash",
+                        json!({"command":request}),
+                    )
+                }
+            };
+            crate::fixture::reply(m, action, None)
+        });
+        let h = Harness::open(
+            root.path(),
+            OWNER,
+            crate::fixture::sample().0,
+            stream,
+        )
+        .unwrap();
+        h.register_command_host(flowy_pa_harness::CommandHost {
+            confirm: Arc::new(move |_, command| {
+                assert_eq!(command, "date -u");
+                requests.fetch_add(1, Ordering::SeqCst);
+                state.store(retain, Ordering::Release);
+                confirm
+            }),
+            active: Arc::new(move || current.load(Ordering::Acquire)),
+            run: Arc::new(move |program, input| {
+                assert_eq!(program, "date -u");
+                assert!(input.is_empty());
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok("15:04 UTC".into())
+            }),
+        })
+        .unwrap();
+        let key = h.submit("check the date").unwrap();
+        for _ in 0..100 {
+            if !matches!(
+                h.snapshot().unwrap().messages[0].status.as_str(),
+                "queued" | "running"
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let snap = h.snapshot().unwrap();
+        assert!(
+            snap.messages
+                .iter()
+                .any(|m| m.reply_to.as_ref() == Some(&key)
+                    && m.text == if ok { "checked" } else { "unavailable" })
+        );
+        assert_eq!(
+            confirmed.load(Ordering::SeqCst),
+            usize::from(request == "date -u")
+        );
+        assert_eq!(started.load(Ordering::SeqCst), usize::from(ok));
+    }
+}

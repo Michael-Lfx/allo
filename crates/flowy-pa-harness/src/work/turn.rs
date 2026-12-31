@@ -107,6 +107,15 @@ impl WorkTurn {
             Some((key, next.revision)),
             &mut next_tools,
         );
+        if !next.is_scheduled_revision() {
+            crate::commands::install(
+                inner,
+                key,
+                Some(next.revision),
+                None,
+                &mut next_tools,
+            );
+        }
         crate::wake::work_tools(inner, &next, &mut next_tools);
         let reads = crate::actions::work::bind(inner, &next, &mut next_tools);
         crate::children::install(
