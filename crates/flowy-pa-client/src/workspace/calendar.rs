@@ -5,7 +5,7 @@ use crate::due::{
     BriefWork, Grant, WorkInput, WorkResult,
     schedule::{self, Kind, Notifications},
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use tokio::task::JoinHandle;
 
 #[derive(Default)]
@@ -18,6 +18,7 @@ pub(super) struct Calendar {
     since: Timestamp,
     fixed: Pass,
     briefs: Pass,
+    tasks: Pass,
 }
 
 impl Calendar {
@@ -26,6 +27,7 @@ impl Calendar {
             since: Timestamp::now(),
             fixed: Pass::default(),
             briefs: Pass::default(),
+            tasks: Pass::default(),
         }
     }
 
@@ -75,7 +77,84 @@ impl Calendar {
                 }
             }));
         }
+        if self.tasks.second != Some(second)
+            && !self
+                .tasks
+                .job
+                .as_ref()
+                .is_some_and(|job| !job.is_finished())
+        {
+            if let Some(job) = self.tasks.job.take()
+                && job.await.is_err()
+            {
+                eprintln!("Flowy recurring task check was interrupted");
+            }
+            self.tasks.second = Some(second);
+            let gate = gate.clone();
+            let running = running.clone();
+            self.tasks.job = Some(tokio::task::spawn_blocking(move || {
+                let Ok(zone) = TimeZone::try_system() else {
+                    return;
+                };
+                if tick_recurring_tasks(
+                    &gate,
+                    &running,
+                    Timestamp::now(),
+                    &zone,
+                )
+                .is_err()
+                {
+                    eprintln!("Flowy could not check every recurring task");
+                }
+            }));
+        }
     }
+}
+
+/// Screen due, wakeable, explicitly host-authorized recurring tasks first so
+/// idle or unauthorized ticks never trigger an account catalog lookup.
+pub(super) fn tick_recurring_tasks(
+    gate: &Arc<SessionGate>,
+    running: &Arc<Running>,
+    now: Timestamp,
+    local_tz: &TimeZone,
+) -> Result<usize, String> {
+    if gate.background(running).is_err() || running.gateway.is_revoked() {
+        return Ok(0);
+    }
+    let due = running.harness.due_authorized_tasks(now, local_tz)?;
+    let wakes = running.harness.watch_due(now, local_tz)?;
+    if due.is_empty() && !wakes {
+        return Ok(0);
+    }
+    if gate.background(running).is_err()
+        || !gate.workspace.dispatch_allowed(gate, running)
+    {
+        return Ok(0);
+    }
+    let mut dispatched = if wakes && running.gateway.has_route() {
+        running.harness.dispatch_watches(now, local_tz)?
+    } else {
+        0
+    };
+    for (item, grant) in due {
+        if gate.background(running).is_err() || !running.gateway.has_route() {
+            break;
+        }
+        if matches!(
+            running.harness.dispatch_scheduled_task(
+                &item,
+                &grant,
+                now,
+                local_tz,
+                || running.gateway.is_revoked(),
+            )?,
+            flowy_pa_harness::ScheduledDispatch::Dispatched { .. }
+        ) {
+            dispatched += 1;
+        }
+    }
+    Ok(dispatched)
 }
 
 pub(super) struct ActiveWork<'a> {

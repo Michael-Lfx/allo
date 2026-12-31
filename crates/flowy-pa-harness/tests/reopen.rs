@@ -21,6 +21,7 @@ const FIRST: &str =
     "把星岚读书会通知写成 Markdown，2月16日 14:00 在三楼西厅，带借书证。";
 const ASK: &str = "刚才那份通知里，地点写在哪里？";
 const EDIT: &str = "只把日期改成3月1日，其他内容保持原样。";
+const HISTORY: &str = "核对已结束的通知是否还在。";
 const BODY: &str =
     "# 星岚读书会\n日期：2月16日\n时间：14:00\n地点：三楼西厅\n请带借书证。\n";
 const REVISED: &str =
@@ -61,18 +62,52 @@ fn next(ctx: &Context, results: &Results) -> Content {
         "" if has("chat_start") && input == FIRST => {
             call("chat_start", json!({"title":"星岚读书会","brief":input}))
         }
-        "" if has("chat_start") => call("chat_list", json!({})),
+        "" if input == HISTORY && has("chat_list") => {
+            call("chat_list", json!({}))
+        }
+        "" if has("chat_start") => {
+            call("chat_list", json!({"includeEnded":true}))
+        }
+        "chat_list" if input == HISTORY => {
+            let calls = ctx
+                .messages
+                .iter()
+                .filter(|m| {
+                    matches!(m, Message::ToolResult(r) if r.tool_name == "chat_list")
+                })
+                .count();
+            let tasks: Vec<Value> = serde_json::from_str(&raw).unwrap();
+            if calls == 1 {
+                assert!(
+                    tasks.is_empty(),
+                    "default chat_list must hide ended tasks: {raw}"
+                );
+                Content::tool_call(
+                    "chat_list_ended",
+                    "chat_list",
+                    json!({"includeEnded":true}),
+                )
+            } else {
+                assert_eq!(calls, 2);
+                assert_eq!(
+                    tasks.len(),
+                    1,
+                    "includeEnded must return ended task"
+                );
+                assert_eq!(tasks[0]["status"], "done");
+                call("say", json!({"text":"原通知仍在。","kind":"answer"}))
+            }
+        }
         "chat_list" => {
             let tasks: Vec<Value> = serde_json::from_str(&raw).unwrap();
             let [task] = tasks.as_slice() else {
                 panic!("one goal")
             };
             match input.as_str() {
-                ASK => call("chat_read", json!({"task":task["id"]})),
-                EDIT => call(
-                    "chat_send",
-                    json!({"task":task["id"],"message":input}),
-                ),
+                ASK => call("chat_read", json!({"chatId":task["id"]})),
+                EDIT => {
+                    call("chat_send", json!({"chatId":task["id"],"text":input}))
+                }
                 _ => panic!("unexpected follow-up"),
             }
         }
@@ -298,6 +333,37 @@ async fn ask_then_revise_one_field_on_the_same_task_across_reopen() {
             .iter()
             .any(|(name, raw)| name == "read_previous" && raw == BODY)
     );
+}
+
+#[tokio::test]
+async fn ended_task_needs_include_ended_and_stays_revisable_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let first = open(dir.path(), &log);
+    let (origin, saved) = submit(&first, FIRST).await;
+    let original = check(&first, &saved, &origin, 1, BODY);
+    drop(first);
+
+    let second = open(dir.path(), &log);
+    let (_, listed) = submit(&second, HISTORY).await;
+    assert_eq!(check(&second, &listed, &origin, 1, BODY), original);
+    let (_, answered) = submit(&second, ASK).await;
+    assert_eq!(check(&second, &answered, &origin, 1, BODY), original);
+    let (amendment, updated) = submit(&second, EDIT).await;
+    let revised = check(&second, &updated, &amendment, 2, REVISED);
+    assert_eq!(revised.task, original.task);
+    assert_eq!(
+        second.open_asset(&origin, &original.id).unwrap(),
+        BODY.as_bytes()
+    );
+    let tools = log.lock().unwrap();
+    let lists: Vec<_> = tools
+        .iter()
+        .filter(|(name, _)| name == "chat_list")
+        .map(|(_, raw)| raw.as_str())
+        .collect();
+    assert!(lists.contains(&"[]"));
+    assert!(lists.iter().any(|raw| raw.contains("星岚读书会")));
 }
 
 #[tokio::test]

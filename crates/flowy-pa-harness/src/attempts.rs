@@ -96,7 +96,54 @@ impl Harness {
     pub fn attempt_guard(&self) -> AttemptGuard {
         let weak = Arc::downgrade(&self.inner);
         Arc::new(move |session| {
-            live(&weak)?.store()?.active_attempt(source(session)?)?;
+            let host = live(&weak)?;
+            let input = source(session)?;
+            let mut scheduled = None;
+            let check = {
+                let db = host.store()?;
+                let key = db.active_attempt(input)?;
+                let revision = if input.contains('/') {
+                    Some(task_key(input)?.1)
+                } else {
+                    None
+                };
+                if revision.is_some() {
+                    let task = db.task(key)?;
+                    if task.is_scheduled_revision() {
+                        scheduled = Some(task);
+                    }
+                }
+                if db.watches.running(key, revision) {
+                    if !crate::wake::valid_run(&db, key) {
+                        return Err("wake cancelled".into());
+                    }
+                    Some(
+                        host.wakes
+                            .get()
+                            .ok_or("missing wake capability")?
+                            .current
+                            .clone(),
+                    )
+                } else {
+                    db.application_grants.get(key).cloned()
+                }
+            };
+            if let Some(task) = scheduled {
+                if !crate::schedules::is_run_authorized(&host, &task) {
+                    return Err("schedule authorization expired".into());
+                }
+                let db = host.store()?;
+                db.active_attempt(input)?;
+                if !db.task(&task.id)?.same_scheduled_binding(&task) {
+                    return Err("schedule superseded".into());
+                }
+            }
+            if let Some(current) = check {
+                if !current() {
+                    return Err("application grant expired".into());
+                }
+                host.store()?.active_attempt(input)?;
+            }
             Ok(())
         })
     }

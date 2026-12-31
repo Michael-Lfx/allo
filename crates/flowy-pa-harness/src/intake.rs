@@ -265,10 +265,10 @@ impl Harness {
         }
     }
 
-    /// Prove that `task_id` is actively executing its exact current `revision`
-    /// for this user input: either at the input's recorded request revision,
-    /// or along an unbroken internal review send-back chain where each extra
-    /// revision carries exactly one review correction and no user request.
+    /// Prove that `task_id` is actively executing its current `revision` for
+    /// this user input: either at the latest user-ordered request (including
+    /// rapid amendments and late Main reordering) or along an unbroken
+    /// internal review send-back chain after the highest user request revision.
     /// Stored receipt versions and receipt facts are never rewritten.
     pub fn input_work_scope(
         &self,
@@ -276,7 +276,11 @@ impl Harness {
         task_id: &str,
         revision: u64,
     ) -> bool {
-        if task_id.is_empty() || revision == 0 {
+        if key.is_empty()
+            || task_id.is_empty()
+            || revision == 0
+            || self.inner.cancel.is_cancelled()
+        {
             return false;
         }
         let Ok(db) = self.inner.store() else {
@@ -289,6 +293,7 @@ impl Harness {
             || !msg.is_input()
             || msg.kind != InputKind::Message
             || msg.wait_id.is_some()
+            || msg.control_revision.is_some()
             || msg.task_id.as_deref().is_some_and(|id| id != task_id)
         {
             return false;
@@ -299,53 +304,68 @@ impl Harness {
         if task.id != task_id
             || task.is_application()
             || task.private_action.is_some()
+            || task.waiting.is_some()
             || task.revision != revision
             || !matches!(task.status.as_str(), "queued" | "running")
+            || !db
+                .active
+                .get(task_id)
+                .is_some_and(|token| !token.is_cancelled())
         {
-            return false;
-        }
-        // Already took this turn's receipt, or is queued to take it right now.
-        // Each web operation separately verifies `received == revision`.
-        let received_ok = task.received == revision
-            || (task.status == "queued"
-                && task.received.checked_add(1) == Some(revision));
-        let active = db
-            .active
-            .get(task_id)
-            .is_some_and(|token| !token.is_cancelled());
-        if !received_ok || !active {
             return false;
         }
         let Ok(receipt) = Receipt::lookup(&db, &msg) else {
             return false;
         };
-        let Some(link) = receipt.links.iter().find(|l| l.task_id == task_id)
+        let Some(link_rev) = receipt
+            .links
+            .iter()
+            .find(|l| l.task_id == task_id)
+            .and_then(|l| l.revision.parse::<u64>().ok())
+            .filter(|&rev| rev > 0)
         else {
             return false;
         };
-        let Ok(link_rev) = link.revision.parse::<u64>() else {
-            return false;
-        };
-        if link_rev == 0
+        if !task
+            .requests
+            .first()
+            .is_some_and(|r| r.parent == task.source && r.revision == Some(1))
             || !task.requests.last().is_some_and(|r| {
                 r.parent == key && r.revision == Some(link_rev)
             })
-            || !task
-                .requests
-                .iter()
-                .all(|r| r.revision.is_none_or(|v| (1..=link_rev).contains(&v)))
         {
             return false;
         }
-        match link_rev.cmp(&revision) {
-            std::cmp::Ordering::Equal => task.feedback.is_empty(),
-            std::cmp::Ordering::Less => {
-                let steps = revision - link_rev;
-                !task.feedback.is_empty()
-                    && u64::try_from(task.feedback.len())
-                        .is_ok_and(|count| count == steps)
+        let mut seen =
+            std::collections::HashSet::with_capacity(task.requests.len());
+        let mut max_request_rev = 0_u64;
+        for req in &task.requests {
+            let Some(req_rev) = req.revision else {
+                return false;
+            };
+            if req.parent.is_empty()
+                || req_rev == 0
+                || req_rev > revision
+                || !seen.insert(req_rev)
+            {
+                return false;
             }
-            std::cmp::Ordering::Greater => false,
+            max_request_rev = max_request_rev.max(req_rev);
+        }
+        let reworks = revision - max_request_rev;
+        if u64::try_from(task.feedback.len()).ok() != Some(reworks)
+            || task.feedback.iter().any(|f| f.trim().is_empty())
+        {
+            return false;
+        }
+        // Running turns must have taken this revision's receipt. Queued turns
+        // may assemble scope ahead of `take_turn`, including across rapid user
+        // amendments, while internal send-backs always follow `revision - 1`.
+        match task.status.as_str() {
+            "running" => task.received == revision,
+            "queued" if reworks == 0 => task.received < revision,
+            "queued" => task.received.checked_add(1) == Some(revision),
+            _ => false,
         }
     }
 
@@ -358,16 +378,48 @@ impl Harness {
         input: Input,
         uploads: &[UploadBinding],
     ) -> Result<Receipt, InputError> {
+        self.submit_in("main", input, uploads)
+    }
+
+    pub fn topic_submit(
+        &self,
+        chat: &str,
+        input: Input,
+    ) -> Result<Receipt, InputError> {
+        if chat == "main"
+            || !self.inner.topic_active()
+            || input.task_id.is_some()
+            || !input.upload_ids.is_empty()
+        {
+            return Err(InputError::InvalidInput);
+        }
+        self.submit_in(chat, input, &[])
+    }
+
+    fn submit_in(
+        &self,
+        chat: &str,
+        input: Input,
+        uploads: &[UploadBinding],
+    ) -> Result<Receipt, InputError> {
         let key = &input.input_id;
         validate_key(key)?;
         let mut db = self.inner.store().map_err(|_| InputError::Unconfirmed)?;
+        let owner = input
+            .task_id
+            .as_deref()
+            .and_then(|task| db.task(task).ok())
+            .and_then(|t| t.origin_chat);
+        let chat = owner.as_deref().unwrap_or(chat);
         if let Some(saved) =
             db.message(key).map_err(|_| InputError::Unconfirmed)?
         {
             if !saved.is_input() {
                 return Err(InputError::InvalidInput);
             }
-            if !input.matches(&saved, uploads) {
+            if !input.matches(&saved, uploads)
+                || db.chat_of(key).map_err(|_| InputError::Unconfirmed)? != chat
+            {
                 return Err(InputError::Conflict);
             }
             return Receipt::lookup(&db, &saved);
@@ -376,6 +428,9 @@ impl Harness {
             return Err(InputError::InvalidInput);
         }
         input.validate(uploads)?;
+        if chat != "main" && db.topic(chat).ok().is_none_or(|t| t.archived) {
+            return Err(InputError::NotFound);
+        }
         let approval =
             (input.kind == InputKind::Approve).then(|| input.clone());
         let mut msg = Message::input(input, uploads);
@@ -432,6 +487,15 @@ impl Harness {
                         task.status = "queued".into();
                     }
                     task.amend(&msg.id, &msg.text, msg.upload_ids.clone());
+                    // A direct amendment already carries the user's decision.
+                    // Report review cannot send that request back to Work.
+                    if msg.wait_id.is_none()
+                        && task.chat_reply.is_some()
+                        && super::chat::reply::verify_document_update(&msg.text)
+                            .is_ok()
+                    {
+                        task.chat_reply = None;
+                    }
                     super::locations::assign(
                         &mut task, &msg.id, &msg.text, None,
                     );
@@ -486,7 +550,12 @@ impl Harness {
                             if !saved.is_input() {
                                 return Err(InputError::InvalidInput);
                             }
-                            if !approval.matches(&saved, uploads) {
+                            if !approval.matches(&saved, uploads)
+                                || db
+                                    .chat_of(&saved.id)
+                                    .map_err(|_| InputError::Unconfirmed)?
+                                    != chat
+                            {
                                 return Err(InputError::Conflict);
                             }
                             return Receipt::lookup(&db, &saved);
@@ -520,7 +589,13 @@ impl Harness {
             if msg.kind != InputKind::Message {
                 msg.control_revision = Some(task.revision);
             }
-            db.accept(&msg, uploads, Some(&task))?;
+            if task.origin_chat.as_deref().unwrap_or("main") != chat
+                || (chat != "main"
+                    && db.topic(chat).ok().is_none_or(|t| t.archived))
+            {
+                return Err(InputError::NotFound);
+            }
+            db.accept_in(&msg, uploads, Some(&task), chat)?;
             receipt.link(
                 &task,
                 task.revision,
@@ -536,7 +611,7 @@ impl Harness {
             }
             return Ok(receipt);
         }
-        db.accept(&msg, uploads, None)?;
+        db.accept_in(&msg, uploads, None, chat)?;
         if let Err(SendError(concierge::Turn::User(mut input))) = self
             .inner
             .incoming
@@ -548,5 +623,275 @@ impl Harness {
             receipt.disposition = None;
         }
         Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Request, Waiting};
+    use rpi_ai::{Api, Model};
+    use std::sync::Arc;
+
+    type StateCase = (
+        &'static str,
+        bool,
+        u64,
+        u64,
+        &'static str,
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+    type MutateTask = fn(&mut Task, &str);
+
+    struct ScopeFixture {
+        _root: tempfile::TempDir,
+        harness: Harness,
+        m1: String,
+        earlier: String,
+        later: String,
+        tid: String,
+        sib: String,
+    }
+
+    impl ScopeFixture {
+        fn scope(&self, key: &str, tid: &str, rev: u64) -> bool {
+            self.harness.input_work_scope(key, tid, rev)
+        }
+
+        fn check(&self, name: &str, ok: bool, mutate: impl FnOnce(&mut Task)) {
+            let db = self.harness.inner.store().unwrap();
+            let saved = db.task(&self.tid).unwrap();
+            let mut mutated = saved.clone();
+            mutate(&mut mutated);
+            db.save(&mutated).unwrap();
+            drop(db);
+            let got = self.scope(&self.later, &self.tid, mutated.revision);
+            self.harness.inner.store().unwrap().save(&saved).unwrap();
+            assert_eq!(got, ok, "case {name}");
+        }
+    }
+
+    fn task_msg(
+        id: &str,
+        tid: &str,
+        kind: InputKind,
+        wait_id: Option<&str>,
+    ) -> Message {
+        let text = if kind == InputKind::Message {
+            "edit"
+        } else {
+            ""
+        };
+        Message::input(
+            Input {
+                input_id: id.into(),
+                task_id: Some(tid.into()),
+                expected_revision: Some("1".into()),
+                kind,
+                text: text.into(),
+                upload_ids: vec![],
+                wait_id: wait_id.map(str::to_owned),
+            },
+            &[],
+        )
+    }
+
+    fn scope_fixture() -> ScopeFixture {
+        let root = tempfile::tempdir().unwrap();
+        let model =
+            Model::new("c", "C", Api::Other("local".into()), "local", "");
+        let harness = Harness::open(
+            root.path(),
+            "owner",
+            model,
+            Arc::new(|_, _, _| panic!("unexpected model call")),
+        )
+        .unwrap();
+        let m1 = harness.submit("initial").unwrap();
+        let earlier = harness.submit("earlier main").unwrap();
+        let later = uuid::Uuid::now_v7().to_string();
+        let mut task = Task::first(&m1, "Task", "initial");
+        let tid = task.id.clone();
+        let sib_task = Task::first(&earlier, "Sibling", "sibling");
+        let sib = sib_task.id.clone();
+        {
+            let mut db = harness.inner.store().unwrap();
+            db.save(&task).unwrap();
+            db.save(&sib_task).unwrap();
+            let m = task_msg(&later, &tid, InputKind::Message, None);
+            task.amend(&later, "later sidebar", vec![]);
+            db.accept(&m, &[], Some(&task)).unwrap();
+            task.amend(&earlier, "earlier main", vec![]);
+            db.order_requests(&mut task).unwrap();
+            db.save(&task).unwrap();
+            for id in [&tid, &sib] {
+                db.active
+                    .insert(id.clone(), harness.inner.cancel.child_token());
+            }
+        }
+        ScopeFixture {
+            _root: root,
+            harness,
+            m1,
+            earlier,
+            later,
+            tid,
+            sib,
+        }
+    }
+
+    #[tokio::test]
+    async fn scope_enforces_identity_target_kind_and_wait_boundaries() {
+        let f = scope_fixture();
+        // Reordered [m1(1), earlier(3), later(2)], queued with received=0.
+        assert!(f.scope(&f.later, &f.tid, 3));
+        assert!(f.scope(&f.earlier, &f.sib, 1));
+        for (k, t, r) in [
+            (f.later.as_str(), f.sib.as_str(), 1),
+            (f.earlier.as_str(), f.tid.as_str(), 3),
+            (f.m1.as_str(), f.tid.as_str(), 3),
+            (f.later.as_str(), f.tid.as_str(), 2),
+            ("", f.tid.as_str(), 3),
+            (f.later.as_str(), "", 3),
+            (f.later.as_str(), f.tid.as_str(), 0),
+            ("missing-input", f.tid.as_str(), 3),
+            (f.later.as_str(), "missing-task", 3),
+        ] {
+            assert!(!f.scope(k, t, r));
+        }
+
+        let pause_id = uuid::Uuid::now_v7().to_string();
+        let wait_id = uuid::Uuid::now_v7().to_string();
+        let reply = Message::reply(&f.m1, "assistant reply", vec![]);
+        let mut app = Task::first("app/brief/1", "App", "brief");
+        app.requests[0].parent = f.m1.clone();
+        let app_id = app.id.clone();
+        {
+            let mut db = f.harness.inner.store().unwrap();
+            db.add(&reply).unwrap();
+            db.save(&app).unwrap();
+            db.active
+                .insert(app_id.clone(), f.harness.inner.cancel.child_token());
+            let mut ctrl = task_msg(&pause_id, &f.tid, InputKind::Pause, None);
+            ctrl.control_revision = Some(3);
+            db.accept(&ctrl, &[], None).unwrap();
+        }
+        assert!(!f.scope(&reply.id, &f.tid, 3));
+        assert!(!f.scope(&pause_id, &f.tid, 3));
+        assert!(!f.scope(&f.m1, &app_id, 1));
+
+        // Even as the latest request on queued rev4, a wait_id answer is rejected.
+        {
+            let mut db = f.harness.inner.store().unwrap();
+            let mut t = db.task(&f.tid).unwrap();
+            t.status = "waiting".into();
+            t.waiting = Some(Waiting {
+                wait_id: "w1".into(),
+                kind: "information".into(),
+                prompt: "clarify".into(),
+            });
+            db.save(&t).unwrap();
+            let m = task_msg(&wait_id, &f.tid, InputKind::Message, Some("w1"));
+            (t.waiting, t.status) = (None, "queued".into());
+            t.amend(&wait_id, "clarified online", vec![]);
+            db.accept(&m, &[], Some(&t)).unwrap();
+        }
+        assert!(!f.scope(&wait_id, &f.tid, 4) && !f.scope(&f.later, &f.tid, 4));
+    }
+
+    #[tokio::test]
+    async fn scope_table_checks_receipt_feedback_history_corruption_and_shutdown()
+     {
+        let f = scope_fixture();
+        let state_cases: &[StateCase] = &[
+            ("running_exact_receipt", true, 3, 3, "running", &[], None),
+            ("queued_rapid_updates", true, 3, 1, "queued", &[], None),
+            ("queued_sendback", true, 4, 3, "queued", &["fix"], None),
+            ("running_sendback", true, 4, 4, "running", &["fix"], None),
+            ("2step_sendback", true, 5, 4, "queued", &["f1", "f2"], None),
+            ("sendback_skip_recv", false, 4, 1, "queued", &["fix"], None),
+            ("resume_gap", false, 4, 3, "queued", &[], None),
+            ("resume_sendback", false, 5, 4, "queued", &["f1"], None),
+            ("blank_feedback", false, 4, 3, "queued", &["   "], None),
+            ("stale_feedback", false, 3, 3, "running", &["stale"], None),
+            ("running_no_receipt", false, 3, 2, "running", &[], None),
+            ("queued_at_receipt", false, 3, 3, "queued", &[], None),
+            ("queued_past_receipt", false, 3, 4, "queued", &[], None),
+            ("wait_info", false, 3, 0, "queued", &[], Some("information")),
+            ("wait_approve", false, 3, 0, "queued", &[], Some("approval")),
+            ("pending_report", false, 3, 3, "pending_report", &[], None),
+            ("interrupted", false, 3, 3, "interrupted", &[], None),
+            ("paused", false, 3, 3, "paused", &[], None),
+            ("done", false, 3, 3, "done", &[], None),
+        ];
+        for &(name, ok, rev, recv, status, fb, wait) in state_cases {
+            f.check(name, ok, |t| {
+                (t.revision, t.received, t.status) = (rev, recv, status.into());
+                t.feedback = fb.iter().map(|s| (*s).into()).collect();
+                t.waiting = wait.map(|kind| Waiting {
+                    wait_id: "w1".into(),
+                    kind: kind.into(),
+                    prompt: "confirm".into(),
+                });
+            });
+        }
+
+        let chain_cases: &[(&str, bool, MutateTask)] = &[
+            ("historical_rework_before_amend", true, |t, _| {
+                // Rev 2 was a historical legitimate internal rework.
+                (t.requests[1].revision, t.requests[2].revision) =
+                    (Some(4), Some(3));
+                (t.revision, t.received) = (4, 2);
+            }),
+            ("historical_rework_then_sendback", true, |t, _| {
+                (t.requests[1].revision, t.requests[2].revision) =
+                    (Some(4), Some(3));
+                (t.revision, t.received) = (5, 4);
+                t.feedback = vec!["fix again".into()];
+            }),
+            ("missing_req_rev", false, |t, _| {
+                t.requests[1].revision = None
+            }),
+            ("zero_req_rev", false, |t, _| {
+                t.requests[1].revision = Some(0)
+            }),
+            ("range_req_rev", false, |t, _| {
+                t.requests[1].revision = Some(4)
+            }),
+            ("dup_req_rev", false, |t, e| {
+                t.requests.push(Request {
+                    parent: e.into(),
+                    brief: "dup".into(),
+                    revision: Some(2),
+                    upload_ids: vec![],
+                });
+                t.requests.swap(2, 3);
+            }),
+            ("empty_req_parent", false, |t, _| {
+                t.requests[1].parent.clear()
+            }),
+            ("bad_first_req", false, |t, e| {
+                t.requests[0].parent = e.into()
+            }),
+        ];
+        for &(name, ok, mutate) in chain_cases {
+            f.check(name, ok, |t| mutate(t, &f.earlier));
+        }
+
+        // Active token cancel, removal, and harness shutdown all revoke scope.
+        f.harness.inner.store().unwrap().active[&f.tid].cancel();
+        assert!(!f.scope(&f.later, &f.tid, 3));
+        f.harness.inner.store().unwrap().active.remove(&f.tid);
+        assert!(!f.scope(&f.later, &f.tid, 3));
+        f.harness
+            .inner
+            .store()
+            .unwrap()
+            .active
+            .insert(f.tid.clone(), f.harness.inner.cancel.child_token());
+        assert!(f.scope(&f.later, &f.tid, 3));
+        f.harness.inner.cancel.cancel();
+        assert!(!f.scope(&f.later, &f.tid, 3));
     }
 }

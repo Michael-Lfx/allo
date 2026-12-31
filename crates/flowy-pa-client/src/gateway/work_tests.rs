@@ -412,7 +412,7 @@ async fn an_omitted_upload_selection_gets_one_effect_free_correction() {
                 .input_submit_with_uploads(edit, std::slice::from_ref(&update))
                 .unwrap();
             let (first, _, _) = receive(&listener).await;
-            let mut args = json!({"task":target,"message":"增补目录"});
+            let mut args = json!({"chatId":target,"text":"增补目录"});
             if empty {
                 args["upload_ids"] = json!([]);
             }
@@ -888,7 +888,7 @@ fn text_only_work_session_lane_and_web_tool_flags_are_redacted() {
     let mut text_work = Context::new(vec![rpi_ai::Message::User(
         rpi_ai::UserMessage::new("private user text".to_owned(), 0),
     )]);
-    for name in ["request_input", "progress_report", "WebSearch", "WebFetch"] {
+    for name in ["ask_question", "progress_report", "WebSearch", "WebFetch"] {
         text_work.tools.push(tool(name));
     }
     let session = format!("work/{}/2", uuid::Uuid::now_v7());
@@ -934,4 +934,180 @@ fn text_only_work_session_lane_and_web_tool_flags_are_redacted() {
     let bare = acceptance::call_shape("work", &review, &message, json!({}));
     assert_eq!(bare["web_search_available"], false);
     assert_eq!(bare["web_fetch_available"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn delegated_inference_uses_parent_route_and_accounting_with_distinct_turns()
+ {
+    let workspace = tempfile::tempdir().unwrap();
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let h = crate::client::open_account_harness(
+        &gateway,
+        workspace.path(),
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    h.register_delegation(Arc::new(|| true)).unwrap();
+    let key = h.submit("independent task").unwrap();
+    let (socket, _, _) = receive(&listener).await;
+    delegate(socket, "task-A");
+    let mut work = Vec::new();
+    let mut main = 0;
+    let explorer = "sa_491ad056ceefa1e3";
+    for _ in 0..4 {
+        let (socket, turn, body) = receive(&listener).await;
+        let has = |name: &str| {
+            body["tools"].as_array().is_some_and(|tools| {
+                tools.iter().any(|t| t["function"]["name"] == name)
+            })
+        };
+        if has("chat_start") {
+            main += 1;
+            respond(socket, 200, DONE);
+            continue;
+        }
+        assert_eq!(body["model"], IDS[0]);
+        match work.len() {
+            0 => {
+                assert!(has(explorer));
+                respond_tool(
+                    socket,
+                    "probe",
+                    explorer,
+                    json!({"prompt":"look for evidence"}),
+                );
+            }
+            1 => {
+                assert!(has("read") && !has("write") && !has(explorer));
+                assert!(
+                    body["messages"].to_string().contains("look for evidence")
+                );
+                respond(socket, 200, DONE);
+            }
+            2 => {
+                assert!(has(explorer));
+                assert!(body["messages"].as_array().unwrap().iter().any(|m| m
+                    ["role"]
+                    == "tool"
+                    && m["tool_call_id"] == "probe"
+                    && m["content"].to_string().contains("completed")));
+                respond(socket, 200, DONE);
+            }
+            _ => panic!("extra work request"),
+        }
+        work.push(turn);
+    }
+    let (socket, _, body) = receive(&listener).await;
+    assert!(body["messages"].to_string().contains("<task_events>"));
+    respond(socket, 403, "");
+    assert!(gateway.wait_for_idle(Duration::from_secs(6)));
+    assert_eq!(main, 1);
+    assert_eq!(gateway.requests(), 6);
+    assert_eq!(gateway.reserved_attempts_for_input(&key).unwrap(), 2);
+    let snapshot = h.snapshot().unwrap();
+    let task = &snapshot.tasks[0];
+    assert!(
+        !serde_json::to_string(task)
+            .unwrap()
+            .contains("look for evidence")
+    );
+    let parent = format!("work/{}/1", task.id);
+    let receipts = gateway.recorded_attempts(&parent).unwrap();
+    assert_eq!(
+        receipts
+            .iter()
+            .map(|a| a.turn_id.clone())
+            .collect::<Vec<_>>(),
+        work
+    );
+    assert_eq!(receipts.len(), 3);
+    assert!(
+        receipts
+            .windows(2)
+            .all(|r| r[0].inference != r[1].inference)
+    );
+    assert!(!matches_work_session(
+        &parent,
+        &format!("{parent}/child/bad")
+    ));
+    assert!(!matches_work_session(
+        &parent,
+        &format!("{parent}0/child/{}", uuid::Uuid::now_v7())
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn action_arguments_are_objects_on_both_pi_wire_requests() {
+    let root = tempfile::tempdir().unwrap();
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let h = crate::client::open_account_harness(
+        &gateway,
+        root.path(),
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    h.register_applications(Arc::new(|_| {
+        Some(flowy_pa_harness::Applications {
+            revision: 1,
+            actions: vec![flowy_pa_harness::ApplicationAction {
+                name: "notes:read",
+                description: "read note",
+                writes: false,
+                optional_strings: &["subject"],
+            }],
+            current: Arc::new(|| true),
+            execute: Arc::new(|_, _, _| {
+                panic!("schema capture must not run an action")
+            }),
+        })
+    }))
+    .unwrap();
+    h.submit("independent task").unwrap();
+    let (first, _, main) = receive(&listener).await;
+    delegate(first, "task-A");
+    let mut work = None;
+    for _ in 0..2 {
+        let (socket, _, body) = receive(&listener).await;
+        if body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "write")
+        {
+            work = Some(body);
+        }
+        respond(socket, 200, DONE);
+    }
+    let work = work.unwrap();
+    for (role, body) in [("work", &work), ("main", &main)] {
+        let tools = body["tools"].as_array().unwrap();
+        let actions: Vec<_> = tools
+            .iter()
+            .filter(|t| t["function"]["name"] == "execute_action")
+            .collect();
+        assert_eq!(actions.len(), 1);
+        let description =
+            actions[0]["function"]["description"].as_str().unwrap();
+        assert!(description.contains("notes:read"));
+        assert!(!description.contains("Only core:show_file"));
+        let p = &actions[0]["function"]["parameters"]["properties"];
+        assert!(
+            p["action_name"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "notes:read")
+        );
+        let args = &p["json_args"];
+        assert_eq!(args["type"], "object", "{role} JSON argument type");
+        assert_eq!(
+            args["additionalProperties"], true,
+            "{role} defers validation to the selected action"
+        );
+        assert!(args.get("oneOf").is_none());
+    }
 }

@@ -572,7 +572,7 @@ async fn meal_edits_use_intake_order_without_losing_the_other_day_or_task() {
         let content = match context.messages.last().unwrap() {
             Message::User(_) if has("chat_start") => match user {
                 A | B => tool("chat_start", json!({"title":user,"brief":user})),
-                EARLY => tool("chat_list", json!({})),
+                EARLY => tool("chat_list", json!({"includeEnded": true})),
                 _ => panic!("sidebar must not reach Main"),
             },
             Message::ToolResult(r) if r.tool_name == "chat_list" => {
@@ -580,7 +580,7 @@ async fn meal_edits_use_intake_order_without_losing_the_other_day_or_task() {
                     serde_json::from_str(&Content::text_only(&r.content, ""))
                         .unwrap();
                 let b = tasks.iter().find(|t| t["title"] == B).unwrap();
-                tool("chat_send", json!({"task":b["id"],"message":user}))
+                tool("chat_send", json!({"chatId":b["id"],"text":user}))
             }
             Message::User(_) if has("write") => {
                 let mut body = if user == A { A } else { V1 }.to_owned();
@@ -731,7 +731,7 @@ async fn later_main_cannot_reuse_a_previous_messages_real_upload() {
                         Content::tool_call(
                             "edit",
                             "chat_send",
-                            json!({"task":target.get().unwrap(),"message":"改稿","upload_ids":[previous]}),
+                            json!({"chatId":target.get().unwrap(),"text":"改稿","upload_ids":[previous]}),
                         )
                     }
                 }
@@ -1309,6 +1309,7 @@ async fn application_work_stays_private_and_starts_once_while_other_tasks_run()
     }))
     .unwrap();
     let job = AppWorkRequest {
+        completion: None,
         operation: "manual/one".into(),
         owner: "owner".into(),
         generation: "one".into(),
@@ -1348,6 +1349,7 @@ async fn application_work_is_private_bounded_and_recoverable() {
     let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
     let store = h.app_store("morning-brief").unwrap();
     let job = AppWorkRequest {
+        completion: None,
         operation: "daily/plan/2026-12-29".into(),
         owner: "test-owner".into(),
         generation: "grant-a".into(),
@@ -1497,11 +1499,11 @@ fn question_stream(name: &'static str) -> StreamFn {
                 "chat_start",
                 json!({"title":"通知","brief":"发出通知"}),
             )
-        } else if has("write") && name == "request_input" {
+        } else if has("write") && name == "ask_question" {
             Content::tool_call(
                 "ask",
-                "request_input",
-                json!({"prompt":"请提供通知地点"}),
+                "ask_question",
+                json!({"questions":[{"id":"q1","question":"请提供通知地点","type":"text"}]}),
             )
         } else if has("write") {
             Content::tool_call(
@@ -1551,14 +1553,18 @@ fn travel_questions() -> StreamFn {
                 ),
                 _ => Content::text("done"),
             }
-        } else if has("request_input") {
+        } else if has("ask_question") {
             let first=ctx.messages.iter().any(|m|matches!(m,Message::User(u) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="甲组出差")));
             let prompt = if first {
                 "上午还是下午？"
             } else {
                 "高铁还是飞机？"
             };
-            Content::tool_call("ask", "request_input", json!({"prompt":prompt}))
+            Content::tool_call(
+                "ask",
+                "ask_question",
+                json!({"questions":[{"id":"q1","question":prompt,"type":"text"}]}),
+            )
         } else {
             Content::text("done")
         };
@@ -1663,7 +1669,7 @@ async fn same_title_information_wait_preserves_only_its_question_and_answer_afte
 #[tokio::test]
 async fn information_wait_is_bound_to_the_original_task_after_restart() {
     let dir = directory();
-    let h = open(dir.path(), FIRST, question_stream("request_input")).unwrap();
+    let h = open(dir.path(), FIRST, question_stream("ask_question")).unwrap();
     h.submit("缺少材料时先向我问清楚").unwrap();
     let state = settled_task(&h).await;
     let t = &state.tasks[0];
@@ -1889,6 +1895,7 @@ async fn main_web_tools_coexist_with_applications_and_reminders() {
     .unwrap();
     h.register_applications(Arc::new(|_| {
         Some(Applications {
+            revision: 1,
             actions: vec![ApplicationAction {
                 name: "demo:read",
                 description: "Read demo state",
@@ -2642,8 +2649,8 @@ async fn waits_are_local_and_approval_is_rechecked_before_execution() {
                 } else {
                     Content::tool_call(
                         "ask",
-                        "request_input",
-                        json!({"prompt":"请告知时间"}),
+                        "ask_question",
+                        json!({"questions":[{"id":"q1","question":"请告知时间","type":"text"}]}),
                     )
                 };
                 return reply(model, request, Some(held.clone()));
@@ -2929,7 +2936,7 @@ async fn pi_continuation_carries_the_matching_read_result_once() {
     let requested = call_id.clone();
     let observations = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = observations.clone();
-    let normal = question_stream("request_input");
+    let normal = question_stream("ask_question");
     let stream = stream_fn(move |model, ctx, opts| {
         if matches!(ctx.messages.first(), Some(Message::User(u)) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="读任务状态"))
         {
@@ -3116,4 +3123,716 @@ async fn changed_action_arguments_require_a_new_approval() {
             (target, content, fee)
         );
     }
+}
+
+#[tokio::test]
+async fn exact_model_pinning_follows_task_across_edits_reopen_and_revocation() {
+    use flowy_pa_harness::WorkRouting;
+    use std::sync::Mutex;
+
+    const DEFAULT_ID: &str = "AIPC-deepseek-v4.1-flash";
+    const EXACT_ID: &str = "AIPC-qwen3.8-flash";
+    type ResolvedEntry = (String, u64, Option<String>);
+
+    fn route_model(id: &str) -> Model {
+        let mut model =
+            Model::new(id, id, Api::Other("local".into()), "local", "");
+        model.context_window = 64_000;
+        model.max_tokens = 4096;
+        model
+    }
+
+    let dir = directory();
+    let catalog =
+        Arc::new(Mutex::new(vec![DEFAULT_ID.to_owned(), EXACT_ID.to_owned()]));
+    let resolved =
+        Arc::new(Mutex::new(Vec::<(String, u64, Option<String>)>::new()));
+    let work_runs = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let conflict_seen = Arc::new(AtomicUsize::new(0));
+    let schema_checked = Arc::new(AtomicUsize::new(0));
+
+    let make_work_stream = |runs: Arc<Mutex<Vec<(String, String)>>>| {
+        stream_fn(move |model, ctx, opts| {
+            let session = opts.session_id.clone().unwrap_or_default();
+            let last = match ctx.messages.last().unwrap() {
+                Message::User(_) => None,
+                Message::ToolResult(r) if !r.is_error => {
+                    Some(r.tool_name.as_str())
+                }
+                step => panic!("unexpected work input: {step:?}"),
+            };
+            let content = match last {
+                None => {
+                    runs.lock().unwrap().push((session, model.id.clone()));
+                    Content::tool_call(
+                        "save",
+                        "write",
+                        json!({"name":"通知.md","content":model.id}),
+                    )
+                }
+                Some("write") => Content::tool_call(
+                    "show",
+                    "execute_action",
+                    json!({"action_name":"core:show_file","json_args":{"path":"通知.md"}}),
+                ),
+                Some("execute_action") => Content::text("已完成"),
+                step => panic!("unexpected work step: {step:?}"),
+            };
+            reply(model, content, None)
+        })
+    };
+
+    let main_stream = {
+        let conflict_seen = Arc::clone(&conflict_seen);
+        let schema_checked = Arc::clone(&schema_checked);
+        stream_fn(move |model, ctx, _| {
+            let has = |name: &str| ctx.tools.iter().any(|t| t.name == name);
+            if !has("chat_start") && has("say") {
+                let content = match ctx.messages.last().unwrap() {
+                    Message::User(_) => Content::tool_call(
+                        "report",
+                        "say",
+                        json!({"text":"已完成","complete":true}),
+                    ),
+                    Message::ToolResult(_) => Content::text("done"),
+                    step => panic!("unexpected report step: {step:?}"),
+                };
+                return reply(model, content, None);
+            }
+            if has("chat_start") {
+                let tool =
+                    ctx.tools.iter().find(|t| t.name == "chat_start").unwrap();
+                let params = tool.parameters.as_value();
+                assert_eq!(
+                    params["properties"]["model"]["enum"],
+                    json!([DEFAULT_ID, EXACT_ID])
+                );
+                assert!(params["properties"].get("effort").is_none());
+                schema_checked.fetch_add(1, Ordering::SeqCst);
+
+                let results: Vec<_> = ctx
+                    .messages
+                    .iter()
+                    .filter_map(|m| match m {
+                        Message::ToolResult(r) => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                let content = match results.len() {
+                    0 => Content::tool_call(
+                        "a",
+                        "chat_start",
+                        json!({"title":"青禾通知","brief":"任务A整理青禾通知"}),
+                    ),
+                    1 => Content::tool_call(
+                        "b",
+                        "chat_start",
+                        json!({"title":"星岚通知","brief":"任务B整理星岚通知","model":EXACT_ID}),
+                    ),
+                    2 => Content::tool_call(
+                        "b-conflict",
+                        "chat_start",
+                        json!({"title":"星岚通知","brief":"任务B整理星岚通知"}),
+                    ),
+                    3 => {
+                        let body: serde_json::Value = serde_json::from_str(
+                            &Content::text_only(&results[2].content, ""),
+                        )
+                        .unwrap();
+                        assert_eq!(body["applied"], false);
+                        assert_eq!(body["error"], "model_conflict");
+                        conflict_seen.fetch_add(1, Ordering::SeqCst);
+                        Content::tool_call(
+                            "b-same",
+                            "chat_start",
+                            json!({"title":"星岚通知","brief":"任务B整理星岚通知","model":EXACT_ID}),
+                        )
+                    }
+                    4 => Content::tool_call(
+                        "ack",
+                        "say",
+                        json!({"text":"已分别安排青禾通知与星岚通知","kind":"acknowledgement"}),
+                    ),
+                    _ => Content::text("done"),
+                };
+                return reply(model, content, None);
+            }
+            panic!("unexpected default work fallback in main_stream");
+        })
+    };
+
+    let install_routing =
+        |h: &Harness,
+         catalog: &Arc<Mutex<Vec<String>>>,
+         resolved: &Arc<Mutex<Vec<ResolvedEntry>>>,
+         work_runs: &Arc<Mutex<Vec<(String, String)>>>| {
+            let cat_read = Arc::clone(catalog);
+            let cat_resolve = Arc::clone(catalog);
+            let log = Arc::clone(resolved);
+            let stream = make_work_stream(Arc::clone(work_runs));
+            h.register_work_routing(WorkRouting {
+                catalog: Arc::new(move || cat_read.lock().unwrap().clone()),
+                resolve: Arc::new(move |task_id, rev, _depth, exact| {
+                    log.lock().unwrap().push((
+                        task_id.to_owned(),
+                        rev,
+                        exact.map(str::to_owned),
+                    ));
+                    let allowed = cat_resolve.lock().unwrap().clone();
+                    let picked = match exact {
+                        Some(id) => {
+                            if !allowed.iter().any(|entry| entry == id) {
+                                return Err(
+                                    "requested model unavailable".into()
+                                );
+                            }
+                            id.to_owned()
+                        }
+                        None => allowed
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| "no enabled route".to_owned())?,
+                    };
+                    Ok((route_model(&picked), stream.clone()))
+                }),
+            })
+            .unwrap();
+        };
+
+    let h = open(dir.path(), FIRST, main_stream.clone()).unwrap();
+    install_routing(&h, &catalog, &resolved, &work_runs);
+    h.submit(&format!(
+        "任务A整理青禾通知；任务B用 {EXACT_ID} 整理星岚通知"
+    ))
+    .unwrap();
+
+    let first = observe(&h, |s| {
+        s.tasks.len() == 2 && s.tasks.iter().all(|t| t.status == "done")
+    })
+    .await;
+    assert!(schema_checked.load(Ordering::SeqCst) >= 1);
+    assert_eq!(conflict_seen.load(Ordering::SeqCst), 1);
+    assert!(!json!(first).to_string().contains("exact_model"));
+    assert!(!json!(&first.tasks).to_string().contains(EXACT_ID));
+    let a = first.tasks.iter().find(|t| t.title == "青禾通知").unwrap();
+    let b = first.tasks.iter().find(|t| t.title == "星岚通知").unwrap();
+    assert!(resolved.lock().unwrap().contains(&(a.id.clone(), 1, None)));
+    assert!(resolved.lock().unwrap().contains(&(
+        b.id.clone(),
+        1,
+        Some(EXACT_ID.to_owned())
+    )));
+    assert!(
+        work_runs
+            .lock()
+            .unwrap()
+            .contains(&(format!("work/{}/1", a.id), DEFAULT_ID.to_owned()))
+    );
+    assert!(
+        work_runs
+            .lock()
+            .unwrap()
+            .contains(&(format!("work/{}/1", b.id), EXACT_ID.to_owned()))
+    );
+
+    // Edit B via task input: revision 2 preserves exact model ID.
+    let mut edit_b = control(b, "message");
+    edit_b.text = "补充星岚时间".into();
+    h.input_submit(edit_b).unwrap();
+    let edited = observe(&h, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.id == b.id && t.revision == 2 && t.status == "done")
+    })
+    .await;
+    let b2 = edited.tasks.iter().find(|t| t.id == b.id).unwrap();
+    assert!(resolved.lock().unwrap().contains(&(
+        b.id.clone(),
+        2,
+        Some(EXACT_ID.to_owned())
+    )));
+    assert!(
+        work_runs
+            .lock()
+            .unwrap()
+            .contains(&(format!("work/{}/2", b.id), EXACT_ID.to_owned()))
+    );
+
+    // Queue a revision, pause before work starts, drop, reopen with WorkRouting,
+    // and resume: revision 3 still keeps EXACT_ID.
+    let mut queued_req = control(b2, "message");
+    queued_req.text = "重开后继续修改星岚".into();
+    h.input_submit(queued_req).unwrap();
+    let b3_queued = h
+        .snapshot()
+        .unwrap()
+        .tasks
+        .into_iter()
+        .find(|t| t.id == b.id)
+        .unwrap();
+    assert_eq!(
+        (b3_queued.revision, b3_queued.status.as_str()),
+        (3, "queued")
+    );
+    h.input_submit(control(&b3_queued, "pause")).unwrap();
+    assert_eq!(
+        h.snapshot()
+            .unwrap()
+            .tasks
+            .iter()
+            .find(|t| t.id == b.id)
+            .unwrap()
+            .status,
+        "paused"
+    );
+    drop(h);
+
+    let reopened = open(dir.path(), FIRST, main_stream).unwrap();
+    install_routing(&reopened, &catalog, &resolved, &work_runs);
+    let snap = reopened.snapshot().unwrap();
+    let b_reopened = snap.tasks.iter().find(|t| t.id == b.id).unwrap();
+    assert_eq!(
+        (b_reopened.revision, b_reopened.status.as_str()),
+        (3, "paused")
+    );
+    reopened
+        .input_submit(control(b_reopened, "resume"))
+        .unwrap();
+    let b_resumed = observe(&reopened, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.id == b.id && t.revision == 3 && t.status == "done")
+    })
+    .await;
+    let b_after_reopen = b_resumed.tasks.iter().find(|t| t.id == b.id).unwrap();
+    assert!(resolved.lock().unwrap().contains(&(
+        b.id.clone(),
+        3,
+        Some(EXACT_ID.to_owned())
+    )));
+    assert!(
+        work_runs
+            .lock()
+            .unwrap()
+            .contains(&(format!("work/{}/3", b.id), EXACT_ID.to_owned()))
+    );
+
+    // Revoke EXACT_ID from catalog: B fails closed without borrowing DEFAULT_ID.
+    catalog.lock().unwrap().retain(|id| id != EXACT_ID);
+    let revoked_rev = b_after_reopen.revision + 1;
+    let mut after_revoke = control(b_after_reopen, "message");
+    after_revoke.text = "撤权后再修改星岚".into();
+    reopened.input_submit(after_revoke).unwrap();
+    let after_revoke_snap = observe(&reopened, |s| {
+        s.tasks.iter().any(|t| {
+            t.id == b.id
+                && t.revision == revoked_rev
+                && t.status == "interrupted"
+        })
+    })
+    .await;
+    assert!(resolved.lock().unwrap().contains(&(
+        b.id.clone(),
+        revoked_rev,
+        Some(EXACT_ID.to_owned())
+    )));
+    assert!(
+        !work_runs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(sess, _)| sess == &format!("work/{}/{revoked_rev}", b.id)),
+        "revoked exact model must never fall back to default"
+    );
+    drop(reopened);
+
+    // Reopen WITHOUT any work resolver: pinned task must never use default stream.
+    let default_work_calls = Arc::new(AtomicUsize::new(0));
+    let dw_spy = Arc::clone(&default_work_calls);
+    let no_resolver = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, ctx, opts| {
+            if opts
+                .session_id
+                .as_deref()
+                .is_some_and(|s| s.starts_with("work/"))
+                || ctx.tools.iter().any(|t| t.name == "write")
+            {
+                dw_spy.fetch_add(1, Ordering::SeqCst);
+            }
+            reply(model, Content::text("done"), None)
+        }),
+    )
+    .unwrap();
+    let b_saved = after_revoke_snap
+        .tasks
+        .iter()
+        .find(|t| t.id == b.id)
+        .unwrap();
+    let no_res_rev = b_saved.revision + 1;
+    let mut no_res_edit = control(b_saved, "message");
+    no_res_edit.text = "未注册resolver续跑".into();
+    no_resolver.input_submit(no_res_edit).unwrap();
+    let after_no_res = observe(&no_resolver, |s| {
+        s.tasks.iter().any(|t| {
+            t.id == b.id
+                && t.revision == no_res_rev
+                && t.status == "interrupted"
+        })
+    })
+    .await;
+    assert_eq!(default_work_calls.load(Ordering::SeqCst), 0);
+    drop(no_resolver);
+
+    // Reopen WITH legacy 3-arg register_work_resolver: zero calls on pinned task,
+    // and chat_start hides model from schema.
+    let legacy_calls = Arc::new(AtomicUsize::new(0));
+    let legacy_spy = Arc::clone(&legacy_calls);
+    let legacy_schema_ok = Arc::new(AtomicUsize::new(0));
+    let schema_spy = Arc::clone(&legacy_schema_ok);
+    let legacy_h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, ctx, _| {
+            if matches!(ctx.messages.last(), Some(Message::User(_)))
+                && let Some(tool) =
+                    ctx.tools.iter().find(|t| t.name == "chat_start")
+            {
+                assert!(
+                    tool.parameters.as_value()["properties"]
+                        .get("model")
+                        .is_none()
+                );
+                schema_spy.fetch_add(1, Ordering::SeqCst);
+                return reply(
+                    model,
+                    Content::tool_call(
+                        "ack",
+                        "say",
+                        json!({"text":"好的","kind":"answer"}),
+                    ),
+                    None,
+                );
+            }
+            reply(model, Content::text("done"), None)
+        }),
+    )
+    .unwrap();
+    legacy_h
+        .register_work_resolver(Arc::new(move |_, _, _| {
+            legacy_spy.fetch_add(1, Ordering::SeqCst);
+            Err("legacy must not be called for pinned task".into())
+        }))
+        .unwrap();
+    let b_before_legacy =
+        after_no_res.tasks.iter().find(|t| t.id == b.id).unwrap();
+    let legacy_rev = b_before_legacy.revision + 1;
+    let mut legacy_edit = control(b_before_legacy, "message");
+    legacy_edit.text = "旧resolver续跑".into();
+    legacy_h.input_submit(legacy_edit).unwrap();
+    observe(&legacy_h, |s| {
+        s.tasks.iter().any(|t| {
+            t.id == b.id
+                && t.revision == legacy_rev
+                && t.status == "interrupted"
+        })
+    })
+    .await;
+    let ping = legacy_h.submit("你好").unwrap();
+    observe(&legacy_h, |s| {
+        s.messages
+            .iter()
+            .any(|m| m.reply_to.as_ref() == Some(&ping))
+    })
+    .await;
+    assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(legacy_schema_ok.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn exact_model_rejects_unmentioned_unauthorized_invalid_and_borrowed_with_zero_work_calls()
+ {
+    use flowy_pa_harness::WorkRouting;
+
+    const DEFAULT_ID: &str = "AIPC-deepseek-v4.1-flash";
+    const EXACT_ID: &str = "AIPC-qwen3.8-flash";
+
+    let dir = directory();
+    let resolve_calls = Arc::new(AtomicUsize::new(0));
+    let work_calls = Arc::new(AtomicUsize::new(0));
+    let resolve_spy = Arc::clone(&resolve_calls);
+    let work_spy = Arc::clone(&work_calls);
+
+    let stream = stream_fn(move |model, ctx, opts| {
+        if opts
+            .session_id
+            .as_deref()
+            .is_some_and(|s| s.starts_with("work/"))
+        {
+            work_spy.fetch_add(1, Ordering::SeqCst);
+            return reply(model, Content::text("unexpected"), None);
+        }
+        if let Some(Message::ToolResult(res)) = ctx.messages.last() {
+            if res.tool_name == "say" {
+                return reply(model, Content::text("done"), None);
+            }
+            let body: serde_json::Value =
+                serde_json::from_str(&Content::text_only(&res.content, ""))
+                    .unwrap();
+            assert_eq!(body["applied"], false);
+            return reply(
+                model,
+                Content::tool_call(
+                    "clarify",
+                    "say",
+                    json!({"text":"未创建任务","kind":"clarification"}),
+                ),
+                None,
+            );
+        }
+        let user = match ctx.messages.first().unwrap() {
+            Message::User(u) => match &u.content {
+                rpi_ai::UserContent::Text(s) => s.as_str(),
+                _ => "",
+            },
+            _ => "",
+        };
+        let content = match user {
+            s if s.starts_with("记住偏好") => Content::tool_call(
+                "ack",
+                "say",
+                json!({"text":"已收到","kind":"answer"}),
+            ),
+            "未点名整理青禾" | "再整理青禾" => Content::tool_call(
+                "start",
+                "chat_start",
+                json!({"title":"青禾","brief":"整理青禾","model":EXACT_ID}),
+            ),
+            "用 AIPC-locked 整理青禾" => Content::tool_call(
+                "start",
+                "chat_start",
+                json!({"title":"青禾","brief":"整理青禾","model":"AIPC-locked"}),
+            ),
+            "空值测试用 AIPC-qwen3.8-flash 整理青禾" => {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"青禾","brief":"整理青禾","model":null}),
+                )
+            }
+            "非法模型测试用 AIPC-qwen3.8-flash 整理青禾" => {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"青禾","brief":"整理青禾","model":""}),
+                )
+            }
+            "深度effort测试用 AIPC-qwen3.8-flash 整理青禾" => {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"青禾","brief":"整理青禾","model":EXACT_ID,"effort":"high"}),
+                )
+            }
+            "每天 09:00 用 AIPC-qwen3.8-flash 整理青禾" => {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({
+                        "title":"青禾",
+                        "brief":"整理青禾",
+                        "model":EXACT_ID,
+                        "schedule":{"at":"09:00","tzid":"UTC"}
+                    }),
+                )
+            }
+            "任务A用 AIPC-qwen3.8-flash 整理青禾；任务B整理星岚" => {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"星岚","brief":"任务B整理星岚","model":EXACT_ID}),
+                )
+            }
+            "整理2026年第三季度华东区渠道复盘报告方案A；整理2026年第三季度华东区渠道复盘报告方案B，请用 AIPC-qwen3.8-flash" => {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({
+                        "title":"华东区渠道复盘报告",
+                        "brief":"整理2026年第三季度华东区渠道复盘报告方案A",
+                        "model":EXACT_ID
+                    }),
+                )
+            }
+            _ => Content::text("done"),
+        };
+        reply(model, content, None)
+    });
+
+    let h = open(dir.path(), FIRST, stream).unwrap();
+    h.register_work_routing(WorkRouting {
+        catalog: Arc::new(|| vec![DEFAULT_ID.to_owned(), EXACT_ID.to_owned()]),
+        resolve: Arc::new(move |_, _, _, _| {
+            resolve_spy.fetch_add(1, Ordering::SeqCst);
+            Err("resolver must not be called".into())
+        }),
+    })
+    .unwrap();
+
+    for input in [
+        "记住偏好：以后用 AIPC-qwen3.8-flash",
+        "未点名整理青禾",
+        "再整理青禾",
+        "用 AIPC-locked 整理青禾",
+        "空值测试用 AIPC-qwen3.8-flash 整理青禾",
+        "非法模型测试用 AIPC-qwen3.8-flash 整理青禾",
+        "深度effort测试用 AIPC-qwen3.8-flash 整理青禾",
+        "每天 09:00 用 AIPC-qwen3.8-flash 整理青禾",
+        "任务A用 AIPC-qwen3.8-flash 整理青禾；任务B整理星岚",
+        "整理2026年第三季度华东区渠道复盘报告方案A；整理2026年第三季度华东区渠道复盘报告方案B，请用 AIPC-qwen3.8-flash",
+    ] {
+        let id = h.submit(input).unwrap();
+        let snap = observe(&h, |s| {
+            s.messages.iter().any(|m| {
+                m.id == id
+                    && matches!(m.status.as_str(), "done" | "interrupted")
+            })
+        })
+        .await;
+        assert!(snap.tasks.is_empty(), "unexpected task for input: {input}");
+    }
+    assert_eq!(resolve_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(work_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn saved_empty_exact_model_refuses_execution_across_reopen_and_edits() {
+    use flowy_pa_harness::WorkRouting;
+    use sha2::{Digest, Sha256};
+
+    const DEFAULT_ID: &str = "AIPC-deepseek-v4.1-flash";
+
+    let dir = directory();
+    let h = open(dir.path(), FIRST, document("青禾", None)).unwrap();
+    h.submit("整理青禾通知").unwrap();
+    let first =
+        observe(&h, |s| s.tasks.len() == 1 && s.tasks[0].status == "done")
+            .await;
+    let task_id = first.tasks[0].id.clone();
+    drop(h);
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Test injects corrupted persisted exact_model via normalized Windows path."
+    )]
+    fn open_test_db(path: &Path) -> rusqlite::Connection {
+        rusqlite::Connection::open(
+            flowy_platform::persistence::windows_extended_path(path),
+        )
+        .unwrap()
+    }
+
+    let db_path = dir
+        .path()
+        .join(format!("{:x}", Sha256::digest(FIRST.as_bytes())))
+        .join("chats.sqlite3");
+    {
+        let conn = open_test_db(&db_path);
+        let changed = conn
+            .execute(
+                "UPDATE task_chat SET body = json_set(body, '$.exact_model', '') WHERE id = ?1",
+                [&task_id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    // Reopen WITH WorkRouting: follow-up edit must fail closed with zero resolver/work calls.
+    let resolve_calls = Arc::new(AtomicUsize::new(0));
+    let work_calls = Arc::new(AtomicUsize::new(0));
+    let resolve_spy = Arc::clone(&resolve_calls);
+    let work_spy = Arc::clone(&work_calls);
+    let reopened = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, ctx, opts| {
+            if opts
+                .session_id
+                .as_deref()
+                .is_some_and(|s| s.starts_with("work/"))
+                || ctx.tools.iter().any(|t| t.name == "write")
+            {
+                work_spy.fetch_add(1, Ordering::SeqCst);
+            }
+            reply(model, Content::text("done"), None)
+        }),
+    )
+    .unwrap();
+    reopened
+        .register_work_routing(WorkRouting {
+            catalog: Arc::new(|| vec![DEFAULT_ID.to_owned()]),
+            resolve: Arc::new(move |_, _, _, _| {
+                resolve_spy.fetch_add(1, Ordering::SeqCst);
+                Err("resolver must not be called for invalid saved exact_model"
+                    .into())
+            }),
+        })
+        .unwrap();
+    let saved = reopened.snapshot().unwrap();
+    let t1 = saved.tasks.iter().find(|t| t.id == task_id).unwrap();
+    let mut edit1 = control(t1, "message");
+    edit1.text = "续轮编辑一次".into();
+    reopened.input_submit(edit1).unwrap();
+    let after1 = observe(&reopened, |s| {
+        s.tasks.iter().any(|t| {
+            t.id == task_id && t.revision == 2 && t.status == "interrupted"
+        })
+    })
+    .await;
+    assert_eq!(resolve_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(work_calls.load(Ordering::SeqCst), 0);
+    drop(reopened);
+
+    // Reopen WITHOUT any work resolver: another edit must still refuse instead of falling back to default.
+    let default_work_calls = Arc::new(AtomicUsize::new(0));
+    let default_spy = Arc::clone(&default_work_calls);
+    let no_resolver = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, ctx, opts| {
+            if opts
+                .session_id
+                .as_deref()
+                .is_some_and(|s| s.starts_with("work/"))
+                || ctx.tools.iter().any(|t| t.name == "write")
+            {
+                default_spy.fetch_add(1, Ordering::SeqCst);
+            }
+            reply(model, Content::text("done"), None)
+        }),
+    )
+    .unwrap();
+    let t2 = after1.tasks.iter().find(|t| t.id == task_id).unwrap();
+    let mut edit2 = control(t2, "message");
+    edit2.text = "无resolver重开续轮".into();
+    no_resolver.input_submit(edit2).unwrap();
+    observe(&no_resolver, |s| {
+        s.tasks.iter().any(|t| {
+            t.id == task_id && t.revision == 3 && t.status == "interrupted"
+        })
+    })
+    .await;
+    assert_eq!(default_work_calls.load(Ordering::SeqCst), 0);
+    drop(no_resolver);
+
+    let conn = open_test_db(&db_path);
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(body, '$.exact_model') FROM task_chat WHERE id = ?1",
+            [&task_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored.as_deref(), Some(""));
 }

@@ -488,4 +488,5 @@ async fn an_expired_delivery_can_be_reconciled_without_a_late_alert() {
     );
 }
 
+mod held;
 mod wakes;

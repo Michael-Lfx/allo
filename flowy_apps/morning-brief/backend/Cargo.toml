@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+regex = "1"
+sha2.workspace = true
 
 [[test]]
 name = "actions"

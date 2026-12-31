@@ -21,7 +21,7 @@ async fn attempts(script: Vec<Vec<Content>>) -> usize {
     };
     let mut tools = Vec::new();
     let effects = Arc::new(Effects::default());
-    port.install(&mut tools, &effects);
+    port.install(&mut tools, &effects, &std::sync::Weak::new(), "fixture");
     let mut messages = script
         .into_iter()
         .map(|actions| (StopReason::ToolUse, actions))
@@ -61,6 +61,11 @@ async fn reminder_raw_arguments_are_checked_before_coercion() {
             json!({"note":"test","at":"2100-03-01T09:00","notify":true}),
         ),
         ("search_routine", json!({"query":true})),
+        ("brief_configure", json!({})),
+        ("brief_configure", json!({"enabled":"false"})),
+        ("brief_configure", json!({"times":[900]})),
+        ("brief_configure", json!({"enabled":true,"times":null})),
+        ("brief_configure", json!({"enabled":true,"owner":"other"})),
     ] {
         assert_eq!(
             attempts(vec![vec![Content::tool_call(

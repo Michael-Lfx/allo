@@ -62,8 +62,8 @@ pub fn controlled(
         let action = if wait_question && last.is_none() {
             Content::tool_call(
                 "question",
-                "request_input",
-                json!({"prompt":"请提供通知地点"}),
+                "ask_question",
+                json!({"questions":[{"id":"q1","question":"请提供通知地点","type":"text"}]}),
             )
         } else if user.starts_with("<task_events>") {
             if last.is_none() {

@@ -60,6 +60,7 @@ fn applications(
     let binding = binding.clone();
     let input_id = source.to_owned();
     Some(Applications {
+        revision,
         actions,
         current: Arc::new(current),
         execute: Arc::new(move |name, args, signal| {

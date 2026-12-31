@@ -113,10 +113,10 @@ async fn chat_result_is_delivered_once_and_reopens_without_creating_a_file() {
 }
 
 fn assert_read_only(ctx: &Context) {
-    assert!(ctx.tools.iter().any(|t| t.name == "request_input"));
+    assert!(ctx.tools.iter().any(|t| t.name == "ask_question"));
     assert!(ctx.tools.iter().all(|t| matches!(
         t.name.as_str(),
-        "request_input" | "progress_report"
+        "ask_question" | "progress_report" | "TodoWrite" | "show_card"
     )));
 }
 
@@ -541,34 +541,66 @@ async fn approval_after_side_amendment_cannot_publish_the_old_answer() {
     let h = open(&root, review_stream(trace.clone(), review.clone()));
     let pending = wait_review(&h, &trace, &review).await;
     let side = amend(&h, &pending.tasks[0], REPLACE);
-    let released = trace
-        .wait(&h, "revised answer", |s| {
-            s.tasks[0].revision == 2 && s.tasks[0].status == "done"
+    let revised_pending = trace
+        .wait(&h, "revised answer pending review", |s| {
+            s.tasks[0].revision == 2
+                && s.tasks[0].received == 2
+                && s.tasks[0].status == "pending_report"
+                && s.tasks[0].report.as_deref() == Some(FIXED)
         })
         .await;
-    assert_eq!(released.tasks[0].received, 2);
+    assert_eq!(review.work.load(Ordering::SeqCst), 2);
+    assert_eq!(review.checks.load(Ordering::SeqCst), 1);
+    assert!(
+        revised_pending
+            .messages
+            .iter()
+            .all(|m| m.text != ANSWER && m.text != FIXED)
+    );
     review.first.release.notify_one();
     tokio::time::timeout(STEP, review.queued.notified())
         .await
         .expect("Pi finished first review");
     assert_eq!(*review.first.accepted.lock().unwrap(), Some(true));
     let fence = trace.submit(&h, QUESTION);
-    let done = trace
+    let after_old = trace
         .wait(&h, "after late verdict", |s| {
             s.messages
                 .iter()
                 .any(|m| m.id == fence && m.status == "done")
         })
         .await;
+    assert_eq!(after_old.tasks[0].revision, 2);
+    assert_eq!(after_old.tasks[0].received, 2);
+    assert_eq!(after_old.tasks[0].status, "pending_report");
+    assert!(after_old.messages.iter().all(|m| m.text != ANSWER));
+    assert_eq!(review.checks.load(Ordering::SeqCst), 1);
+    let done = trace
+        .wait(&h, "revised answer delivered", |s| {
+            s.tasks[0].revision == 2
+                && s.tasks[0].received == 2
+                && s.tasks[0].status == "done"
+        })
+        .await;
+    assert_eq!(done.tasks.len(), 1);
+    assert_eq!(done.tasks[0].id, pending.tasks[0].id);
+    assert_eq!(done.tasks[0].source, pending.tasks[0].source);
+    assert_eq!(done.tasks[0].requests.len(), 2);
+    assert_eq!(done.tasks[0].requests[0].parent, pending.tasks[0].source);
+    assert_eq!(done.tasks[0].requests[0].brief, GOAL);
+    assert_eq!(done.tasks[0].requests[1].parent, side);
+    assert_eq!(done.tasks[0].requests[1].brief, REPLACE);
     assert_eq!(review.work.load(Ordering::SeqCst), 2);
     assert_eq!(review.checks.load(Ordering::SeqCst), 2);
     assert!(done.messages.iter().all(|m| m.text != ANSWER));
+    assert!(done.messages.iter().all(|m| m.assets.is_empty()));
     let latest = done
         .messages
         .iter()
         .filter(|m| m.text == FIXED)
         .collect::<Vec<_>>();
     assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].origin, "work");
     assert_eq!(latest[0].reply_to.as_ref(), Some(&side));
     assert_eq!(latest[0].task_id.as_ref(), Some(&pending.tasks[0].id));
 }
@@ -756,20 +788,7 @@ fn answer_or_document(
     if input.starts_with("<task_events>") {
         let event = task_event(input);
         if let Some(chat) = event.get("reply_in_chat") {
-            let update = &chat["update"];
-            if update.is_object() {
-                assert_eq!(update["allow_document"], true);
-                assert_eq!(update["allow_reply"], false);
-                assert_eq!(event["files"], json!([]));
-                return Content::tool_call(
-                    "revise",
-                    "chat_send",
-                    json!({
-                        "task":event["task"],"document_for":update["for_input"],
-                        "message":"按本次要求将比较结果整理成 Markdown 文件。"
-                    }),
-                );
-            }
+            assert!(chat.get("update").is_none());
             return approve();
         }
         assert_eq!(event["files"].as_array().unwrap().len(), 1);
@@ -780,7 +799,7 @@ fn answer_or_document(
         );
     }
     if last == Some("execute_action") {
-        assert!(ctx.tools.is_empty());
+        assert!(ctx.tools.iter().any(|t| t.name == "edit"));
         return Content::text(WORK_REPLY);
     }
     if ctx.tools.iter().any(|t| t.name == "write") {
@@ -796,9 +815,10 @@ fn answer_or_document(
         return make_file(last, "cycling.md", DOCUMENT);
     }
     assert_read_only(ctx);
-    if input.contains(CHANGE_TO_FILE) {
-        return Content::text("当前需要以文件形式交付，尚未生成文件。");
-    }
+    assert!(
+        !input.contains(CHANGE_TO_FILE),
+        "explicit document revision requires a writer"
+    );
     Content::text(ANSWER)
 }
 
@@ -833,7 +853,9 @@ async fn mixed_delivery_uses_the_goal_and_only_an_explicit_revision_can_switch_t
                 && last.is_none()
                 && task_event(&input)["requests"].as_array().unwrap().len()
                     == 2
-                && task_event(&input)["reply_in_chat"]["update"].is_object())
+                && task_event(&input)["files"]
+                    .as_array()
+                    .is_some_and(|files| files.len() == 1))
             .then(|| hold.enter());
             respond_batch(model, steps, log.clone(), wait, opts.signal.clone())
         });
@@ -884,9 +906,14 @@ async fn mixed_delivery_uses_the_goal_and_only_an_explicit_revision_can_switch_t
             assert_eq!(state.tasks[0].id, original.id);
             assert_eq!(
                 state.tasks[0].received,
-                if during_review { 4 } else { 3 }
+                if during_review { 3 } else { 2 }
             );
-            assert_eq!(state.tasks[0].feedback.len(), 1);
+            assert!(state.tasks[0].feedback.is_empty());
+            assert_eq!(state.tasks[0].revision, state.tasks[0].received);
+            assert_eq!(
+                state.messages.iter().flat_map(|m| &m.assets).count(),
+                1
+            );
             assert_eq!(state.tasks[0].status, "done");
             (side, state, ANSWER)
         };

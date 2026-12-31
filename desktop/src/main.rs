@@ -309,6 +309,44 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         let owner = std::sync::Arc::downgrade(&desktop);
+        if let Some(path) = std::env::var_os("FLOWY_PA_BASH") {
+            let command = std::sync::Arc::downgrade(&desktop);
+            if !host.ipc.on_local_command(
+                path.into(),
+                move |epoch, label, cmd| {
+                    command.upgrade().is_some_and(|app| {
+                        files::confirm_command(app.as_ref(), epoch, label, cmd)
+                            == Some(true)
+                    })
+                },
+            ) {
+                eprintln!("Flowy local checks unavailable");
+            }
+        }
+        let checks = std::sync::Arc::downgrade(&desktop);
+        if !host.ipc.on_watch_confirm(move |epoch, label, details| {
+            checks.upgrade().is_some_and(|app| {
+                files::confirm_watch(app.as_ref(), epoch, label, details)
+                    == Some(true)
+            })
+        }) {
+            return ExitCode::FAILURE;
+        }
+        let projects = std::sync::Arc::downgrade(&desktop);
+        if !host.ipc.on_task_project(
+            move |epoch, folder, expected, task, revision| {
+                files::task_project(
+                    projects.upgrade()?.as_ref(),
+                    epoch,
+                    folder,
+                    expected,
+                    task,
+                    revision,
+                )
+            },
+        ) {
+            return ExitCode::FAILURE;
+        }
         if !host.ipc.on_task_file(move |epoch, folder, name, desktop| {
             files::task_file(
                 owner.upgrade()?.as_ref(),

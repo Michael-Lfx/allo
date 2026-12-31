@@ -6,6 +6,7 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod briefs;
 mod local;
 pub(crate) mod reminders;
 
@@ -177,7 +178,11 @@ pub fn save(
     expected: u64,
 ) -> Result<Schedule, String> {
     h.publish_notices(SPACE, "once", |tx, notices| {
-        save_in(tx, notices, plan, expected)
+        let saved = save_in(tx, notices, plan, expected)?;
+        if saved.plan.purpose == Purpose::DailyBrief {
+            briefs::check_slot_edit(tx, &saved)?;
+        }
+        Ok(saved)
     })
 }
 

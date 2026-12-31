@@ -1137,3 +1137,84 @@ async fn preformatted_html_preserves_code_lines_and_rejects_blank_pre() {
         Some(WebError::NoBody)
     );
 }
+
+#[tokio::test]
+async fn main_search_rate_limit_ends_discovery_for_this_input() {
+    use serde_json::Value;
+
+    let user_input = "帮我查一下 Rust 和 PostgreSQL 的最新发布";
+    let q1 = "Rust";
+    let q2 = "PostgreSQL";
+    assert_ne!(q1, q2);
+
+    let upstream_queries = Arc::new(Mutex::new(Vec::new()));
+    let seen = upstream_queries.clone();
+    let tools = WebTools::new(
+        http(),
+        Arc::new(|| {
+            Some(WebAccess {
+                fetch: true,
+                search: true,
+            })
+        }),
+        Some(Arc::new(move |query: String| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(query);
+            let limited = seen.len() == 1;
+            drop(seen);
+            Box::pin(async move {
+                if limited {
+                    return Err(WebError::RateLimited);
+                }
+                Ok(vec![SearchHit {
+                    url: "https://example.org/release".into(),
+                    title: Some("Release".into()),
+                    snippet: None,
+                    published_at: None,
+                }])
+            })
+        })),
+    );
+
+    let token = CancellationToken::new();
+    let first_key = "turn-rate-limited".to_owned();
+    let bound = tools.bind(first_key.clone(), None, user_input.to_owned());
+    let search = bound(&first_key, None).unwrap().search.unwrap();
+
+    let first: Value = serde_json::from_str(
+        &search(q1.to_owned(), token.clone()).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first["status"], "error");
+    assert_eq!(first["stage"], "search");
+    assert_eq!(first["reason"], "rateLimited");
+    assert_ne!(first["retryable"], true);
+    assert_eq!(*upstream_queries.lock().unwrap(), vec![q1.to_owned()]);
+
+    let second: Value = serde_json::from_str(
+        &search(q2.to_owned(), token.clone()).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(second["status"], "error", "{second}");
+    assert_eq!(second["stage"], "search", "{second}");
+    assert_eq!(second["reason"], "rateLimited", "{second}");
+    assert_ne!(second["retryable"], true, "{second}");
+    assert_eq!(
+        *upstream_queries.lock().unwrap(),
+        vec![q1.to_owned()],
+        "a different query in the same input must not reach upstream after rate limit"
+    );
+
+    let next_key = "turn-fresh".to_owned();
+    let fresh = tools.bind(next_key.clone(), None, user_input.to_owned());
+    let fresh_search = fresh(&next_key, None).unwrap().search.unwrap();
+    let third: Value = serde_json::from_str(
+        &fresh_search(q2.to_owned(), token).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(third["status"], "ok", "{third}");
+    assert_eq!(
+        *upstream_queries.lock().unwrap(),
+        vec![q1.to_owned(), q2.to_owned()]
+    );
+}

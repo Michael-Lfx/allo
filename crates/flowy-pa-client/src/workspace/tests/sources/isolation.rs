@@ -282,8 +282,8 @@ async fn sibling_works_do_not_share_candidates_but_share_search_and_read_dedup()
                         parse_result(r),
                         Content::tool_call(
                             "park-a",
-                            "request_input",
-                            json!({"prompt":"Confirm source"}),
+                            "ask_question",
+                            json!({"questions":[{"id":"q1","question":"Confirm source","type":"text"}]}),
                         ),
                     )
                 }
@@ -331,8 +331,8 @@ async fn sibling_works_do_not_share_candidates_but_share_search_and_read_dedup()
                         parse_result(r),
                         Content::tool_call(
                             "park-b",
-                            "request_input",
-                            json!({"prompt":"Confirm source"}),
+                            "ask_question",
+                            json!({"questions":[{"id":"q1","question":"Confirm source","type":"text"}]}),
                         ),
                     )
                 }
@@ -532,8 +532,8 @@ async fn main_candidates_do_not_flow_to_work_and_explicit_urls_stay_shared() {
                         parse_result(r),
                         Content::tool_call(
                             "park-b",
-                            "request_input",
-                            json!({"prompt":"Confirm source"}),
+                            "ask_question",
+                            json!({"questions":[{"id":"q1","question":"Confirm source","type":"text"}]}),
                         ),
                     )
                 }
@@ -679,8 +679,8 @@ async fn different_sibling_searches_do_not_lend_candidates() {
                         parse_result(r),
                         Content::tool_call(
                             "park-a",
-                            "request_input",
-                            json!({"prompt":"Confirm source"}),
+                            "ask_question",
+                            json!({"questions":[{"id":"q1","question":"Confirm source","type":"text"}]}),
                         ),
                     )
                 }
@@ -737,8 +737,8 @@ async fn different_sibling_searches_do_not_lend_candidates() {
                         parse_result(r),
                         Content::tool_call(
                             "park-b",
-                            "request_input",
-                            json!({"prompt":"Confirm source"}),
+                            "ask_question",
+                            json!({"questions":[{"id":"q1","question":"Confirm source","type":"text"}]}),
                         ),
                     )
                 }

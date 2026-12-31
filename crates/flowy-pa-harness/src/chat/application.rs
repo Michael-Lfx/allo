@@ -248,9 +248,20 @@ impl AppStore {
     }
 }
 
+/// A single structured reply for a private application turn. The tool
+/// records only a proposal. The owner checks and commits the actual effect.
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct AppCompletion {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
 /// Built by the trusted workspace binding, never deserialized from an IPC request.
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct AppWorkRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<AppCompletion>,
     pub operation: String,
     pub owner: String,
     pub generation: String,
@@ -339,6 +350,18 @@ impl AppStore {
     }
 
     pub fn start_work(&self, request: &AppWorkRequest) -> Outcome<AppWork> {
+        self.start_authorized_work(request, Arc::new(|| true))
+    }
+    /// The owner rechecks the original operation outside the store lock,
+    /// both at dispatch and before every new transport attempt.
+    pub fn start_authorized_work(
+        &self,
+        request: &AppWorkRequest,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Outcome<AppWork> {
+        if !current() {
+            return Err("application authority expired".into());
+        }
         let inner = live(&self.inner)?;
         let mut store = inner.store()?;
         let source = app_source(&self.namespace, &request.operation)?;
@@ -359,6 +382,7 @@ impl AppStore {
         let brief = serde_json::to_string(request).map_err(err)?;
         let task = Task::first(&source, &self.namespace, &brief);
         store.save(&task)?;
+        store.application_grants.insert(task.id.clone(), current);
         crate::concierge::launch(&inner, &mut store);
         Ok(AppWork::from_task(task))
     }

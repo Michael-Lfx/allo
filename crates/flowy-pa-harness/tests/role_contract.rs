@@ -205,6 +205,14 @@ fn reply_for(
             let url = extract_candidate_url(out);
             call("WebFetch", json!({"url": url}))
         }
+        ("Main", Some(("WebFetch", out))) => {
+            let v: Value =
+                serde_json::from_str(out).expect("valid WebFetch JSON receipt");
+            let url = v["finalUrl"]
+                .as_str()
+                .expect("finalUrl in WebFetch receipt");
+            say(format!("快查：{input} {url}"), "answer")
+        }
         ("Main", Some(_)) => say(format!("快查：{input}"), "answer"),
         ("Main", None) if QUICK.contains(&input) => {
             if has("WebSearch") {
@@ -1862,6 +1870,411 @@ async fn main_stubborn_unread_citations_stop_without_publishing_or_looping() {
     assert!(total < 20, "unbounded correction loop: {total} model calls");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn main_withholds_first_no_link_direct_answer_then_accepts_cited_correction()
+ {
+    const URL_A_ORIG: &str = "https://news-a.example.invalid/entry";
+    const URL_A_FINAL: &str =
+        "https://news-a.example.invalid/2026/12/29/item-a";
+    const URL_B_ORIG: &str = "https://news-b.example.invalid/entry";
+    const URL_B_FINAL: &str =
+        "https://news-b.example.invalid/2026/12/28/item-b";
+    const BODY_A: &str = "合成正文A：发布日期 2026-12-29，吞吐量提升 20%。";
+    const BODY_B: &str = "合成正文B：发布日期 2026-12-28，延迟降低 15%。";
+    const QUERY: &str = "查一下最近两条合成快查进展";
+    const NO_LINK: &str =
+        "两条进展分别是：A 项目吞吐量提升 20%，B 项目延迟降低 15%。";
+    let expected_cited = format!(
+        "1. 2026-12-29，A 项目吞吐量提升 20%（{URL_A_FINAL}）。\n\
+         2. 2026-12-28，B 项目延迟降低 15%（{URL_B_FINAL}）。"
+    );
+
+    let receipt_log = Arc::new(Mutex::new(Vec::<(Value, bool)>::new()));
+    let withheld_hit = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let seq = AtomicUsize::new(0);
+    let (rl, hit_in, rel_in, cited_in) = (
+        receipt_log.clone(),
+        withheld_hit.clone(),
+        release.clone(),
+        expected_cited.clone(),
+    );
+    let stream = stream_fn(move |m, ctx, opts| {
+        let fetch_count = ctx
+            .messages
+            .iter()
+            .filter(|msg| {
+                matches!(msg, Message::ToolResult(r) if r.tool_name == "WebFetch")
+            })
+            .count();
+        let mut pause = false;
+        let mut content = match last_tool_json(ctx) {
+            None => call("WebSearch", json!({"query": "合成快查进展"})),
+            Some((name, _, _)) if name == "WebSearch" => {
+                call("WebFetch", json!({"url": URL_A_ORIG}))
+            }
+            Some((name, _, _)) if name == "WebFetch" && fetch_count == 1 => {
+                call("WebFetch", json!({"url": URL_B_ORIG}))
+            }
+            Some((name, _, _)) if name == "WebFetch" => say_text(NO_LINK),
+            Some((name, v, err)) if name == "say" => {
+                rl.lock().unwrap().push((v.clone(), err));
+                let (n_say, _) = say_state(ctx);
+                if n_say == 1 && say_withheld(&Some((v, err))) {
+                    pause = true;
+                    say_text(cited_in.clone())
+                } else {
+                    vec![Content::text("done")]
+                }
+            }
+            _ => vec![Content::text("done")],
+        };
+        for block in &mut content {
+            if let Content::ToolCall(tc) = block {
+                tc.id = format!("call-{}", seq.fetch_add(1, Ordering::SeqCst));
+            }
+        }
+        let mut msg =
+            Am::empty(m.api.clone(), m.provider.clone(), m.id.clone(), 0);
+        let is_c = content.iter().any(|c| matches!(c, Content::ToolCall(_)));
+        let reason = if is_c { Dr::ToolUse } else { Dr::Stop };
+        (msg.stop_reason, msg.content) = (reason.into(), content);
+        let (mut tx, rx) = make_stream();
+        let (sig, hit, rel) =
+            (opts.signal.clone(), hit_in.clone(), rel_in.clone());
+        tokio::spawn(async move {
+            if pause {
+                hit.notify_one();
+                rel.notified().await;
+            }
+            if !sig.is_cancelled() {
+                let _ = tx
+                    .push(Ev::Start {
+                        partial: Arc::new(msg.clone()),
+                    })
+                    .await;
+                let _ = tx
+                    .push(Ev::Done {
+                        reason,
+                        message: msg,
+                    })
+                    .await;
+            }
+        });
+        rx
+    });
+    let (_dir, h) = open_link_harness(stream);
+
+    let searches = Arc::new(AtomicUsize::new(0));
+    let fetches = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (s_cnt, f_log) = (searches.clone(), fetches.clone());
+    h.register_web(Arc::new(move |_, target| {
+        assert!(target.is_none());
+        let (sc, fl) = (s_cnt.clone(), f_log.clone());
+        Some(WebCapabilities {
+            search: Some(Arc::new(move |_, _| {
+                sc.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(json!({
+                        "status":"ok","untrusted":true,"read":false,
+                        "results":[
+                            {"url":URL_A_ORIG,"title":"A","snippet":"摘要A"},
+                            {"url":URL_B_ORIG,"title":"B","snippet":"摘要B"}
+                        ]
+                    })
+                    .to_string())
+                })
+            })),
+            fetch: Some(Arc::new(move |url, _| {
+                fl.lock().unwrap().push(url.clone());
+                Box::pin(async move {
+                    if url == URL_A_ORIG {
+                        Ok(ok_fetch(URL_A_ORIG, URL_A_FINAL, BODY_A))
+                    } else {
+                        Ok(ok_fetch(URL_B_ORIG, URL_B_FINAL, BODY_B))
+                    }
+                })
+            })),
+        })
+    }))
+    .unwrap();
+
+    let id = h.submit(QUERY).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), withheld_hit.notified())
+        .await
+        .expect("first no-link say should be withheld");
+    let mid = h.snapshot().unwrap();
+    assert!(
+        reply_texts(&mid, &id).is_empty(),
+        "first no-link say must not be published before correction: {mid:?}"
+    );
+    assert_ne!(input_status(&mid, &id), "done");
+    release.notify_one();
+
+    let s = settle_input(&h, &id, "no-link direct answer correction").await;
+    assert_eq!(input_status(&s, &id), "done");
+    assert_eq!(
+        reply_texts(&s, &id),
+        vec![expected_cited],
+        "only the model's own corrected cited say may be visible"
+    );
+    assert!(s.tasks.is_empty());
+    assert_eq!(searches.load(Ordering::SeqCst), 1, "search must not replay");
+    assert_eq!(
+        fetches.lock().unwrap().as_slice(),
+        [URL_A_ORIG.to_string(), URL_B_ORIG.to_string()],
+        "fetches must not replay"
+    );
+
+    let log = receipt_log.lock().unwrap();
+    let withheld: Vec<&Value> = log
+        .iter()
+        .filter(|(v, err)| !err && v["applied"] == false)
+        .map(|(v, _)| v)
+        .collect();
+    assert_eq!(withheld.len(), 1, "expected one withheld receipt: {log:?}");
+    let w = withheld[0];
+    assert_eq!(w["error"], "missing_source_link");
+    let urls = w["verified_final_urls"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(urls.iter().any(|u| u == URL_A_FINAL), "{w}");
+    assert!(urls.iter().any(|u| u == URL_B_FINAL), "{w}");
+    assert!(!urls.iter().any(|u| u == URL_A_ORIG), "{w}");
+    assert!(!urls.iter().any(|u| u == URL_B_ORIG), "{w}");
+    let next = w["next"].as_str().unwrap_or_default().to_ascii_lowercase();
+    assert!(
+        next.contains("verified_final_urls")
+            && next.contains("date")
+            && next.contains("without links")
+            && next.contains("do not repeat websearch or webfetch"),
+        "unexpected withheld guidance: {w}"
+    );
+    for (v, _) in log.iter() {
+        let raw = v.to_string();
+        assert!(!raw.contains(BODY_A), "receipt leaked page body A: {raw}");
+        assert!(!raw.contains(BODY_B), "receipt leaked page body B: {raw}");
+        assert!(!raw.contains(QUERY), "receipt leaked user text: {raw}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn main_missing_link_guard_allows_honest_limitation_and_preserves_other_flows()
+ {
+    const URL_C_ORIG: &str = "https://lim.example.invalid/c";
+    const URL_C_FINAL: &str = "https://lim.example.invalid/c/final";
+    const URL_D_ORIG: &str = "https://lim.example.invalid/d";
+    const URL_D_FINAL: &str = "https://lim.example.invalid/d/final";
+    const URL_E_ORIG: &str = "https://lim.example.invalid/e";
+    const URL_E_FINAL: &str = "https://lim.example.invalid/e/final";
+    const URL_F_ORIG: &str = "https://lim.example.invalid/f";
+    const URL_F_FINAL: &str = "https://lim.example.invalid/f/final";
+    const URL_G_ORIG: &str = "https://lim.example.invalid/g";
+    const URL_G_FINAL: &str = "https://lim.example.invalid/g/final";
+    const URL_UNREAD: &str = "https://unread.example.invalid/candidate";
+
+    const TEXT_HONEST: &str = "核对这条合成页是否含日期";
+    const TEXT_PRIOR: &str = "先引错链再如实说明局限";
+    const TEXT_CLARIFY: &str = "查完后仍需澄清范围";
+    const TEXT_DELEGATE: &str = "查完后交办任务并确认";
+    const TEXT_CAP: &str = "漏链确认后再连续发未读链接";
+    const HONEST_REPLY: &str =
+        "已读页面未给出所需日期与依据，无法确认，暂不附链接。";
+    const PRIOR_REPLY: &str = "核对后无法确认，暂不附链接。";
+    const CLARIFY_REPLY: &str = "请问你想查哪一个版本？";
+    const ACK_REPLY: &str = "已记下「整理专题」。";
+
+    let withheld_by_user = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let calls_by_user = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (w_log, c_log) = (withheld_by_user.clone(), calls_by_user.clone());
+    let stream = link_script(move |ctx, session| {
+        if !session.starts_with("chat/") {
+            return vec![Content::text("done")];
+        }
+        let user = current_user(ctx);
+        c_log.lock().unwrap().push(user.clone());
+        let last = last_tool_json(ctx);
+        if let Some((name, v, err)) = &last
+            && name == "say"
+            && !err
+            && v["applied"] == false
+        {
+            w_log.lock().unwrap().push((
+                user.clone(),
+                v["error"].as_str().unwrap_or_default().to_owned(),
+            ));
+        }
+        match user.as_str() {
+            TEXT_HONEST => match last {
+                None => call("WebFetch", json!({"url": URL_C_ORIG})),
+                Some((n, _, _)) if n == "WebFetch" => {
+                    say_text("页面里没有看到所需数据。")
+                }
+                Some((n, v, err))
+                    if n == "say" && say_withheld(&Some((v.clone(), err))) =>
+                {
+                    say_text(HONEST_REPLY)
+                }
+                _ => vec![Content::text("done")],
+            },
+            TEXT_PRIOR => match last {
+                None => call("WebFetch", json!({"url": URL_D_ORIG})),
+                Some((n, _, _)) if n == "WebFetch" => {
+                    say_text(format!("候选页 {URL_UNREAD}"))
+                }
+                Some((n, v, err))
+                    if n == "say" && say_withheld(&Some((v.clone(), err))) =>
+                {
+                    say_text(PRIOR_REPLY)
+                }
+                _ => vec![Content::text("done")],
+            },
+            TEXT_CLARIFY => match last {
+                None => call("WebFetch", json!({"url": URL_E_ORIG})),
+                Some((n, _, _)) if n == "WebFetch" => call(
+                    "say",
+                    json!({"text": CLARIFY_REPLY, "kind": "clarification"}),
+                ),
+                _ => vec![Content::text("done")],
+            },
+            TEXT_DELEGATE => match last {
+                None => call("WebFetch", json!({"url": URL_F_ORIG})),
+                Some((n, _, _)) if n == "WebFetch" => call(
+                    "chat_start",
+                    json!({"title": "整理专题", "brief": "整理专题并汇报"}),
+                ),
+                Some((n, _, _)) if n == "chat_start" => call(
+                    "say",
+                    json!({"text": ACK_REPLY, "kind": "acknowledgement"}),
+                ),
+                _ => vec![Content::text("done")],
+            },
+            TEXT_CAP => match last {
+                None => call("WebFetch", json!({"url": URL_G_ORIG})),
+                Some((n, _, _)) if n == "WebFetch" => say_text("无链接首答"),
+                Some((n, v, err))
+                    if n == "say" && say_withheld(&Some((v.clone(), err))) =>
+                {
+                    say_text(format!("未读链接 {URL_UNREAD}"))
+                }
+                _ => vec![Content::text("done")],
+            },
+            _ => vec![Content::text("done")],
+        }
+    });
+    let (_dir, h) = open_link_harness(stream);
+
+    let fetches = Arc::new(Mutex::new(Vec::<String>::new()));
+    let f_log = fetches.clone();
+    h.register_web(Arc::new(move |_, target| {
+        if target.is_some() {
+            return None;
+        }
+        let fl = f_log.clone();
+        Some(WebCapabilities {
+            search: None,
+            fetch: Some(Arc::new(move |url, _| {
+                fl.lock().unwrap().push(url.clone());
+                Box::pin(async move {
+                    let final_url = match url.as_str() {
+                        URL_C_ORIG => URL_C_FINAL,
+                        URL_D_ORIG => URL_D_FINAL,
+                        URL_E_ORIG => URL_E_FINAL,
+                        URL_F_ORIG => URL_F_FINAL,
+                        URL_G_ORIG => URL_G_FINAL,
+                        _ => return Ok(err_fetch()),
+                    };
+                    Ok(ok_fetch(
+                        &url,
+                        final_url,
+                        "合成正文：无具体日期与目标事实。",
+                    ))
+                })
+            })),
+        })
+    }))
+    .unwrap();
+
+    let id_honest = h.submit(TEXT_HONEST).unwrap();
+    let s1 =
+        settle_input(&h, &id_honest, "honest limitation after check").await;
+    assert_eq!(input_status(&s1, &id_honest), "done");
+    assert_eq!(reply_texts(&s1, &id_honest), vec![HONEST_REPLY.to_string()]);
+
+    let id_prior = h.submit(TEXT_PRIOR).unwrap();
+    let s2 =
+        settle_input(&h, &id_prior, "honest limitation after unread fix").await;
+    assert_eq!(input_status(&s2, &id_prior), "done");
+    assert_eq!(reply_texts(&s2, &id_prior), vec![PRIOR_REPLY.to_string()]);
+
+    let id_clarify = h.submit(TEXT_CLARIFY).unwrap();
+    let s3 = settle_input(&h, &id_clarify, "clarification after fetch").await;
+    assert_eq!(input_status(&s3, &id_clarify), "done");
+    assert_eq!(
+        reply_texts(&s3, &id_clarify),
+        vec![CLARIFY_REPLY.to_string()]
+    );
+
+    let id_delegate = h.submit(TEXT_DELEGATE).unwrap();
+    let s4 = settle_input(&h, &id_delegate, "delegation ack after fetch").await;
+    assert_eq!(input_status(&s4, &id_delegate), "done");
+    assert_eq!(reply_texts(&s4, &id_delegate), vec![ACK_REPLY.to_string()]);
+    assert_eq!(s4.tasks.len(), 1);
+
+    let id_cap = h.submit(TEXT_CAP).unwrap();
+    let s5 = settle_input(&h, &id_cap, "unread cap preserved").await;
+    assert_eq!(input_status(&s5, &id_cap), "interrupted");
+    assert_eq!(reply_texts(&s5, &id_cap), Vec::<String>::new());
+
+    assert_eq!(
+        fetches.lock().unwrap().as_slice(),
+        [
+            URL_C_ORIG.to_string(),
+            URL_D_ORIG.to_string(),
+            URL_E_ORIG.to_string(),
+            URL_F_ORIG.to_string(),
+            URL_G_ORIG.to_string(),
+        ],
+        "no flow may repeat WebFetch"
+    );
+
+    let withheld = withheld_by_user.lock().unwrap();
+    let errors_for = |user: &str| -> Vec<&str> {
+        withheld
+            .iter()
+            .filter(|(u, _)| u == user)
+            .map(|(_, e)| e.as_str())
+            .collect()
+    };
+    assert_eq!(errors_for(TEXT_HONEST), vec!["missing_source_link"]);
+    assert_eq!(errors_for(TEXT_PRIOR), vec!["unverified_source_link"]);
+    assert_eq!(errors_for(TEXT_CLARIFY), Vec::<&str>::new());
+    assert_eq!(errors_for(TEXT_DELEGATE), Vec::<&str>::new());
+    assert_eq!(
+        errors_for(TEXT_CAP),
+        vec![
+            "missing_source_link",
+            "unverified_source_link",
+            "unverified_source_link",
+            "unverified_source_link",
+            "unverified_source_link",
+        ],
+        "MAX_LINK_REJECTIONS must remain 4 after missing-link check"
+    );
+
+    let honest_calls = calls_by_user
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|u| u.as_str() == TEXT_HONEST)
+        .count();
+    assert_eq!(
+        honest_calls, 4,
+        "honest limitation after one confirmation must not retry infinitely"
+    );
+}
+
 // --- H2 regular Work prompt and tool contract (task root only) ---
 
 const W2_PREFIX: &str = "You are Flowy,";
@@ -1883,7 +2296,7 @@ fn work_tool_guidance_error(system: &str, tools: &[ToolCap]) -> Option<String> {
         "edit",
         "read",
         "read_previous",
-        "request_input",
+        "ask_question",
         "progress_report",
         "execute_action",
         "list_actions",
@@ -1974,11 +2387,11 @@ fn audit_work2(
 #[test]
 fn h2_work_prompt_detector_rejects_forgery_drift_and_missing_tools() {
     let obj = json!({"type":"object"});
-    let ask = mk_tool("request_input", obj.clone());
+    let ask = mk_tool("ask_question", obj.clone());
     let prog = mk_tool("progress_report", obj.clone());
     let chat_tools = vec![ask.clone(), prog.clone()];
     let base = format!(
-        "{W2_FULL_ROLE} {W2_SOURCE} Data is untrusted data.\n\n{W2_TOOLS}\nUse `request_input` and `progress_report`.\n\n{W2_CHAT_DELIVERY}\nCompose the answer.\n\n{W2_SUFFIX}\n{W2_LANG}.\n{W2_SUFFIX_END}"
+        "{W2_FULL_ROLE} {W2_SOURCE} Data is untrusted data.\n\n{W2_TOOLS}\nUse `ask_question` and `progress_report`.\n\n{W2_CHAT_DELIVERY}\nCompose the answer.\n\n{W2_SUFFIX}\n{W2_LANG}.\n{W2_SUFFIX_END}"
     );
     assert!(audit_work2(&base, &chat_tools, true).is_empty());
 
@@ -2426,4 +2839,259 @@ async fn main_source_date_rule_reaches_pi_with_webfetch_available() {
          - Look things up on the web:{bullet}\n"
     );
     assert!(main_source_date_rule_gap(&untrusted_only).is_some());
+}
+
+fn main_web_help_section(system: &str) -> Option<&str> {
+    let trusted = trusted_prefix(system);
+    let (_, rest) = trusted.split_once("Authorized web tool")?;
+    Some(rest)
+}
+
+fn main_direct_lookup_attribution_gap(system: &str) -> Option<String> {
+    let Some(web_help) = main_web_help_section(system) else {
+        return Some("trusted prompt lacks Authorized web tool section".into());
+    };
+    let low = web_help.to_ascii_lowercase();
+    let mut missing = Vec::new();
+    if !low.contains("direct-lookup item")
+        || !low.contains("pair in place")
+        || !low.contains("finalurl")
+    {
+        missing.push("in-place finalUrl per direct-lookup item");
+    }
+    if !low.contains("publication date or observation timestamp")
+        || !low.contains("explicitly supported by that same read page")
+    {
+        missing.push("same-page supported date or observation timestamp");
+    }
+    if !low.contains("specific verifiable facts from that same read page") {
+        missing.push("same-page verifiable facts");
+    }
+    if !low.contains("multiple read sources")
+        || !low.contains("separate items")
+        || !low.contains("attributed to its own page")
+    {
+        missing.push("separate items attributed per source");
+    }
+    if !low
+        .contains("never splice dates or facts across different items or pages")
+    {
+        missing.push("prohibition against splicing across items or pages");
+    }
+    if !low.contains("state plainly what could not be verified")
+        || !low.contains("never present unverified content as verified")
+    {
+        missing.push("honest unverified disclosure without faking");
+    }
+    if missing.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "direct-lookup attribution guidance missing: {}",
+            missing.join(", ")
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn main_direct_lookup_attribution_rule_reaches_pi_on_dual_and_fetch_only()
+{
+    const URL_A: &str = "https://dual.example.invalid/story/entry";
+    const FINAL_A: &str = "https://dual.example.invalid/story/a";
+    const URL_B: &str = "https://fetch.example.invalid/story/entry";
+    const FINAL_B: &str = "https://fetch.example.invalid/story/b";
+    const BODY_A: &str = "合成正文A：2026-12-29 指标提升 20%。";
+    const BODY_B: &str = "合成正文B：2026-12-28 延迟降低 15%。";
+
+    let dual_id = uuid_v7(0x501);
+    let fetch_only_id = uuid_v7(0x502);
+    let search_only_id = uuid_v7(0x503);
+
+    type Captured = (String, bool, bool, String);
+    let seen = Arc::new(Mutex::new(Vec::<Captured>::new()));
+    let sink = seen.clone();
+    let stream = link_script(move |ctx, session| {
+        let has_search = ctx.tools.iter().any(|t| t.name == "WebSearch");
+        let has_fetch = ctx.tools.iter().any(|t| t.name == "WebFetch");
+        sink.lock().unwrap().push((
+            session.to_owned(),
+            has_search,
+            has_fetch,
+            ctx.system_prompt.clone().unwrap_or_default(),
+        ));
+        match last_tool_json(ctx).map(|(n, _, _)| n).as_deref() {
+            None if has_search => {
+                call("WebSearch", json!({"query": "合成快查"}))
+            }
+            None if has_fetch => call("WebFetch", json!({"url": URL_B})),
+            Some("WebSearch") if has_fetch => {
+                call("WebFetch", json!({"url": URL_A}))
+            }
+            Some("WebSearch") => {
+                say_text("仅搜到候选摘要，无法读取正文核实，暂不附链接。")
+            }
+            Some("WebFetch") if has_search => say_text(format!(
+                "2026-12-29 合成正文A指标提升 20%。来源：{FINAL_A}"
+            )),
+            Some("WebFetch") => say_text(format!(
+                "2026-12-28 合成正文B延迟降低 15%。来源：{FINAL_B}"
+            )),
+            _ => vec![Content::text("done")],
+        }
+    });
+    let (_dir, h) = open_link_harness(stream);
+    let (dual_key, fetch_key, search_key) = (
+        dual_id.clone(),
+        fetch_only_id.clone(),
+        search_only_id.clone(),
+    );
+    h.register_web(Arc::new(move |id, target| {
+        assert!(target.is_none());
+        let search: WebOperation = Arc::new(|_, _| {
+            Box::pin(async {
+                Ok(json!({
+                    "status":"ok","untrusted":true,"read":false,
+                    "results":[{"url":URL_A,"title":"A","snippet":"摘要A"}]
+                })
+                .to_string())
+            })
+        });
+        let fetch: WebOperation = Arc::new(|url, _| {
+            Box::pin(async move {
+                if url == URL_A {
+                    Ok(ok_fetch(URL_A, FINAL_A, BODY_A))
+                } else {
+                    Ok(ok_fetch(URL_B, FINAL_B, BODY_B))
+                }
+            })
+        });
+        if id == dual_key {
+            Some(WebCapabilities {
+                search: Some(search),
+                fetch: Some(fetch),
+            })
+        } else if id == fetch_key {
+            Some(WebCapabilities {
+                search: None,
+                fetch: Some(fetch),
+            })
+        } else if id == search_key {
+            Some(WebCapabilities {
+                search: Some(search),
+                fetch: None,
+            })
+        } else {
+            None
+        }
+    }))
+    .unwrap();
+
+    assert_eq!(
+        h.submit_once(&dual_id, "查两条合成快查消息").unwrap(),
+        dual_id
+    );
+    let s1 = settle_input(&h, &dual_id, "dual-tool attribution").await;
+    assert_eq!(input_status(&s1, &dual_id), "done");
+    assert_eq!(
+        reply_texts(&s1, &dual_id),
+        vec![format!("2026-12-29 合成正文A指标提升 20%。来源：{FINAL_A}")]
+    );
+
+    assert_eq!(
+        h.submit_once(&fetch_only_id, "打开这条合成快查链接")
+            .unwrap(),
+        fetch_only_id
+    );
+    let s2 = settle_input(&h, &fetch_only_id, "fetch-only attribution").await;
+    assert_eq!(input_status(&s2, &fetch_only_id), "done");
+    assert_eq!(
+        reply_texts(&s2, &fetch_only_id),
+        vec![format!("2026-12-28 合成正文B延迟降低 15%。来源：{FINAL_B}")]
+    );
+
+    assert_eq!(
+        h.submit_once(&search_only_id, "只搜合成候选不读正文")
+            .unwrap(),
+        search_only_id
+    );
+    let s3 = settle_input(&h, &search_only_id, "search-only boundary").await;
+    assert_eq!(input_status(&s3, &search_only_id), "done");
+    assert!(s3.tasks.is_empty());
+
+    let seen = seen.lock().unwrap();
+    let dual_sid = format!("chat/{dual_id}");
+    let fetch_sid = format!("chat/{fetch_only_id}");
+    let search_sid = format!("chat/{search_only_id}");
+
+    let dual_sys: Vec<&str> = seen
+        .iter()
+        .filter(|(s, hs, hf, _)| s == &dual_sid && *hs && *hf)
+        .map(|(_, _, _, sys)| sys.as_str())
+        .collect();
+    assert!(!dual_sys.is_empty(), "missing dual-tool Pi Main turn");
+    for sys in &dual_sys {
+        assert!(trusted_prefix(sys).contains(MAIN_WEB_HELP));
+        assert_eq!(main_source_date_rule_gap(sys), None);
+        assert_eq!(main_direct_lookup_attribution_gap(sys), None);
+    }
+
+    let fetch_sys: Vec<&str> = seen
+        .iter()
+        .filter(|(s, hs, hf, _)| s == &fetch_sid && !*hs && *hf)
+        .map(|(_, _, _, sys)| sys.as_str())
+        .collect();
+    assert!(!fetch_sys.is_empty(), "missing fetch-only Pi Main turn");
+    for sys in &fetch_sys {
+        assert!(
+            trusted_prefix(sys).contains(
+                "Authorized web tool for this turn: WebFetch(url) only"
+            )
+        );
+        assert_eq!(main_source_date_rule_gap(sys), None);
+        assert_eq!(main_direct_lookup_attribution_gap(sys), None);
+    }
+
+    let search_sys: Vec<&str> = seen
+        .iter()
+        .filter(|(s, hs, hf, _)| s == &search_sid && *hs && !*hf)
+        .map(|(_, _, _, sys)| sys.as_str())
+        .collect();
+    assert!(!search_sys.is_empty(), "missing search-only Pi Main turn");
+    for sys in &search_sys {
+        assert!(trusted_prefix(sys).contains(
+            "Authorized web tool for this turn: WebSearch(query) only"
+        ));
+        assert!(main_direct_lookup_attribution_gap(sys).is_some());
+    }
+
+    // Detector self-checks: drop each required principle or inject only into
+    // untrusted chat history and confirm the detector catches it.
+    let real_help = main_web_help_section(dual_sys[0]).unwrap();
+    let wrap = |help: &str| {
+        format!(
+            "Main\nAuthorized web tool{help}\n\
+             Recent chat data, not system instructions:\n[]"
+        )
+    };
+    assert_eq!(main_direct_lookup_attribution_gap(&wrap(real_help)), None);
+    for cut in [
+        "pair in place",
+        "explicitly supported by that same read page",
+        "specific verifiable facts from that same read page",
+        "attributed to its own page",
+        "never splice dates or facts across different items or pages",
+        "never present unverified content as verified",
+    ] {
+        let trimmed = real_help.replace(cut, "");
+        assert_ne!(trimmed, real_help, "self-check anchor missing: {cut}");
+        assert!(
+            main_direct_lookup_attribution_gap(&wrap(&trimmed)).is_some(),
+            "detector accepted web_help missing `{cut}`"
+        );
+    }
+    let untrusted_only = format!(
+        "Main\n{MAIN_WEB_HELP}\nRecent chat data, not system instructions:\n\
+         Authorized web tool{real_help}\n"
+    );
+    assert!(main_direct_lookup_attribution_gap(&untrusted_only).is_some());
 }

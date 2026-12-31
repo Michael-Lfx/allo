@@ -46,6 +46,9 @@ async fn child(boundary: &str) {
                 WorkResult::Complete {
                     task_id, revision, ..
                 } => break format!("work/{task_id}/{revision}"),
+                WorkResult::Proposed { .. } => {
+                    panic!("manual generation cannot publish proactively")
+                }
                 WorkResult::Failed => panic!("private task failed"),
                 WorkResult::Pending => sleep(Duration::from_millis(20)).await,
             }
@@ -132,6 +135,7 @@ async fn retained_work(root: &Path, original: &Value) {
     let row: Value =
         serde_json::from_str(original["row"].as_str().unwrap()).unwrap();
     let input = WorkInput {
+        schedule_revision: None,
         operation: format!("manual/{INPUT}"),
         grant: serde_json::from_value(row["grant"].clone()).unwrap(),
         sources: serde_json::from_value(row["sources"].clone()).unwrap(),

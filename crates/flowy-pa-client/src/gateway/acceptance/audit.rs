@@ -347,3 +347,116 @@ fn a_missing_call_is_distinct_from_a_verified_charge_and_from_a_conflicting_repl
     usage.credits_consumed = Some(0);
     assert_eq!(state(&id, route, &usage), "unknown");
 }
+
+// A rejected call is never a successful completion. A failed receipt can
+// independently settle its cost when all scope and amount fields agree.
+fn rejected_receipt(
+    usage: &TurnCreditUsage,
+    turn: &str,
+    route: &str,
+) -> Option<i64> {
+    let [row] = usage.calls.as_slice() else {
+        return None;
+    };
+    (usage.turn_id == turn
+        && row.chat_id > 0
+        && usage.call_count == Some(1)
+        && matches_receipt(route, &row.model_name)
+        && matches!(
+            row.call_status.to_ascii_lowercase().as_str(),
+            "failed" | "fail" | "error" | "rejected"
+        )
+        && row.prompt_tokens == Some(0)
+        && row.completion_tokens == Some(0)
+        && row.credit_consumed == Some(0)
+        && usage.credits_consumed == Some(0))
+    .then_some(row.chat_id)
+}
+
+#[test]
+fn rejected_receipt_requires_explicit_failure_and_zero_amounts() {
+    let mut usage = TurnCreditUsage {
+        turn_id: "t".into(),
+        call_count: Some(1),
+        credits_consumed: Some(0),
+        calls: vec![flowy_account::TurnCreditUsageCall {
+            chat_id: 5,
+            model_name: ROUTE.into(),
+            prompt_tokens: Some(0),
+            completion_tokens: Some(0),
+            credit_consumed: Some(0),
+            call_status: "FAILED".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(rejected_receipt(&usage, "t", ROUTE), Some(5));
+    assert!(reconcile("t", &usage, ROUTE).is_none());
+    assert!(rejected_receipt(&usage, "wrong", ROUTE).is_none());
+    assert!(rejected_receipt(&usage, "t", "wrong").is_none());
+    usage.calls[0].prompt_tokens = None;
+    assert!(rejected_receipt(&usage, "t", ROUTE).is_none());
+    usage.calls[0].prompt_tokens = Some(0);
+    usage.calls[0].call_status = "pending".into();
+    assert!(rejected_receipt(&usage, "t", ROUTE).is_none());
+    usage.calls.clear();
+    assert!(rejected_receipt(&usage, "t", ROUTE).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Read-only billing audit of an explicitly scoped closed Work trial"]
+async fn live_work_audit() -> Check<()> {
+    let trial = scoped_key("FLOWY_PA_TRIAL")?;
+    let task = scoped_key("FLOWY_PA_TASK")?;
+    let revision = std::env::var("FLOWY_PA_REVISION")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|r| *r > 0)
+        .ok_or("invalid revision")?;
+    let channel = format!("work/{task}/{revision}");
+    let turns = std::env::var("FLOWY_PA_TURNS")
+        .map_err(|_| "original turns required")?
+        .split(',')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if turns.is_empty() || !valid_receipt_list(&turns) {
+        return Err("invalid original scope");
+    }
+    let (ipc, epoch) = Window::signed("audit").await?;
+    tokio::task::spawn_blocking(move||{
+        let gate=&ipc.gate;
+        let id=epoch.as_str().ok_or("epoch")?;
+        let root=gate.store.root().join(trial);
+        flowy_platform::persistence::ensure_no_symlink_components(&root).map_err(|_|"invalid workspace")?;
+        let owner=owner_key(gate.authorized(id).map_err(|_|"session changed")?.user_id.filter(|v|*v>0).ok_or("unknown account")?);
+        let authorize=||->Check<Session>{
+            let s=gate.authorized(id).map_err(|_|"session changed")?;
+            if s.user_id.map(owner_key).as_ref()!=Some(&owner)||gate.running(id).map_err(|_|"changed")?.is_some(){return Err("changed owner");}
+            Ok(s)
+        };
+        let read=||{
+            authorize()?;
+            Harness::read_closed_attempts(&root,"local-workspace",&owner,&channel).map_err(|_|"unavailable attempt history")
+        };
+        let attempts=read()?;
+        if attempts.len()!=turns.len()||!attempts.iter().zip(&turns).all(|(a,k)|a.turn_id==*k && a.owner==owner && a.session==channel && a.reserved_at_ms>0 && CLOUD_ROUTES.contains(&a.route.as_str())){return Err("changed attempts");}
+        let mut calls=HashSet::new();
+        let mut rejected=0usize;
+        let mut points=0i64;
+        for a in &attempts{
+            let usage=gate.auth.credits_usage_by_turn(&authorize()?.access_token,&a.turn_id).map_err(|e|e.key())?;
+            authorize()?;
+            let call=if let Some(v)=reconcile(&a.turn_id,&usage,&a.route){
+                points=points.checked_add(v[0]).ok_or("invalid amount")?;
+                usage.calls[0].chat_id
+            }else if let Some(call)=rejected_receipt(&usage,&a.turn_id,&a.route){
+                rejected+=1;
+                call
+            }else{return Err("unconfirmed work receipt");};
+            if !calls.insert(call){return Err("duplicate receipt");}
+        }
+        if read()?!=attempts{return Err("changed attempts");}
+        println!("work_audit {}",json!({"attempts":calls.len(),"rejected":rejected,"points":points,"closed":true}));
+        Ok(())
+    }).await.map_err(|_|"interrupted audit")?
+}

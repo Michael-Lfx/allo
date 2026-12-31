@@ -21,11 +21,14 @@ fn tool_result_json(ctx: &Context) -> (String, Value) {
 }
 
 fn assert_chat_tools(ctx: &Context, web: bool) {
-    assert!(ctx.tools.iter().any(|t| t.name == "request_input"));
+    assert!(ctx.tools.iter().any(|t| t.name == "ask_question"));
     assert!(ctx.tools.iter().any(|t| t.name == "progress_report"));
     for t in &ctx.tools {
-        let ok = matches!(t.name.as_str(), "request_input" | "progress_report")
-            || (web && matches!(t.name.as_str(), "WebSearch" | "WebFetch"));
+        let ok = matches!(
+            t.name.as_str(),
+            "ask_question" | "progress_report" | "TodoWrite" | "show_card"
+        ) || (web
+            && matches!(t.name.as_str(), "WebSearch" | "WebFetch"));
         assert!(ok, "unexpected tool {} on chat-only work", t.name);
     }
 }
@@ -671,7 +674,11 @@ async fn cross_input_quotes_and_neutral_edits_cannot_borrow_or_widen_scope() {
                     }
                 }
                 ("把咖啡那项再精简一句。", None) => {
-                    Content::tool_call("find-b", "chat_list", json!({}))
+                    Content::tool_call(
+                        "find-b",
+                        "chat_list",
+                        json!({"includeEnded": true}),
+                    )
                 }
                 ("把咖啡那项再精简一句。", Some("chat_list")) => {
                     let raw = Content::text_only(
@@ -686,7 +693,7 @@ async fn cross_input_quotes_and_neutral_edits_cannot_borrow_or_widen_scope() {
                     Content::tool_call(
                         "widen-send",
                         "chat_send",
-                        json!({"task":b["id"],"message":"把结论精简为一句。","deliver_as_file":true}),
+                        json!({"chatId":b["id"],"text":"把结论精简为一句。","deliver_as_file":true}),
                     )
                 }
                 ("把咖啡那项再精简一句。", Some("chat_send")) => {
@@ -723,7 +730,7 @@ async fn cross_input_quotes_and_neutral_edits_cannot_borrow_or_widen_scope() {
                             Content::tool_call(
                                 "neutral-send",
                                 "chat_send",
-                                json!({"task":b["id"],"message":"把结论精简为一句。"}),
+                                json!({"chatId":b["id"],"text":"把结论精简为一句。"}),
                             )
                         } else {
                             Content::tool_call(
@@ -1027,7 +1034,7 @@ async fn omitted_deliver_as_file_refused_and_corrected_without_duplicate_or_chat
                             Content::tool_call(
                                 "redo-doc",
                                 "chat_send",
-                                json!({"task":event["task"],"document_for":update["for_input"],"message":"按本次要求导出 PDF 文件"}),
+                                json!({"chatId":event["task"],"document_for":update["for_input"],"text":"按本次要求导出 PDF 文件"}),
                             )
                         } else {
                             Content::text("format unresolved")
@@ -1071,7 +1078,7 @@ async fn omitted_deliver_as_file_refused_and_corrected_without_duplicate_or_chat
                         None => Content::tool_call(
                             "list-pdf",
                             "chat_list",
-                            json!({}),
+                            json!({"includeEnded": true}),
                         ),
                         Some("list-pdf") => {
                             let tid = list_ids(ctx);
@@ -1079,7 +1086,7 @@ async fn omitted_deliver_as_file_refused_and_corrected_without_duplicate_or_chat
                             Content::tool_call(
                                 "omit-file",
                                 "chat_send",
-                                json!({"task":tid,"message":relay_brief}),
+                                json!({"chatId":tid,"text":relay_brief}),
                             )
                         }
                         Some("omit-file") => {
@@ -1096,7 +1103,7 @@ async fn omitted_deliver_as_file_refused_and_corrected_without_duplicate_or_chat
                                 Content::tool_call(
                                     "fix-file",
                                     "chat_send",
-                                    json!({"task":tid,"message":relay_brief,"deliver_as_file":true}),
+                                    json!({"chatId":tid,"text":relay_brief,"deliver_as_file":true}),
                                 )
                             } else {
                                 Content::tool_call(
@@ -1131,7 +1138,7 @@ async fn omitted_deliver_as_file_refused_and_corrected_without_duplicate_or_chat
                             Content::tool_call(
                                 "neutral-send",
                                 "chat_send",
-                                json!({"task":tid,"message":NEUTRAL_RELAY}),
+                                json!({"chatId":tid,"text":NEUTRAL_RELAY}),
                             )
                         }
                         Some("neutral-send") => {
@@ -1488,7 +1495,7 @@ async fn conservative_delivery_guards_and_duplicate_update_conflict_at_public_bo
                     None => Content::tool_call(
                         "mixed-send",
                         "chat_send",
-                        json!({"task":tid,"message":"只在主聊回复","reply_in_chat":"只在主聊回复"}),
+                        json!({"chatId":tid,"text":"只在主聊回复","reply_in_chat":"只在主聊回复"}),
                     ),
                     Some("chat_send") => {
                         let is_err = last_tool(ctx).unwrap().is_error;
@@ -1511,7 +1518,7 @@ async fn conservative_delivery_guards_and_duplicate_update_conflict_at_public_bo
                     None => Content::tool_call(
                         "withdraw-send",
                         "chat_send",
-                        json!({"task":tid,"message":"把第三点改短。"}),
+                        json!({"chatId":tid,"text":"把第三点改短。"}),
                     ),
                     Some("chat_send") => {
                         let is_err = last_tool(ctx).unwrap().is_error;
@@ -1534,7 +1541,7 @@ async fn conservative_delivery_guards_and_duplicate_update_conflict_at_public_bo
                     None => Content::tool_call(
                         "omit-save",
                         "chat_send",
-                        json!({"task":tid,"message":"把比较结果保存成 PDF"}),
+                        json!({"chatId":tid,"text":"把比较结果保存成 PDF"}),
                     ),
                     Some("omit-save") => {
                         let is_err = last_tool(ctx).unwrap().is_error;
@@ -1546,13 +1553,13 @@ async fn conservative_delivery_guards_and_duplicate_update_conflict_at_public_bo
                         Content::tool_call(
                             "explicit-save",
                             "chat_send",
-                            json!({"task":tid,"message":"把比较结果保存成 PDF","deliver_as_file":true}),
+                            json!({"chatId":tid,"text":"把比较结果保存成 PDF","deliver_as_file":true}),
                         )
                     }
                     Some("explicit-save") => Content::tool_call(
                         "conflict-resend",
                         "chat_send",
-                        json!({"task":tid,"message":"把比较结果保存成 PDF"}),
+                        json!({"chatId":tid,"text":"把比较结果保存成 PDF"}),
                     ),
                     Some("conflict-resend") => {
                         let is_err = last_tool(ctx).unwrap().is_error;
@@ -1564,7 +1571,7 @@ async fn conservative_delivery_guards_and_duplicate_update_conflict_at_public_bo
                         Content::tool_call(
                             "same-resend",
                             "chat_send",
-                            json!({"task":tid,"message":"把比较结果保存成 PDF","deliver_as_file":true}),
+                            json!({"chatId":tid,"text":"把比较结果保存成 PDF","deliver_as_file":true}),
                         )
                     }
                     Some("same-resend") => {

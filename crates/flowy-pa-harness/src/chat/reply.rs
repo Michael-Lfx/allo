@@ -590,7 +590,7 @@ fn verify_scope(
     Ok(goal_text.to_owned())
 }
 
-fn verify_document_update(text: &str) -> Outcome<String> {
+pub(crate) fn verify_document_update(text: &str) -> Outcome<String> {
     let audit = audit_text(text);
     if audit.has_file_evidence()
         && let Some(clause) = audit.first_file_clause
@@ -880,8 +880,8 @@ impl Store {
         let text: Option<String> = self.db.query_row(
             "SELECT json_extract(body,'$.text') FROM chat_message
              WHERE parent IN (SELECT value FROM json_each(?)) AND json_extract(body,'$.task_id')=?
-             AND json_extract(body,'$.origin')='work' AND json_extract(body,'$.turn_id') IS NOT NULL
-             AND json_extract(body,'$.wait_id') IS NULL ORDER BY rowid DESC LIMIT 1",
+             AND json_extract(body,'$.origin')='work' AND json_extract(body,'$.wait_id') IS NULL
+             ORDER BY rowid DESC LIMIT 1",
             [serde_json::to_string(&parents).map_err(super::err)?,task.id.clone()],
             |row|row.get(0)
         ).optional().map_err(super::err)?;
@@ -892,7 +892,7 @@ impl Store {
         }))
     }
 
-    pub(crate) fn publish_answer(&mut self, task: &Task) -> Outcome<()> {
+    fn build_work_answer(&self, task: &Task) -> Outcome<(Message, bool)> {
         let (turn, answer) = task.chat_result()?;
         let source = self
             .message(task.target())?
@@ -906,13 +906,31 @@ impl Store {
             Message::publication(Some(task.target()), "work", answer, vec![]);
         work.task_id = Some(task.id.clone());
         work.turn_id = Some(turn.into());
-        if source.task_id.is_some() {
+        Ok((work, source.task_id.is_some()))
+    }
+
+    pub(crate) fn publish_answer(&mut self, task: &Task) -> Outcome<()> {
+        let (work, task_only) = self.build_work_answer(task)?;
+        if task_only {
             return self.deliver(task, &work);
         }
-        let mut main =
-            Message::publication(Some(task.target()), "report", answer, vec![]);
+        let mut main = Message::publication(
+            Some(task.target()),
+            "report",
+            &work.text,
+            vec![],
+        );
         main.turn_id = work.turn_id.clone();
         self.publish(task, &main, Some(&work))
+    }
+
+    /// Persist a silent `when_it_matters` scheduled run result on the original
+    /// task without posting a main-chat report message or treating it as a
+    /// published delivery.
+    pub(crate) fn record_silent_answer(&mut self, task: &Task) -> Outcome<()> {
+        let (mut work, _) = self.build_work_answer(task)?;
+        work.turn_id = None;
+        self.deliver(task, &work)
     }
 }
 

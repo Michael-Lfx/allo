@@ -722,6 +722,13 @@ fn check_page(kind: RoundKind, page: &FetchedPage) -> (bool, bool) {
     }
 }
 
+fn has_promise_phrase(body: &str) -> bool {
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    PROMISE_PHRASES
+        .split_whitespace()
+        .any(|p| compact.contains(p))
+}
+
 fn check_reply_against_page(
     kind: RoundKind,
     page: &FetchedPage,
@@ -732,10 +739,7 @@ fn check_reply_against_page(
     let link = urls.iter().any(|u| u == &page.final_url)
         && !urls.iter().any(|u| seen.urls.contains(u));
     let body = strip_urls(reply);
-    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-    let promise_only = PROMISE_PHRASES
-        .split_whitespace()
-        .any(|p| compact.contains(p));
+    let promise_only = has_promise_phrase(&body);
     let (grounded, fresh) = if let Some((zh, en)) = kind.weather_city() {
         let p_temps = extract_temperatures(&page.text);
         let grounded = has_any_term(&body, zh, en)
@@ -801,6 +805,10 @@ struct RoundReport {
     observed_link_match: bool,
     reply_grounded: bool,
     reply_fresh: bool,
+    reply_link_grounded: bool,
+    reply_link_fresh: bool,
+    reply_link_grounded_fresh: bool,
+    reply_promise_hit: bool,
     reply_together: bool,
     turns: usize,
     tasks: usize,
@@ -827,6 +835,9 @@ fn evaluate_round(
         stable: obs.stable,
         reply: !main_replies.is_empty() && !has_non_main,
         reply_count: main_replies.len(),
+        reply_promise_hit: main_replies
+            .iter()
+            .any(|reply| has_promise_phrase(&strip_urls(reply))),
         turns: obs.turn_count,
         tasks: obs.tasks_total,
         ..RoundReport::default()
@@ -889,6 +900,10 @@ fn evaluate_round(
             r.reply_link |= rc.link;
             r.reply_grounded |= rc.grounded;
             r.reply_fresh |= rc.fresh;
+            r.reply_link_grounded |= rc.link && rc.grounded;
+            r.reply_link_fresh |= rc.link && rc.fresh;
+            r.reply_link_grounded_fresh |= rc.link && rc.grounded && rc.fresh;
+            r.reply_promise_hit |= rc.promise_only;
             r.reply_together |=
                 rc.link && rc.grounded && rc.fresh && !rc.promise_only;
         }
@@ -1648,6 +1663,144 @@ mod tests {
         assert!(r.reply_grounded);
         let v = assert_diag(&r, "reply_checked", true);
         assert_eq!(v["observed_link_match"], json!(true));
+    }
+
+    #[test]
+    fn diagnoses_cross_page_stitching_vs_same_page_promise_hit() {
+        let init = initial_checks();
+        for key in [
+            "r3_reply_link_grounded",
+            "r3_reply_link_fresh",
+            "r3_reply_link_grounded_fresh",
+            "r3_reply_promise_hit",
+        ] {
+            assert_eq!(init[key], json!(false), "{key}");
+        }
+        let page_a = format!("2026年12月29日，{AI_BODY}");
+        let page_b = "December 28, 2026 - DeepGrid Labs releases Pulse-2B open-weight speech recognition transformer cutting edge inference latency by 35%.";
+        let b_fact = "DeepGrid Labs 发布 Pulse-2B 开源语音识别模型，将端侧推理延迟降低 35%。";
+        let ev = vec![
+            search_turn("AI新闻", &[AI_URL, EN_URL]),
+            fetch_turn(AI_URL, &page_a),
+            fetch_turn(EN_URL, page_b),
+        ];
+
+        // A URL + A facts + B date: split across pages, no same-page triple.
+        let a_link_facts_b_date = eval(
+            AiNews,
+            &ev,
+            &format!("2026年12月28日，{AI_BODY}来源：{AI_URL}"),
+        );
+        assert!(
+            !a_link_facts_b_date.ok
+                && a_link_facts_b_date.reply_checked
+                && a_link_facts_b_date.reply_link
+                && a_link_facts_b_date.reply_grounded
+                && a_link_facts_b_date.reply_fresh
+                && !a_link_facts_b_date.reply_together
+        );
+        assert!(
+            a_link_facts_b_date.reply_link_grounded
+                && !a_link_facts_b_date.reply_link_fresh
+                && !a_link_facts_b_date.reply_link_grounded_fresh
+                && !a_link_facts_b_date.reply_promise_hit
+        );
+
+        // A URL + A date + B facts: split across pages, no same-page triple.
+        let a_link_date_b_facts = eval(
+            AiNews,
+            &ev,
+            &format!("2026年12月29日，{b_fact}来源：{AI_URL}"),
+        );
+        assert!(
+            !a_link_date_b_facts.ok
+                && a_link_date_b_facts.reply_checked
+                && a_link_date_b_facts.reply_link
+                && a_link_date_b_facts.reply_grounded
+                && a_link_date_b_facts.reply_fresh
+                && !a_link_date_b_facts.reply_together
+        );
+        assert!(
+            !a_link_date_b_facts.reply_link_grounded
+                && a_link_date_b_facts.reply_link_fresh
+                && !a_link_date_b_facts.reply_link_grounded_fresh
+                && !a_link_date_b_facts.reply_promise_hit
+        );
+
+        // A URL + B facts + B date: link and content belong to different pages.
+        let a_link_b_both = eval(
+            AiNews,
+            &ev,
+            &format!("2026年12月28日，{b_fact}来源：{AI_URL}"),
+        );
+        assert!(
+            !a_link_b_both.ok
+                && a_link_b_both.reply_checked
+                && a_link_b_both.reply_link
+                && a_link_b_both.reply_grounded
+                && a_link_b_both.reply_fresh
+                && !a_link_b_both.reply_together
+        );
+        assert!(
+            !a_link_b_both.reply_link_grounded
+                && !a_link_b_both.reply_link_fresh
+                && !a_link_b_both.reply_link_grounded_fresh
+                && !a_link_b_both.reply_promise_hit
+        );
+
+        // Same page satisfies link + facts + date, but hits a promise phrase.
+        let same_page_promise = eval(
+            AiNews,
+            &ev,
+            &format!(
+                "2026年12月29日，{AI_BODY}来源：{AI_URL}。稍后发给您更完整整理。"
+            ),
+        );
+        assert!(
+            !same_page_promise.ok
+                && same_page_promise.reply_checked
+                && same_page_promise.reply_link
+                && same_page_promise.reply_grounded
+                && same_page_promise.reply_fresh
+                && !same_page_promise.reply_together
+        );
+        assert!(
+            same_page_promise.reply_link_grounded
+                && same_page_promise.reply_link_fresh
+                && same_page_promise.reply_link_grounded_fresh
+                && same_page_promise.reply_promise_hit
+        );
+        let serialized = serde_json::to_value(&same_page_promise).unwrap();
+        assert!(
+            serialized
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|v| v.is_boolean() || v.is_u64())
+        );
+        let raw = serialized.to_string();
+        for secret in
+            ["http", "news.example.org", "Orion", "DeepGrid", "稍后发给"]
+        {
+            assert!(!raw.contains(secret), "{secret}");
+        }
+
+        // Separate properly attributed items per source pass cleanly.
+        let separated_pass = eval(
+            AiNews,
+            &ev,
+            &format!(
+                "- 2026年12月29日，{AI_BODY}来源：{AI_URL}\n- 2026年12月28日，{b_fact}来源：{EN_URL}"
+            ),
+        );
+        assert!(
+            separated_pass.ok
+                && separated_pass.reply_together
+                && separated_pass.reply_link_grounded
+                && separated_pass.reply_link_fresh
+                && separated_pass.reply_link_grounded_fresh
+                && !separated_pass.reply_promise_hit
+        );
     }
 
     #[test]

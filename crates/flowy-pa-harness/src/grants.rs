@@ -30,6 +30,86 @@ pub type WorkResolver = Arc<
         + Sync,
 >;
 
+/// Read-only snapshot of exact enabled work model IDs currently available in
+/// memory for this account binding. Never performs I/O or acquires the store lock.
+pub type WorkModelCatalog = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
+/// Resolves one work revision's model and bound stream. When `exact_model` is
+/// `Some(id)`, the resolver must pin strictly to that exact enabled model ID
+/// without falling back to defaults.
+pub type ExactWorkResolver = Arc<
+    dyn Fn(
+            &str,
+            u64,
+            Depth,
+            Option<&str>,
+        ) -> Outcome<(rpi_ai::Model, rpi_agent::StreamFn)>
+        + Send
+        + Sync,
+>;
+
+/// Combined work routing registration bound once per workspace lifetime.
+#[derive(Clone)]
+pub struct WorkRouting {
+    pub catalog: WorkModelCatalog,
+    pub resolve: ExactWorkResolver,
+}
+
+pub(crate) fn valid_exact_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.trim() == id
+        && !id.eq_ignore_ascii_case("auto")
+        && !id.eq_ignore_ascii_case("aipc-auto")
+        && !id.eq_ignore_ascii_case("default")
+        && !id.eq_ignore_ascii_case("local")
+        && !id.eq_ignore_ascii_case("flowy-workspace")
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+        })
+        && id.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+impl Inner {
+    /// Read the currently enabled exact model IDs from memory. Callers must
+    /// never hold the SQLite store lock while invoking this callback.
+    pub(crate) fn available_work_models(&self) -> Vec<String> {
+        let Some(routing) = self.resolve_work.get() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for id in (routing.catalog)() {
+            if valid_exact_model_id(&id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    pub(crate) fn resolve_work_route(
+        &self,
+        task: &Task,
+        revision: u64,
+        depth: Depth,
+    ) -> Outcome<(rpi_ai::Model, rpi_agent::StreamFn)> {
+        let exact = task.exact_model();
+        if let Some(id) = exact
+            && !valid_exact_model_id(id)
+        {
+            return Err("invalid saved exact model id".into());
+        }
+        if let Some(routing) = self.resolve_work.get() {
+            (routing.resolve)(&task.id, revision, depth, exact)
+        } else if exact.is_some() {
+            Err("explicit model selection requires a work resolver".into())
+        } else if task.is_application() {
+            Err("application work unavailable".into())
+        } else {
+            Ok((self.model.clone(), self.stream.clone()))
+        }
+    }
+}
+
 /// One authorized parameterized web operation (`WebSearch` query or `WebFetch`
 /// URL). The client checks current authorization, input scope, and cancellation
 /// before sending and again before returning evidence.
@@ -97,6 +177,21 @@ impl Pending {
             && self.name == grant.name
             && self.request.task_id == task.id
             && self.request.revision == task.revision
+    }
+
+    /// Read-only authorization probe for an existing pending approval wait.
+    /// Callers must release the store lock first and never execute here.
+    pub(crate) fn authorization_active(
+        &self,
+        host: &Inner,
+        task: &Task,
+        wait_id: &str,
+    ) -> bool {
+        !host.cancel.is_cancelled()
+            && self.request.wait_id == wait_id
+            && host.action.get().is_some_and(|grant| {
+                self.matches(task, grant) && (grant.authorize)(&self.request)
+            })
     }
 
     pub(super) fn approve(
@@ -173,6 +268,7 @@ pub(super) fn propose(
     task.status = "waiting".into();
     db.save(&task)?;
     token.cancel();
+    super::concierge::notify_wait(host, &task);
     Ok(serde_json::json!({"status":"waiting"}).to_string())
 }
 
@@ -227,11 +323,23 @@ pub(super) fn execute(
 }
 
 impl Harness {
-    pub fn register_work_resolver(&self, resolve: WorkResolver) -> Outcome<()> {
+    pub fn register_work_routing(&self, routing: WorkRouting) -> Outcome<()> {
         self.inner
             .resolve_work
-            .set(resolve)
+            .set(routing)
             .map_err(|_| "work resolver already installed".into())
+    }
+
+    pub fn register_work_resolver(&self, resolve: WorkResolver) -> Outcome<()> {
+        self.register_work_routing(WorkRouting {
+            catalog: Arc::new(Vec::new),
+            resolve: Arc::new(move |task, revision, depth, exact_model| {
+                if exact_model.is_some() {
+                    return Err("explicit model selection unavailable".into());
+                }
+                resolve(task, revision, depth)
+            }),
+        })
     }
 
     pub fn register_web(&self, resolve: WebResolver) -> Outcome<()> {

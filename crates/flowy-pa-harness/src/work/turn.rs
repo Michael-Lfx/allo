@@ -82,22 +82,59 @@ impl WorkTurn {
         {
             return None;
         }
-        let stream = if let Some(resolve) = host.resolve_work.get() {
-            let (model, stream) = resolve(key, next.revision, depth).ok()?;
+        if !matches!(crate::skills::work_input(&host, &next), Ok(None)) {
+            return None;
+        }
+        let exact = next.exact_model();
+        if exact.is_some_and(|id| id != original.id.as_str()) {
+            return None;
+        }
+        let stream = if let Some(routing) = host.resolve_work.get() {
+            let (model, stream) =
+                (routing.resolve)(key, next.revision, depth, exact).ok()?;
             if model != *original {
                 return None;
             }
             stream
+        } else if exact.is_some() {
+            return None;
         } else {
             host.stream.clone()
         };
         let turn = self.clone();
         let owner = inner.clone();
+        let mut next_tools = tools(inner, &next, false, None);
+        crate::skills::install(
+            inner,
+            crate::SkillRole::Work,
+            Some((key, next.revision)),
+            &mut next_tools,
+        );
+        if !next.is_scheduled_revision() {
+            crate::commands::install(
+                inner,
+                key,
+                Some(next.revision),
+                None,
+                &mut next_tools,
+            );
+        }
+        crate::wake::work_tools(inner, &next, &mut next_tools);
+        let reads = crate::actions::work::bind(inner, &next, &mut next_tools);
+        crate::children::install(
+            reads,
+            inner,
+            &next,
+            &self.id,
+            original,
+            &stream,
+            &mut next_tools,
+        );
         Some(pi::Update {
             text: next.requests.last()?.brief.clone(),
             stream,
             session: format!("work/{key}/{}", next.revision),
-            tools: tools(inner, &next, false, None),
+            tools: next_tools,
             take: Box::new(move || {
                 let host = live(&owner)?;
                 let mut db = host.store()?;

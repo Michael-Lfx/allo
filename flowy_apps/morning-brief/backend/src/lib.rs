@@ -12,6 +12,7 @@ pub trait Records {
 }
 
 use serde::{Deserialize, Serialize};
+pub mod publication;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Action {
@@ -98,7 +99,7 @@ pub fn history(
                 .map_err(|_| "invalid brief".to_owned())?;
             if brief.message_id.is_empty()
                 || brief.period.is_empty()
-                || render(&brief.sources)? != brief.text
+                || !run::matches_history(rows, &brief)?
             {
                 return Err("invalid brief".to_owned());
             }

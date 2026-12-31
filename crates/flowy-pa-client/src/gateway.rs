@@ -15,7 +15,7 @@ use flowy_account::{
 };
 use flowy_pa_harness::{
     AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef, Harness,
-    WorkResolver,
+    WorkRouting,
 };
 use rpi_agent::StreamFn;
 use rpi_ai::{
@@ -363,6 +363,19 @@ struct Turn {
 
 // Never refund a transport failure. Keep all probe evidence; a long-running
 // desktop binding retains only the most recent attempts, not a lifetime quota.
+fn matches_work_session(target: &str, id: &str) -> bool {
+    if target == id {
+        return true;
+    }
+    id.strip_prefix(target)
+        .and_then(|s| s.strip_prefix("/child/"))
+        .is_some_and(|suffix| {
+            uuid::Uuid::parse_str(suffix).is_ok_and(|v| {
+                v.get_version_num() == 7 && v.to_string() == suffix
+            })
+        })
+}
+
 fn reserve(
     turns: &Mutex<Turns>,
     request_limit: Option<usize>,
@@ -385,7 +398,12 @@ fn reserve(
                     requests: 0,
                     rejected: 0,
                 });
-        if budget.requests >= flowy_pa_harness::MAX_REQUESTS
+        // Only a definitive pre-stream rejection can skip a route. It is
+        // charged to the shared attempt budget above, but produced no turn.
+        let completed_or_in_flight = budget
+            .requests
+            .saturating_sub(budget.rejected.count_ones() as usize);
+        if completed_or_in_flight >= flowy_pa_harness::MAX_REQUESTS
             || signal.is_cancelled()
         {
             return Err("inference request limit reached or cancelled");
@@ -759,36 +777,99 @@ impl Gateway {
     }
 
     pub fn stream(&self) -> StreamFn {
-        self.bound_stream(self.model(), None)
+        self.bound_stream(self.model(), None, None)
+    }
+
+    /// Read-only list of exact enabled catalog model IDs currently permitted
+    /// in memory for this binding. Never performs I/O or acquires harness locks.
+    pub(crate) fn available_models(&self) -> Vec<String> {
+        if self.is_revoked() {
+            return Vec::new();
+        }
+        let Ok(routes) = self.0.routes.lock() else {
+            return Vec::new();
+        };
+        self.0
+            .priority
+            .iter()
+            .copied()
+            .filter(|&id| routes.iter().any(|route| route.id == id))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Formal work routing binding: read-only memory catalog plus exact or
+    /// default work stream resolution through `Gateway::resolve_work`.
+    pub(crate) fn work_routing(&self) -> WorkRouting {
+        let catalog_gateway = self.clone();
+        let resolve_gateway = self.clone();
+        WorkRouting {
+            catalog: Arc::new(move || catalog_gateway.available_models()),
+            resolve: Arc::new(move |task, revision, depth, exact_model| {
+                resolve_gateway.resolve_work(task, revision, depth, exact_model)
+            }),
+        }
     }
 
     /// Each Work revision has its own stream and Pi budget. Depth shapes
     /// the Work instructions, never the account tier or catalog priority.
-    pub(crate) fn work_resolver(&self) -> WorkResolver {
+    #[cfg(test)]
+    pub(crate) fn work_resolver(&self) -> flowy_pa_harness::WorkResolver {
         let gateway = self.clone();
-        Arc::new(move |task, revision, _depth| {
-            if task.is_empty()
-                || task.contains('/')
-                || revision == 0
-                || gateway.is_revoked()
-            {
-                return Err("invalid or unavailable work".into());
-            }
-            let model = gateway
-                .0
-                .routes
-                .lock()
-                .map_err(|_| "routes unavailable")?
-                .first()
-                .cloned()
-                .ok_or("no enabled cloud route")?;
-            let target = format!("work/{task}/{revision}");
-            let stream = gateway.bound_stream(model.clone(), Some(target));
-            Ok((model, stream))
+        Arc::new(move |task, revision, depth| {
+            gateway.resolve_work(task, revision, depth, None)
         })
     }
 
-    fn bound_stream(&self, model: Model, target: Option<String>) -> StreamFn {
+    fn resolve_work(
+        &self,
+        task: &str,
+        revision: u64,
+        _depth: flowy_pa_harness::Depth,
+        exact_model: Option<&str>,
+    ) -> Result<(Model, StreamFn), String> {
+        if task.is_empty()
+            || task.contains('/')
+            || revision == 0
+            || self.is_revoked()
+        {
+            return Err("invalid or unavailable work".into());
+        }
+        let routes = self.0.routes.lock().map_err(|_| "routes unavailable")?;
+        let (model, exact_route) = match exact_model {
+            Some(requested) => {
+                let exact = self
+                    .0
+                    .priority
+                    .iter()
+                    .copied()
+                    .find(|&id| id == requested)
+                    .ok_or("requested model unavailable")?;
+                let selected = routes
+                    .iter()
+                    .find(|route| route.id == exact)
+                    .cloned()
+                    .ok_or("requested model unavailable")?;
+                (selected, Some(exact))
+            }
+            None => (
+                routes.first().cloned().ok_or("no enabled cloud route")?,
+                None,
+            ),
+        };
+        drop(routes);
+        let target = format!("work/{task}/{revision}");
+        let stream =
+            self.bound_stream(model.clone(), Some(target), exact_route);
+        Ok((model, stream))
+    }
+
+    fn bound_stream(
+        &self,
+        model: Model,
+        target: Option<String>,
+        exact_model: Option<&'static str>,
+    ) -> StreamFn {
         let gateway = self.clone();
         Arc::new(move |requested, context, options| {
             // Register before spawn so even an unpolled task counts.
@@ -800,9 +881,10 @@ impl Gateway {
             let gateway = gateway.clone();
             let matched = requested == &model
                 && match target.as_deref() {
-                    Some(target) => {
-                        options.session_id.as_deref() == Some(target)
-                    }
+                    Some(target) => options
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|id| matches_work_session(target, id)),
                     None => options
                         .session_id
                         .as_deref()
@@ -818,14 +900,23 @@ impl Gateway {
             let run = options
                 .session_id
                 .clone()
-                .map(|id| (id, options.signal.clone()));
+                // Child contexts keep their own Pi identity. Accounting,
+                // cancellation and routing always use the bound parent turn.
+                .map(|id| (target.clone().unwrap_or(id), options.signal.clone()));
             let tokens = options.max_tokens.unwrap_or(ceiling).min(ceiling);
             let mut actual = model.id.clone();
             tokio::spawn(async move {
                 let _active = active;
                 let result = if matched {
                     gateway
-                        .forward(&context, tokens, &mut tx, &mut actual, run)
+                        .forward(
+                            &context,
+                            tokens,
+                            &mut tx,
+                            &mut actual,
+                            run,
+                            exact_model,
+                        )
                         .await
                 } else {
                     Err("model does not match account route")
@@ -856,6 +947,7 @@ impl Gateway {
         tx: &mut AssistantMessageEventStreamProducer,
         actual: &mut String,
         run: Option<(String, tokio_util::sync::CancellationToken)>,
+        exact_model: Option<&'static str>,
     ) -> Result<(), &'static str> {
         let binding = &self.0;
         let rejected = run
@@ -887,6 +979,9 @@ impl Gateway {
         };
         let inference = uuid::Uuid::now_v7().to_string();
         'routes: for (index, &id) in binding.priority.iter().enumerate() {
+            if exact_model.is_some_and(|exact| id != exact) {
+                continue;
+            }
             if rejected & (1 << index) != 0 {
                 continue;
             }
@@ -923,7 +1018,7 @@ impl Gateway {
                 &inference,
             )?;
             if let Some((access, (run_id, _))) = origin {
-                let saved = (access.record)(AttemptRef {
+                let _ = (access.record)(AttemptRef {
                     owner: binding.owner.clone(),
                     session: run_id.clone(),
                     turn_id: turn.clone(),
@@ -935,12 +1030,10 @@ impl Gateway {
                         .and_then(|time| u64::try_from(time.as_millis()).ok())
                         .unwrap_or_default(),
                 });
-                // A failed attribution alone cannot justify a replay. Distinguish
-                // a storage failure from a revision lost during reservation.
-                if saved.is_err() {
-                    (access.current)(run_id)
-                        .map_err(|_| "input no longer active")?;
-                }
+                // Saving the attempt can block. Revalidate even on success:
+                // a recorded reservation does not authorize transport.
+                (access.current)(run_id)
+                    .map_err(|_| "input no longer active")?;
             }
             if self.is_revoked()
                 || signal.is_cancelled()
@@ -964,6 +1057,7 @@ impl Gateway {
                         && *reason == ErrorReason::Error
                         && unavailable_before_start(detail)
                         && !self.is_revoked()
+                        && exact_model.is_none()
                         && binding.routes.lock().is_ok_and(|routes| {
                             binding
                                 .priority
@@ -977,6 +1071,15 @@ impl Gateway {
                                         })
                                 })
                         });
+                    #[cfg(test)]
+                    if binding.request_limit.is_some() {
+                        println!(
+                            "live_failure_shape {}",
+                            acceptance::failure_shape(
+                                detail, context, tokens, started
+                            )
+                        );
+                    }
                     let class = failure_class(detail);
                     self.record(
                         &turn,
@@ -1242,13 +1345,15 @@ fn completed_outcome(
         })
         .collect();
     let send_shape = message.content.iter().find_map(|item| match item {
-    rpi_ai::Content::ToolCall(c) if c.name=="chat_send" => Some(json!({
-        "task_uuid":c.arguments["task"].as_str().is_some_and(|s|uuid::Uuid::parse_str(s).is_ok()),
-        "message":c.arguments["message"].as_str().is_some_and(|m|!m.is_empty()),
-        "keys":c.arguments.as_object().map(serde_json::Map::len)
-    })),
-    _ => None,
-});
+        rpi_ai::Content::ToolCall(c) if c.name == "chat_send" => Some(json!({
+            "task_uuid": c.arguments["chatId"]
+                .as_str()
+                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok()),
+            "message": c.arguments["text"].as_str().is_some_and(|m| !m.is_empty()),
+            "keys": c.arguments.as_object().map(serde_json::Map::len)
+        })),
+        _ => None,
+    });
     let misses: Vec<_> = message
         .content
         .iter()
@@ -1373,6 +1478,50 @@ mod tests {
             completed_outcome(&context, &message, OUTPUT_LIMIT, None)["lane"],
             "work"
         );
+    }
+
+    #[test]
+    fn chat_send_shape_reads_chat_id_and_text_without_echoing_arguments() {
+        let mut context = Context::new(Vec::new());
+        context.tools.push(rpi_ai::Tool {
+            name: "chat_send".into(),
+            description: String::new(),
+            parameters: json!({"type":"object"}).into(),
+            constrained_sampling: None,
+        });
+        let (model, _) = crate::fixture::sample();
+        let mut message =
+            AssistantMessage::empty(model.api, model.provider, model.id, 0);
+        let chat_id = "550e8400-e29b-41d4-a716-446655440000";
+        let secret = "PRIVATE_TEXT";
+        for (args, expected) in [
+            (
+                json!({"chatId": chat_id, "text": secret}),
+                json!({"task_uuid": true, "message": true, "keys": 2}),
+            ),
+            (
+                json!({"task": chat_id, "message": secret}),
+                json!({"task_uuid": false, "message": false, "keys": 2}),
+            ),
+            (
+                json!({"chatId": "PRIVATE_ID", "text": ""}),
+                json!({"task_uuid": false, "message": false, "keys": 2}),
+            ),
+        ] {
+            message.content.clear();
+            message.content.push(rpi_ai::Content::tool_call(
+                "PRIVATE_CALL",
+                "chat_send",
+                args,
+            ));
+            let outcome =
+                completed_outcome(&context, &message, OUTPUT_LIMIT, None);
+            assert_eq!(outcome["send_shape"], expected);
+            let text = outcome.to_string();
+            for needle in [chat_id, secret, "PRIVATE_ID", "PRIVATE_CALL"] {
+                assert!(!text.contains(needle));
+            }
+        }
     }
 
     #[test]

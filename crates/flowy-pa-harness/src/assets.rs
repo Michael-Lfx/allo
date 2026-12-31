@@ -117,6 +117,34 @@ pub(super) fn valid_text(content: &str) -> bool {
         && !content.contains('\0')
 }
 
+/// Replace only the private working file last written by this invocation.
+/// Compare through the checked reader immediately before the durable rename.
+pub(super) fn replace_working(
+    root: &Path,
+    task: &str,
+    rev: u64,
+    name: &str,
+    expected: &[u8; 32],
+    content: &str,
+) -> Result<(), String> {
+    let path = document_path(root, task, rev, name, None)?;
+    if !valid_text(content) {
+        return Err("invalid working document".into());
+    }
+    flowy_platform::persistence::atomic_write_durable_guarded(
+        &path,
+        content.as_bytes(),
+        || {
+            let bytes = load(&path, false).map_err(std::io::Error::other)?;
+            if <[u8; 32]>::from(Sha256::digest(bytes)) != *expected {
+                return Err(std::io::Error::other("working file changed"));
+            }
+            Ok(())
+        },
+    )
+    .map_err(|_| "working file replacement not confirmed".to_owned())
+}
+
 pub fn write(
     root: &Path,
     task: &str,
@@ -224,6 +252,7 @@ fn seal(path: &Path) -> Result<(), String> {
         .map_err(|_| "cannot seal snapshot".into())
 }
 
+#[cfg(test)]
 pub fn show(
     root: &Path,
     task: &str,

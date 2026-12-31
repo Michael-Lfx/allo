@@ -303,7 +303,10 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             false,
         ),
     ] {
-        let (_root, listener, gateway) = routed_loopback();
+        let (_root, listener, mut gateway) = routed_loopback();
+        if statuses == [503, 503, 200] {
+            Arc::get_mut(&mut gateway.0).unwrap().request_limit = Some(3);
+        }
         let account = gateway.clone();
         let server = tokio::task::spawn_blocking(move || {
             let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -450,6 +453,31 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             assert_eq!(attempt.route, IDS[index]);
             assert_eq!(attempt.inference, turns.recent[0].inference);
             assert!(attempt.outcome.is_some());
+        }
+        let signal = turns.runs["work/test/1"].signal.clone();
+        drop(turns);
+        let run = Some(("work/test/1", &signal));
+        let next = || {
+            reserve(
+                &gateway.0.turns,
+                gateway.0.request_limit,
+                IDS[statuses.len() - 1],
+                run,
+                "next",
+            )
+        };
+        if statuses == [503, 503, 200] {
+            assert!(
+                next().is_err(),
+                "both rejected routes count toward the probe budget"
+            );
+        }
+        if statuses == [503, 200] {
+            for _ in 1..flowy_pa_harness::MAX_REQUESTS {
+                next().unwrap();
+            }
+            assert!(next().is_err());
+            assert_eq!(gateway.requests(), flowy_pa_harness::MAX_REQUESTS + 1);
         }
     }
 }
@@ -891,4 +919,651 @@ async fn a_bound_work_stops_when_same_id_loses_its_required_level() {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+async fn finish_exact_work_stream(
+    mut events: rpi_ai::AssistantMessageEventStream,
+) -> Result<AssistantMessage, Box<AssistantMessage>> {
+    let mut terminal = None;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.next().await {
+            match event {
+                Event::Done { message, .. } => terminal = Some(Ok(message)),
+                Event::Error { error, .. } => {
+                    terminal = Some(Err(Box::new(error)))
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("stream did not terminate");
+    terminal.expect("missing terminal event")
+}
+
+#[tokio::test]
+async fn exact_work_pins_outbound_across_tool_turns_without_fallback_or_affecting_defaults()
+ {
+    use super::work_tests::{receive, respond};
+    const DONE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let (_auth, listener, gateway) = routed_loopback();
+    let task = uuid::Uuid::now_v7().to_string();
+    let session = format!("work/{task}/1");
+    let signal = tokio_util::sync::CancellationToken::new();
+
+    let (model, stream) = gateway
+        .resolve_work(&task, 1, flowy_pa_harness::Depth::Standard, Some(IDS[1]))
+        .unwrap();
+    assert_eq!(model.id, IDS[1]);
+    assert_eq!(gateway.model().id, IDS[0]);
+    assert_eq!(
+        gateway
+            .0
+            .routes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|route| route.id.as_str())
+            .collect::<Vec<_>>(),
+        IDS
+    );
+
+    let mut ctx = Context::new(vec![rpi_ai::Message::User(
+        rpi_ai::UserMessage::new("inspect".to_owned(), 0),
+    )]);
+    ctx.tools.push(rpi_ai::Tool {
+        name: "read".into(),
+        description: String::new(),
+        parameters: json!({"type":"object"}).into(),
+        constrained_sampling: None,
+    });
+    let options = SimpleStreamOptions {
+        session_id: Some(session.clone()),
+        signal,
+        ..SimpleStreamOptions::default()
+    };
+
+    let turn1 = stream(&model, &ctx, &options);
+    let (socket1, id1, payload1) = receive(&listener).await;
+    assert_eq!(payload1["model"], IDS[1]);
+    let tool = json!({"index":0,"id":"call-1","type":"function","function":{"name":"read","arguments":"{}"}});
+    let tool_chunk = json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[tool]},"finish_reason":"tool_calls"}]});
+    respond(
+        socket1,
+        200,
+        &format!("data: {tool_chunk}\n\ndata: [DONE]\n\n"),
+    );
+    let first_reply = finish_exact_work_stream(turn1)
+        .await
+        .expect("turn 1 should complete");
+    assert_eq!(first_reply.model, IDS[1]);
+    assert!(first_reply.content.iter().any(|block| {
+        matches!(block, rpi_ai::Content::ToolCall(call) if call.name == "read")
+    }));
+
+    let tool_result: rpi_ai::Message = serde_json::from_value(json!({
+        "role": "toolResult",
+        "toolCallId": "call-1",
+        "toolName": "read",
+        "timestamp": 1,
+        "isError": false,
+        "content": [{"type": "text", "text": "ok"}]
+    }))
+    .unwrap();
+    ctx.messages
+        .push(rpi_ai::Message::Assistant(Box::new(first_reply)));
+    ctx.messages.push(tool_result);
+    let turn2 = stream(&model, &ctx, &options);
+    let (socket2, id2, payload2) = receive(&listener).await;
+    assert_eq!(payload2["model"], IDS[1]);
+    assert_ne!(id1, id2);
+    respond(socket2, 200, DONE);
+    let final_reply = finish_exact_work_stream(turn2)
+        .await
+        .expect("tool continuation should complete");
+    assert_eq!(final_reply.model, IDS[1]);
+    assert_eq!(gateway.requests(), 2);
+    {
+        let turns = gateway.0.turns.lock().unwrap();
+        assert_eq!(turns.runs[session.as_str()].requests, 2);
+        assert_eq!(turns.runs[session.as_str()].rejected, 0);
+        assert_eq!(turns.recent.len(), 2);
+        for (attempt, turn_id) in turns.recent.iter().zip([id1, id2]) {
+            assert_eq!(attempt.id, turn_id);
+            assert_eq!(attempt.route, IDS[1]);
+            assert_eq!(
+                attempt.outcome.as_ref().and_then(|v| v["lane"].as_str()),
+                Some("work")
+            );
+        }
+    }
+
+    let fail_session = format!("work/{task}/2");
+    let (fail_model, fail_stream) = gateway
+        .resolve_work(&task, 2, flowy_pa_harness::Depth::Deep, Some(IDS[1]))
+        .unwrap();
+    let plain_ctx = Context::new(vec![rpi_ai::Message::User(
+        rpi_ai::UserMessage::new("retry-check".to_owned(), 0),
+    )]);
+    let failed = fail_stream(
+        &fail_model,
+        &plain_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(fail_session.clone()),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    let (socket3, _, payload3) = receive(&listener).await;
+    assert_eq!(payload3["model"], IDS[1]);
+    respond(socket3, 503, r#"{"error":{"code":"model_unavailable"}}"#);
+    let error = finish_exact_work_stream(failed)
+        .await
+        .expect_err("pinned B failure must not fall back");
+    assert_eq!(error.model, IDS[1]);
+    assert_eq!(error.error_message.as_deref(), Some("503"));
+    assert_eq!(gateway.requests(), 3);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    {
+        let turns = gateway.0.turns.lock().unwrap();
+        assert_eq!(turns.runs[fail_session.as_str()].rejected, 0);
+        let latest = turns.recent.back().unwrap();
+        assert_eq!(latest.route, IDS[1]);
+        assert_eq!(
+            latest.outcome,
+            Some(json!({"error": "503", "before_start": true}))
+        );
+    }
+
+    let default_session = format!("work/{task}/3");
+    let (default_model, default_stream) =
+        gateway.work_resolver()(&task, 3, flowy_pa_harness::Depth::Standard)
+            .unwrap();
+    assert_eq!(default_model.id, IDS[0]);
+    let default_events = default_stream(
+        &default_model,
+        &plain_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(default_session.clone()),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    for expected in [IDS[0], IDS[1]] {
+        let (socket, _, payload) = receive(&listener).await;
+        assert_eq!(payload["model"], expected);
+        respond(socket, 503, r#"{"error":{"code":"model_unavailable"}}"#);
+    }
+    let (socket_c, _, payload_c) = receive(&listener).await;
+    assert_eq!(payload_c["model"], IDS[2]);
+    respond(socket_c, 200, DONE);
+    let default_reply = finish_exact_work_stream(default_events)
+        .await
+        .expect("default work should fall back to C");
+    assert_eq!(default_reply.model, IDS[2]);
+    assert_eq!(
+        gateway.0.turns.lock().unwrap().runs[default_session.as_str()].rejected,
+        3
+    );
+
+    let main_session = format!("chat/{}", uuid::Uuid::now_v7());
+    let main_events = gateway.stream()(
+        &gateway.model(),
+        &plain_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(main_session.clone()),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    let (main_a, _, main_payload_a) = receive(&listener).await;
+    assert_eq!(main_payload_a["model"], IDS[0]);
+    respond(main_a, 503, r#"{"error":{"code":"model_unavailable"}}"#);
+    let (main_b, _, main_payload_b) = receive(&listener).await;
+    assert_eq!(main_payload_b["model"], IDS[1]);
+    respond(main_b, 200, DONE);
+    let main_reply = finish_exact_work_stream(main_events)
+        .await
+        .expect("main stream should fall back to B");
+    assert_eq!(main_reply.model, IDS[1]);
+    assert_eq!(
+        gateway.0.turns.lock().unwrap().runs[main_session.as_str()].rejected,
+        1
+    );
+    assert_eq!(gateway.requests(), 8);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn exact_work_rejects_invalid_ids_revocation_and_catalog_loss_without_outbound()
+ {
+    use super::work_tests::{receive, respond};
+    let (_auth, listener, gateway, models) = local_gateway();
+    let endpoint = models[0].base_url.clone();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let task = uuid::Uuid::now_v7().to_string();
+
+    for bad in [
+        "",
+        "auto",
+        "AIPC-auto",
+        "qwen3.8-flash",
+        "deepseek-v4.1-flash",
+        " AIPC-qwen3.8-flash",
+        "AIPC-qwen3.8-flash ",
+        "aipc-qwen3.8-flash",
+        "AIPC-fake-secret-991",
+    ] {
+        let err = gateway
+            .resolve_work(
+                &task,
+                1,
+                flowy_pa_harness::Depth::Standard,
+                Some(bad),
+            )
+            .err()
+            .expect("invalid exact model must be rejected");
+        if !bad.is_empty() {
+            assert!(!err.contains(bad), "error leaked requested id: {err}");
+        }
+        for id in IDS {
+            assert!(!err.contains(id), "error leaked catalog id: {err}");
+        }
+    }
+
+    let extra = Model::new(
+        "AIPC-extra",
+        "AIPC-extra",
+        Api::OpenaiCompletions,
+        "flowy",
+        endpoint.as_str(),
+    );
+    gateway.0.routes.lock().unwrap().push(extra);
+    assert!(
+        gateway
+            .resolve_work(
+                &task,
+                1,
+                flowy_pa_harness::Depth::Standard,
+                Some("AIPC-extra"),
+            )
+            .is_err()
+    );
+
+    let mut b_locked = catalog();
+    b_locked.effective_model_tier = 1;
+    b_locked.cloud[1].min_tier_level = 2;
+    gateway.refresh_catalog(&b_locked);
+    for route in gateway.0.routes.lock().unwrap().iter_mut() {
+        route.base_url.clone_from(&endpoint);
+    }
+    assert!(gateway.has_route());
+    let locked_err = gateway
+        .resolve_work(&task, 1, flowy_pa_harness::Depth::Standard, Some(IDS[1]))
+        .err()
+        .expect("tier-locked B must be rejected");
+    assert!(!locked_err.contains(IDS[1]));
+
+    let mut without_b = catalog();
+    without_b.effective_model_tier = 1;
+    without_b.cloud.retain(|entry| entry.id != IDS[1]);
+    gateway.refresh_catalog(&without_b);
+    for route in gateway.0.routes.lock().unwrap().iter_mut() {
+        route.base_url.clone_from(&endpoint);
+    }
+    assert!(gateway.has_route());
+    assert!(
+        gateway
+            .resolve_work(
+                &task,
+                1,
+                flowy_pa_harness::Depth::Standard,
+                Some(IDS[1]),
+            )
+            .is_err()
+    );
+    assert_eq!(gateway.requests(), 0);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let mut granted = catalog();
+    granted.effective_model_tier = 1;
+    gateway.refresh_catalog(&granted);
+    for route in gateway.0.routes.lock().unwrap().iter_mut() {
+        route.base_url.clone_from(&endpoint);
+    }
+    let session = format!("work/{task}/1");
+    let signal = tokio_util::sync::CancellationToken::new();
+    let (model, stream) = gateway
+        .resolve_work(&task, 1, flowy_pa_harness::Depth::Standard, Some(IDS[1]))
+        .unwrap();
+    let mut ctx = Context::new(vec![rpi_ai::Message::User(
+        rpi_ai::UserMessage::new("step1".to_owned(), 0),
+    )]);
+    ctx.tools.push(rpi_ai::Tool {
+        name: "read".into(),
+        description: String::new(),
+        parameters: json!({"type":"object"}).into(),
+        constrained_sampling: None,
+    });
+    let options = SimpleStreamOptions {
+        session_id: Some(session),
+        signal,
+        ..SimpleStreamOptions::default()
+    };
+    let turn1 = stream(&model, &ctx, &options);
+    let (socket1, _, payload1) = receive(&listener).await;
+    assert_eq!(payload1["model"], IDS[1]);
+    let tool = json!({"index":0,"id":"call-1","type":"function","function":{"name":"read","arguments":"{}"}});
+    let tool_chunk = json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[tool]},"finish_reason":"tool_calls"}]});
+    respond(
+        socket1,
+        200,
+        &format!("data: {tool_chunk}\n\ndata: [DONE]\n\n"),
+    );
+    let first_reply = finish_exact_work_stream(turn1)
+        .await
+        .expect("turn 1 should complete");
+
+    gateway.refresh_catalog(&without_b);
+    for route in gateway.0.routes.lock().unwrap().iter_mut() {
+        route.base_url.clone_from(&endpoint);
+    }
+    assert!(gateway.has_route());
+    let tool_result: rpi_ai::Message = serde_json::from_value(json!({
+        "role": "toolResult",
+        "toolCallId": "call-1",
+        "toolName": "read",
+        "timestamp": 1,
+        "isError": false,
+        "content": [{"type": "text", "text": "ok"}]
+    }))
+    .unwrap();
+    ctx.messages
+        .push(rpi_ai::Message::Assistant(Box::new(first_reply)));
+    ctx.messages.push(tool_result);
+    let turn2 = stream(&model, &ctx, &options);
+    assert!(finish_exact_work_stream(turn2).await.is_err());
+    assert_eq!(gateway.requests(), 1);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let (_auth2, listener2, revoked, models2) = local_gateway();
+    let endpoint2 = models2[0].base_url.clone();
+    *revoked.0.routes.lock().unwrap() = models2.clone();
+    listener2.set_nonblocking(true).unwrap();
+    let (revoked_model, revoked_stream) = revoked
+        .resolve_work(&task, 2, flowy_pa_harness::Depth::Quick, Some(IDS[1]))
+        .unwrap();
+    revoked.revoke();
+    assert!(
+        revoked
+            .resolve_work(
+                &task,
+                3,
+                flowy_pa_harness::Depth::Quick,
+                Some(IDS[1]),
+            )
+            .is_err()
+    );
+    revoked.refresh_catalog(&granted);
+    *revoked.0.routes.lock().unwrap() = models2;
+    for route in revoked.0.routes.lock().unwrap().iter_mut() {
+        route.base_url.clone_from(&endpoint2);
+    }
+    let denied = revoked_stream(
+        &revoked_model,
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "revoked".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(format!("work/{task}/2")),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    assert!(finish_exact_work_stream(denied).await.is_err());
+    assert_eq!(revoked.requests(), 0);
+    assert_eq!(
+        listener2.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let (_auth3, listener3, lost) = routed_loopback();
+    let (lost_model, lost_stream) = lost
+        .resolve_work(&task, 4, flowy_pa_harness::Depth::Quick, Some(IDS[1]))
+        .unwrap();
+    lost.0.store.clear().unwrap();
+    let lost_events = lost_stream(
+        &lost_model,
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "lost-session".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(format!("work/{task}/4")),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    assert!(finish_exact_work_stream(lost_events).await.is_err());
+    assert!(lost.is_revoked());
+    assert_eq!(lost.requests(), 0);
+    assert_eq!(
+        listener3.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn exact_work_blocks_unsupported_vision_wrong_session_and_stale_generation()
+ {
+    use super::work_tests::{receive, respond};
+    const DONE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let (_auth, listener, gateway, mut models) = local_gateway();
+    models[0].input.push(InputModality::Image);
+    models[2].input.push(InputModality::Image);
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+
+    let task = uuid::Uuid::now_v7().to_string();
+    let other = uuid::Uuid::now_v7().to_string();
+    let session = format!("work/{task}/1");
+    let (model_b, stream_b) = gateway
+        .resolve_work(&task, 1, flowy_pa_harness::Depth::Standard, Some(IDS[1]))
+        .unwrap();
+    assert_eq!(model_b.id, IDS[1]);
+
+    let image_message: rpi_ai::Message = serde_json::from_value(json!({
+        "role": "user",
+        "timestamp": 0,
+        "content": [{"type": "image", "mimeType": "image/png", "data": "AA=="}]
+    }))
+    .unwrap();
+    let image_events = stream_b(
+        &model_b,
+        &Context::new(vec![image_message]),
+        &SimpleStreamOptions {
+            session_id: Some(session.clone()),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    assert!(finish_exact_work_stream(image_events).await.is_err());
+    assert_eq!(gateway.requests(), 0);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let text_ctx = Context::new(vec![rpi_ai::Message::User(
+        rpi_ai::UserMessage::new("work".to_owned(), 0),
+    )]);
+    for bad_session in [
+        None,
+        Some(format!("work/{other}/1")),
+        Some(format!("work/{task}/2")),
+        Some(format!("chat/{task}")),
+    ] {
+        let bad = stream_b(
+            &model_b,
+            &text_ctx,
+            &SimpleStreamOptions {
+                session_id: bad_session,
+                ..SimpleStreamOptions::default()
+            },
+        );
+        assert!(finish_exact_work_stream(bad).await.is_err());
+    }
+    let wrong_model = stream_b(
+        &gateway.model(),
+        &text_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(session.clone()),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    assert!(finish_exact_work_stream(wrong_model).await.is_err());
+    let wrong_main = gateway.stream()(
+        &model_b,
+        &text_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(format!("chat/{task}")),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    assert!(finish_exact_work_stream(wrong_main).await.is_err());
+    assert_eq!(gateway.requests(), 0);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let active = Arc::new(AtomicBool::new(true));
+    let recorded = Arc::new(Mutex::new(Vec::<AttemptRef>::new()));
+    let active_guard = Arc::clone(&active);
+    let recorded_sink = Arc::clone(&recorded);
+    let expected_session = session.clone();
+    assert!(
+        gateway
+            .0
+            .attempts
+            .set(WorkspaceAttempts {
+                current: Arc::new(move |id| {
+                    if id == expected_session.as_str()
+                        && active_guard.load(Ordering::Acquire)
+                    {
+                        Ok(())
+                    } else {
+                        Err("superseded".into())
+                    }
+                }),
+                record: Arc::new(move |attempt| {
+                    recorded_sink.lock().unwrap().push(attempt);
+                    Ok(())
+                }),
+                lookup: Arc::new(|_, _| Ok(Vec::new())),
+            })
+            .is_ok()
+    );
+
+    let live_events = stream_b(
+        &model_b,
+        &text_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(session.clone()),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    let (socket, turn_id, payload) = receive(&listener).await;
+    assert_eq!(payload["model"], IDS[1]);
+    respond(socket, 200, DONE);
+    let live_reply = finish_exact_work_stream(live_events)
+        .await
+        .expect("active exact work should succeed");
+    assert_eq!(live_reply.model, IDS[1]);
+    {
+        let rows = recorded.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].route, IDS[1]);
+        assert_eq!(rows[0].session, session);
+        assert_eq!(rows[0].turn_id, turn_id);
+    }
+
+    active.store(false, Ordering::Release);
+    let stale_events = stream_b(
+        &model_b,
+        &text_ctx,
+        &SimpleStreamOptions {
+            session_id: Some(session),
+            ..SimpleStreamOptions::default()
+        },
+    );
+    assert!(finish_exact_work_stream(stale_events).await.is_err());
+    assert_eq!(gateway.requests(), 1);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test]
+async fn losing_authority_in_the_attempt_recorder_never_starts_transport() {
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let session = format!("work/{id}/1");
+    let (m, stream) = gateway
+        .resolve_work(&id, 1, flowy_pa_harness::Depth::Standard, Some(IDS[1]))
+        .unwrap();
+    let valid = Arc::new(AtomicBool::new(true));
+    let guard = valid.clone();
+    let sink = valid.clone();
+    assert!(
+        gateway
+            .0
+            .attempts
+            .set(WorkspaceAttempts {
+                current: Arc::new(move |_| if guard.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    Err("revoked".into())
+                }),
+                record: Arc::new(move |_| {
+                    sink.store(false, Ordering::Release);
+                    Ok(())
+                }),
+                lookup: Arc::new(|_, _| Ok(Vec::new())),
+            })
+            .is_ok()
+    );
+    let events = stream(
+        &m,
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "work".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(session),
+            ..Default::default()
+        },
+    );
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        finish_exact_work_stream(events),
+    )
+    .await;
+    assert!(!valid.load(Ordering::Acquire));
+    assert!(
+        listener.accept().is_err(),
+        "transport started after registration lost authority"
+    );
+    assert!(matches!(result, Ok(Err(_))));
 }

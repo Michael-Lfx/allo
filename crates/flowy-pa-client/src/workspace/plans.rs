@@ -355,3 +355,19 @@ fn history_page(page: flowy_morning_brief::Page, epoch: &str) -> Value {
     let next = page.next_cursor.map(|k| cursor(epoch, "history", &k));
     json!({"items":items,"nextCursor":next})
 }
+
+pub(super) type ConfirmWatch =
+    Box<dyn Fn(&str, &str, &str) -> bool + Send + Sync>;
+impl crate::ipc::PaIpc {
+    #[must_use]
+    pub fn on_watch_confirm(
+        &self,
+        confirm: impl Fn(&str, &str, &str) -> bool + Send + Sync + 'static,
+    ) -> bool {
+        self.gate
+            .workspace
+            .confirm_watch
+            .set(Box::new(confirm))
+            .is_ok()
+    }
+}

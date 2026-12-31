@@ -228,8 +228,8 @@ async fn opened_with_search(
                 if c.tools.iter().any(|tool| tool.name == "write") {
                     Content::tool_call(
                         "request",
-                        "request_input",
-                        json!({"prompt":"Confirm the cited source"}),
+                        "ask_question",
+                        json!({"questions":[{"id":"q1","question":"Confirm the cited source","type":"text"}]}),
                     )
                 } else if final_url.ends_with("/delegate") {
                     let brief = if has_search {

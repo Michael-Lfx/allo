@@ -21,8 +21,12 @@ const OWNER: &str = "local-workspace";
 mod actions;
 mod brief;
 mod calendar;
+mod chat_host;
+mod commands;
 mod locations;
 mod plans;
+mod projects;
+mod skills;
 mod sources;
 mod usage;
 
@@ -40,6 +44,19 @@ impl Drop for Running {
 }
 
 impl Running {
+    pub(crate) fn wire_memory(self: &Arc<Self>) -> Result<(), Failure> {
+        let active = Arc::downgrade(self);
+        self.harness
+            .register_personal_memory(
+                self.gateway.owner().to_owned(),
+                Arc::new(move || {
+                    active.upgrade().is_some_and(|r| !r.gateway.is_revoked())
+                }),
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(())
+    }
+
     pub(crate) fn open(gateway: Gateway, root: &Path) -> Result<Self, Failure> {
         let harness = open_account_harness(&gateway, root, &Handle::current())
             .map_err(|_| Failure::Unavailable)?;
@@ -108,6 +125,11 @@ pub(crate) struct Workspace {
     restore_checked: tokio::sync::Notify,
     pub(crate) files: Uploads,
     sources: sources::Sources,
+    projects_root: PathBuf,
+    chat_host: std::sync::OnceLock<Arc<crate::ipc::ChatHost>>,
+    interpreter: std::sync::OnceLock<commands::Interpreter>,
+    confirm_watch: std::sync::OnceLock<plans::ConfirmWatch>,
+    choose_project: std::sync::OnceLock<projects::ChooseProject>,
     choose_file: std::sync::OnceLock<locations::ChooseFile>,
     web_http: flowy_http::safe_http::SafeHttpClient,
     pub(crate) web_search: Option<crate::web_tools::SearchService>,
@@ -131,6 +153,11 @@ impl Workspace {
             #[cfg(test)]
             restore_checked: Default::default(),
             sources: sources::Sources::default(),
+            projects_root: root.join("projects"),
+            chat_host: Default::default(),
+            interpreter: Default::default(),
+            confirm_watch: Default::default(),
+            choose_project: Default::default(),
             choose_file: Default::default(),
             web_search: crate::web_tools::discovery(web_http.clone()),
             web_http,
@@ -365,7 +392,7 @@ pub(crate) fn tasks(
         };
         let latest=view.messages.iter().rev().find_map(|message|{
             let parent=message.reply_to.as_deref()?;
-            let asset=message.assets.iter().find(|asset|asset.task==task.id && asset.revision==task.revision)?;
+            let asset=view.published_assets(message).find(|asset|asset.task==task.id && asset.revision==task.revision)?;
             Some(AssetRef::new(parent,asset))
         });
         let waiting=task.waiting.as_ref().map(|w|json!({"waitId":w.wait_id,"kind":w.kind,"prompt":w.prompt}));
@@ -412,9 +439,9 @@ pub(crate) fn messages(
             continue;
         }
         let created = m.created_at.as_deref();
-        let assets = m
-            .assets
-            .iter()
+        let assets = view
+            .published_assets(m)
+            .filter(|_| forward.is_none())
             .map(|asset| {
                 Ok(AssetRef::new(
                     m.reply_to.as_deref().ok_or(Failure::Unavailable)?,
@@ -903,6 +930,63 @@ mod tests {
         let latest = &task(&after["data"], &b_id)["latest"];
         assert_eq!(latest["parentId"], original);
         assert_ne!(latest["assetId"], right["latest"]["assetId"]);
+        // Replay the real, post-reopen envelopes independently of the closed
+        // D1-D5 list. The two tasks share a title, never an asset or upload.
+        for (case, target, parent, uploads) in [
+            ("BG042-main", Value::Null, &b_id, json!([])),
+            (
+                "BG042-a",
+                left["taskId"].clone(),
+                &a_id,
+                a["uploadIds"].clone(),
+            ),
+            ("BG042-b", right["taskId"].clone(), &b_id, json!([])),
+        ] {
+            let page = pa
+                .pa_messages_get(request(
+                    &next,
+                    json!({"taskId":target,"cursor":null}),
+                ))
+                .await
+                .unwrap();
+            let rows = page["data"]["items"].as_array().unwrap();
+            assert!(rows.iter().all(|row| row["taskId"] == target));
+            if !target.is_null() {
+                let relay = rows
+                    .iter()
+                    .find(|row| {
+                        row["origin"] == "forward"
+                            && &row["messageId"] == parent
+                    })
+                    .expect("forwarded brief");
+                assert_eq!(relay["uploadIds"], uploads);
+                assert_eq!(relay["assets"], json!([]));
+            }
+            let outputs = rows
+                .iter()
+                .filter(|row| !row["assets"].as_array().unwrap().is_empty())
+                .collect::<Vec<_>>();
+            let expected = if target.is_null() {
+                vec![&left["latest"], &right["latest"]]
+            } else if target == right["taskId"] {
+                vec![latest]
+            } else {
+                vec![]
+            };
+            assert_eq!(outputs.len(), expected.len());
+            for asset in expected {
+                assert!(
+                    outputs.iter().any(|row| row["origin"] == "report"
+                        && row["replyTo"] == asset["parentId"]
+                        && row["assets"] == json!([asset])),
+                    "missing {case} report"
+                );
+            }
+            println!(
+                "\npa_asset_scope={}",
+                record(case, "pa_messages_get", &page)
+            );
+        }
         for (case, asset, text) in [
             ("D3", latest, "# 修改后的 SQLite 正文"),
             ("D4", &right["latest"], "# SQLite 正文"),

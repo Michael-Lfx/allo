@@ -1,5 +1,6 @@
 //! Discovery and schemas for task actions and per-input application actions.
 pub(super) mod application;
+pub(super) mod work;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 
@@ -14,8 +15,9 @@ const PATH: &str =
     "Exact filename returned by write or edit in this task's working folder.";
 
 pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
-    let mut args = schema(&["path"]);
-    args["properties"]["path"]["description"] = json!(PATH);
+    // The wire contract is independent of the set of currently granted
+    // actions. Only the selected action validates its own object fields.
+    let args = json!({"type":"object","description":"Object arguments to pass to the action.","additionalProperties":true});
     let mut specs = [
         (
             "list_actions",
@@ -37,7 +39,7 @@ pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
         ),
         (
             "execute_action",
-            "Execute one available action with object arguments in json_args. Only core:show_file is available. Use the exact path returned by write or edit.",
+            "Execute one available action with object arguments in json_args. For core:show_file, pass the exact path returned by write or edit.",
             json!({
                 "type":"object","properties":{"action_name":{"type":"string","enum":[SHOW]},"json_args":args},
                 "required":["action_name","json_args"],"additionalProperties":false
@@ -47,8 +49,6 @@ pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
     if let Some(name) = action {
         specs[3].1 = "Stage a local file with core:show_file, or propose the named protected action. Only the user can approve it. Supply exact target, content and fee.";
         specs[3].2["properties"]["action_name"]["enum"] = json!([SHOW, name]);
-        specs[3].2["properties"]["json_args"] =
-            json!({"oneOf":[args,schema(&["target","content","fee"])]});
     }
     specs
 }

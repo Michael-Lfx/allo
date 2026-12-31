@@ -5,10 +5,25 @@ mod assets;
 mod attempts;
 mod chat;
 mod concierge;
+pub use concierge::surface::{
+    ChatSurface, ConnectionState, Connector, Presentation,
+};
 mod grants;
 mod intake;
+pub use chat::topics::{Topic, TopicHost};
+pub use concierge::work_surface::{Proposal, ProposalGate};
 mod locations;
+mod projects;
+pub use projects::{ProjectOpener, ProjectTarget, ProjectView};
+mod children;
+mod commands;
+pub use commands::CommandHost;
 mod pi;
+mod schedules;
+mod skills;
+pub use children::DelegationGrant;
+pub use skills::{Skill, SkillResolver, SkillRole};
+mod wake;
 mod work;
 
 pub use actions::application::{
@@ -19,20 +34,24 @@ pub use attempts::{
     AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef, TaskAttempts,
 };
 pub use chat::application::{
-    AppPublication, AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
-    NoticeBatch,
+    AppCompletion, AppPublication, AppStore, AppTx, AppWork, AppWorkRequest,
+    AppWorkState, NoticeBatch,
 };
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use concierge::reminders::{ReminderRequest, ReminderResolver, Reminders};
 pub use grants::{
-    ApprovedAction, Depth, Operation, WebCapabilities, WebOperation,
-    WebResolver, WorkResolver,
+    ApprovedAction, Depth, ExactWorkResolver, Operation, WebCapabilities,
+    WebOperation, WebResolver, WorkModelCatalog, WorkResolver, WorkRouting,
 };
 pub use intake::{
     Input, InputError, InputKind, InputLink, Receipt, UploadBinding,
 };
 pub use locations::{FileEvidence, NamedFile, TaskFileReader};
 pub use pi::MAX_REQUESTS;
+pub use schedules::{
+    DueTask, ScheduleAuthScope, ScheduleAuthorizer, ScheduleGrant,
+    ScheduleRejection, ScheduledDispatch, TaskScheduleSpec,
+};
 
 use rpi_agent::StreamFn;
 use rpi_ai::Model;
@@ -64,12 +83,23 @@ struct Inner {
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
+    topics: std::sync::OnceLock<TopicHost>,
+    proposals: std::sync::OnceLock<ProposalGate>,
+    surface: std::sync::OnceLock<ChatSurface>,
+    commands: std::sync::OnceLock<CommandHost>,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
+    projects: std::sync::OnceLock<ProjectOpener>,
     task_files: std::sync::OnceLock<TaskFileReader>,
     applications: std::sync::OnceLock<ApplicationResolver>,
+    memory: std::sync::OnceLock<chat::memory::Grant>,
+    delegation: std::sync::OnceLock<children::Authority>,
+    skills: std::sync::OnceLock<SkillResolver>,
+    wakes: std::sync::OnceLock<wake::Host>,
     reminders: std::sync::OnceLock<ReminderResolver>,
-    resolve_work: std::sync::OnceLock<WorkResolver>,
+    confirm_schedule: std::sync::OnceLock<schedules::ScheduleConfirmation>,
+    schedules: std::sync::OnceLock<ScheduleAuthorizer>,
+    resolve_work: std::sync::OnceLock<WorkRouting>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
 }
@@ -176,11 +206,22 @@ impl Harness {
             incoming,
             runtime,
             cancel: CancellationToken::new(),
+            topics: Default::default(),
+            proposals: Default::default(),
+            surface: Default::default(),
+            commands: Default::default(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
+            projects: Default::default(),
             task_files: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
+            memory: Default::default(),
+            delegation: Default::default(),
+            skills: Default::default(),
+            wakes: std::sync::OnceLock::new(),
             reminders: std::sync::OnceLock::new(),
+            confirm_schedule: Default::default(),
+            schedules: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),

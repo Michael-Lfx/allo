@@ -26,6 +26,18 @@ mod answers;
 #[path = "delivery/capacity.rs"]
 mod capacity;
 
+#[path = "delivery/edit_recovery.rs"]
+mod edit_recovery;
+
+#[path = "delivery/event_batch.rs"]
+mod event_batch;
+
+#[path = "delivery/schedule_report.rs"]
+mod schedule_report;
+
+#[path = "delivery/staged_summary.rs"]
+mod staged_summary;
+
 const OWNER: &str = "local-test";
 const RESEARCH: &str = "帮我调研 SQLite FTS5 全文检索的使用方式、优缺点和适用场景，整理成一份 Markdown 文档，附官方资料链接，完成后发给我。";
 const MD: &str = "# SQLite FTS5\n\n用 CREATE VIRTUAL TABLE notes USING fts5(body); 创建全文索引，写入笔记后用 MATCH 检索。适合本地笔记的关键词和短语搜索。优点是无需额外服务，代价是索引占用空间且更新需要维护。\n\n[官方资料](https://www.sqlite.org/fts5.html)";
@@ -318,13 +330,16 @@ fn report_response(
     last: Option<&str>,
 ) -> Content {
     assert!(context.tools.iter().any(|tool| tool.name == "say"));
-    assert!(context.tools.iter().any(|tool| tool.name == "chat_send"));
     assert!(!context.tools.iter().any(|tool| tool.name == "chat_start"));
     let raw = input
         .strip_prefix("<task_events>")
         .and_then(|s| s.strip_suffix("</task_events>"))
         .expect("report envelope");
     let event: Value = serde_json::from_str(raw).expect("task report");
+    assert_eq!(
+        context.tools.iter().any(|tool| tool.name == "chat_send"),
+        event["by"] != "guardian"
+    );
     assert_eq!(event["answer"], WORK_REPLY);
     let files = event["files"].as_array().expect("displayed copies");
     assert_eq!(files.len(), 1);
@@ -433,7 +448,7 @@ async fn conflicting_review_neither_releases_the_file_nor_asks_for_an_edit() {
                 Content::tool_call(
                     "repair",
                     "chat_send",
-                    json!({"task":event["task"],"message":"还有错误，暂不交付。"}),
+                    json!({"chatId":event["task"],"text":"还有错误，暂不交付。"}),
                 ),
             ]
         } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
@@ -525,7 +540,7 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
                 )
             }
             "fix" => {
-                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                assert!(context.tools.iter().any(|t| t.name == "write"));
                 read("after")
             }
             "after" => {
@@ -544,7 +559,7 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
                     Content::text_only(&tool.content, ""),
                     check.replace("命中 1 条", "只命中 1 条")
                 );
-                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                assert!(context.tools.iter().any(|t| t.name == "write"));
                 make_file(Some("write"), "fts5.md", &check)
             }
             "show" => Content::text(WORK_REPLY),
@@ -758,12 +773,12 @@ fn main_response(
                     EDIT => Content::tool_call(
                         "revise",
                         "chat_send",
-                        json!({"task":id,"message":input}),
+                        json!({"chatId":id,"text":input}),
                     ),
                     STOP => Content::tool_call(
                         "stop",
                         "chat_stop",
-                        json!({"task":id}),
+                        json!({"chatId":id}),
                     ),
                     _ => panic!("unexpected lookup {input}"),
                 };
@@ -1400,7 +1415,7 @@ async fn request_in_main_before_old_work_finishes_owns_the_next_turn() {
                 Content::tool_call(
                     "update",
                     "chat_send",
-                    json!({"task":task["id"],"message":EDIT}),
+                    json!({"chatId":task["id"],"text":EDIT}),
                 ),
                 log.clone(),
                 None,
@@ -1506,7 +1521,7 @@ fn inspect_edited_copy(ctx: &Context) -> Content {
             ),
             "edit" => make_file(Some("write"), "shenzhen.html", BODY),
             "execute_action" => {
-                assert!(ctx.tools.is_empty());
+                assert!(ctx.tools.iter().any(|t| t.name == "edit"));
                 let receipt: Value = serde_json::from_str(&Content::text_only(
                     &tool.content,
                     "",
@@ -1566,7 +1581,7 @@ async fn review_gap(scenario: ReviewGap) {
                 None => Content::tool_call(
                     "repair",
                     "chat_send",
-                    json!({"task":event["task"],"message":"请补齐第三天。"}),
+                    json!({"chatId":event["task"],"text":"请补齐第三天。"}),
                 ),
                 Some("chat_send") => Content::text("已送回。"),
                 _ => panic!("unexpected correction tool"),
@@ -1621,6 +1636,22 @@ async fn review_gap(scenario: ReviewGap) {
         first_review.release.notify_one();
     }
     if exhaust {
+        let round1 = trace
+            .wait(&h, "first correction sent back", |s| {
+                s.tasks
+                    .first()
+                    .is_some_and(|t| t.revision >= 2 && !t.feedback.is_empty())
+            })
+            .await;
+        assert!(round1.messages.iter().all(|m| m.assets.is_empty()));
+        let round2 = trace
+            .wait(&h, "second correction sent back", |s| {
+                s.tasks
+                    .first()
+                    .is_some_and(|t| t.revision >= 3 && t.feedback.len() >= 2)
+            })
+            .await;
+        assert!(round2.messages.iter().all(|m| m.assets.is_empty()));
         let end = trace
             .wait(&h, "bounded corrections", |s| has_reply(s, &id, "还有要求未满足（“每日行程”），尚未交付。本次没有发起返工。"))
             .await;
@@ -1742,7 +1773,7 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
                 Content::tool_call(
                     "stop",
                     "chat_stop",
-                    json!({"task":task["id"]}),
+                    json!({"chatId":task["id"]}),
                 ),
                 log.clone(),
                 None,
@@ -1757,16 +1788,25 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     trace
         .wait(&h, "pending report", |_| barrier.entered())
         .await;
+    let b_review_started = Instant::now();
     let turn = trace.submit(&h, STOP);
     pair.work[0].release.notify_one();
     let before = tokio::time::timeout(
         Duration::from_secs(4),
-        trace.wait(&h, "stop and independent delivery", |s| {
-            has_reply(s, &turn, STOP_ACK) && by_source(s, &a).status == "done"
+        trace.wait(&h, "stop reply and independent work ready", |s| {
+            has_reply(s, &turn, STOP_ACK)
+                && by_source(s, &b).status == "stopped"
+                && by_source(s, &a).status == "pending_report"
+                && by_source(s, &a).staged.len() == 1
         }),
     )
     .await;
     barrier.release.notify_one();
+    let before = before.expect("report stalled the main chat");
+    assert!(
+        before.messages.iter().all(|m| m.assets.is_empty()),
+        "no file may publish while the first review batch is still in flight"
+    );
     trace
         .wait(&h, "late report released", |_| {
             barrier.accepted.lock().unwrap().is_some()
@@ -1782,12 +1822,31 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     assert_eq!(returned["task"], guide.id);
     assert_eq!(returned["files"], json!(guide.staged));
     let q = trace.submit(&h, QUESTION);
-    let end = trace
+    let after_stop = trace
         .wait(&h, "normal answer", |s| {
             has_reply(s, &q, SHORT)
                 && s.messages.iter().any(|m| m.id == q && m.status == "done")
         })
         .await;
+    assert!(
+        after_stop
+            .messages
+            .iter()
+            .all(|m| m.reply_to.as_ref() != Some(&b) || m.assets.is_empty()),
+        "stale file published"
+    );
+    assert_eq!(by_source(&after_stop, &b).status, "stopped");
+    let next_window = Duration::from_secs(15)
+        .saturating_sub(b_review_started.elapsed())
+        .max(Duration::from_secs(4));
+    let end = tokio::time::timeout(
+        next_window,
+        trace.wait(&h, "independent delivery in next batch window", |s| {
+            by_source(s, &a).status == "done"
+        }),
+    )
+    .await
+    .expect("independent task missed the first available batch window");
     assert!(
         end.messages
             .iter()
@@ -1795,7 +1854,15 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
         "stale file published"
     );
     assert_eq!(by_source(&end, &b).status, "stopped");
-    assert!(before.is_ok(), "report stalled the main chat");
+    assert_eq!(
+        end.messages.iter().map(|m| m.assets.len()).sum::<usize>(),
+        1
+    );
+    assert_eq!(
+        end.messages.iter().filter(|m| m.origin == "report").count(),
+        1
+    );
+    assert!(h.open_asset(&b, &guide.staged[0].id).is_err());
     trace.open(&h, &a, RESEARCH, "fts5.md", MD);
 }
 
@@ -1819,7 +1886,11 @@ async fn stopped_guide_keeps_amendment_until_explicit_resume() {
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx);
         let content = match last.map(|tool| tool.tool_name.as_str()) {
-            None => Content::tool_call("list", "chat_list", json!({})),
+            None => Content::tool_call(
+                "list",
+                "chat_list",
+                json!({"includeEnded": true}),
+            ),
             Some("chat_list") => {
                 let rows: Vec<Value> = serde_json::from_str(
                     &Content::text_only(&last.unwrap().content, ""),
@@ -1837,7 +1908,7 @@ async fn stopped_guide_keeps_amendment_until_explicit_resume() {
                     Content::tool_call(
                         "edit",
                         "chat_send",
-                        json!({"task":guide["id"],"message":input}),
+                        json!({"chatId":guide["id"],"text":input}),
                     )
                 } else {
                     assert_eq!(guide["revision"], 2);
