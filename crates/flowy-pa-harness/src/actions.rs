@@ -39,7 +39,7 @@ pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
         ),
         (
             "execute_action",
-            "Execute one available action with object arguments in json_args. Only core:show_file is available. Use the exact path returned by write or edit.",
+            "Execute one available action with object arguments in json_args. For core:show_file, pass the exact path returned by write or edit.",
             json!({
                 "type":"object","properties":{"action_name":{"type":"string","enum":[SHOW]},"json_args":args},
                 "required":["action_name","json_args"],"additionalProperties":false

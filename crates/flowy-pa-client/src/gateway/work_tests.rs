@@ -1090,6 +1090,10 @@ async fn action_arguments_are_objects_on_both_pi_wire_requests() {
             .filter(|t| t["function"]["name"] == "execute_action")
             .collect();
         assert_eq!(actions.len(), 1);
+        let description =
+            actions[0]["function"]["description"].as_str().unwrap();
+        assert!(description.contains("notes:read"));
+        assert!(!description.contains("Only core:show_file"));
         let p = &actions[0]["function"]["parameters"]["properties"];
         assert!(
             p["action_name"]["enum"]
