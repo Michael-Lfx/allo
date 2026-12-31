@@ -46,7 +46,7 @@ test("R11/R12 consumer ledger records every mapping including blocked files",()=
     expect(batch.split(" ")[0]).toBe(row.batch);
     expect(target).toBe("`"+row.target+"`");
     expect(flags.split(" → ")[1]).toBe(Number(row.workspace).toString()+Number(row.value));
-    expect(parents.split("、").sort()).toEqual(row.value ? row.incoming.toSorted() : ["—"]);
+    expect(parents.split("、").sort()).toEqual(row.value ? [...row.incoming].sort() : ["—"]);
     if(!row.value||batch.includes("★"))expect(status).toMatch(/^[A-F] /);
     if(status.startsWith("C "))expect(status).toMatch(/BG-\d{3}|BG-DOC/);
   }
