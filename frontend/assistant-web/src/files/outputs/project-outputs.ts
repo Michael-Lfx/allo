@@ -35,8 +35,18 @@ export type OutputSource = {
 
 export const OutputSourceContext = createContext<OutputSource | null>(null);
 
+type OutputMessage=Pick<Message,"assets"|"createdAt"> & Partial<Pick<Message,"origin"|"taskId">>;
+
+// Work is scoped to a task. A Main report or forward may reference separate
+// publishing parents, so this display guard must not impose Work scope on them.
+export function visibleAssets(message:OutputMessage){
+  return message.origin==="work"
+    ? message.assets.filter(asset=>asset.taskId===message.taskId)
+    : message.assets;
+}
+
 // Neither a file name nor an asset ID on its own identifies a PA revision.
-export function projectOutputs(messages: Pick<Message, "createdAt" | "assets">[], tasks: TaskSource[], taskId: string | null) {
+export function projectOutputs(messages: OutputMessage[], tasks: TaskSource[], taskId: string | null) {
   const outputs = new Map<string, ChatOutputDto>();
   const names = new Map(tasks.map(task => [task.taskId, task.title]));
   function add(asset: Asset, at: string | null) {
@@ -50,8 +60,8 @@ export function projectOutputs(messages: Pick<Message, "createdAt" | "assets">[]
     });
   }
   for (const message of [...messages].reverse()) {
-    for (const asset of message.assets) add(asset, message.createdAt);
+    for (const asset of visibleAssets(message)) add(asset, message.createdAt);
   }
-  for (const task of tasks) if (task.latest) add(task.latest, null);
+  for (const task of tasks) if (task.latest?.taskId===task.taskId) add(task.latest, null);
   return [...outputs.values()];
 }

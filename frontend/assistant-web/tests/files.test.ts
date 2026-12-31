@@ -206,3 +206,16 @@ test("W4 comparing two revisions checks both identities and never replaces the a
   active=false;
   expect(await compare(a.ref,b.ref)).toBeUndefined();
 });
+
+test("R03 release stale exact previews after switching accounts",async()=>{
+  const {files,port,replies}=setup();
+  const app={files,briefPort:{},view:{session:{epoch:"e1"}}} as SessionController;
+  const preview=assetPreview(app,port);
+  const a=sample("D4").response.data,b=sample("D3").response.data;
+  replies.pa_asset_open=body=>body.assetId===a.ref.assetId?a:b;
+  expect((await preview(a.ref))?.revision).toBe("1");
+  expect((await preview(b.ref))?.revision).toBe("2");
+  const late=preview(a.ref);
+  app.files=undefined;
+  expect(await late).toBeUndefined();
+});

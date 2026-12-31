@@ -3,6 +3,7 @@ import {useTranslation} from "react-i18next";
 import type {SessionController} from "../assistant-api/session";
 import type {Message} from "../assistant-api/decode";
 import { TaskLink } from "../tasks/TaskLink";
+import {visibleAssets} from "./outputs/project-outputs";
 import { FileChip } from "./FileChip";
 
 import type { Reading } from "../assistant-api/files";
@@ -23,11 +24,11 @@ export function OutputsPanel({message}:{message:Message}) {
   return <div className="output-files">
     {message.uploadIds.map((uploadId,i)=><FileChip key={uploadId} files={files}
       item={{messageId:message.messageId,uploadId}} label={t("files.original")+" "+(i+1)}/>)}
-    {!(message.taskId && message.origin==="report") && message.assets.map(asset=>
+    {!(message.taskId && message.origin==="report") && visibleAssets(message).map(asset=>
       <FileChip files={files} key={JSON.stringify([asset.parentId,asset.assetId])} item={asset}/>)}
     {latest?.map(task=><TaskLink key={"open:"+task.taskId} task={task} label={t("openTask")}
       onOpen={()=>app?.selectTask(task.taskId)}/>)}
-    {latest?.map(task=>task.latest && <FileChip key={task.taskId} files={files}
+    {latest?.map(task=>task.latest?.taskId===task.taskId && <FileChip key={task.taskId} files={files}
       item={task.latest} label={task.title+" · "+t("files.latest")+" "}/>)}
   </div>;
 }
