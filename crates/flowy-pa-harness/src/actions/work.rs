@@ -27,27 +27,29 @@ pub(crate) fn bind(
     owner: &Weak<Inner>,
     task: &Task,
     tools: &mut Vec<Arc<dyn AgentTool>>,
-) {
-    let Some(host) = owner.upgrade() else { return };
-    let Some(mut apps) = host
-        .applications
-        .get()
-        .and_then(|resolve| resolve(task.target()))
-    else {
-        return;
-    };
+) -> Option<Arc<Applications>> {
+    let host = owner.upgrade()?;
+    let mut apps = host.applications.get()?(task.target())?;
     apps.actions.retain(|action| {
         !action.writes
             && action.name != super::SHOW
             && !host.action.get().is_some_and(|g| g.name == action.name)
     });
     if apps.actions.is_empty() || !(apps.current)() {
-        return;
+        return None;
     }
     let (weak, key, rev) = (owner.clone(), task.id.clone(), task.revision);
     let current = apps.current;
     apps.current = Arc::new(move || live(&weak, &key, rev) && current());
     let apps = Arc::new(apps);
+    install(&apps, tools);
+    Some(apps)
+}
+
+pub(crate) fn install(
+    apps: &Arc<Applications>,
+    tools: &mut Vec<Arc<dyn AgentTool>>,
+) {
     let mut catalog = super::tools(None);
     let read_args: serde_json::Map<_, _> = apps
         .actions

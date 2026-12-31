@@ -1893,6 +1893,7 @@ async fn main_web_tools_coexist_with_applications_and_reminders() {
     .unwrap();
     h.register_applications(Arc::new(|_| {
         Some(Applications {
+            revision: 1,
             actions: vec![ApplicationAction {
                 name: "demo:read",
                 description: "Read demo state",

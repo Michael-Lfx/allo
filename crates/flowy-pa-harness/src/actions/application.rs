@@ -25,6 +25,8 @@ type Execute = Arc<
 >;
 
 pub struct Applications {
+    /// Changes whenever the host replaces or revokes a set of actions.
+    pub revision: u64,
     pub actions: Vec<ApplicationAction>,
     pub current: Arc<dyn Fn() -> bool + Send + Sync>,
     pub execute: Execute,

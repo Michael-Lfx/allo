@@ -433,8 +433,9 @@ async fn run(
                 (false, false) => None,
             };
         }
+        let reads = actions::work::bind(weak, &task, &mut tools);
         super::children::install(
-            weak, &task, &turn.id, &model, &stream, &mut tools,
+            reads, weak, &task, &turn.id, &model, &stream, &mut tools,
         );
         if !has_previous
             && task.location.is_none()
@@ -651,7 +652,7 @@ fn tools(
         .as_ref()
         .and_then(|h| h.action.get())
         .map(|a| a.name.as_str());
-    let mut installed = specs
+    specs
         .into_iter()
         .chain(actions::tools(action))
         .filter(|(name, _, _)| {
@@ -733,9 +734,7 @@ fn tools(
                 }),
             )
         })
-        .collect();
-    actions::work::bind(weak, task, &mut installed);
-    installed
+        .collect()
 }
 
 pub(super) fn current_work(db: &Store, key: &str, rev: u64) -> Outcome<Task> {
@@ -1526,6 +1525,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_child_cannot_acquire_an_application_missing_from_its_parent_turn()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let h = isolated(root.path());
+        let host = &h.inner;
+        let task = Task::first("request", "title", "brief");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hits = calls.clone();
+        h.register_applications(Arc::new(move |_| {
+            hits.fetch_add(1, Ordering::AcqRel);
+            None
+        }))
+        .unwrap();
+        h.register_delegation(Arc::new(|| true)).unwrap();
+        let weak = Arc::downgrade(host);
+        let mut all = tools(&weak, &task, false, None);
+        let reads = actions::work::bind(&weak, &task, &mut all);
+        crate::children::install(
+            reads,
+            &weak,
+            &task,
+            "turn",
+            &host.model,
+            &host.stream,
+            &mut all,
+        );
+        assert!(all.iter().any(|tool| tool.schema().name.starts_with("sa_")));
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            1,
+            "an independent lookup can widen a child grant"
+        );
+    }
+
+    #[tokio::test]
     async fn task_reads_recheck_settings_revision_and_cancellation_before_returning()
      {
         let root = tempfile::tempdir().unwrap();
@@ -1548,6 +1582,7 @@ mod tests {
             let revoke = flag.clone();
             let count = count.clone();
             Some(crate::Applications {
+                revision: 1,
                 actions: vec![crate::ApplicationAction {
                     name: "brief:read",
                     description: "read",
@@ -1563,7 +1598,8 @@ mod tests {
             })
         }))
         .unwrap();
-        let all = tools(&Arc::downgrade(host), &t, false, None);
+        let mut all = tools(&Arc::downgrade(host), &t, false, None);
+        let _ = actions::work::bind(&Arc::downgrade(host), &t, &mut all);
         let tool = all
             .iter()
             .find(|t| t.schema().name == "execute_action")

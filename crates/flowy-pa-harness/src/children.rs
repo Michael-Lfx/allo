@@ -35,6 +35,8 @@ pub(crate) struct Session {
     agent: String,
     project: Option<ProjectTarget>,
     generation: String,
+    #[serde(default)]
+    application_revision: Option<u64>,
     turns: Vec<Turn>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,6 +126,7 @@ pub(crate) fn guidance(tools: &[Arc<dyn AgentTool>]) -> String {
 }
 
 struct Parent {
+    applications: Option<Arc<crate::Applications>>,
     owner: Weak<Inner>,
     key: String,
     rev: u64,
@@ -143,7 +146,11 @@ impl Parent {
             return Err("delegation unavailable".into());
         }
         let task = current_work(&*host.store()?, &self.key, self.rev)?;
-        if task.archived
+        if self
+            .applications
+            .as_ref()
+            .is_some_and(|apps| !(apps.current)())
+            || task.archived
             || task.is_scheduled_revision()
                 && !crate::schedules::is_run_authorized(&host, &task)
         {
@@ -189,6 +196,8 @@ impl Parent {
                         && s.parent == self.key
                         && s.project == task.project
                         && s.generation == *generation
+                        && s.application_revision
+                            == self.applications.as_ref().map(|a| a.revision)
                 })
                 .ok_or("child session unavailable for this parent")?;
             // A directory approval belongs to this invocation. Never inject
@@ -221,6 +230,10 @@ impl Parent {
                 agent: self.role.name.into(),
                 project: task.project.clone(),
                 generation: generation.clone(),
+                application_revision: self
+                    .applications
+                    .as_ref()
+                    .map(|a| a.revision),
                 turns: vec![],
             });
             task.children.last_mut().ok_or("child creation failed")?
@@ -302,6 +315,7 @@ impl Parent {
 }
 
 pub(super) fn install(
+    applications: Option<Arc<crate::Applications>>,
     owner: &Weak<Inner>,
     task: &Task,
     turn: &str,
@@ -319,7 +333,9 @@ pub(super) fn install(
     // A child can discover and run application reads. The parent's file
     // publication and external approval callbacks must stay on the root.
     let mut reads = Vec::new();
-    crate::actions::work::bind(owner, task, &mut reads);
+    if let Some(apps) = &applications {
+        crate::actions::work::install(apps, &mut reads);
+    }
     for role in &ROLES {
         let mut subset = parent_tools
             .iter()
@@ -341,6 +357,7 @@ pub(super) fn install(
             model: model.clone(),
             stream: stream.clone(),
             role,
+            applications: applications.clone(),
             tools: subset,
         });
         tools.push(pi::child_tool(
@@ -402,6 +419,7 @@ mod tests {
             model: model.clone(),
             stream: stream.clone(),
             turn: "parent-turn".into(),
+            applications: None,
             tools: vec![],
         };
         let p = owner(&a, &ROLES[1]);
@@ -430,6 +448,10 @@ mod tests {
                 .begin(&signal, "other-role", &resume)
                 .is_err()
         );
+        saved.children[0].application_revision = Some(1);
+        host.store().unwrap().save(&saved).unwrap();
+        assert!(p.begin(&signal, "withdrawn-application", &resume).is_err());
+        saved.children[0].application_revision = None;
         saved.project = Some(ProjectTarget::Project("new".into()));
         host.store().unwrap().save(&saved).unwrap();
         assert!(p.begin(&signal, "changed", &resume).is_err());
