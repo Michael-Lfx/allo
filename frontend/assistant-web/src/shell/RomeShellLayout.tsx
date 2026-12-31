@@ -53,12 +53,12 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // On a phone the chat list is a full-screen layer over the Chat page, not a
   // drawer column: the master of a master-detail pair whose detail is the
-  // chat. It is UI state, not a route, so `/chat` still means a new chat.
+  // chat. Opening a draft does not navigate or reset the composer.
   const [newTopic, setNewTopic] = useState(false);
   useEffect(() => {
     if (app.phase !== "p1") return;
     function create(event: KeyboardEvent) {
-      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey ||
+      if (event.ctrlKey === event.metaKey || !event.shiftKey || event.altKey ||
           event.key.toLowerCase() !== "o" || event.isComposing || event.repeat ||
           event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
       event.preventDefault();

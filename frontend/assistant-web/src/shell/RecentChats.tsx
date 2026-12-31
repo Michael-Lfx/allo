@@ -276,8 +276,7 @@ function ChatRowLink({ id, name, nested }: { id: string; name: string; nested: b
     // down the list.
     <Tooltip disableHoverableContent>
       <TooltipTrigger asChild>
-        <Link
-          to={`/chat/${id}`}
+        <span role="link" aria-disabled="true"
           onPointerEnter={syncNameClipped}
           onFocus={syncNameClipped}
           className={`flex h-full min-w-0 flex-1 items-center rounded-12 border border-transparent pr-1 outline-none outline-1 outline-offset-0 outline-transparent focus-visible:outline-solid focus-visible:outline-ring/50 ${
@@ -287,7 +286,7 @@ function ChatRowLink({ id, name, nested }: { id: string; name: string; nested: b
           <span ref={nameRef} className="truncate">
             {name}
           </span>
-        </Link>
+        </span>
       </TooltipTrigger>
       {/* Right of the row, so the bubble reaches into the page rather than
           covering the neighbouring chats it was opened to compare against. */}
@@ -367,22 +366,23 @@ function ChatModeSwitch({
   );
 }
 
-/** The list's top row: opens a blank chat, an ordinary one or a topic chat. */
+/** The list's top row: opens the local topic draft. */
 function NewChatRow({
-  kind,
+  onCreate,
   label,
   shortcut,
 }: {
-  kind: "chat" | "topic";
+  onCreate: () => void;
   label: string;
   /** Shown beside the label where a keyboard has it. */
   shortcut: string | null;
 }) {
   return (
-    <Link
-      to="/chat"
-      state={kind === "topic" ? { conciergeTopic: true } : undefined}
-      data-new-chat-row={kind}
+    <button
+      type="button"
+      onClick={onCreate}
+      aria-keyshortcuts="Control+Shift+O"
+      data-new-topic
       className={`${LINK_CLASS} ${IDLE_CLASS} mb-[var(--row-gap)]`}
     >
       <span
@@ -393,7 +393,7 @@ function NewChatRow({
       </span>
       <span className="flex-1 truncate">{label}</span>
       {shortcut ? <Kbd>{shortcut}</Kbd> : null}
-    </Link>
+    </button>
   );
 }
 
@@ -726,15 +726,6 @@ export function RecentChats({
       bucket.items.push(session);
       buckets.set(rawKey, bucket);
     }
-    // The default project always has a row, chats or not, since its plus is
-    // where a common chat usually starts.
-    if (!buckets.has(DEFAULT_PROJECT_NAME)) {
-      buckets.set(DEFAULT_PROJECT_NAME, {
-        label: DEFAULT_PROJECT_NAME,
-        items: [],
-        projectPath: DEFAULT_PROJECT_NAME,
-      });
-    }
     return (
       Array.from(buckets.entries())
         .map(([rawKey, { label, items, projectPath, deviceFolder }]) => ({
@@ -817,7 +808,7 @@ export function RecentChats({
       updateSessions((prev) => prev.filter((s) => s.id !== id));
       emitSessionsChanged();
       if (activeSessionId === id) {
-        navigate(ordinary ? "/chat" : MAIN_CHAT_PATH);
+        navigate("/");
       }
     },
     [activeSessionId, navigate, sessions, updateSessions],
@@ -1042,18 +1033,7 @@ export function RecentChats({
           {deviceFolder ? (
             <button
               type="button"
-              onClick={() =>
-                navigate("/chat", {
-                  state: {
-                    deviceFolder: {
-                      deviceId: deviceFolder.deviceId,
-                      deviceName: deviceFolder.deviceName,
-                      path: deviceFolder.path,
-                      home: null,
-                    },
-                  },
-                })
-              }
+              disabled
               aria-label={t("recentChats.newChatInFolder")}
               title={t("recentChats.newChatInFolder")}
               className="touch-show mr-[var(--row-trail-mr)] shrink-0 rounded-4 p-1 text-subtle-foreground opacity-0 transition-opacity hover:text-foreground focus:outline-none focus-visible:opacity-100 group-hover/project:opacity-100"
@@ -1064,11 +1044,7 @@ export function RecentChats({
           {projectPath ? (
             <button
               type="button"
-              onClick={() =>
-                navigate("/chat", {
-                  state: { projectPath },
-                })
-              }
+              disabled
               aria-label={t("recentChats.newChatInProject")}
               title={t("recentChats.newChatInProject")}
               className="touch-show mr-[var(--row-trail-mr)] shrink-0 rounded-4 p-1 text-subtle-foreground opacity-0 transition-opacity hover:text-foreground focus:outline-none focus-visible:opacity-100 group-hover/project:opacity-100"
@@ -1198,12 +1174,15 @@ export function RecentChats({
             viewportClassName={`px-2 pb-3 ${compactHeader ? "pt-0" : "pt-2"}`}
             viewportProps={{ onClick: markOpening }}
           >
-            {app ? <PaRecentTasksSection app={app} onCreate={onCreate} dismiss={dismiss} /> : null}
-            <NewChatRow
-              kind={mode === "concierge" ? "topic" : "chat"}
-              label={t(mode === "concierge" ? "recentChats.newTopic" : "recentChats.newChat")}
-              shortcut={wideWindow && !coarsePointer ? newChatShortcutForPlatform() : null}
-            />
+            {app && (
+              <PaRecentTasksSection app={app} dismiss={dismiss}>
+                {onCreate && <NewChatRow
+                  onCreate={onCreate}
+                  label={t("recentChats.newTopic")}
+                  shortcut={wideWindow && !coarsePointer ? newChatShortcutForPlatform() : null}
+                />}
+              </PaRecentTasksSection>
+            )}
             {mode === "concierge" ? (
               // Nothing until the chat's id arrives, rather than the project list flashing.
               conciergeChatId ? (

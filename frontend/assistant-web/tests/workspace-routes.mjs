@@ -52,7 +52,13 @@ try {
     await page.keyboard.press("Escape");
     if (hasTouch) await page.getByRole("button",{name:"Chat list",exact:true}).click();
     const recent = page.locator("[data-recent-chats]:visible").first();
-    await recent.locator("[data-new-topic]").click({timeout:2000});
+    const topicButton=recent.locator("[data-new-topic]");
+    const duplicates=page.locator('a[href="#/chat"]:visible, [data-project-group="project:default"]:visible');
+    console.log("R08",hasTouch,await duplicates.allTextContents());
+    assert.equal(await duplicates.count(),0);
+    assert.equal(await page.locator('[aria-keyshortcuts="Control+Shift+O"]:visible').count(),1);
+    if(hasTouch) await topicButton.tap({timeout:2000});
+    else await topicButton.click({timeout:2000});
     assert.equal(await newTopic.locator("input").inputValue(), "");
     await page.keyboard.press("Escape");
     await recent.locator("[data-channel-toggle]").click();

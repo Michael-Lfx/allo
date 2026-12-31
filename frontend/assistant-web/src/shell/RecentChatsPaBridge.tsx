@@ -6,7 +6,6 @@ import { useBackendStubs, type ChannelSummary, type TopicSummary } from "../back
 import {
   Button,
   Input,
-  Kbd,
   Dialog,
   DialogTitle,
   DialogDescription,
@@ -16,7 +15,6 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-  MessageSquare,
 } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import { LINK_CLASS, ACTIVE_CLASS, IDLE_CLASS } from "./sidebar-shared";
@@ -193,30 +191,18 @@ function ChannelGroups() {
 
 export function PaRecentTasksSection({
   app,
-  onCreate,
+  children,
   dismiss,
 }: {
   app: SessionController;
-  onCreate?: () => void;
+  children: ReactNode;
   dismiss?: () => void;
 }) {
   const { t } = useTranslation();
   const tasks = app.view.snapshot?.tasks;
   return (
     <div data-recent-chats className="mb-2 flex flex-col gap-[var(--row-gap)]">
-      {onCreate ? (
-        <button
-          type="button"
-          data-new-topic
-          className={LINK_CLASS + " " + IDLE_CLASS}
-          aria-keyshortcuts="Control+Shift+O"
-          onClick={onCreate}
-        >
-          <MessageSquare className="size-4 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{t("recentChats.newTopic")}</span>
-          <Kbd className="hidden md:inline-flex">Ctrl ⇧ O</Kbd>
-        </button>
-      ) : null}
+      {children}
       <ChannelGroups />
       <button
         type="button"
