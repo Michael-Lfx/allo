@@ -161,7 +161,7 @@ for(const early of [true,false]){
    await page.getByText("0",{exact:true}).waitFor();
    if(workspace){
      for(const [label,period] of [["近 14 天","days14"],["全部时间","all"]]){
-       await page.getByRole("button",{name:label,exact:true}).click();
+       await page.getByRole("radio",{name:label,exact:true}).click();
        await page.locator(".usage-dashboard progress").waitFor({state:"detached"});
        const receipt=history.filter(r=>r.name==="pa_usage_get").at(-1);
        assert.equal(receipt.period,period);
@@ -169,8 +169,8 @@ for(const early of [true,false]){
        assert.equal(await page.locator(".usage-cards output").innerText(),"0");
        assert.equal(await page.locator(".usage-cards strong").first().innerText(),"—");
      }
-     await page.getByRole("button",{name:"本月",exact:true}).click();
-   } else if(!shell)assert.equal(await page.getByRole("button",{name:"近 14 天"}).count(),0);
+     await page.getByRole("radio",{name:"本月",exact:true}).click();
+   } else if(!shell)assert.equal(await page.getByRole("radio",{name:"近 14 天"}).count(),0);
    await openRail();
    await page.locator("[data-profile-trigger]").click();
    await page.getByRole("menuitem",{name:"设置"}).click();

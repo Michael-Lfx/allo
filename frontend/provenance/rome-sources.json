@@ -523,7 +523,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/common.json",
     "target": "frontend/assistant-web/src/locales/en/common.json",
-    "changes": "PA labels plus main greetings and message actions from chat.json and empty preview from files.json",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -531,7 +531,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/auth.json",
     "target": "frontend/assistant-web/src/locales/en/auth.json",
-    "changes": "Remove upstream account and service options",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -539,7 +539,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/settings.json",
     "target": "frontend/assistant-web/src/locales/en/settings.json",
-    "changes": "Remove upstream account and service options",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -547,7 +547,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/common.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/common.json",
-    "changes": "PA labels plus main greetings and message actions from chat.json and empty preview from files.json",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -555,7 +555,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/auth.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/auth.json",
-    "changes": "Remove upstream account and service options",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -563,7 +563,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/settings.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/settings.json",
-    "changes": "Remove upstream account and service options",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -627,8 +627,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/ConciergeComposer.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeComposer.tsx",
-    "changes": "Shared PA layout and text completion for tasks, files and available skills. Use fitted hints and local IME composition with PA capability and submit guards.",
-    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "changes": "Bind the original voice controls, grouped menus and field to PA drafts, IME, file picker and queue. Unsupported voice and skills unavailable.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -795,8 +795,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/PendingUploadsList.tsx",
     "target": "frontend/assistant-web/src/files/PendingUploadsList.tsx",
-    "changes": "Retain PA upload IDs, check and cancel. Show indeterminate progress while receiving.",
-    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "changes": "PA selection metadata and status queries, preserve cancel and per-upload order. No path access.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -1139,7 +1139,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ConciergeMessageMeta.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeMessageMeta.tsx",
-    "changes": "Add quote action and disabled pin control. Time and copy for settled messages",
+    "changes": "Bind confirmed PA bubble IDs to Reply and Pin, disable feedback, omit public sharing",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
     "license": "MIT"
   },
@@ -1155,8 +1155,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/UserMessageBubble.tsx",
     "target": "frontend/assistant-web/src/chat/UserMessageBubble.tsx",
-    "changes": "Preserve exact user text with separate PA outputs; apply arrival steps to new messages only.",
-    "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "changes": "Use original display states with literal PA user text. Only OutputsPanel binds uploads. Allow local blob recap audio only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -1307,7 +1307,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/chat.json",
     "target": "frontend/assistant-web/src/locales/en/chat.json",
-    "changes": "W0 offline diagrams and inert URL copy. Only the PA-consumed presentation key.",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1315,7 +1315,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/files.json",
     "target": "frontend/assistant-web/src/locales/en/files.json",
-    "changes": "Only the PA-consumed presentation key.",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1323,7 +1323,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/chat.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/chat.json",
-    "changes": "W0 offline diagrams and inert URL copy. Only the PA-consumed presentation key.",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1331,7 +1331,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/files.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/files.json",
-    "changes": "Only the PA-consumed presentation key.",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1379,8 +1379,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/ComposerChip.tsx",
     "target": "frontend/assistant-web/src/chat/composer/ComposerChip.tsx",
-    "changes": "Keep UploadRing only for receiving files with no numeric progress.",
-    "tests": "frontend/assistant-web/tests/composer.test.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -1483,7 +1483,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/routines.json",
     "target": "frontend/assistant-web/src/locales/en/routines.json",
-    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1491,7 +1491,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/routines.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/routines.json",
-    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1531,7 +1531,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/zh-CN/apps.json",
     "target": "frontend/assistant-web/src/locales/zh-CN/apps.json",
-    "changes": "Local app catalog and registered morning brief, unavailable dynamic app management",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
   },
@@ -1539,24 +1539,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/i18n/locales/en/apps.json",
     "target": "frontend/assistant-web/src/locales/en/apps.json",
-    "changes": "Local app catalog and registered morning brief, unavailable dynamic app management",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
     "tests": "frontend/checks/i18n.test.ts",
-    "license": "MIT"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/components/brand-icons/github-icon.tsx",
-    "target": "frontend/assistant-web/src/connections/brand-icons/github-icon.tsx",
-    "changes": "Static local SVG",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
-    "license": "MIT"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/components/brand-icons/slack-icon.tsx",
-    "target": "frontend/assistant-web/src/connections/brand-icons/slack-icon.tsx",
-    "changes": "Static local SVG",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
   {
@@ -1565,6 +1549,742 @@
     "target": "frontend/assistant-web/src/connections/ConnectionsSection.tsx",
     "changes": "PA settings route, service directory and unavailable authorization states",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SettingsTabPage.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/SettingsTabPage.tsx",
+    "changes": "PA main chat permissions, local shortcuts and explicit unavailable voice and host controls",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AssistantsPage.tsx",
+    "target": "frontend/assistant-web/src/assistants/AssistantsPage.tsx",
+    "changes": "Read-only assistant and skill directories scoped to PA",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SessionsPage.tsx",
+    "target": "frontend/assistant-web/src/sessions/SessionsPage.tsx",
+    "changes": "List and count sessions by UTC last update with unavailable states",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/OnboardPage.tsx",
+    "target": "frontend/assistant-web/src/onboard/OnboardPage.tsx",
+    "changes": "Post-login guide and local preferences without account creation",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/activity.json",
+    "target": "frontend/assistant-web/src/locales/en/activity.json",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/onboard.json",
+    "target": "frontend/assistant-web/src/locales/en/onboard.json",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/activity.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/activity.json",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/onboard.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/onboard.json",
+    "changes": "Complete upstream dictionary with PV04 substitutions and PA workspace keys",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-confirm-dialog.tsx",
+    "target": "frontend/assistant-web/src/components/rome-confirm-dialog.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-input-dialog.tsx",
+    "target": "frontend/assistant-web/src/components/rome-input-dialog.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/form-row-skeleton.tsx",
+    "target": "frontend/assistant-web/src/components/form-row-skeleton.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/inline-skeleton.tsx",
+    "target": "frontend/assistant-web/src/components/inline-skeleton.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/reveal-toggle.tsx",
+    "target": "frontend/assistant-web/src/components/reveal-toggle.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/profile-names.tsx",
+    "target": "frontend/assistant-web/src/components/profile-names.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/shortcuts-group.tsx",
+    "target": "frontend/assistant-web/src/components/shortcuts-group.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat-list-layout-row.tsx",
+    "target": "frontend/assistant-web/src/components/chat-list-layout-row.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/default-provider.tsx",
+    "target": "frontend/assistant-web/src/components/default-provider.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-credits-row.tsx",
+    "target": "frontend/assistant-web/src/components/rome-credits-row.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/assistant-kind-icon.tsx",
+    "target": "frontend/assistant-web/src/components/assistant-kind-icon.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/backend-unreachable.tsx",
+    "target": "frontend/assistant-web/src/components/backend-unreachable.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/ai-tool-icons.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/ai-tool-icons.tsx",
+    "changes": "Inline upstream public/provider-logos SVG assets for offline use",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/connection-badges.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/connection-badges.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/connector-icon.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/connector-icon.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/github-icon.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/github-icon.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/google-icon.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/google-icon.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/platform-icons.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/platform-icons.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/slack-icon.tsx",
+    "target": "frontend/assistant-web/src/components/brand-icons/slack-icon.tsx",
+    "changes": "Local design system, PA read-only settings and offline controls",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/video-poster.ts",
+    "target": "frontend/assistant-web/src/chat/composer/video-poster.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/SlashSkillMenu.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/SlashSkillMenu.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/SkillCommandChip.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/SkillCommandChip.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/use-slash-skill.ts",
+    "target": "frontend/assistant-web/src/chat/composer/use-slash-skill.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/AgentMentionMenu.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/AgentMentionMenu.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/AgentMentionChip.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/AgentMentionChip.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/AppGroupedPickerMenu.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/AppGroupedPickerMenu.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/use-token-picker.ts",
+    "target": "frontend/assistant-web/src/chat/composer/use-token-picker.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/TaskRunsAt.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/TaskRunsAt.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/composer-hints.ts",
+    "target": "frontend/assistant-web/src/chat/composer/composer-hints.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/use-slot-tap.ts",
+    "target": "frontend/assistant-web/src/chat/composer/use-slot-tap.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/thread-anchor.ts",
+    "target": "frontend/assistant-web/src/chat/reply/thread-anchor.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/pin/MessageLocateIcon.tsx",
+    "target": "frontend/assistant-web/src/chat/pin/MessageLocateIcon.tsx",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/artifact-name.ts",
+    "target": "frontend/assistant-web/src/chat/composer/artifact-name.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/agent-catalog-filter.ts",
+    "target": "frontend/assistant-web/src/chat/composer/agent-catalog-filter.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/chat-overlay.ts",
+    "target": "frontend/assistant-web/src/chat/chat-overlay.ts",
+    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/reply-draft.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/reply-draft.tsx",
+    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/reply-draft-harness.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/reply-draft-harness.tsx",
+    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/reply-source.ts",
+    "target": "frontend/assistant-web/src/chat/reply/reply-source.ts",
+    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/pin/PinMessageButton.tsx",
+    "target": "frontend/assistant-web/src/chat/pin/PinMessageButton.tsx",
+    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/pin/PinnedMessageTab.tsx",
+    "target": "frontend/assistant-web/src/chat/pin/PinnedMessageTab.tsx",
+    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/pin/pinned-messages.ts",
+    "target": "frontend/assistant-web/src/chat/pin/pinned-messages.ts",
+    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/QuotedReply.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/QuotedReply.tsx",
+    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/ReplyBar.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/ReplyBar.tsx",
+    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/ReplyButton.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/ReplyButton.tsx",
+    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/CommentQuotes.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/CommentQuotes.tsx",
+    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/comment-sources.ts",
+    "target": "frontend/assistant-web/src/chat/reply/comment-sources.ts",
+    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/app-quote.ts",
+    "target": "frontend/assistant-web/src/chat/reply/app-quote.ts",
+    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/AskRomePopover.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/AskRomePopover.tsx",
+    "changes": "Scope selected text to confirmed PA messages and open the original offline comment popover.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/AskRomeSelection.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/AskRomeSelection.tsx",
+    "changes": "Scope selected text to confirmed PA messages and open the original offline comment popover.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/QuoteScope.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/QuoteScope.tsx",
+    "changes": "Scope selected text to confirmed PA messages and open the original offline comment popover.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/quote-scope.ts",
+    "target": "frontend/assistant-web/src/chat/reply/quote-scope.ts",
+    "changes": "Scope selected text to confirmed PA messages and open the original offline comment popover.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/SentComment.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/SentComment.tsx",
+    "changes": "PA transcript read boundary and offline Markdown. No inferred automation or comment data.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/SourceLabel.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/SourceLabel.tsx",
+    "changes": "PA transcript read boundary and offline Markdown. No inferred automation or comment data.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeUnreadDivider.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeUnreadDivider.tsx",
+    "changes": "PA transcript read boundary and offline Markdown. No inferred automation or comment data.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ConciergeUnreadPill.tsx",
+    "target": "frontend/assistant-web/src/chat/ConciergeUnreadPill.tsx",
+    "changes": "PA transcript read boundary and offline Markdown. No inferred automation or comment data.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatTimelineRail.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatTimelineRail.tsx",
+    "changes": "Build timeline markers from confirmed PA user messages. Preserve keyboard navigation and offline tooltips.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/chat-timeline.ts",
+    "target": "frontend/assistant-web/src/chat/chat-timeline.ts",
+    "changes": "Build timeline markers from confirmed PA user messages. Preserve keyboard navigation and offline tooltips.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/TurnActions.tsx",
+    "target": "frontend/assistant-web/src/chat/TurnActions.tsx",
+    "changes": "Keep original action rows and popovers. Disable unbound feedback and branching, exclude public sharing.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/TurnFeedbackButtons.tsx",
+    "target": "frontend/assistant-web/src/chat/TurnFeedbackButtons.tsx",
+    "changes": "Keep original action rows and popovers. Disable unbound feedback and branching, exclude public sharing.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/TurnBranchButton.tsx",
+    "target": "frontend/assistant-web/src/chat/TurnBranchButton.tsx",
+    "changes": "Keep original action rows and popovers. Disable unbound feedback and branching, exclude public sharing.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/BranchingChatBubbleIcon.tsx",
+    "target": "frontend/assistant-web/src/chat/BranchingChatBubbleIcon.tsx",
+    "changes": "Keep original action rows and popovers. Disable unbound feedback and branching, exclude public sharing.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/TurnSummaryGroup.tsx",
+    "target": "frontend/assistant-web/src/chat/TurnSummaryGroup.tsx",
+    "changes": "Use original display states with literal PA user text. Only OutputsPanel binds uploads. Allow local blob recap audio only.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/ChainFocusLayer.tsx",
+    "target": "frontend/assistant-web/src/chat/reply/ChainFocusLayer.tsx",
+    "changes": "Use loaded PA replyTo edges, local paging and PA transcript rendering. Keep first quote visible.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/use-chain-focus.ts",
+    "target": "frontend/assistant-web/src/chat/reply/use-chain-focus.ts",
+    "changes": "Use loaded PA replyTo edges, local paging and PA transcript rendering. Keep first quote visible.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/reply/reply-drawing.ts",
+    "target": "frontend/assistant-web/src/chat/reply/reply-drawing.ts",
+    "changes": "Use loaded PA replyTo edges, local paging and PA transcript rendering. Keep first quote visible.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/ImagePreviewContent.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/ImagePreviewContent.tsx",
+    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/VideoPreviewContent.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/VideoPreviewContent.tsx",
+    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatImage.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatImage.tsx",
+    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/ChatPictureSet.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatPictureSet.tsx",
+    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/PictureWindow.tsx",
+    "target": "frontend/assistant-web/src/chat/PictureWindow.tsx",
+    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/reply-pictures.ts",
+    "target": "frontend/assistant-web/src/chat/reply-pictures.ts",
+    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/ModelSelectorMenu.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/ModelSelectorMenu.tsx",
+    "changes": "Preserve menus and context chips. No account catalog, effort setting or page capture inferred.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/ReasoningEffortMenu.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/ReasoningEffortMenu.tsx",
+    "changes": "Preserve menus and context chips. No account catalog, effort setting or page capture inferred.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/WorkspaceContextChips.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/WorkspaceContextChips.tsx",
+    "changes": "Preserve menus and context chips. No account catalog, effort setting or page capture inferred.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/VoiceInputControl.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/VoiceInputControl.tsx",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/VoiceInputSpokenText.tsx",
+    "target": "frontend/assistant-web/src/chat/composer/VoiceInputSpokenText.tsx",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/use-voice-input.ts",
+    "target": "frontend/assistant-web/src/chat/composer/use-voice-input.ts",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/composer/use-voice-conversation.ts",
+    "target": "frontend/assistant-web/src/chat/composer/use-voice-conversation.ts",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/VoiceCallHeader.tsx",
+    "target": "frontend/assistant-web/src/chat/VoiceCallHeader.tsx",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/HangUpIcon.tsx",
+    "target": "frontend/assistant-web/src/chat/HangUpIcon.tsx",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/voice-conversation/call-time.ts",
+    "target": "frontend/assistant-web/src/chat/call-time.ts",
+    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/ChatHeaderActions.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatHeaderActions.tsx",
+    "changes": "PA header actions and working folders display. Device and project selection unavailable without a picker.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/ChatSettingsFields.tsx",
+    "target": "frontend/assistant-web/src/chat/ChatSettingsFields.tsx",
+    "changes": "PA header actions and working folders display. Device and project selection unavailable without a picker.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/link-preview/LinkPreview.tsx",
+    "target": "frontend/assistant-web/src/chat/link-preview/LinkPreview.tsx",
+    "changes": "Use copy-only Markdown links. Cards require matching supplied metadata and never request an external image.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   }
 ]

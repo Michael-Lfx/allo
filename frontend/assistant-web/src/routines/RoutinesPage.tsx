@@ -27,7 +27,7 @@ function RoutineEditor({ routine, close }: { routine?: RoutineSummary; close: ()
         <label className="grid gap-2">{t("name")}
           <Input name="title" value={title} onChange={e => setTitle(e.target.value)} />
         </label>
-        <label className="grid gap-2">{t("schedule")}
+        <label className="grid gap-2">{t("pa.schedule")}
           <select className={selectClass} value={kind} onChange={e => setKind(e.target.value)}>
             {["daily", "reminder", "cron"].map(value => <option key={value} value={value}>{t(value)}</option>)}
           </select>
@@ -77,7 +77,7 @@ export function RoutinesPage() {
         <Button data-new-routine onClick={() => setEditing(true)}>{t(id ? "editAction" : "create")}</Button>
       )} />
       {!id && (
-        <select aria-label={t("schedule")} className={selectClass} value={filter} onChange={e => setFilter(e.target.value)}>
+        <select aria-label={t("pa.schedule")} className={selectClass} value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="">{t("all")}</option>
           <option value="recurring">{t("recurring")}</option>
           <option value="reminder">{t("reminder")}</option>
@@ -96,7 +96,7 @@ export function RoutinesPage() {
           <input type="checkbox" aria-label={t("enabled")} checked={row.enabled} disabled />
         </article>
       ))}
-      {selected && <section><h2 className="text-section">{t("history")}</h2><p>{t("noHistory")}</p></section>}
+      {selected && <section><h2 className="text-section">{t("pa.history")}</h2><p>{t("noHistory")}</p></section>}
       {editing && <RoutineEditor routine={selected} close={() => setEditing(false)} />}
     </section></PageBody></PageShell>
   );

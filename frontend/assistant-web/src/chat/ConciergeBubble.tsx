@@ -1,3 +1,5 @@
+import { usePinnedMessages } from "./pin/pinned-messages";
+import type { ReplySource } from "./reply/reply-source";
 import { memo, useState, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn, Ellipsis, IconButton } from "@flowy/design-system";
@@ -20,16 +22,22 @@ const INTERACTIVE =
 const BUBBLE_MAX_WIDTH = "max-w-[90%]";
 
 export const ConciergeBubble = memo(function ConciergeBubble({
-  side, copyText, createdAt, anchorId, className, children,
+  side, copyText, createdAt, anchorId, feedbackTurnId, className, children,
 }: {
   side: "start" | "end";
   copyText?: string;
   createdAt?: string;
   anchorId?: string;
+  feedbackTurnId?: string;
   className?: string;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const sessionId = usePinnedMessages()?.chatId;
+  const reply: ReplySource | null = sessionId && anchorId && copyText ? {
+    sessionId, messageId: anchorId, text: copyText, author: side === "end" ? "guardian" : "agent",
+  } : null;
+  const feedbackTurn = sessionId && feedbackTurnId ? { sessionId, turnId: feedbackTurnId } : null;
   const touch = useMediaQuery(NO_HOVER_QUERY);
   const [open, setOpen] = useState(false);
 
@@ -90,7 +98,7 @@ export const ConciergeBubble = memo(function ConciergeBubble({
               "pointer-events-none opacity-0 transition-opacity group-focus-within/bubble:pointer-events-auto group-focus-within/bubble:opacity-100 group-hover/bubble:pointer-events-auto group-hover/bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100 motion-reduce:transition-none",
             )}
           >
-            <ConciergeMessageMeta messageId={anchorId}
+            <ConciergeMessageMeta feedbackTurn={feedbackTurn} reply={reply}
               size="xs"
               copyText={copyText}
               createdAt={createdAt}
@@ -100,7 +108,7 @@ export const ConciergeBubble = memo(function ConciergeBubble({
       </div>
       {touch && open && createdAt && copyText ? (
         <div className="mt-1">
-          <ConciergeMessageMeta messageId={anchorId}
+          <ConciergeMessageMeta feedbackTurn={feedbackTurn} reply={reply}
             copyText={copyText}
             createdAt={createdAt}
           />

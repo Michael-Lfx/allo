@@ -38,6 +38,16 @@ try {
     await page.click("button[type=submit]");
     await page.getByRole("heading", { name: "What should we get done?" }).waitFor();
     const form = page.locator(".chat-page .composer");
+    const menu = page.locator(".chat-page [data-chat-header-actions] button");
+    await menu.click({timeout: 3500});
+    await page.locator('[data-chat-header-menu-item="settings"]').click({timeout: 3500});
+    const settings = page.getByRole("dialog", {name: "Settings"});
+    await settings.getByText("Working folders").waitFor({timeout:3500});
+    for (const name of ["Model", "Reasoning effort", "Add folder"]) {
+      assert.ok(await settings.getByRole("button",{name,exact:true}).isDisabled());
+    }
+    await page.keyboard.press("Escape");
+    await settings.waitFor({state:"detached", timeout:3500});
     await form.locator("textarea").fill("[markdown]");
     await form.locator("button[type=submit]").click();
     const reply = page.locator('.chat-page [data-origin="main"]');
@@ -93,16 +103,23 @@ try {
 
     if (hasTouch) await bubble.locator('[data-streamdown="strong"]').tap();
     else await bubble.hover();
+    await reply.getByRole("button", { name: "Pin to top" }).click({ timeout: 3000 });
+    const pins = page.locator("[data-chat-pinned-tab]");
+    await pins.locator("button[aria-expanded=false]").click();
+    await pins.getByRole("button", { name: "Go to message" }).click();
+    await pins.getByRole("button", { name: "Unpin" }).click();
+    assert.equal(await pins.count(), 0);
+    if (!hasTouch) await bubble.hover();
     await reply.getByRole("button", { name: "Reply", exact: true }).click({timeout: 2000});
-    await form.locator("[data-reply-banner]").waitFor();
+    await form.locator("[data-reply-bar]").waitFor();
     await form.locator("textarea").fill("draft preserved");
     assert.equal(await form.locator("button[type=submit]").isDisabled(), true);
     await form.getByRole("button", { name: "Cancel reply" }).click();
-    await form.locator("[data-reply-banner]").waitFor({state: "detached", timeout: 2000});
+    await form.locator("[data-reply-bar]").waitFor({state: "detached", timeout: 2000});
     assert.equal(await form.locator("textarea").inputValue(), "draft preserved");
     assert.equal(await form.locator("button[type=submit]").isEnabled(), true);
 
-    await reply.locator("[data-quoted-reply]").click({timeout: 2000});
+    await reply.locator("[data-reply-quote]").click({timeout: 2000});
     assert.equal(await page.evaluate(() => document.activeElement.dataset.origin), "user");
     await bubble.locator('[data-streamdown="strong"]').evaluate(node => {
       const range = document.createRange();
@@ -111,9 +128,16 @@ try {
       selection.removeAllRanges();
       selection.addRange(range);
     });
-    await reply.getByRole("button", { name: "Ask Flowy" }).click({timeout: 2000});
-    assert.equal(await form.locator("[data-reply-banner] p").first().innerText(), "Local");
-    await form.getByRole("button", { name: "Cancel reply" }).click();
+    await page.getByRole("button", { name: "Ask Flowy" }).click({timeout: 3000});
+    const ask = page.locator("[data-ask-rome]");
+    await ask.getByText("Local", {exact: true}).waitFor({timeout: 3000});
+    await ask.getByRole("textbox").fill("Explain this");
+    await ask.getByRole("button", {name: "Add", exact: true}).click();
+    assert.match(await form.locator("[data-comment-chip]").innerText(), /Explain this/);
+    assert.equal(await form.locator("button[type=submit]").isDisabled(), true);
+    await form.getByRole("button", {name: "Remove comment"}).click();
+    await form.locator("[data-comment-chip]").waitFor({state: "detached"});
+    assert.equal(await form.locator("textarea").inputValue(), "draft preserved");
 
     await reply.locator("[data-trace-trigger]").click({timeout: 2000});
     const trace = page.getByRole("dialog", { name: "Execution trace" });

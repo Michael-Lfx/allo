@@ -98,6 +98,19 @@ try {
       box.x + box.width <= viewport.width && box.y + box.height <= viewport.height);
     const menu = dialog.getByRole("navigation");
     const tabs = menu.locator("[aria-current], button, a");
+    assert.equal(await tabs.count(),6);
+    for (const [index,id] of [[2,"models"],[4,"advanced"],[5,"shortcuts"]]) {
+      await tabs.nth(index).click();
+      const panel=dialog.locator('[data-settings-panel="'+id+'"]');
+      await panel.waitFor({timeout:2000});
+      assert.ok(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+      if(id==="models") assert.equal(await panel.locator("[data-capability]").count(),6);
+      if(id==="advanced") assert.equal(await panel.locator("button:disabled").count(),2);
+      if(id==="shortcuts") assert.ok(await panel.locator("kbd").count()>=4);
+    }
+    await tabs.first().click();
+    await theme.waitFor();
+    assert.ok(await dialog.locator("[data-voice] button").first().isDisabled());
     const first = await tabs.first().boundingBox();
     const second = await tabs.nth(1).boundingBox();
     assert.ok(hasTouch ? first.x < second.x : first.y < second.y);

@@ -1,9 +1,9 @@
-import {ConnectionsSection} from "../connections/ConnectionsSection";
+import { ChatListLayoutRow } from "../components/chat-list-layout-row";
+import {SettingsTabPage} from "./settings/SettingsTabPage";
 import {useRef, useId} from "react";
 import {useTranslation} from "react-i18next";
 import {useLocation, useNavigate} from "react-router-dom";
 import {SUPPORTED_LANGUAGES, LANGUAGE_LABELS, selectAppLanguage, type SupportedLanguage} from "../i18n";
-import {SettingsGroup} from "../components/settings-group";
 import "./settings-flat.css";
 import type {SessionController} from "../assistant-api/session";
 import {Dialog, DialogTitle, IconButton, ScrollArea, X, cn, Page, Measure, Section, FormRows, FormRow, FormRowIcon, FormRowHeading, FormRowLabel, FormRowControl,
@@ -16,13 +16,17 @@ import type { ThemePreference } from "../lib/theme";
 export function SettingsDialog({app, close}:{app:SessionController; close:()=>void}) {
   const {t}=useTranslation("settings");
   const navigate=useNavigate();
-  const profile=app.view.session?.profile;
   const section = useRef<HTMLDivElement>(null);
   const {pathname} = useLocation();
   const tabs = [
-    {title:t("appearance.title"), path:"/settings"},
-    {title:t("common:profile.menuLabel"), path:"/settings/account"},
-    ...(app.phase === "p1" ? [{title:t("apps:connections"),path:"/settings/connections"}] : []),
+    {title:t("general"), path:"/settings"},
+    {title:t("account"), path:"/settings/account"},
+    ...(app.phase === "p1" ? [
+      {title:t("models"),path:"/settings/models"},
+      {title:t("apps:connections"),path:"/settings/connections"},
+      {title:t("pa.advanced"),path:"/settings/advanced"},
+      {title:t("pa.shortcuts"),path:"/settings/shortcuts"},
+    ] : []),
   ];
   const current = tabs.slice(1).find(tab => pathname === tab.path || pathname.startsWith(tab.path + "/")) ?? tabs[0];
   return (
@@ -30,7 +34,7 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
       aria-describedby={undefined}
       className="flex h-[min(760px,calc(100dvh-2rem))] max-w-[946px] flex-col overflow-hidden p-0 max-sm:h-dvh max-sm:rounded-none sm:w-[calc(100vw-2rem)] sm:flex-row"
     >
-      <div className="flex shrink-0 flex-col gap-3 border-border p-3 max-sm:border-b sm:w-52 sm:border-r">
+      <div className="flex shrink-0 flex-col gap-3 border-border p-3 max-sm:border-b sm:w-60 sm:border-r">
         <DialogTitle className="flex h-8 items-center px-2 text-section">
           {t("title")}
         </DialogTitle>
@@ -61,18 +65,12 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
         <div className="flex h-12 shrink-0 items-center px-4 max-sm:hidden sm:h-14 sm:px-6 sm:pr-12 lg:pl-8">
           <h2 className="truncate text-title text-foreground">{current.title}</h2>
         </div>
-        <ScrollArea className="min-h-0 flex-1" viewportRef={section} viewportProps={{ tabIndex: -1 }}
+        <ScrollArea key={current.path} className="min-h-0 flex-1" viewportRef={section} viewportProps={{ tabIndex: -1 }}
           viewportClassName="sm:[&>div>[data-slot=page]]:pt-0">
           <Page>
             <Measure>
               <Section className="gap-8">
-                {current.path === "/settings/connections" ? <ConnectionsSection/> : current.path === "/settings/account" ? (
-                  <SettingsGroup title={profile?.displayName} className="wrap-anywhere">
-                    <p>{profile?.plan ?? "—"}</p>
-                  </SettingsGroup>
-                ) : (
-                  <AppearanceRows/>
-                )}
+                <SettingsTabPage app={app} path={current.path}><AppearanceRows/></SettingsTabPage>
                 <footer className="flex flex-wrap gap-2">
                   <Button variant="outline" onClick={()=>navigate("/usage")}>{t("usage:title")}</Button>
                   <Button variant="outline" disabled={app.view.busy} onClick={()=>void app.logout()}><LogOut/>{t("logout")}</Button>
@@ -90,7 +88,7 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
   );
 }
 
-function AppearanceRows() {
+export function AppearanceRows() {
   const { t, i18n } = useTranslation("settings");
   const { scale, onScale, theme, setTheme, themes, preference, setPreference } = useTheme();
   const uid = useId();
@@ -201,6 +199,7 @@ function AppearanceRows() {
           </Select>
         </FormRowControl>
       </FormRow>
+      <ChatListLayoutRow />
     </FormRows>
   );
 }

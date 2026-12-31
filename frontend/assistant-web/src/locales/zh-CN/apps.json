@@ -1,11 +1,318 @@
 {
+  "builtinApps": "内置应用",
+  "header": {
+    "title": "应用",
+    "appStore": "应用商店"
+  },
+  "sections": {
+    "my": {
+      "title": "我的应用",
+      "newApp": "新建应用",
+      "newAppDraft": "帮我创建一个新应用,它可以"
+    },
+    "appstore": {
+      "title": "已安装应用",
+      "browse": "应用商店",
+      "browseStore": "浏览商店"
+    },
+    "builtin": {
+      "title": "内置应用"
+    }
+  },
+  "search": {
+    "placeholder": "搜索应用",
+    "ariaLabel": "搜索应用",
+    "toolbarLabel": "筛选应用",
+    "clear": "清除搜索",
+    "resultsCount_one": "{{count}} 个结果",
+    "resultsCount_other": "{{count}} 个结果",
+    "noResults": "没有与“{{query}}”匹配的应用",
+    "noResultsHint": "换个关键词,或前往应用商店浏览。"
+  },
+  "builtinDescriptions": {
+    "memory": "身份、日志和 Flowy 认识的人",
+    "people": "守护者介绍过的联系人",
+    "routines": "定时与周期性的智能体任务",
+    "activity": "Flowy 最近做了什么",
+    "desktop": "内嵌浏览器界面",
+    "chat": "和你的智能体对话"
+  },
+  "installedApps": "已安装应用",
+  "tabs": {
+    "installed": "已安装",
+    "store": "应用商店"
+  },
+  "pageTitle": {
+    "installed": "已安装应用",
+    "store": "应用商店"
+  },
+  "status": {
+    "active": "已启用",
+    "disabled": "已禁用",
+    "failed": "失败"
+  },
+  "phase": {
+    "installed": "已安装",
+    "installing": "安装中…",
+    "uninstalling": "卸载中…"
+  },
+  "placeholder": {
+    "failed": "启动失败",
+    "disabled": "已禁用",
+    "noFrontend": "无前端界面"
+  },
+  "toggle": {
+    "disabling": "正在禁用...",
+    "enabling": "正在启用...",
+    "disable": "禁用",
+    "enable": "启用"
+  },
+  "capabilities": {
+    "agents": "智能体",
+    "actions": "动作",
+    "skills": "技能",
+    "hooks": "钩子"
+  },
+  "detail": {
+    "back": "返回应用",
+    "notFound": "该应用未安装。",
+    "readme": "README",
+    "manage": "管理",
+    "open": "打开",
+    "change": "更改",
+    "update": "更新",
+    "updateBanner": "有新版本 v{{version}} 可用。",
+    "enabledTitle": "已启用",
+    "enabledHint": "关闭后，此应用会被隐藏，其智能体、动作和钩子也会停止运行。",
+    "chatHint": "打开这个应用的对话，应用在旁边打开。",
+    "publishTitle": "发布到应用商店",
+    "publishHint": "将 v{{version}} 发布到 Flowy 应用商店。",
+    "publishHintListed": "将 v{{version}} 发布到 Flowy 应用商店。商店最新版本：v{{storeVersion}}。",
+    "publishHintUnlisted": "将 v{{version}} 发布到 Flowy 应用商店。尚未发布到商店。",
+    "uninstallHint": "移除应用，数据会保留以便日后重装，但它管理的例程会被删除。",
+    "uninstallPurgeHint": "此应用的数据会被永久删除，无法恢复。"
+  },
+  "installed": {
+    "loading": "正在加载应用...",
+    "openLabelAria": "在完整视图中打开 {{name}}",
+    "openFullTitle": "打开完整视图",
+    "chatWithApp": "与应用对话",
+    "openNewTabTitle": "在新标签页中打开",
+    "openButton": "打开",
+    "upgradeButton": "升级 → v{{version}}",
+    "upgradeTitle": "将 {{name}} 升级到 v{{version}}",
+    "upgrading": "正在升级...",
+    "settingsTitle": "{{name}} 设置",
+    "settingsAria": "{{name}} 设置",
+    "uninstall": "卸载",
+    "uninstallPurge": "卸载并清除数据",
+    "installSuccess": "已安装 {{name}}。",
+    "uninstallSuccess": "已卸载 {{name}},数据已保留以便重装。",
+    "uninstallPurgeSuccess": "已卸载 {{name}} 并清除其数据。",
+    "moreActionsAria": "{{name}} 的更多操作",
+    "moreActionsWithUpdateAria": "{{name}} 的更多操作(可更新至 v{{version}})",
+    "closeActionsAria": "关闭操作",
+    "updateAvailable": "可更新至 v{{version}}",
+    "updateAll": "全部更新",
+    "updateAllUpdating": "正在更新...",
+    "updateAllSuccess_one": "已更新 {{count}} 个应用。",
+    "updateAllSuccess_other": "已更新 {{count}} 个应用。",
+    "updateAllPartial": "已更新 {{count}} 个应用中的 {{updated}} 个，{{failed}} 个失败。",
+    "openDetailsAria": "查看 {{name}} 的详情",
+    "publish": "发布",
+    "publishing": "正在发布…",
+    "remix": "Remix…",
+    "remixDialog": {
+      "title": "Remix {{name}}",
+      "description": "为 {{name}} v{{version}} 的副本填写一个新名称，接下来可以在聊天中补充修改需求。",
+      "nameLabel": "新应用名称",
+      "invalidName": "请使用 @ray/calendar 这样的名称，其中用户名应为小写。",
+      "confirm": "在聊天中继续",
+      "cancel": "取消",
+      "prompt": "我想要 remix 已安装的 {{app}} app 的 {{version}} 版本，新应用命名为 {{name}}，添加功能如下：\n\n"
+    },
+    "publishSuccess": "已将 {{name}} v{{version}} 发布到应用商店。",
+    "publishDialog": {
+      "title": "将 {{name}} 发布到应用商店?",
+      "description": "任何人都可以在 Flowy 应用商店中找到并安装 v{{version}}。",
+      "confirm": "发布"
+    },
+    "uninstallDialog": {
+      "title": "卸载 {{name}}?",
+      "descriptionKeep": "其数据会保留，以便日后重新安装。它管理的例程会被删除。",
+      "descriptionPurge": "其数据将被永久删除，无法恢复。",
+      "confirmKeep": "卸载",
+      "confirmPurge": "卸载并清除数据"
+    },
+    "togglePublicAria": "切换 {{name}} 的公开访问",
+    "public": "公开",
+    "private": "需要登录",
+    "access": "访问权限",
+    "accessPublic": "允许公开访问",
+    "accessPrivate": "仅限自己访问",
+    "accessDialog": {
+      "title": "{{name}} 的访问权限",
+      "description": "此设置只作用于公开的 Flowy URL，不影响你自己的仪表盘访问。",
+      "privateTitle": "私有",
+      "privateDescription": "只有你可以打开此应用。",
+      "publicTitle": "公开",
+      "publicDescription": "任何拥有应用 URL 的人都可以打开并使用它。",
+      "cloudEmailTitle": "Flowy Cloud 邮箱列表",
+      "cloudEmailDescription": "访客需使用 Flowy Cloud 登录，且只有你列出的邮箱可以打开此应用。",
+      "emailLabel": "允许的 Flowy Cloud 邮箱",
+      "emailPlaceholder": "ada@example.com",
+      "emailHelp": "按回车添加邮箱。粘贴列表时会按逗号、空格或换行自动拆分。",
+      "addEmail": "添加",
+      "removeEmail": "移除 {{email}}",
+      "emptyEmails": "请至少添加一个 Flowy Cloud 邮箱。",
+      "invalidEmails": "这些邮箱格式不正确：{{emails}}",
+      "linkLabel": "分享链接",
+      "copyLink": "复制链接",
+      "linkCopied": "已复制",
+      "linkSaveFirst": "保存访问权限后再分享此链接。",
+      "visitorChat": "访客可以聊这个应用",
+      "cancel": "取消",
+      "done": "完成",
+      "save": "保存访问权限",
+      "saving": "保存中..."
+    },
+    "pin": "固定到侧边栏",
+    "unpin": "从侧边栏移除",
+    "pinNoUi": "App 不含 UI",
+    "viewDetails": "查看详情",
+    "addToDesktop": "添加到桌面",
+    "addedToDesktop": "{{name}} 已添加到桌面",
+    "addToDesktopFailed": "无法将 {{name}} 添加到桌面",
+    "useWithShareShortcut": "用 ⌥D 打开",
+    "shareShortcutReady": "在任意应用中选中文字，按 {{shortcut}} 即可打开 {{name}}",
+    "shareShortcutFailed": "无法为 {{name}} 设置快捷键",
+    "artifactLoadFailed": "加载失败",
+    "chatWithAgentTitle": "与 {{agent}} 对话",
+    "chatWithAgentAria": "与 {{agent}} 对话",
+    "noCapabilities": "未声明{{label}}。",
+    "undoDisabled": "{{name}} 已禁用。",
+    "undo": "撤销",
+    "errors": {
+      "loadFailed": "加载应用失败",
+      "toggleEnableFailed": "启用 {{name}} 失败。",
+      "toggleDisableFailed": "禁用 {{name}} 失败。",
+      "appUpdateFailed": "应用更新失败。",
+      "appInstallFailed": "应用安装失败。",
+      "upgradeFailed": "升级 {{name}} 失败。",
+      "appUpgradeFailed": "应用升级失败。",
+      "uninstallFailed": "卸载 {{name}} 失败。",
+      "publishFailed": "发布 {{name}} 失败。",
+      "appUninstallFailed": "应用卸载失败。",
+      "publicAccessLoadFailed": "加载 {{name}} 的公开访问设置失败。",
+      "publicAccessUpdateFailed": "更新 {{name}} 的公开访问失败。",
+      "publicAccessFailed": "公开访问更新失败。"
+    }
+  },
+  "store": {
+    "loading": "正在加载商店列表...",
+    "retry": "重试",
+    "unavailable": "此 Flowy 实例不可用应用商店。",
+    "empty": "尚无应用发布到 Flowy Cloud。",
+    "installCountOne": "{{count}} 次安装",
+    "installCountOther": "{{count}} 次安装",
+    "errors": {
+      "loadFailed": "加载商店列表失败"
+    }
+  },
+  "listing": {
+    "back": "← 返回应用商店",
+    "loading": "正在加载详情...",
+    "retry": "重试",
+    "unavailable": "此 Flowy 实例不可用应用商店。",
+    "installV": "安装 v{{version}}",
+    "installedV": "已安装 v{{version}}",
+    "updateToV": "更新到 v{{version}}",
+    "installing": "正在安装...",
+    "updatedAt": "更新于 {{date}}",
+    "about": "关于",
+    "homepage": "主页 ↗",
+    "repository": "代码仓库 ↗",
+    "versions": "版本",
+    "noLiveVersions": "暂无可用的发布版本。",
+    "installButton": "安装",
+    "installed": "已安装",
+    "revoked": "已撤回",
+    "errors": {
+      "loadFailed": "加载详情失败",
+      "installFailed": "安装应用失败"
+    }
+  },
+  "remixStore": {
+    "prompt": "我想要 remix {{app}} app 的 {{version}} 版本，添加功能如下：\n\n",
+    "title": "Remix 此应用？",
+    "description": "创建自己的副本，在聊天中描述修改需求。原应用及其数据保持不变。",
+    "installNotice": "发送聊天消息后才会开始。Flowy 会从此版本创建独立项目，不会安装或改动原应用。",
+    "confirm": "是，在聊天中继续",
+    "cancel": "否，取消",
+    "invalidLink": "此 Remix 链接需要有效的应用商店 ID 和确切版本号。",
+    "unavailable": "此版本已不可用，或未包含 Remix 所需的源码。",
+    "loadFailed": "无法向应用商店确认此应用，请重试。"
+  },
+  "install": {
+    "loading": "加载应用信息中...",
+    "title": "安装此应用？",
+    "confirm": "安装 v{{version}}",
+    "installing": "安装中...",
+    "cancel": "取消",
+    "version": "版本",
+    "size": "大小",
+    "publisher": "发布者",
+    "checksum": "校验和",
+    "noLiveVersion": "该应用暂无可安装版本。",
+    "unavailable": "此 Flowy 实例未配置应用商店。",
+    "errors": {
+      "loadFailed": "加载应用信息失败",
+      "installFailed": "安装应用失败",
+      "notFound": "应用商店中未找到该应用"
+    },
+    "titleNamed": "安装 {{name}}？"
+  },
+  "embedded": {
+    "failedTitle": "加载应用失败",
+    "errors": {
+      "loadFailed": "加载应用清单失败"
+    }
+  },
+  "full": {
+    "failedTitle": "加载应用失败",
+    "errors": {
+      "loadFailed": "加载应用清单失败"
+    },
+    "updated": "已更新到 v{{version}}"
+  },
+  "accessGate": {
+    "title": "{{name}} 需要 Flowy Cloud 访问权限",
+    "deniedDescription": "{{email}} 已登录，但不在此应用的访问列表中。",
+    "signIn": "使用 Flowy Cloud 登录",
+    "signingIn": "正在打开 Flowy Cloud...",
+    "startFailed": "无法启动 Flowy Cloud 登录。",
+    "networkFailed": "启动 Flowy Cloud 登录时出现网络错误。"
+  },
+  "appChat": {
+    "button": "和 {{name}} 聊天",
+    "openFailed": "打不开这个对话，请重试。"
+  },
+  "visitorChat": {
+    "appOnly": "只看 {{name}}",
+    "back": "返回 {{name}}",
+    "sendFailed": "没发出去，请再试一次。"
+  },
   "title": "应用中心",
   "builtin": "内置应用",
   "brief": "晨报",
   "summary": "汇总待处理事项，从每日晨报返回原任务。",
   "details": "详情",
   "open": "打开",
-  "search": "搜索应用",
+  "pa": {
+    "search": "搜索应用",
+    "install": "安装应用",
+    "full": "整页打开"
+  },
   "empty": "没有匹配的应用",
   "unavailable": "暂时无法读取外部应用目录。",
   "missing": "暂时无法打开此应用。",
@@ -13,13 +320,11 @@
   "permissions": "权限",
   "briefAccess": "按请求读取当前工作区的待处理任务，并将生成的晨报发布到主聊。",
   "noAccess": "暂时无法核实应用权限。",
-  "install": "安装应用",
   "remix": "改编应用",
   "disabled": "暂不支持安装或更改应用。",
   "enable": "启用",
   "connections": "连接服务",
   "loading": "正在加载应用…",
-  "full": "整页打开",
   "services": {
     "search": "搜索服务",
     "unavailable": "暂时无法读取服务目录。以下服务仅供查看。",

@@ -17,7 +17,7 @@ test("PV04 i18next in the web application only", () => {
   }
 });
 
-for (const ns of ["common","settings","auth","usage","chat","files","routines","apps"]) test("PV04 " + ns, () => {
+for (const ns of ["common","settings","auth","usage","chat","files","routines","apps","activity","onboard"]) test("PV04 " + ns, () => {
   const load = (locale: string) => JSON.parse(readFileSync(
     "frontend/assistant-web/src/" + (ns === "usage" ? "usage-dashboard/" : "locales/") + locale + "/" + ns + ".json", "utf8"));
   verifyCopy(load("en"),load("zh-CN"));

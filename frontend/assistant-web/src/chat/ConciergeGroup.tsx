@@ -1,8 +1,11 @@
+import type { ReplyDrawing } from "./reply/reply-drawing";
 import { TraceDrawer } from "./trace/TraceDrawer";
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
+import { useReplyDraft } from "./reply/reply-draft";
+import { QuoteScope } from "./reply/QuoteScope";
 import { useTranslation } from "react-i18next";
 import { cn } from "@flowy/design-system";
-import { HOLD_STICK_EVENT } from "./use-stick-to-bottom";
+import { QuotedReply } from "./reply/QuotedReply";
 import { OutputsPanel } from "../files/OutputsPanel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import type { Message } from "../assistant-api/decode";
@@ -13,16 +16,17 @@ import { ConciergeBubble } from "./ConciergeBubble";
 const GUARDIAN_BUBBLE_GAP = "mt-4";
 
 export function AgentEntry({
-  text, messageId, createdAt, arrival, streaming = !messageId,
+  text, messageId, createdAt, arrival, feedbackTurnId, streaming = !messageId,
 }: {
   streaming?: boolean;
+  feedbackTurnId?: string;
   arrival?: number;
   text: string;
   messageId?: string;
   createdAt?: string;
 }) {
   return (
-    <ConciergeBubble side="start" anchorId={streaming ? undefined : messageId} createdAt={streaming ? undefined : createdAt} copyText={text}>
+    <ConciergeBubble side="start" feedbackTurnId={feedbackTurnId} anchorId={streaming ? undefined : messageId} createdAt={streaming ? undefined : createdAt} copyText={text}>
       <ChatBubble tone="received" data-arrival={arrival} data-concierge-bubble data-chat-streaming={streaming || undefined}>
         <ChatMarkdown text={text} messageId={messageId} complete={!streaming} />
       </ChatBubble>
@@ -30,45 +34,41 @@ export function AgentEntry({
   );
 }
 
-export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, source, ask }: { message: Message; arrival?: number; source?: Message; ask?: ReactNode }) {
+export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, source, feedbackTurnId, drawing }: { drawing?: ReplyDrawing; message: Message; arrival?: number; source?: Message; feedbackTurnId?: string }) {
   const { t } = useTranslation();
+  const sessionId = useReplyDraft()?.sessionId;
   const sent = message.origin === "user";
   const side = sent ? "items-end" : "items-start";
   return (
     <div
       className={cn("message flex flex-col gap-2 [&_[data-chat-card]]:mb-0", side)}
       data-chat-card-message={message.messageId}
+      data-reply-join={drawing?.join}
       data-origin={message.origin}
     >
       <span className={sent || message.origin === "main" ? "sr-only" : "text-aux text-muted-foreground"}>
         {t("origin." + message.origin)}
       </span>
       <div className={cn("flex w-full flex-col gap-2 empty:hidden", side)}>
-        {message.replyTo && (
-          <button type="button" data-quoted-reply disabled={!source}
-            className="max-w-[85%] truncate rounded-8 border-l-2 border-border-strong bg-muted px-3 py-1 text-left text-aux text-muted-foreground hover:text-foreground"
-            onClick={event => {
-              const scope = event.currentTarget.closest("[data-chat-transcript]");
-              const target = Array.from(scope?.querySelectorAll<HTMLElement>("[data-chat-card-message]") ?? [])
-                .find(node => node.dataset.chatCardMessage === source?.messageId);
-              if (!target) return;
-              target.dispatchEvent(new CustomEvent(HOLD_STICK_EVENT, { bubbles: true }));
-              target.tabIndex = -1;
-              target.focus({ preventScroll: true });
-              target.scrollIntoView({ block: "center" });
-            }}>
-            {source ? source.text || t("origin." + source.origin) : t("missingSource")}
-          </button>
-        )}
-        {message.text && (sent ? (
+        {!sent && message.turnId && <TraceDrawer key={message.turnId} turnId={message.turnId} />}
+        {message.replyTo && drawing?.quote !== false && (source ? (
+          <QuotedReply from={message.messageId} part={{
+            messageId: source.messageId,
+            text: source.text || t("origin." + source.origin),
+            author: source.origin === "user" ? "guardian" : "agent",
+          }} />
+        ) : <button type="button" disabled>{t("missingSource")}</button>)}
+        {message.text && <QuoteScope source={sessionId ? {
+          sessionId, messageId: message.messageId, text: message.text, author: sent ? "guardian" : "agent",
+        } : null}>
+        {sent ? (
           <ConciergeBubble side="end" anchorId={message.messageId} createdAt={message.createdAt} copyText={message.text} className={GUARDIAN_BUBBLE_GAP}>
-            <UserMessageBubble text={message.text} arrival={arrival} />
+            <UserMessageBubble msg={message} own text={message.text} arrival={arrival} />
           </ConciergeBubble>
         ) : (
-          <AgentEntry arrival={arrival} text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
-        ))}
-        {ask}
-        {!sent && message.turnId && <TraceDrawer key={message.turnId} turnId={message.turnId} />}
+          <AgentEntry feedbackTurnId={feedbackTurnId} arrival={arrival} text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
+        )}
+        </QuoteScope>}
         <OutputsPanel message={message}/>
       </div>
     </div>

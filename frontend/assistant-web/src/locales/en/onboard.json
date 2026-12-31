@@ -1,0 +1,98 @@
+{
+  "page": {
+    "title": "Flowy"
+  },
+  "account": {
+    "tagline": "Set the login that locks this Flowy to you. One account, one keeper.",
+    "username": "Username",
+    "password": "Password",
+    "passwordHint": "At least 8 characters.",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "submit": "Continue",
+    "submitting": "Continuing...",
+    "errorFallback": "Couldn't set up the account.",
+    "errorUsernameRequired": "Username is required.",
+    "errorPasswordTooShort": "Password must be at least 8 characters.",
+    "networkError": "Network error. Please try again."
+  },
+  "codexDeviceLogin": {
+    "title": "Sign in with a device code",
+    "cancel": "Cancel",
+    "steps": {
+      "enable": "Enable",
+      "copy": "Copy code"
+    },
+    "back": "Back",
+    "enable": {
+      "title": "Turn on device code sign-in",
+      "body": "In ChatGPT, open <settingsLink>Settings → Security</settingsLink> and turn on “Enable device code authorization for Codex.” You only need to do this once.",
+      "openSettings": "Go enable it",
+      "confirm": "I've done it",
+      "pointer": "Open this in ChatGPT settings",
+      "adminNotice": "On ChatGPT Team or Enterprise accounts, this is managed by the admin."
+    },
+    "copyCode": {
+      "title": "Copy your device code",
+      "body": "Copy your code and paste it on the verification page to finish."
+    },
+    "copy": "Copy code",
+    "copied": "Copied",
+    "preparing": "Generating a code…",
+    "retrying": "Generating a new device code…",
+    "openButton": "Open verification page",
+    "copyFirst": "Copy the code first",
+    "retry": "New code",
+    "connectedTitle": "Signed in to ChatGPT",
+    "connectedBody": "You're all set — this window will close automatically.",
+    "errors": {
+      "title": "Login could not complete",
+      "startFailed": "Could not start ChatGPT device login. Try again or use the browser flow."
+    }
+  },
+  "chatgptLogin": {
+    "title": "Sign in with ChatGPT",
+    "iframeTitle": "Flowy server browser",
+    "stepIndicator": "Step {{current}} of {{total}}",
+    "cancel": "Cancel",
+    "preparingBrowser": "Opening browser…",
+    "starting": "Starting ChatGPT login…",
+    "retrying": "Retrying ChatGPT login…",
+    "privacyNote": "Your password goes to provider directly. Flowy does not see or store it.",
+    "steps": {
+      "login": {
+        "title": "Log in to ChatGPT",
+        "cta": "I've logged in",
+        "notice": {
+          "title": "Sign in to ChatGPT in the browser below",
+          "body": "Sign into ChatGPT in the browser below. Once you're done, click \"I've logged in\" to continue."
+        }
+      },
+      "authorize": {
+        "title": "Authorize ChatGPT",
+        "waiting": "Waiting for provider…",
+        "retry": "Retry",
+        "back": "Back",
+        "notice": {
+          "title": "Authorize ChatGPT in the browser below",
+          "body": "If the page didn't open or something went wrong, hit Retry to relaunch it, or Back to return to the ChatGPT login."
+        }
+      }
+    },
+    "errors": {
+      "navigateFailed": "Could not open the server browser. Use the terminal flow instead.",
+      "codexStartFailed": "Could not start ChatGPT login. Use the terminal flow instead.",
+      "codexExitedWithoutAuth": "ChatGPT login closed before completing. Try again or use the terminal flow."
+    }
+  },
+  "title": "Set up Flowy PA",
+  "welcome": "Your workspace",
+  "appearance": "Language and appearance",
+  "ready": "Start a conversation",
+  "intro": "Your workspace stays on this device. Cloud usage is billed to the account that starts each request.",
+  "unavailable": "Appearance changes apply immediately. Setup progress cannot be saved yet. You can open chat now.",
+  "back": "Back",
+  "next": "Next",
+  "finish": "Finish setup",
+  "chat": "Open chat"
+}

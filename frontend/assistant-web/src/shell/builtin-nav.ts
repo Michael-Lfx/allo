@@ -11,7 +11,7 @@ export interface BuiltinNavEntry {
 
 // Only visual metadata is shared. AppGrid owns availability and destinations.
 export const APP_NAV = {
-  chat: { id: "chat", labelKey: "chat", Icon: MessageSquare, sidebarIconMotion: "tilt" },
+  chat: { id: "chat", labelKey: "pa.chat", Icon: MessageSquare, sidebarIconMotion: "tilt" },
   tasks: { id: "tasks", labelKey: "tasks", Icon: ListChecks },
   routines: { id: "routines", labelKey: "routines:title", Icon: Clock },
   memory: { id: "memory", labelKey: "files:memory.title", Icon: BrainCircuit },

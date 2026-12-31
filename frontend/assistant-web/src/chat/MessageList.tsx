@@ -1,8 +1,15 @@
-import { useCallback, useContext, useState, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { threadMessages, useChainFocus } from "./reply/use-chain-focus";
+import { ChainFocusLayer } from "./reply/ChainFocusLayer";
+import { ReplyDraftProvider, useReplyDraft } from "./reply/reply-draft";
+import { ChatTimelineRail } from "./ChatTimelineRail";
+import { buildTimelineQuestions } from "./chat-timeline";
+import { jumpToMessage } from "./reply/thread-anchor";
+import { ConciergeUnreadPill } from "./ConciergeUnreadPill";
+import { useCallback, useContext, useMemo, useState, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { ProviderOutageNotice } from "./ProviderOutageNotice";
 import { FileContext } from "../files/OutputsPanel";
-import { ArrowUp, Button, ScrollArea, cn } from "@flowy/design-system";
+import { ArrowUp, Button, ScrollArea, TooltipProvider, cn } from "@flowy/design-system";
 import type { Transcript } from "../assistant-api/transcript";
 import { HOLD_STICK_EVENT, useStickToBottom } from "./use-stick-to-bottom";
 import { ConciergeTranscript } from "./ConciergeTranscript";
@@ -17,6 +24,17 @@ export function scrollTopAfterPrepend(before: ScrollPosition, after: ScrollPosit
 export function MessageList({chat}:{chat:Transcript}) {
   const {t}=useTranslation();
   const {messages,previews,next,loading,unavailable}=useSyncExternalStore(chat.subscribe,()=>chat.view);
+  const questions = useMemo(() => buildTimelineQuestions(messages), [messages]);
+  const [content, setContent] = useState<HTMLElement | null>(null);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const draft = useReplyDraft();
+  const chain = useChainFocus({
+    sessionId: draft?.sessionId ?? null,
+    scroller: viewport,
+    messages: useMemo(() => threadMessages(messages), [messages]),
+    fallback: id => draft?.jump?.(id, id),
+  });
+  const chainDraft = useMemo(() => draft ? {...draft, jump: chain.open} : null, [draft, chain.open]);
   const scroller=useRef<HTMLDivElement>(null);
   const app=useContext(FileContext);
   const visited=useRef(new Set<string>());
@@ -55,8 +73,13 @@ export function MessageList({chat}:{chat:Transcript}) {
     if (node) pending.current = { scrollTop: node.scrollTop, scrollHeight: node.scrollHeight };
     void chat.refresh(true);
   };
+  const attachContent = useCallback((node: HTMLDivElement | null) => {
+    setContent(node);
+    contentRef(node);
+  }, [contentRef]);
   const attachScroller=useCallback((node:HTMLDivElement|null)=>{
     scroller.current=node;
+    setViewport(node);
     scrollRef(node);
   },[scrollRef]);
   useLayoutEffect(()=>{
@@ -87,7 +110,7 @@ export function MessageList({chat}:{chat:Transcript}) {
     }
   },[app,app?.anchor,messages,next,loading,unavailable,chat,paused]);
   return (
-    <div data-message-list className="relative z-0 flex min-h-0 flex-1 flex-col overflow-clip">
+    <div ref={chain.scope} data-message-list className="relative z-0 flex min-h-0 flex-1 flex-col overflow-clip">
       <ScrollArea
         className="min-h-0 flex-1"
         viewportRef={attachScroller}
@@ -98,7 +121,7 @@ export function MessageList({chat}:{chat:Transcript}) {
         viewportClassName={cn("message-list relative overscroll-contain [&>div]:!flex [&>div]:min-h-full [&>div]:flex-col",
           chat.taskId === null && "concierge-header-clear")}
       >
-        <div ref={contentRef}>
+        <div ref={attachContent}>
           {(missing || paused || next) && (
             <div className="flex flex-wrap items-center gap-2 px-3 pt-3 @lg/chat:px-6">
               {missing && <p role="status" className="text-ui text-muted-foreground">{t("missingSource")}</p>}
@@ -108,11 +131,35 @@ export function MessageList({chat}:{chat:Transcript}) {
           )}
           {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
           <ChatCodeBlockStateContext.Provider value={folds}>
-            <ConciergeTranscript firstUnread={unread[0]?.messageId} messages={messages} previews={previews}/>
+            <ReplyDraftProvider value={chainDraft}>
+              <ConciergeTranscript firstUnread={unread[0]?.messageId} messages={messages} previews={previews}/>
+            </ReplyDraftProvider>
           </ChatCodeBlockStateContext.Provider>
         </div>
       </ScrollArea>
-      {!isAtBottom && (
+      {chain.focus && <ChainFocusLayer focus={chain.focus} layerRef={chain.layer} floor={null}
+        onMore={chain.more} onRetry={chain.retry} onClose={chain.close} />}
+      {!chain.focus && <TooltipProvider>
+        <ChatTimelineRail scroller={viewport} content={content} questions={questions}
+          onJump={id => jumpToMessage(content, id)} />
+      </TooltipProvider>}
+      {!chain.focus && unread.length > 0 && (
+        <div className="pointer-events-none absolute top-[calc(var(--rome-concierge-header-offset)+0.5rem)] right-3 z-10 md:right-6">
+          <ConciergeUnreadPill
+            key={unread[0].messageId}
+            count={unread.length}
+            scroller={viewport}
+            content={content}
+            anchored
+            onJump={() => {
+              const divider = viewport?.querySelector("[data-concierge-unread-divider]");
+              divider?.dispatchEvent(new CustomEvent(HOLD_STICK_EVENT, { bubbles: true }));
+              divider?.scrollIntoView({block: "center"});
+            }}
+          />
+        </div>
+      )}
+      {!chain.focus && !isAtBottom && (
         <button type="button" data-jump-to-latest data-unread-count={unread.length}
           aria-label={t("message.latest", "View latest")}
           className="absolute bottom-3 left-1/2 flex h-8 min-w-8 -translate-x-1/2 items-center justify-center gap-1 rounded-full border border-border bg-surface px-2 text-aux shadow-4"

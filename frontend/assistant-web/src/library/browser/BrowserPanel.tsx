@@ -1,3 +1,4 @@
+import {compareRevisions} from "../../assistant-api/workspace-reads";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, IconButton, Sheet, SheetDescription, SheetTitle, X } from "@flowy/design-system";
@@ -62,7 +63,7 @@ function HistoryPanel({asset, items, files, close}: {
   async function compare() {
     setDiff("comparing");
     try {
-      setDiff(await files.compare(versions[before],versions[after]) ?? "failedCompare");
+      setDiff(await compareRevisions(files,versions[before],versions[after]) ?? "failedCompare");
     } catch { setDiff("failedCompare"); }
   }
   return (

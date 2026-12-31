@@ -1,3 +1,4 @@
+import {loadedMessages} from "../assistant-api/workspace-reads";
 import { formatMessageTimestamp } from "../chat/message-timestamp";
 import type { BuiltinNavEntry } from "./builtin-nav";
 import { TileIcon } from "./app-tile-icon";
@@ -111,7 +112,7 @@ export function ChatSearchDialog({
   const { t } = useTranslation("common");
   const navigate = useNavigate();
   const location = useLocation();
-  const pendingMessage = useRef<ReturnType<SessionController["loadedMessages"]>[number] | null>(null);
+  const pendingMessage = useRef<ReturnType<typeof loadedMessages>[number] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<SearchTab>("all");
@@ -126,7 +127,7 @@ export function ChatSearchDialog({
     setTab("all");
     const message = pendingMessage.current;
     pendingMessage.current = null;
-    if (message && app.loadedMessages().includes(message)) {
+    if (message && loadedMessages(app).includes(message)) {
       app.selectTask(message.taskId ?? undefined);
       app.anchor = {taskId:message.taskId,messageId:message.messageId};
       navigate("/");
@@ -192,7 +193,7 @@ export function ChatSearchDialog({
   const pageItems = matchingPageEntries.filter(({ page }) => page.taskId === undefined).map(renderItem);
   const taskItems = matchingPageEntries.filter(({ page }) => page.taskId !== undefined).map(renderItem);
   const needle = queryTerms[0];
-  const hits = open && needle && app.phase === "p1" ? app.loadedMessages()
+  const hits = open && needle && app.phase === "p1" ? loadedMessages(app)
     .filter(message => normalizeSearchText(message.text).includes(needle))
     .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : [];
   const messageItems = hits.map(message => {
@@ -202,7 +203,7 @@ export function ChatSearchDialog({
     const index = direct >= 0 ? direct : matchRanges(text,queryTerms)[0]?.start ?? 0;
     const start = Math.max(0,index-28);
     const snippet = (start ? "…" : "") + text.slice(start,index + needle.length + 64);
-    const title = taskId === null ? t("chat") : app.view.snapshot?.tasks.find(row => row.taskId === taskId)?.title;
+    const title = taskId === null ? t("pa.chat") : app.view.snapshot?.tasks.find(row => row.taskId === taskId)?.title;
     return (
       <CommandItem key={JSON.stringify([taskId,messageId])} data-search-message
         value={"message:" + JSON.stringify([taskId,messageId])}

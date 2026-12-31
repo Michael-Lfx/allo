@@ -1,3 +1,5 @@
+import {readMonthlyUsage} from "../assistant-api/workspace-reads";
+import {useBackendStubs} from "../backend-stubs";
 import {useContext,useEffect,useId,useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
@@ -71,35 +73,44 @@ export function ProjectDashboard({app}:{app:SessionController}) {
   const {t}=useTranslation("usage");
   const navigate=useNavigate();
   const patternId=useId();
+  const backend=useBackendStubs();
   const [period,setPeriod]=useState<Period>("month");
+  const [refresh,setRefresh]=useState(0);
   const [metric,setMetric]=useState<"spent"|"tokens">("spent");
   const context=useContext(DetailContext);
   const {usage,session,snapshot}=app.view;
   const data=context && context.epoch===session?.epoch?context.periods[period]:undefined;
-  const [result,setResult]=useState<{epoch:string;period:Period;value?:Usage}>();
+  const [result,setResult]=useState<{epoch:string;period:Period;refresh:number;value?:Usage}>();
   const epoch=session?.epoch;
   const [balance,setBalance]=useState<{epoch:string;value:Usage}>();
-  useEffect(()=>setBalance(undefined),[app,epoch]);
-  const remote=app.phase==="p1" && period!=="month" && !data && !!epoch;
+  const [monthly,setMonthly]=useState<{epoch:string;value:Usage}>();
+  useEffect(()=>{setBalance(undefined);setMonthly(undefined);},[app,epoch]);
+  const remote=app.phase==="p1" && (period!=="month" || refresh>0 || !usage) && !data && !!epoch;
   useEffect(()=>{
     setResult(undefined);
     if(!remote || !epoch)return;
     let live=true;
-    void app.readUsagePeriod(period).then(value=>{
+    void (period==="month"?readMonthlyUsage(app):app.readUsagePeriod(period)).then(value=>{
       if(!live || app.view.session?.epoch!==epoch)return;
-      setResult({epoch,period,value});
+      setResult({epoch,period,refresh,value});
+      if(period==="month" && value) setMonthly(previous=>({
+        epoch,value:latestBalance(previous && previous.epoch===epoch?previous.value:undefined,value)??value,
+      }));
       if(value?.asOf) setBalance(previous=>{
         if(previous?.epoch===epoch && latestBalance(previous.value,value)===previous.value)return previous;
         return {epoch,value};
       });
     });
     return ()=>{live=false;};
-  },[app,epoch,period,remote]);
-  const selected=remote && result?.epoch===epoch && result?.period===period?result:undefined;
-  const totals=period==="month"?usage:data?.totals??selected?.value;
+  },[app,epoch,period,remote,refresh]);
+  const selected=remote && result?.epoch===epoch && result?.period===period && result.refresh===refresh?result:undefined;
+  const totals=period==="month"?latestBalance(usage,monthly && monthly.epoch===epoch?monthly.value:undefined):data?.totals??selected?.value;
   const current=latestBalance(usage,balance && balance.epoch===epoch?balance.value:undefined)??selected?.value;
-  const daily=useUsageDetail(app,period,"trend",!data);
-  const tasks=useUsageDetail(app,period,"tasks",!data)?.taskUsage;
+  const detailKey=JSON.stringify([epoch,period,refresh]);
+  const expandable=app.phase==="p1" && !!epoch && !data;
+  return <UsageDetails key={detailKey} app={app} period={period} enabled={!data}>
+    {(daily,tasks)=>{
+
   const days=daily?.trend?.days??[];
   const timeZone=(daily??selected?.value??usage)?.timeZone??null;
   const today=localDay(new Date().toISOString(),timeZone);
@@ -117,12 +128,17 @@ export function ProjectDashboard({app}:{app:SessionController}) {
     <div className={dashboardBodyClassName}>
       <header className={heroClassName+" flex-wrap justify-between"}>
         <h1 className={heroTitleClassName}>{t("title")}</h1>
-        {app.phase==="p1" && <div role="group" className="flex flex-wrap items-center gap-2" aria-label={t("period")}>
-          {(["days14","month","all"] as const).map(key=>
-            <Button key={key} size="sm" variant={period===key?"default":"ghost"} aria-pressed={period===key}
-              onClick={()=>setPeriod(key)}>{t(key)}</Button>)}
+        {app.phase==="p1" && <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div data-usage-period className="max-w-full overflow-x-auto">
+            <SegmentedControl<Period> size="sm" aria-label={t("period")} value={period}
+              onValueChange={next=>{setPeriod(next);setRefresh(0);}}
+              options={(["days14","month","all"] as const).map(value=>({value,label:t(value)}))}/>
+          </div>
+          {!data && <Button size="sm" variant="outline" disabled={loading}
+            onClick={()=>setRefresh(n=>n+1)}>{t(selected && !selected.value?"retry":"refresh")}</Button>}
         </div>}
       </header>
+      {selected && !selected.value && <p role="alert" className="text-ui text-muted-foreground">{t("failed")}</p>}
       {loading && (
         <div data-usage-loading className="flex shrink-0 items-center gap-3">
           <progress className="sr-only" aria-label={t("period")}/>
@@ -195,7 +211,7 @@ export function ProjectDashboard({app}:{app:SessionController}) {
       </div>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("sources")}</h2>
-        {data?.sources.length?<div className="usage-scroll"><Table>
+        {expandable && backend.isSupported("BG-017")?<SourceDetails key={detailKey} period={period}/>:data?.sources.length?<div className="usage-scroll"><Table>
           <TableHeader><TableRow>{["source","input","output","cached","tokens","spent",...(parts?["share"]:[])].map((key,i)=>
             <TableHead key={key} scope="col" className={providerHeaderCellClassName+(i?" text-right":" text-left")}>{t(key)}</TableHead>)}</TableRow></TableHeader>
           <TableBody>{data.sources.map((s,i)=>{
@@ -204,10 +220,13 @@ export function ProjectDashboard({app}:{app:SessionController}) {
               {[f.input,f.output,f.cached,f.tokens,full(s.spent)].map((v,j)=><TableCell className={providerNumericCellClassName} key={j}>{v??"—"}</TableCell>)}
               {parts && <TableCell className={providerNumericCellClassName}><ShareBar value={parts[i]}/></TableCell>}</TableRow>;
           })}</TableBody>
-        </Table></div>:fallback}
+        </Table></div>:<p className="text-ui text-subtle-foreground">{t("sourcesUnavailable")}</p>}
       </section>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("local")}</h2>
+        {expandable && (backend.isSupported("BG-018")?
+          <TaskPages key={detailKey} app={app} period={period}/>:
+          <p className="text-aux text-muted-foreground">{t("pageLimit")}</p>)}
         {tasks?<div className="usage-scroll">
           <Table>
             <caption className="text-left text-aux text-subtle-foreground">{t("called")}</caption>
@@ -234,5 +253,96 @@ export function ProjectDashboard({app}:{app:SessionController}) {
         }):fallback}
       </section>
     </div>
+  </section>;
+    }}
+  </UsageDetails>;
+}
+
+function UsageDetails({app,period,enabled,children}:{
+  app:SessionController; period:Period; enabled:boolean;
+  children:(daily:Usage|undefined,tasks:Usage["taskUsage"])=>React.ReactNode;
+}) {
+  const daily=useUsageDetail(app,period,"trend",enabled);
+  const tasks=useUsageDetail(app,period,"tasks",enabled);
+  return children(daily,tasks?.taskUsage);
+}
+
+// Each instance belongs to just one epoch, period and refresh. These
+// optional projections never replace the verified charge and call rows.
+function SourceDetails({period}:{period:Period}) {
+  const backend=useBackendStubs();
+  const {t}=useTranslation("usage");
+  const [rows,setRows]=useState<readonly {source:string;tokens:number;cost:number}[]|null>();
+  useEffect(()=>{
+    let active=true;
+    void backend.readUsageSources({period}).then(reply=>{
+      if(active)setRows(reply.ok?reply.data:null);
+    }).catch(()=>{if(active)setRows(null);});
+    return ()=>{active=false;};
+  },[backend,period]);
+  if(!rows?.length)return <p>{t(rows===undefined?"loading":rows===null?"sourcesUnavailable":"empty")}</p>;
+  const amounts=rows.map(row=>checkedCount(row.tokens));
+  const fractions=shares(amounts,true);
+  return <div className="usage-scroll"><Table>
+    <TableHeader><TableRow>{["source","tokens","spent",...(fractions?["tokenShare"]:[])].map(key=>
+      <TableHead key={key} scope="col" className={providerHeaderCellClassName}>{t(key)}</TableHead>)}</TableRow></TableHeader>
+    <TableBody>{rows.map((row,i)=><TableRow key={row.source}>
+      <TableHead scope="row" className={providerRowLabelClassName}>{row.source}</TableHead>
+      <TableCell className={providerNumericCellClassName}>{amounts[i]??t("unknown")}</TableCell>
+      <TableCell className={providerNumericCellClassName}>{checkedCount(row.cost)??t("unknown")}</TableCell>
+      {fractions && <TableCell className={providerNumericCellClassName}><ShareBar value={fractions[i]}/></TableCell>}
+    </TableRow>)}</TableBody>
+  </Table></div>;
+}
+
+function checkedCount(value:number) {
+  return Number.isSafeInteger(value) && value>=0?String(value):null;
+}
+
+type TaskTokens={taskId:string;title:string;tokens:number};
+function TaskPages({app,period}:{app:SessionController;period:Period}) {
+  const backend=useBackendStubs();
+  const {t}=useTranslation("usage");
+  const navigate=useNavigate();
+  const [rows,setRows]=useState<readonly TaskTokens[]>([]);
+  const [seen,setSeen]=useState<readonly string[]>([]);
+  const [next,setNext]=useState<string|null>(null);
+  const [request,setRequest]=useState<{cursor:string|null}>({cursor:null});
+  const [status,setStatus]=useState<"loading"|"failed"|"ready">("loading");
+  useEffect(()=>{
+    let active=true;
+    setStatus("loading");
+    void backend.readUsageTasksPage({period,cursor:request.cursor}).then(reply=>{
+      if(!active)return;
+      if(!reply.ok){setStatus("failed");return;}
+      const {items,nextCursor}=reply.data;
+      const combined=[...rows,...items];
+      if((nextCursor!==null && (!nextCursor || seen.includes(nextCursor))) ||
+          new Set(combined.map(row=>row.taskId)).size!==combined.length) {
+        setStatus("failed");
+        return;
+      }
+      setRows(combined);
+      if(nextCursor)setSeen([...seen,nextCursor]);
+      setNext(nextCursor);
+      setStatus("ready");
+    }).catch(()=>{if(active)setStatus("failed");});
+    return ()=>{active=false;};
+    // A click creates a new request. Appending rows must never trigger a read.
+  },[backend,period,request]);
+  return <section className="space-y-2">
+    <h3 className="text-ui">{t("taskTokens")}</h3>
+    <ul className="divide-y divide-border">{rows.map(row=>{
+      const task=app.view.snapshot?.tasks.find(item=>item.taskId===row.taskId);
+      return <li data-page-task key={row.taskId} className="flex items-center justify-between gap-2 py-2">
+        {task?<Button variant="ghost" className="min-w-0" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
+          <span className="truncate">{task.title}</span></Button>:<span className="wrap-anywhere">{row.title}</span>}
+        <span className="font-mono">{checkedCount(row.tokens)??t("unknown")}</span>
+      </li>;
+    })}</ul>
+    {status==="loading"?<p>{t("loading")}</p>:status==="failed"?<>
+      <p>{t("pageFailed")}</p><Button variant="outline" onClick={()=>setRequest({...request})}>{t("retry")}</Button>
+    </>:next?<Button variant="outline" onClick={()=>setRequest({cursor:next})}>{t("moreTasks")}</Button>:
+      !rows.length?<p>{t("empty")}</p>:null}
   </section>;
 }

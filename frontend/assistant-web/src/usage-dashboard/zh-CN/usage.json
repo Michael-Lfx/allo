@@ -28,5 +28,15 @@
   "source": "来源",
   "task": "任务",
   "calls": "调用次数",
-  "view": "查看任务"
+  "view": "查看任务",
+  "refresh": "刷新",
+  "retry": "重试",
+  "failed": "未能更新此周期的用量。",
+  "sourcesUnavailable": "暂无已核实的来源明细。",
+  "pageLimit": "仅展示最近的最多 16 项任务，暂不支持翻页。",
+  "loading": "加载中…",
+  "tokenShare": "Token 占比",
+  "taskTokens": "任务 Token 用量",
+  "pageFailed": "未能加载本页。",
+  "moreTasks": "加载更多任务"
 }

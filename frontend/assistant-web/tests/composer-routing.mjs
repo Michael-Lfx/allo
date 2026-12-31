@@ -17,6 +17,7 @@ const { output } = await build({
 const browser = await chromium.launch({ executablePath: process.env.B1_HEADLESS });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.on("pageerror", error => { throw error; });
   await page.setContent('<div id="root"></div><div id="quick-root"></div>');
   // Include production utilities so the decorative blur cannot capture clicks.
   await page.addScriptTag({ content: output.find(item => item.isEntry).code });
@@ -217,7 +218,12 @@ try {
   await field.fill("/");
   await page.locator("[data-skill-unavailable]").waitFor({timeout: 2000});
   await field.press("Escape");
-  assert.equal(await page.locator("[data-skill-unavailable]").count(), 0);
+  await page.locator("[data-skill-unavailable]").waitFor({state: "detached", timeout: 2000});
+  assert.equal(await field.inputValue(), "/");
+  await field.fill("/a");
+  await page.locator("[data-skill-unavailable]").waitFor({timeout: 2000});
+  await field.press("Escape");
+  await page.locator("[data-skill-unavailable]").waitFor({state: "detached", timeout: 2000});
   assert.equal(await page.evaluate(() => window.events.length), beforePicker);
   await field.fill("task draft");
   await page.evaluate(() => window.show("task-b", true));

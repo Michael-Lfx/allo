@@ -1,303 +1,320 @@
+import {
+  forwardRef,
+  useCallback,
+  useMemo,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import { ArrowUp, Paperclip } from "@flowy/design-system";
 import { useTranslation } from "react-i18next";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, MicOff, Button, isImeCompositionEvent, cn, Paperclip } from "@flowy/design-system";
+import { Button } from "@flowy/design-system";
+import { cn } from "@flowy/design-system";
+import { ReplyBar } from "./reply/ReplyBar";
+import { useSlashSkill } from "./composer/use-slash-skill";
+import { SkillCommandChip, type SkillSelection } from "./composer/SkillCommandChip";
+import { SlashSkillMenu } from "./composer/SlashSkillMenu";
+import { useSlotTap } from "./composer/use-slot-tap";
+import { useVoiceConversation } from "./composer/use-voice-conversation";
+import { type DictationStop, useVoiceInput } from "./composer/use-voice-input";
+import { VoiceInputButton, VoiceInputNotice, VoiceInputWaveform } from "./composer/VoiceInputControl";
+import { useCoarsePointer } from "../hooks/use-coarse-pointer";
 import { useComposedInput } from "../hooks/use-composed-input";
 import { useFittedPlaceholder } from "./composer/use-fitted-placeholder";
-import { useCoarsePointer } from "../hooks/use-coarse-pointer";
-import { clampTextareaHeight, handleFieldKeyDown, TEXTAREA_MAX_HEIGHT } from "./composer-field";
+import { VoiceInputSpokenText } from "./composer/VoiceInputSpokenText";
+import {
+  type ChatComposerHandle,
+  type ConciergeComposerProps,
+  clampTextareaHeight,
+  groupMentions,
+  handleFieldKeyDown,
+  useComposerHeight,
+} from "./composer-field";
+import { AgentMentionMenu } from "./composer/AgentMentionMenu";
+import { findMentionToken, useTokenPicker } from "./composer/use-token-picker";
 
-import { useBackendStubs } from "../backend-stubs";
+export const ConciergeComposer = forwardRef<ChatComposerHandle, ConciergeComposerProps>(
+  function ConciergeComposer(
+    { text, edit, send, busy, disabled, fieldDisabled = false, placeholder,
+      attached, pick, task, mentions, children },
+    ref,
+  ) {
+    const { t } = useTranslation("chat");
+    const { t: common } = useTranslation();
+    const coarsePointer = useCoarsePointer();
+    const uploadInFlight = busy || fieldDisabled;
+    const uploadInFlightRef = useRef(uploadInFlight);
+    uploadInFlightRef.current = uploadInFlight;
+    const setInputText = useCallback((next: string) => {
+      if (!uploadInFlightRef.current) edit(next);
+    }, [edit]);
+    const input = useComposedInput(text, setInputText);
+    const inputText = input.value;
+    const [draftSkill, setDraftSkill] = useState<SkillSelection | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const hint = placeholder ?? common("compose");
+    const fitted = useFittedPlaceholder(textareaRef, hint, value => value);
+    const textareaFocusedAtPressRef = useRef(false);
+    const skillPicker = useSlashSkill({
+      inputText,
+      setInputText,
+      setDraftSkill,
+      textareaRef,
+      uploadInFlightRef,
+    });
+    const mentionPicker = useTokenPicker({ findToken: findMentionToken, acceptOnTab: true });
+    const groups = useMemo(() => groupMentions(mentions), [mentions]);
+    const [notice, setNotice] = useState<DictationStop | null>(null);
+    const voice = useVoiceInput({
+      textareaRef,
+      value: inputText,
+      setValue: setInputText,
+      notice,
+      setNotice,
+      keepDraft: setInputText,
+    });
+    const conversation = useVoiceConversation({ chatId: null });
+    const voiceActiveRef = useRef(false);
+    voiceActiveRef.current = voice.active;
+    const {attachmentTrayRef, textareaMaxHeight} = useComposerHeight(textareaRef, inputText, task);
+    const empty = !text.trim() && !attached;
+    const blocked = busy || disabled || fieldDisabled || empty;
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => textareaRef.current?.focus(),
+        insertText: (text, options) => {
+          // The field is the dictation's while it listens.
+          if (uploadInFlightRef.current || voiceActiveRef.current) return;
+          setInputText(text);
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            if (options?.focus !== false) el.focus();
+            el.setSelectionRange(text.length, text.length);
+          });
+        },
+        stopVoiceInput: voice.stop,
+      }),
+      [voice.stop, setInputText],
+    );
 
-type Choice = { group: string; label: string; value: string };
-type Props = {
-  mentions?: Choice[];
-  attached: boolean;
-  pick?: (source: "picker" | "paste") => void;
-  text: string;
-  edit: (s: string) => void;
-  send: () => void;
-  busy: boolean;
-  disabled: boolean;
-  /** True when the text capability itself is unavailable or unconfirmed. */
-  fieldDisabled?: boolean;
-  placeholder?: string;
-  task?: boolean;
-  children?: ReactNode;
-};
-
-export function ConciergeComposer({
-  text,
-  edit,
-  send,
-  busy,
-  disabled,
-  fieldDisabled = false,
-  placeholder,
-  attached,
-  pick,
-  task,
-  mentions = [],
-  children,
-}: Props) {
-  const { t } = useTranslation();
-  const coarsePointer = useCoarsePointer();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const textareaFocusedAtPressRef = useRef(false);
-  const input = useComposedInput(text, next => {
-    if (!busy && !fieldDisabled) edit(next);
-  });
-  const hint = placeholder ?? t("compose");
-  const fitted = useFittedPlaceholder(textareaRef, hint, value => value);
-  const attachmentTrayRef = useRef<HTMLDivElement>(null);
-  const [textareaMaxHeight, setTextareaMaxHeight] = useState(TEXTAREA_MAX_HEIGHT);
-
-  useLayoutEffect(() => {
-    const tray = attachmentTrayRef.current;
-    if (!task || !tray) {
-      setTextareaMaxHeight(TEXTAREA_MAX_HEIGHT);
-      return;
-    }
-    // Rome's task composer shares its text area's height budget with the tray.
-    const measure = () => {
-      setTextareaMaxHeight(Math.max(0, TEXTAREA_MAX_HEIGHT - tray.getBoundingClientRect().height));
+    const tapSlot = useSlotTap();
+    const sendLabel = t("composer.sendTitle");
+    const boxClassName = cn(
+      "composer rounded-16 border border-border bg-surface/95 shadow-10 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80",
+      "p-2",
+      fieldDisabled && "bg-muted/70 text-muted-foreground",
+    );
+    const textOnly = !pick;
+    const runSend = () => {
+      if (!input.composing.current && !blocked && !voice.active) send();
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(tray);
-    return () => observer.disconnect();
-  }, [task]);
 
-  useLayoutEffect(() => {
-    if (textareaRef.current) clampTextareaHeight(textareaRef.current, textareaMaxHeight);
-  }, [input.value, textareaMaxHeight]);
-
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    let lastWidth = Math.round(el.getBoundingClientRect().width);
-    const observer = new ResizeObserver(() => {
-      const nextWidth = Math.round(el.getBoundingClientRect().width);
-      if (nextWidth === lastWidth) return;
-      lastWidth = nextWidth;
-      clampTextareaHeight(el, textareaMaxHeight);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [textareaMaxHeight]);
-
-  const empty = !text.trim() && !attached;
-  const blocked = busy || disabled || fieldDisabled || empty;
-  const stubs = useBackendStubs();
-  const menuId = useId();
-  const [caret, setCaret] = useState<number | null>(null);
-  const [active, setActive] = useState(0);
-  const [resultSet, setResultSet] = useState<{ trigger: string; items: Choice[] } | null>(null);
-  const token = caret === null || busy || fieldDisabled || input.composing.current
-    ? undefined : /(?:^|\s)([@/][^\s@/]*)$/.exec(input.value.slice(0, caret))?.[1];
-  const trigger = token?.[0];
-  useEffect(() => {
-    setResultSet(null);
-    if (!trigger) return;
-    let current = true;
-    const setRemote = (items: Choice[]) => setResultSet({ trigger, items });
-    async function load() {
-      if (trigger === "/") {
-        const result = await stubs.listSlashSkills();
-        if (current && result.ok) setRemote(result.data.map(skill => ({
-          group: skill.group, label: skill.title, value: skill.command.replace(/^\//, ""),
-        })));
-      } else {
-        const result = await stubs.listAssistants();
-        if (current && result.ok) setRemote(result.data.map(agent => ({
-          group: t("chat:picker.assistant"), label: agent.name, value: agent.name,
-        })));
-      }
-    }
-    void load().catch(() => { if (current) setResultSet(null); });
-    return () => { current = false; };
-  }, [trigger, stubs, t]);
-  const remote = resultSet && resultSet.trigger === trigger ? resultSet.items : null;
-  const query = token?.slice(1).toLowerCase() ?? "";
-  const choices = token ? [...(trigger === "@" ? mentions : []), ...(remote ?? [])]
-    .filter(item => (item.label + " " + item.value).toLowerCase().includes(query)).slice(0, 30) : [];
-  const index = active < choices.length ? active : 0;
-  function choose(choice: Choice) {
-    if (!token || caret === null || input.composing.current) return;
-    const prefix = text.slice(0, caret - token.length) + trigger + choice.value + " ";
-    edit(prefix + text.slice(caret));
-    setCaret(null);
-    textareaRef.current?.focus();
-    requestAnimationFrame(() => {
-      const field = textareaRef.current;
-      if (field?.value === prefix + text.slice(caret)) field.setSelectionRange(prefix.length, prefix.length);
-    });
-  }
-  function trackCursor(el: HTMLTextAreaElement) {
-    setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
-    setActive(0);
-  }
-  const attach = pick && (
-    <Button
-      data-attach
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      disabled={busy || fieldDisabled}
-      aria-label={t("files.attach")}
-      title={t("files.attach")}
-      className="touch-target"
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        if (!busy && !fieldDisabled) pick("picker");
-      }}
-    >
-      <Paperclip aria-hidden />
-    </Button>
-  );
-  const field = (
-    <textarea
-      ref={textareaRef}
-      value={input.value}
-      onChange={event => { input.onChange(event); trackCursor(event.currentTarget); }}
-      onClick={event => trackCursor(event.currentTarget)}
-      onKeyUp={event => {
-        if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) trackCursor(event.currentTarget);
-      }}
-      onBlur={() => setCaret(null)}
-      aria-controls={token ? menuId : undefined}
-      aria-activedescendant={choices.length ? menuId + "-" + index : undefined}
-      aria-autocomplete="list"
-      onInput={(event) => clampTextareaHeight(event.currentTarget, textareaMaxHeight)}
-      onCompositionStart={input.onCompositionStart}
-      onCompositionEnd={input.onCompositionEnd}
-      onKeyDown={(event) => {
-        if (input.composing.current || isImeCompositionEvent(event)) return;
-        if (token && event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          setCaret(null);
-          return;
-        }
-        if (choices.length && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (event.key === "Enter") {
+    return (
+      <>
+        {conversation.stopped ? (
+          <p role="status" className="mb-2 text-center text-ui text-muted-foreground">
+            {t(`voiceConversation.stopped.${conversation.stopped}`)}
+          </p>
+        ) : null}
+        <form
+          data-chat-composer-box
+          className={cn("relative z-10", boxClassName)}
+          data-composer-disabled={fieldDisabled ? "true" : undefined}
+          data-composer-busy={busy ? "true" : undefined}
+          onSubmit={(event) => {
             event.preventDefault();
-            if (!event.repeat) choose(choices[index]!);
-            return;
-          }
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            const next = (index + (event.key === "ArrowUp" ? -1 : 1) + choices.length) % choices.length;
-            setActive(next);
-            document.getElementById(menuId + "-" + next)?.scrollIntoView({ block: "nearest" });
-            return;
-          }
-        }
-        handleFieldKeyDown(event, {
-          enterSends: !coarsePointer,
-          composing: input.composing.current,
-          send: () => {
-            if (!blocked) send();
-          },
-        });
-      }}
-      onPaste={(event) => {
-        if (pick && !busy && !fieldDisabled && event.clipboardData.types.includes("Files")) {
-          event.preventDefault();
-          pick("paste");
-        }
-      }}
-      placeholder={fitted ?? hint}
-      title={fitted !== hint ? hint : undefined}
-      aria-label={t("compose")}
-      aria-busy={busy || undefined}
-      rows={1}
-      className={cn(
-        "block w-full resize-none border-0 bg-transparent text-composer text-foreground placeholder:text-subtle-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60",
-        "focus:ring-0 placeholder:truncate",
-      )}
-      style={{ minHeight: "1lh", maxHeight: textareaMaxHeight }}
-      disabled={fieldDisabled}
-      readOnly={busy}
-    />
-  );
-  const submit = !empty && (
-    <Button
-      type="submit"
-      size="icon-sm"
-      onPointerDown={() => {
-        textareaFocusedAtPressRef.current = document.activeElement === textareaRef.current;
-      }}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        const textarea = textareaRef.current;
-        if (textareaFocusedAtPressRef.current && textarea && document.activeElement !== textarea) {
-          textarea.focus({ preventScroll: true });
-        }
-        textareaFocusedAtPressRef.current = false;
-      }}
-      disabled={blocked}
-      title={t("send")}
-      aria-label={t("send")}
-      className="touch-target"
-    >
-      <ArrowUp aria-hidden />
-    </Button>
-  );
-
-  return (
-    <form
-      data-chat-composer-box
-      data-composer-disabled={fieldDisabled ? "true" : undefined}
-      data-composer-busy={busy ? "true" : undefined}
-      className={cn(
-        "composer relative z-10 rounded-16 border border-border bg-surface/95 shadow-10 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80",
-        "p-2",
-        fieldDisabled && "bg-muted/70 text-muted-foreground",
-      )}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!input.composing.current && !blocked) send();
-      }}
-    >
-      <div
-        ref={attachmentTrayRef}
-        data-attachment-tray={task || undefined}
-        className={task ? "flow-root" : "flow-root empty:hidden"}
-      >
-        {children}
-      </div>
-      {token && (
-        <div id={menuId} role="listbox" aria-label={t("chat:picker.title")}
-          className="absolute inset-x-0 bottom-full mb-2 max-h-56 overflow-y-auto rounded-16 border border-border bg-surface p-1 text-ui shadow-10"
-          onMouseDown={event => event.preventDefault()}>
-          {choices.map((choice, i) => (
-            <button type="button" role="option" tabIndex={-1} aria-selected={i === index}
-              key={i} id={menuId + "-" + i} onClick={() => choose(choice)}
-              className="flex w-full items-center gap-2 rounded-12 px-3 py-2 text-left hover:bg-muted aria-selected:bg-muted">
-              <span className="truncate">{choice.label}</span>
-              <span className="ml-auto text-aux text-muted-foreground">{choice.group}</span>
-            </button>
-          ))}
-          {!remote && <div data-skill-unavailable={trigger === "/" || undefined} className="p-2 text-muted-foreground">
-            {t(trigger === "/" ? "chat:picker.noSkills" : "chat:picker.noAssistants")}
-          </div>}
-          {remote && !choices.length && <div className="p-2">{t("chat:picker.empty")}</div>}
-        </div>
-      )}
-      <div data-chat-composer-toolbar className="flex items-end gap-2 [@media(hover:none)]:gap-1">
-          {attach}
-          <div
-            className="relative flex min-w-0 flex-1 items-center [--row-h:var(--control-h-sm)] [@media(hover:none)]:[--row-h:max(var(--control-h-sm),var(--rome-size-44,2.75rem))]"
-            style={{ minHeight: "var(--row-h)" }}
-          >
-            {field}
+            tapSlot("send", runSend);
+          }}
+        >
+          <ReplyBar />
+          <VoiceInputNotice notice={voice.notice} asking={voice.asking} />
+          {draftSkill && (
+            <div className="mb-2 flex min-w-0">
+              <SkillCommandChip
+                skill={draftSkill}
+                onRemove={uploadInFlight ? undefined : () => setDraftSkill(null)}
+              />
+            </div>
+          )}
+          <div className="flow-root empty:hidden" ref={attachmentTrayRef} data-attachment-tray={task || undefined}>
+            {children}
           </div>
-          <Button type="button" data-voice-unavailable variant="ghost" size="icon-sm" disabled
-            aria-label={t("chat:picker.voice")} title={t("chat:picker.voice")}>
-            <MicOff aria-hidden />
-          </Button>
-          {submit}
-      </div>
-    </form>
-  );
-}
+          {/* While voice input is on, the field takes the whole first row and the
+              controls wrap below it, beside the waveform. The field keeps its
+              place in the tree, so focus and the words heard so far stay. */}
+          <div
+            data-chat-composer-toolbar
+            className={cn(
+              // A phone's controls each fill a 44px touch box, so their
+              // gaps shrink to leave the text more of the row.
+              "flex items-end gap-2 [@media(hover:none)]:gap-1",
+              voice.active && "flex-wrap",
+            )}
+          >
+            {textOnly ? null : (
+              <Button
+                type="button"
+                data-attach
+                variant="ghost"
+                size="icon-sm"
+                disabled={uploadInFlight}
+                aria-label={t("concierge.addFiles")}
+                title={t("concierge.addFiles")}
+                className="touch-target"
+                // Keep focus in the textarea: on a phone, losing it brings the quick
+                // bar back under the finger, and the tap would end on it.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => pick?.("picker")}
+              >
+                <Paperclip aria-hidden />
+              </Button>
+            )}
+            {/* At least as tall as the buttons beside it, with one line of text
+                centered, so the text sits on their center line until it wraps.
+                `--row-h` follows the buttons: `icon-sm`, raised to the touch
+                floor where `touch-target` applies it. On its own row while
+                voice input is on, the text starts where the paperclip below
+                draws: it is centered in a `--row-h` wide button and its strokes
+                begin about 5px left of that center. */}
+            <div
+              className={cn(
+                "relative flex min-w-0 flex-1 items-center [--row-h:var(--control-h-sm)] [@media(hover:none)]:[--row-h:max(var(--control-h-sm),var(--rome-size-44,2.75rem))]",
+                voice.active && "order-first basis-full pl-[calc(var(--row-h)/2-0.3125rem)]",
+              )}
+              style={{ minHeight: "var(--row-h)" }}
+            >
+              <AgentMentionMenu
+                ref={mentionPicker.menuRef}
+                open={mentionPicker.open && !uploadInFlight}
+                onOpenChange={mentionPicker.onOpenChange}
+                query={mentionPicker.query}
+                localGroups={groups.length ? groups : undefined}
+                anchor={<span className="absolute inset-x-0 top-0" />}
+                onSelect={({agentName}) => {
+                  const el = textareaRef.current;
+                  const token = mentionPicker.token;
+                  if (!el || !token || uploadInFlight || input.composing.current) return;
+                  const prefix = inputText.slice(0, token.start) + "@" + agentName + " ";
+                  setInputText(prefix + inputText.slice(el.selectionEnd));
+                  mentionPicker.close();
+                  requestAnimationFrame(() => {
+                    el.focus();
+                    el.setSelectionRange(prefix.length, prefix.length);
+                  });
+                }}
+              />
+              <SlashSkillMenu
+                ref={skillPicker.menuRef}
+                open={skillPicker.open && !uploadInFlight}
+                onOpenChange={(next) => {
+                  if (uploadInFlightRef.current) return;
+                  skillPicker.onOpenChange(next);
+                }}
+                query={skillPicker.query}
+                onSelect={skillPicker.accept}
+                anchor={
+                  <textarea
+                    ref={textareaRef}
+                    value={inputText}
+                    onChange={(event) => {
+                      if (uploadInFlightRef.current) return;
+                      voice.noticeEdited();
+                      input.onChange(event);
+                      if (!input.composing.current) {
+                        skillPicker.update(event.target.value, event.target.selectionEnd);
+                        mentionPicker.update(event.target.value, event.target.selectionEnd);
+                      }
+                    }}
+                    onSelect={(event) => {
+                      if (input.composing.current || uploadInFlight) return;
+                      const el = event.currentTarget;
+                      skillPicker.update(el.value, el.selectionEnd);
+                      mentionPicker.update(el.value, el.selectionEnd);
+                    }}
+                    onInput={(event) => clampTextareaHeight(event.currentTarget, textareaMaxHeight)}
+                    onCompositionStart={input.onCompositionStart}
+                    onCompositionEnd={input.onCompositionEnd}
+                    onKeyDown={(event) =>
+                      handleFieldKeyDown(event, {
+                        menus: [skillPicker, mentionPicker],
+                        composing: input.composing.current,
+                        enterSends: !coarsePointer,
+                        send: () => void runSend(),
+                      })
+                    }
+                    onPaste={(event) => {
+                      if (pick && !uploadInFlight && event.clipboardData.types.includes("Files")) {
+                        event.preventDefault();
+                        pick("paste");
+                      }
+                    }}
+                    placeholder={fitted ?? hint}
+                    title={fitted !== hint ? hint : undefined}
+                    aria-label={common("compose")}
+                    aria-busy={busy || undefined}
+                    rows={1}
+                    className="block w-full resize-none border-0 bg-transparent text-composer text-foreground placeholder:truncate placeholder:text-subtle-foreground focus:outline-none"
+                    style={{
+                      minHeight: "1lh",
+                      maxHeight: `${textareaMaxHeight}px`,
+                    }}
+                    disabled={fieldDisabled}
+                    readOnly={busy || voice.active}
+                  />
+                }
+              />
+              <VoiceInputSpokenText textareaRef={textareaRef} preview={voice.preview} />
+            </div>
+            {voice.state === "listening" ? (
+              <VoiceInputWaveform level={voice.level} className="flex-1 self-center" />
+            ) : voice.active ? (
+              <div aria-hidden className="flex-1" />
+            ) : null}
+            {/* No new dictation while a conversation runs in any chat: both would use the
+                microphone. One already under way keeps its stop. */}
+            {voice.available && (voice.active || (!conversation.running && !uploadInFlight)) ? (
+              <VoiceInputButton
+                state={voice.state}
+                // Send's place empties as a send clears the field, which can
+                // bring voice input under the second tap of a double tap.
+                onToggle={() => tapSlot("listen", voice.toggle)}
+              />
+            ) : <VoiceInputButton state={voice.state} />}
+            {!empty ? (
+              <Button
+                type="submit"
+                size="icon-sm"
+                // Keep focus in the textarea, so a phone keeps its keyboard up
+                // (see ChatComposer's Send for the full story).
+                onPointerDown={() => {
+                  textareaFocusedAtPressRef.current =
+                    document.activeElement === textareaRef.current;
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  const textarea = textareaRef.current;
+                  if (
+                    textareaFocusedAtPressRef.current &&
+                    textarea &&
+                    document.activeElement !== textarea
+                  ) {
+                    textarea.focus({ preventScroll: true });
+                  }
+                  textareaFocusedAtPressRef.current = false;
+                }}
+                disabled={voice.active || blocked}
+                title={sendLabel}
+                aria-label={sendLabel}
+                className="touch-target"
+              >
+                <ArrowUp aria-hidden />
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      </>
+    );
+  },
+);

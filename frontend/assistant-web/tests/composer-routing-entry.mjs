@@ -44,6 +44,7 @@ const files = {
 };
 window.files = files;
 
+const transcript = { view: { messages: [] }, subscribe: () => () => {} };
 const app = {
   selectTask: (id) => {
     window.selected = id;
@@ -77,7 +78,7 @@ function render() {
     createElement(ChatComposer, {
       ...(keyMode ? { key: String(currentTarget) } : {}),
       app,
-      chat: { taskId: currentTarget, refresh: async () => {} },
+      chat: { ...transcript, taskId: currentTarget, refresh: async () => {} },
       queue,
     }),
   ));
@@ -119,7 +120,7 @@ window.setTasks = (next) => {
 };
 window.mountQuickBar = (extra = {}) => {
   app.view = { snapshot: tasks ? { tasks } : undefined };
-  quickRoot.render(createElement(ConciergeQuickBar, { app, ...extra }));
+  quickRoot.render(createElement(ConciergeQuickBar, { app, chat: transcript, ...extra }));
 };
 window.unmountQuickBar = () => {
   quickRoot.render(null);

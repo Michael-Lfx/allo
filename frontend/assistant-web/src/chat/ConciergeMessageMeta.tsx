@@ -1,21 +1,38 @@
-import { memo, useContext } from "react";
-import { IconButton, Pin, Reply } from "@flowy/design-system";
-import { useTranslation } from "react-i18next";
-import { ReplyContext } from "./reply/context";
+import { memo } from "react";
 import { CopyMessageButton } from "./CopyMessageButton";
+import { TurnFeedbackButtons } from "./TurnFeedbackButtons";
+import { PinMessageButton } from "./pin/PinMessageButton";
+import { ReplyButton } from "./reply/ReplyButton";
+import type { ReplySource } from "./reply/reply-source";
 import { formatMessageTimestamp } from "./message-timestamp";
 
+/**
+ * A Concierge bubble's details: when it was sent, a copy button for its text,
+ * Reply, Share (the chat's share mode with this message's turn selected), Pin,
+ * and for the last bubble of an agent turn, the turn's feedback buttons.
+ * Hover devices show them in a toolbar over the bubble with `size` `xs`; touch
+ * devices in the row a tap opens under it. `feedbackTurn` is null where there
+ * is nothing to rate; `reply` is null where the bubble has no Reply, and then
+ * it has no Share or Pin either, since all three name a settled message.
+ */
 export const ConciergeMessageMeta = memo(function ConciergeMessageMeta({
-  messageId, copyText, createdAt, size = "sm",
+  copyText,
+  createdAt,
+  feedbackTurn,
+  reply,
+  onAct,
+  size = "sm",
 }: {
-  messageId?: string;
   copyText: string;
   createdAt: string;
+  feedbackTurn: { sessionId: string; turnId: string } | null;
+  reply: ReplySource | null;
+  /** Called after Reply or Pin acts, so the row holding the button can close. */
+  onAct?: () => void;
   size?: "xs" | "sm";
 }) {
-  const reply = useContext(ReplyContext);
-  const { t } = useTranslation();
   const timestamp = formatMessageTimestamp(createdAt);
+  if (!copyText && !feedbackTurn && !timestamp && !reply) return null;
   return (
     // The buttons wrap as one group, so a row too narrow for the time and
     // all of them puts the time on its own line rather than breaking it.
@@ -29,12 +46,17 @@ export const ConciergeMessageMeta = memo(function ConciergeMessageMeta({
         </time>
       ) : null}
       <div className="flex items-center">
-        {messageId && reply && <>
-          <IconButton size={size} label={t("chat:reply.action")} icon={<Reply />}
-            onClick={() => reply.select({ messageId, text: copyText })} />
-          <IconButton size={size} label={t("chat:reply.pinUnavailable")} icon={<Pin />} disabled />
-        </>}
         {copyText ? <CopyMessageButton text={copyText} size={size} /> : null}
+        {reply ? <ReplyButton source={reply} onReply={onAct} size={size} /> : null}
+        {reply ? <PinMessageButton source={reply} onPin={onAct} size={size} /> : null}
+        {feedbackTurn ? (
+          <TurnFeedbackButtons
+            key={`${feedbackTurn.sessionId}:${feedbackTurn.turnId}`}
+            sessionId={feedbackTurn.sessionId}
+            turnId={feedbackTurn.turnId}
+            size={size}
+          />
+        ) : null}
       </div>
     </div>
   );

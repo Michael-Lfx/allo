@@ -1,8 +1,8 @@
+import {workspaceSession} from "../src/assistant-api/workspace-reads";
 import { createRoot } from "react-dom/client";
 import type { Port } from "@flowy/desktop-bridge";
 import "@flowy/design-system/styles.css";
 import "../src/i18n";
-import { SessionController } from "../src/assistant-api/session";
 import { DetailContext, type Details } from "../src/usage-dashboard/model";
 import { Workspace } from "../src/Workspace";
 import examples from "../../../docs/contract-v1.examples.json";
@@ -79,5 +79,5 @@ function period(monthly:boolean):Details {
 }
 createRoot(document.getElementById("root")!).render(
   <DetailContext.Provider value={{epoch:"e1",periods:{month:period(false),days14:period(false),all:period(true)}}}>
-    <Workspace app={new SessionController(port)}/>
+    <Workspace app={workspaceSession(port)}/>
   </DetailContext.Provider>);

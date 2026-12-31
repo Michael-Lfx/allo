@@ -46,3 +46,29 @@ export { HamburgerMenuIcon, ChatBubbleIcon, Pencil2Icon, GearIcon } from "@radix
 export { toast } from "sonner";
 export { Toaster } from "./components/sonner";
 export { PageTitle } from "./components/page";
+export {
+  AlertTriangle, AlignLeft, AppWindow, Archive, ArchiveRestore, ArrowDownToLine,
+  ArrowLeftRight, ArrowUpFromLine, ArrowUpRight, Ban, BellRing, Bot,
+  Box, Brain, CalendarClock, ChevronUp, ChevronsUpDown, Chrome,
+  CircleDot, CircleDotDashed, Cloud, Coins, CreditCard, Download,
+  ExternalLink, Eye, EyeOff, FileDiff, FileOutput, FilePlus,
+  FileQuestion, FileX, Filter, Fingerprint, FolderGit2, FolderInput,
+  FolderKanban, FolderPlus, FolderUp, Gauge, GitBranch, GitCommitHorizontal,
+  GitFork, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Globe,
+  Hash, History, KeyRound, Keyboard, Laptop, Layers3,
+  LayoutDashboard, Library, Link2, Link2Off, ListFilter, ListTree,
+  Loader2, LoaderCircle, LogIn, Maximize2, MessageCirclePlus, MessageCircleWarning,
+  MessageSquarePlus, MessagesSquare, Mic, Minimize2, Minus, MonitorDown,
+  MoreHorizontal, Newspaper, NotebookPen, Pause, Pencil, Phone,
+  PinOff, Play, Plus, Power, Radio, RefreshCw,
+  RotateCcw, SendHorizontal, Share2, Sheet as SheetIcon, Square, SquareActivity,
+  SquareMousePointer, Star, Store, ThumbsDown, ThumbsUp, Trash2,
+  Undo2, Unplug, Upload, User, Users, WalletCards,
+  Workflow, Zap, ZoomIn, ZoomOut,
+} from "lucide-react";
+export {
+  ActivityLogIcon, ArchiveIcon, CalendarIcon, ChevronDownIcon, ChevronRightIcon, Cross2Icon,
+  DashboardIcon, DownloadIcon, EnterIcon, PlayIcon, TriangleRightIcon,
+} from "@radix-ui/react-icons";
+
+export { default as Zoom, Controlled as ControlledZoom, type ControlledProps } from "react-medium-image-zoom";

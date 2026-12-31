@@ -1,3 +1,7 @@
+import onboard from "./locales/en/onboard.json";
+import zhOnboard from "./locales/zh-CN/onboard.json";
+import activity from "./locales/en/activity.json";
+import zhActivity from "./locales/zh-CN/activity.json";
 import apps from "./locales/en/apps.json";
 import zhApps from "./locales/zh-CN/apps.json";
 import routines from "./locales/en/routines.json";
@@ -32,8 +36,8 @@ detector.addDetector({
 
 void i18n.use(detector).use(initReactI18next).init({
   resources: {
-    en: { apps, routines, files, chat, common, settings, auth, usage },
-    "zh-CN": { apps: zhApps, routines: zhRoutines, files: zhFiles, chat: zhChat, common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
+    en: { apps, onboard, activity, routines, files, chat, common, settings, auth, usage },
+    "zh-CN": { apps: zhApps, onboard: zhOnboard, activity: zhActivity, routines: zhRoutines, files: zhFiles, chat: zhChat, common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
   },
   detection: {
     order: ["preference", "navigator"], caches: [],

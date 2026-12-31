@@ -1,3 +1,6 @@
+import { SessionsPage } from "../sessions/SessionsPage";
+import { OnboardPage } from "../onboard/OnboardPage";
+import { AssistantsPage } from "../assistants/AssistantsPage";
 import { AppsPage } from "../apps/AppsPage";
 import { TaskListPane } from "../tasks/TaskListPane";
 import { MemoryPage } from "../memory/MemoryPage";
@@ -90,6 +93,9 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
             <Route key={path} path={path} element={<AppsPage/>}/>)}
           {workspace && <Route path="/connect-account" element={<Navigate to="/settings/connections" replace/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
+          {workspace && <Route path="/assistants" element={<AssistantsPage/>}/>}
+          {workspace && <Route path="/onboard" element={<OnboardPage/>}/>}
+          {workspace && <Route path="/sessions" element={<SessionsPage/>}/>}
           {workspace && <Route path="/tasks" element={<TaskListPane app={app}/>}/>}
           {workspace && <Route path="/memory" element={<MemoryPage/>}/>}
           {workspace && <Route path="/routines/:id?" element={<RoutinesPage/>}/>}

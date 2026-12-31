@@ -75,7 +75,7 @@ export function RecentChats({
                   dismiss?.();
                 }}
               >
-                {t("chat")}
+                {t("pa.chat")}
               </button>
               <div className="mt-2 px-3 text-aux text-muted-foreground">{t("tasks")}</div>
               {tasks?.map(task => (

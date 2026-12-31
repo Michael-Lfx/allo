@@ -395,7 +395,7 @@ function safeInertUrl(value?: string) {
   }
 }
 
-function InertLink({ children, href }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+export function InertLink({ children, href }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
   const url = safeInertUrl(href);
   const label = useContext(CopyUrlLabel);
   const [copied, setCopied] = useState("");

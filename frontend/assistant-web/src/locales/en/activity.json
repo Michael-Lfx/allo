@@ -1,0 +1,64 @@
+{
+  "trace": {
+    "archived": "Steps from this turn are archived.",
+    "loading": "Loading trace...",
+    "retry": "Retry",
+    "failed": "Error",
+    "failedWithReason": "Error: {{reason}}",
+    "stoppedByUser": "Stopped by user",
+    "thinking": "Thinking...",
+    "thoughtFor": "Thought for {{duration}}",
+    "subagents": {
+      "ariaLabel": "Delegated subagents",
+      "openTrace": "Open trace for {{agent}}",
+      "status": {
+        "running": "running",
+        "completed": "completed",
+        "failed": "failed",
+        "cancelled": "cancelled"
+      }
+    },
+    "summary": {
+      "appsUsedSingle": "Used {{count}} app",
+      "appsUsedMultiple": "Used {{count}} apps",
+      "stepsSingle": "{{count}} step",
+      "stepsMultiple": "{{count}} steps",
+      "joiner": " · ",
+      "stoppedSuffix": " · stopped",
+      "failedSuffix": " · error",
+      "liveAppsSingle": "{{count}} app",
+      "liveAppsMultiple": "{{count}} apps",
+      "liveStep": "step {{count}}",
+      "activity": {
+        "usingApp": "Using {{app}}",
+        "thinking": "Thinking…",
+        "responding": "Responding…"
+      }
+    },
+    "drawer": {
+      "title": "Trace",
+      "live": "Live",
+      "ariaLabel": "Agent trace",
+      "closeAriaLabel": "Close trace",
+      "loadFailedHttp": "Failed to load trace (HTTP {{status}})",
+      "notAvailable": "Trace not available yet",
+      "loadFailed": "Failed to load trace",
+      "loadFailedReason": "Failed to load trace: {{reason}}",
+      "dumpTitle": "Download raw trace JSON",
+      "dumpAriaLabel": "Download raw trace JSON"
+    }
+  },
+  "title": "Session activity",
+  "refresh": "Refresh",
+  "period": "Period",
+  "week": "7 days",
+  "month": "30 days",
+  "all": "All time",
+  "sessions": "Sessions",
+  "turnCount": "Turns",
+  "toolCount": "Tool calls",
+  "trend": "Sessions by last update (UTC)",
+  "unavailable": "Session history is unavailable.",
+  "empty": "No matching sessions",
+  "search": "Search sessions"
+}

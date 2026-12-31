@@ -109,13 +109,15 @@ try {
   await page.getByText("35%",{exact:true}).waitFor();
   assert.equal(await page.locator(".usage-cards output").innerText(),"0");
   await checkView("usage");
-  const periods=page.locator(".usage-dashboard [role=group]").first().locator("button");
+  const periods=page.locator(".usage-dashboard [data-usage-period] [role=radio]");
+  assert.equal(await periods.count(),3);
+  await page.locator("[data-token-composition]").waitFor();
   await periods.last().click();
   await page.getByText("71234567890123456",{exact:true}).waitFor();
   await page.getByText(/已知小计|Partial/).first().waitFor();
   assert.equal(await page.locator(".recharts-bar").count(),0);
   await periods.first().click();
-  const metrics=page.locator(".usage-dashboard [data-slot=segmented-control-item]");
+  const metrics=page.locator(".usage-dashboard [role=group] [data-slot=segmented-control-item]");
   assert.equal(await metrics.count(),2);
   assert.equal(await metrics.first().getAttribute("aria-checked"),"true");
   await metrics.last().click();

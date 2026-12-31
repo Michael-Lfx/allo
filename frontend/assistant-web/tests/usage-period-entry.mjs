@@ -10,6 +10,10 @@ const pending=new Map();
 const app={
   briefPort:{send:(_,request)=>new Promise(resolve=>{
     const {epoch,body:{period,detail}}=request;
+    if(!detail){
+      pending.set(epoch+period,data=>resolve(data?{...request,ok:true,data}:null));
+      return;
+    }
     pending.set(epoch+period+detail,data=>resolve({...request,ok:true,data:{
       ...projection(period,"222","12","2026-04-14T00:00:00Z"),...data}}));
   })},
@@ -49,4 +53,26 @@ export function trend() {
   const value={epoch:app.view.session.epoch,periods:{month:details}};
   flushSync(()=>root.render(createElement(MemoryRouter,null,
     createElement(DetailContext.Provider,{value},createElement(ProjectDashboard,{app})))));
+}
+
+export function fail(epoch,period) { pending.get(epoch+period)(undefined); }
+
+import {BackendStubsProvider,createBackendStubs} from "../src/backend-stubs";
+let resolveNext;
+export function pages() {
+  const backend=createBackendStubs({
+    supportedGaps:new Set(["BG-017","BG-018"]),
+    readUsageSources:async()=>({ok:true,status:"ok",data:[{source:"Source A",tokens:800,cost:20}]}),
+    readUsageTasksPage:async({period,cursor})=>{
+      if(period!=="month")return {ok:true,status:"ok",data:{items:[],nextCursor:null}};
+      if(cursor==="second")return new Promise(resolve=>{resolveNext=resolve;});
+      return {ok:true,status:"ok",data:{items:Array.from({length:16},(_,i)=>({
+        taskId:"id-"+i,title:"Item "+i,tokens:i+1})),nextCursor:"second"}};
+    }
+  });
+  flushSync(()=>root.render(createElement(MemoryRouter,null,
+    createElement(BackendStubsProvider,{value:backend},createElement(ProjectDashboard,{app})))));
+}
+export function next() {
+  resolveNext({ok:true,status:"ok",data:{items:[{taskId:"id-16",title:"Item 16",tokens:160}],nextCursor:null}});
 }

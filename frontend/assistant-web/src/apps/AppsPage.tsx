@@ -39,7 +39,7 @@ export function AppsPage() {
       <PageHeader title={t("title")} actions={<Link className={secondary} to="/settings/connections">{t("connections")}</Link>} />
       <div data-apps-index className="space-y-4">
         <Input type="search" className="max-w-md" value={query} onChange={e => setQuery(e.target.value)}
-          placeholder={t("search")} aria-label={t("search")} />
+          placeholder={t("pa.search")} aria-label={t("pa.search")} />
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map(row => {
             const Icon = row === brief ? Sun : LayoutGrid;
@@ -71,12 +71,12 @@ export function AppsPage() {
   if (handle || pathname === "/remix-app") return (
     <PageShell><PageBody>
       {back}
-      <PageHeader title={t(handle ? "install" : "remix")} />
+      <PageHeader title={t(handle ? "pa.install" : "remix")} />
       <section className="space-y-3 rounded-12 border border-border p-5 text-ui">
         <p className="wrap-anywhere">{[handle,slug].filter(Boolean).join("/")}</p>
         <h2 className="text-section">{t("permissions")}</h2>
         <p>{t("noAccess")}</p>
-        <Button disabled>{t(handle ? "install" : "remix")}</Button>
+        <Button disabled>{t(handle ? "pa.install" : "remix")}</Button>
         <p role="status">{t("disabled")}</p>
       </section>
     </PageBody></PageShell>
@@ -92,7 +92,7 @@ export function AppsPage() {
         </section>
         {item === brief ? <div className="flex flex-wrap gap-2">
           <Link className={action} to="/apps/morning-brief">{t("open")}</Link>
-          <Link className={secondary} to="/full/apps/morning-brief">{t("full")}</Link>
+          <Link className={secondary} to="/full/apps/morning-brief">{t("pa.full")}</Link>
         </div> : <><Button disabled>{t("enable")}</Button><p>{t("disabled")}</p></>}
       </div> : <p role="status" data-app-unavailable>{t(detail && external === undefined ? "loading" : "missing")}</p>}
     </PageBody></PageShell>

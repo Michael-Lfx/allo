@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Link, useMatch } from "react-router-dom";
 import { Button, Input, LayoutGrid } from "@flowy/design-system";
 import { useBackendStubs, type ConnectionSummary } from "../backend-stubs";
-import { GithubIcon } from "./brand-icons/github-icon";
-import { SlackIcon } from "./brand-icons/slack-icon";
+import { GithubIcon } from "../components/brand-icons/github-icon";
+import { SlackIcon } from "../components/brand-icons/slack-icon";
 
 const directory = "/settings/connections";
 const reference = [

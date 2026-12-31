@@ -39,6 +39,8 @@ const allowed: Record<Layer, string[]> = {
     "clsx",
     "cmdk",
     "input-otp",
+    "react-medium-image-zoom",
+    "react-medium-image-zoom/dist/styles.css",
     "react-day-picker",
     "lucide-react",
     "sonner",
