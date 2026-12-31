@@ -550,17 +550,8 @@ async fn manual_brief_ipc_isolates_approval_and_put_off_from_model_input_and_not
                     })
                     .unwrap_or_default();
                 recorded.lock().unwrap().push(raw.clone());
-                let items: Vec<Value> = serde_json::from_str(&raw).unwrap();
-                let ids: Vec<&str> = items
-                    .iter()
-                    .map(|item| item["taskId"].as_str().unwrap())
-                    .collect();
                 count.fetch_add(1, Ordering::SeqCst);
-                crate::fixture::reply(
-                    m,
-                    rpi_ai::Content::text(json!(ids).to_string()),
-                    None,
-                )
+                crate::fixture::reply(m, rpi_ai::Content::text(raw), None)
             }),
         ))
     }))

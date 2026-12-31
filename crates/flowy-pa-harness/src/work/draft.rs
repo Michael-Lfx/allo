@@ -22,13 +22,14 @@ pub(super) struct TurnDrafts {
 struct WorkingFile {
     digest: [u8; 32],
     state: State,
+    unapplied_edit: bool,
 }
 
 #[derive(PartialEq)]
 enum State {
     Written,
     Inspected,
-    OverwriteRefused,
+    NeedsInspection,
 }
 
 fn check(host: &Inner, t: &Task) -> Outcome<()> {
@@ -139,11 +140,17 @@ impl TurnDrafts {
 
     pub fn remember(&mut self, t: &Task, name: &str, text: &str) {
         self.owner.get_or_insert_with(|| (t.id.clone(), t.revision));
+        let digest = Sha256::digest(text.as_bytes()).into();
+        let unapplied_edit = self
+            .files
+            .get(name)
+            .is_some_and(|file| file.unapplied_edit && file.digest == digest);
         self.files.insert(
             name.into(),
             WorkingFile {
-                digest: Sha256::digest(text.as_bytes()).into(),
+                digest,
                 state: State::Written,
+                unapplied_edit,
             },
         );
     }
@@ -194,7 +201,7 @@ impl TurnDrafts {
                 self.files
                     .get_mut(name)
                     .ok_or("missing working file")?
-                    .state = State::OverwriteRefused;
+                    .state = State::NeedsInspection;
                 Self::invalidate(host, t, name)?;
                 return Ok(false);
             }
@@ -236,13 +243,16 @@ impl TurnDrafts {
         t: &Task,
         name: &str,
     ) -> Outcome<String> {
+        if self.files.get(name).is_some_and(|f| f.unapplied_edit) {
+            return Err("a rejected edit has not been corrected".into());
+        }
         if self
             .files
             .get(name)
-            .is_some_and(|f| f.state == State::OverwriteRefused)
+            .is_some_and(|f| f.state == State::NeedsInspection)
         {
             return Err(
-                "inspect the working file after a refused overwrite".into()
+                "inspect the working file after a rejected change".into()
             );
         }
         self.read(host, t, name)
@@ -303,6 +313,16 @@ impl TurnDrafts {
         }
         let changed = replace_within_typed(base, &batch, assets::MAX_BYTES);
         check(host, t)?;
+        if let Err(EditError::Recoverable(mismatch)) = &changed
+            && working
+        {
+            let file =
+                self.files.get_mut(&name).ok_or("missing working file")?;
+            file.state = State::NeedsInspection;
+            file.unapplied_edit |=
+                !matches!(mismatch, super::EditMismatch::NoChange { .. });
+            Self::invalidate(host, t, &name)?;
+        }
         let text = changed?;
         if !assets::valid_text(&text) {
             return Err("invalid corrected document".into());
