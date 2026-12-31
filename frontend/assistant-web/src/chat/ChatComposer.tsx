@@ -1,6 +1,6 @@
 import {composerHints, COMPOSER_HINT_KEYS, pickComposerHint} from "./composer/composer-hints";
 import {useCoarsePointer} from "../hooks/use-coarse-pointer";
-import {useMemo} from "react";
+import {useMemo,useRef} from "react";
 import {useTaskList} from "../tasks/TaskListPane";
 import { useReplyDraft } from "./reply/reply-draft";
 import { ChatEdgeBlur } from "./ChatEdgeBlur";
@@ -33,6 +33,15 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
   const { t } = useTranslation();
   const { taskId } = chat;
   const tasks=useTaskList(taskId===null?app.view.snapshot?.mainChatId??null:null,app);
+  const taskTrigger=useRef<HTMLButtonElement>(null);
+  const wasOpen=useRef(false);
+  useEffect(()=>{
+    const restore=wasOpen.current && !tasks.sheetOpen;
+    wasOpen.current=tasks.sheetOpen;
+    if(!restore)return;
+    const frame=requestAnimationFrame(()=>taskTrigger.current?.focus({preventScroll:true}));
+    return ()=>cancelAnimationFrame(frame);
+  },[tasks.sheetOpen]);
   const reply = useReplyDraft();
   const attempt = useSyncExternalStore(queue.subscribe, () => queue.get(taskId));
   const [text, setText] = useState(() => app.drafts.get(taskId) ?? "");
@@ -210,7 +219,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
             {tray}
           </ConciergeComposer>
         )}
-        {taskId === null && <ConciergeQuickBar chat={chat} app={app} onOpenTasks={app.view.snapshot?.mainChatId?tasks.open:undefined} />}
+        {taskId === null && <ConciergeQuickBar taskTrigger={taskTrigger} chat={chat} app={app} onOpenTasks={app.view.snapshot?.mainChatId?tasks.open:undefined} />}
         {tasks.sheet}
       </div>
     </div>

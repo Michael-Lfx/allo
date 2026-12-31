@@ -105,7 +105,7 @@ export function ControlledZoom({
     <Dialog.Trigger data-rmiz-btn-zoom="" type="button" aria-label={a11yNameButtonZoom??alt}
       className="block max-w-full cursor-zoom-in rounded-8 focus-visible:ring-2 focus-visible:ring-ring">{children}</Dialog.Trigger>
     <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/80"/>
+      <Dialog.Overlay className="fixed inset-0 z-[100] bg-overlay"/>
       <Dialog.Content aria-describedby={undefined} className={"fixed inset-0 z-[101] outline-none "+(classDialog??"")}>
         <Dialog.Title className="sr-only">{alt||a11yNameButtonZoom}</Dialog.Title>
         {ZoomContent ? <ZoomContent img={img} modalState="LOADED" onUnzoom={()=>onZoomChange(false)}/> :

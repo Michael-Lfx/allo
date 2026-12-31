@@ -266,6 +266,7 @@
     "failedCompare": "Unable to compare these versions.",
     "limit": "Too much text to compare here.",
     "sync": "Sync",
+    "traceImage": "Trace image",
     "connectSource": "Connect…",
     "offline": "Sync status and remote changes are unavailable.",
     "idle": "Idle",

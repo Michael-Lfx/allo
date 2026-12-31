@@ -44,12 +44,13 @@ export function toTraceImage(
 }
 
 export function TraceImageView({ src }: { src: string }) {
+  const {t}=useTranslation("files");
   if (!/^data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(src)) return null;
   return (
-    <Zoom>
+    <Zoom a11yNameButtonUnzoom={t("browser.close")}>
       <img
         src={src}
-        alt="trace image"
+        alt={t("browser.traceImage")}
         className="max-h-64 max-w-full rounded-4 border border-border object-contain"
       />
     </Zoom>

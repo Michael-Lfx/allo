@@ -702,8 +702,10 @@ export default function AppsIndexPage() {
 
         <AppStoreSheet
           open={storeOpen}
-          onClose={() => setStoreOpen(false)}
-          restoreFocus={()=>storeTrigger.current?.focus({preventScroll:true})}
+          onClose={() => {
+            setStoreOpen(false);
+            requestAnimationFrame(()=>storeTrigger.current?.focus({preventScroll:true}));
+          }}
         />
       </Page>
     </TooltipProvider>

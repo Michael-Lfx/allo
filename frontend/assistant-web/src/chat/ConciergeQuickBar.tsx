@@ -28,6 +28,7 @@ export type ConciergeQuickBarProps = {
   chat: Transcript;
   app: SessionController;
   onOpenTask?: (taskId: string) => void;
+  taskTrigger?: React.Ref<HTMLButtonElement>;
   onOpenTasks?: () => void;
 };
 
@@ -35,7 +36,7 @@ const chip =
   "touch-target inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-8 px-2 text-aux text-muted-foreground outline-none outline-1 outline-transparent transition-colors select-none hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-ring/50 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0";
 
 // The desktop contract exposes text availability, not a switchable model.
-export function ConciergeQuickBar({ app, chat, onOpenTask, onOpenTasks }: ConciergeQuickBarProps) {
+export function ConciergeQuickBar({ app, chat, onOpenTask, onOpenTasks, taskTrigger }: ConciergeQuickBarProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const text = app.features(null)?.text.state;
@@ -98,6 +99,7 @@ export function ConciergeQuickBar({ app, chat, onOpenTask, onOpenTasks }: Concie
                 aria-label={t("tasks")}
                 title={t("tasks")}
                 aria-description={tasksNeedYou ? t("states.waiting") : undefined}
+                ref={taskTrigger}
                 data-quick-tasks
                 className={chip}
               >

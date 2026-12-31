@@ -11,16 +11,15 @@ import { Button } from "@flowy/design-system";
 export interface AppStoreSheetProps {
   open: boolean;
   onClose: () => void;
-  restoreFocus: () => void;
 }
 
 /** No remote frame or postMessage channel. Only the app's own routes may request confirmation. */
-export function AppStoreSheet({ open, onClose, restoreFocus }: AppStoreSheetProps) {
+export function AppStoreSheet({ open, onClose }: AppStoreSheetProps) {
   const { t } = useTranslation("apps");
 
   return (
     <>
-      <Sheet onCloseAutoFocus={restoreFocus} open={open} onClose={onClose} ariaLabel={t("header.appStore")}>
+      <Sheet open={open} onClose={onClose} ariaLabel={t("header.appStore")}>
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
             <SheetTitle className="text-title text-foreground">{t("header.appStore")}</SheetTitle>
