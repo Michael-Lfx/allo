@@ -143,6 +143,7 @@ struct ResearchInput<'a> {
     task_report: Option<&'a str>,
     task_target: Option<&'a str>,
     task_request_revision: Option<u64>,
+    final_reply: Option<(&'a str, u64)>,
     input_key: &'a str,
     turns: &'a [TurnTrace<'a>],
     reports: &'a [ReportCandidate<'a>],
@@ -508,6 +509,7 @@ fn evaluate(input: &ResearchInput<'_>) -> ResearchReport {
             || m.id == w.id
             || m.id == input.input_key
             || w.id == input.input_key
+            || input.final_reply != Some((turn, input.task_revision))
             || w.turn_id != Some(turn)
             || m.text != w.text
             || m.text.trim().is_empty()
@@ -794,7 +796,26 @@ pub(crate) async fn collect_evidence(
         })
         .collect();
 
+    // Inspect the same persisted Task projection used by the harness. No
+    // private reply fields are added to IPC or printed to acceptance logs.
+    let state = unique_task
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| "cannot inspect final task reply")?;
+    let final_reply = state.as_ref().and_then(|t| {
+        let reply = &t["chat_reply"];
+        Some((reply["turn"].as_str()?, reply["revision"].as_u64()?))
+    });
+    println!(
+        "live_revisions {}",
+        json!({
+            "request": task_request_revision, "execution": task_revision,
+            "feedback_count": unique_task.map(|t| t.feedback.len()),
+            "reply_revision": final_reply.map(|(_, revision)| revision)
+        })
+    );
     Ok(evaluate(&ResearchInput {
+        final_reply,
         accepted,
         input_done,
         task_done,
@@ -1068,6 +1089,7 @@ mod tests {
             task_report,
             task_target: Some(KEY),
             task_request_revision: Some(1),
+            final_reply: Some((TURN, 1)),
             input_key: KEY,
             turns,
             reports,
@@ -1445,6 +1467,15 @@ mod tests {
         assert!(good.ok && good.report_links && good.report_complete);
 
         for (name, r) in [
+            (
+                "both public copies moved to an unrelated turn",
+                eval_edit(&rows, |cs, pm, pw| {
+                    cs[1].turn_id = Some(OTHER_TURN);
+                    cs[2].turn_id = Some(OTHER_TURN);
+                    pm[0] = ipc_row(&cs[1]);
+                    pw[0] = ipc_row(&cs[2]);
+                }),
+            ),
             // Forged extra pair from another turn with identical text.
             (
                 "extra forged pair other turn",
@@ -1619,7 +1650,7 @@ mod tests {
 
         // Exact revision checks on task fields and work session.
         let traces = traces_of(&rows);
-        for mode in 0..4 {
+        for mode in 0..6 {
             let cs = base_cands(REPLY_ZH);
             let pm = vec![ipc_row(&cs[1])];
             let pw = vec![ipc_row(&cs[2])];
@@ -1628,6 +1659,8 @@ mod tests {
                 0 => input.task_target = Some("other-input"),
                 1 => input.task_request_revision = Some(2),
                 2 => input.task_revision = 2, // work_session becomes work/task-1/2
+                3 => input.final_reply = None,
+                4 => input.final_reply = Some((TURN, 2)),
                 _ => input.task_report = Some("rewritten summary"),
             }
             let r = evaluate(&input);

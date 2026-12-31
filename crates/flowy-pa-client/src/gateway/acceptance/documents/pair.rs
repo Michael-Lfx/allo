@@ -270,9 +270,16 @@ async fn run(
             .iter()
             .flat_map(|m| &m.assets)
             .any(|file| file.task == name);
+    let received_edit = |t: &Task| {
+        t.id == name
+            && t.requests.last().is_some_and(|r| {
+                r.parent == *edit
+                    && r.revision.is_some_and(|v| v >= 2 && v <= t.received)
+            })
+    };
     let revised = window
         .wait(160, |s| {
-            task(s, b).is_ok_and(|t| t.received >= 2)
+            task(s, b).is_ok_and(received_edit)
                 || (terminal(s, edit)
                     && task(s, b).ok().is_none_or(|t| t.revision <= 1))
         })
@@ -281,7 +288,7 @@ async fn run(
         &revised,
         keys,
         at,
-        if task(&revised, b).is_ok_and(|t| t.received >= 2) {
+        if task(&revised, b).is_ok_and(received_edit) {
             "change_landed"
         } else {
             "change_unconfirmed"
@@ -311,7 +318,16 @@ async fn run(
         && (window.looked_up(&format!("work/{}/2", right.id), "write")?
             || window.looked_up(&format!("work/{}/2", right.id), "edit")?);
     checks.edit_before_delivery &= historical == 0;
-    checks.exact_revision = left.id != name
+    println!(
+        "live_revisions {}",
+        json!({
+            "a_execution": left.revision, "b_execution": right.revision,
+            "a_feedback": left.feedback.len(), "b_feedback": right.feedback.len(),
+            "b_edit_received": received_edit(right)
+        })
+    );
+    checks.exact_revision = received_edit(right)
+        && left.id != name
         && right.id == name
         && !foreign
         && left.revision == 1
