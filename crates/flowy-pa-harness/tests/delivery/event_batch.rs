@@ -475,3 +475,309 @@ async fn run_event_batch_case() {
     drop(h);
     drop(release);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn event_batch_dual_pending_revises_waiting_task_without_old_delivery() {
+    tokio::time::timeout(TOTAL_WAIT, run_dual_pending_batch_case())
+        .await
+        .expect("dual pending batch scenario exceeded total wait budget");
+}
+
+async fn run_dual_pending_batch_case() {
+    let (_dir, root, trace) = Trace::new("event-batch-dual-");
+    let pair = Arc::new(Pair {
+        intervention: Some(EDIT),
+        ..Pair::default()
+    });
+    let first_review = Arc::new(Pause::default());
+    let release = ReleaseOnDrop(vec![
+        pair.first.clone(),
+        pair.work[0].clone(),
+        pair.work[1].clone(),
+        pair.old_reply.clone(),
+        pair.revised.clone(),
+        first_review.clone(),
+    ]);
+    type ReviewRec = (String, String, bool, CancellationToken);
+    let reviews = Arc::new(Mutex::new(Vec::<ReviewRec>::new()));
+    let works = Arc::new(Mutex::new(Vec::<String>::new()));
+    let base = pair_stream(trace.clone(), pair.clone(), 0);
+    let (log, hold) = (trace.clone(), first_review.clone());
+    let (rlog, wlog) = (reviews.clone(), works.clone());
+    let stream = stream_fn(move |model, ctx, opts| {
+        let (input, last) = (prompt(ctx), last_tool(ctx));
+        let is_main = ctx.tools.iter().any(|t| t.name == "chat_start");
+        let session = opts.session_id.clone().expect("session_id");
+        if session.starts_with("work/") && last.is_none() {
+            wlog.lock().unwrap().push(session.clone());
+        }
+        if input.starts_with("<task_events>") {
+            log.record(json!({"model_request": ctx}));
+            assert!(last.is_none() && !is_main);
+            assert!(ctx.tools.iter().any(|t| t.name == "say"));
+            assert!(ctx.tools.iter().any(|t| t.name == "chat_send"));
+            let raw = input
+                .strip_prefix("<task_events>")
+                .and_then(|s| s.strip_suffix("</task_events>"))
+                .unwrap();
+            let ev: Value = serde_json::from_str(raw).unwrap();
+            let f = ev["files"].as_array().unwrap();
+            assert_eq!((f.len(), &f[0]["task"]), (1, &ev["task"]));
+            let tid = ev["task"].as_str().unwrap();
+            let rev = f[0]["revision"].as_u64().unwrap();
+            assert_eq!(session, format!("report/{tid}/{rev}"));
+            let mut rec = rlog.lock().unwrap();
+            let (ov, idx) =
+                (rec.iter().any(|c| !c.3.is_cancelled()), rec.len());
+            rec.push((session, input, ov, opts.signal.clone()));
+            drop(rec);
+            let call = Content::tool_call(
+                format!("r-{idx}"),
+                "say",
+                json!({"text": PUBLIC_REPLY, "complete": true}),
+            );
+            let gate = (idx == 0).then(|| hold.enter());
+            return respond(
+                model,
+                call,
+                log.clone(),
+                gate,
+                opts.signal.clone(),
+            );
+        }
+        if is_main
+            && input == EDIT
+            && let Some(t) = last
+            && t.tool_name == "chat_list"
+        {
+            log.record(json!({"model_request": ctx}));
+            let rows: Vec<Value> =
+                serde_json::from_str(&Content::text_only(&t.content, ""))
+                    .unwrap();
+            assert_eq!(rows.len(), 2);
+            assert!(
+                rows.iter().all(|r| r["status"] == "pending_report"
+                    && r["report"].is_null())
+            );
+            let b_id =
+                &rows.iter().find(|r| r["title"] == "深圳攻略").unwrap()["id"];
+            let call = Content::tool_call(
+                "revise",
+                "chat_send",
+                json!({"chatId": b_id, "text": EDIT}),
+            );
+            return respond(
+                model,
+                call,
+                log.clone(),
+                None,
+                opts.signal.clone(),
+            );
+        }
+        base(model, ctx, opts)
+    });
+
+    let h = open(&root, stream);
+    let guard = h.attempt_guard();
+    let ([a, b], ids) = start_pair(&trace, &h, &pair, 0).await;
+    let (a_id, b_id) = (&ids[0].0, &ids[1].0);
+    let a_rep = format!("report/{a_id}/1");
+    let b1_rep = format!("report/{b_id}/1");
+    let b2_rep = format!("report/{b_id}/2");
+    let pending = |s: &Snapshot, k: &str| {
+        let t = by_source(s, k);
+        t.status == "pending_report" && t.staged.len() == 1
+    };
+    let done_msg = |s: &Snapshot, id: &str| {
+        s.messages.iter().any(|m| m.id == id && m.status == "done")
+    };
+    let sessions = || {
+        reviews
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.0.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // 1. Both A and B enter pending_report before the first 2s batch fires.
+    pair.work[1].release.notify_one();
+    trace
+        .wait(&h, "B v1 staged", |s| {
+            pair.old_reply.entered() && by_source(s, &b).staged.len() == 1
+        })
+        .await;
+    pair.work[0].release.notify_one();
+    trace.wait(&h, "A v1 pending", |s| pending(s, &a)).await;
+    pair.old_reply.release.notify_one();
+    trace
+        .wait(&h, "both pending", |s| pending(s, &a) && pending(s, &b))
+        .await;
+    assert!(sessions().is_empty());
+
+    // 2. First review starts for A while B v1 is already pending_report.
+    let first = trace
+        .wait(&h, "first review", |s| {
+            first_review.entered() && pending(s, &a) && pending(s, &b)
+        })
+        .await;
+    let (a_p, b_p) = (by_source(&first, &a), by_source(&first, &b));
+    let (a1_asset, b1_asset) =
+        (a_p.staged[0].id.clone(), b_p.staged[0].id.clone());
+    assert!(first.messages.iter().all(|m| m.assets.is_empty()));
+    assert_eq!(
+        (a_p.revision, a_p.received, a_p.report.as_deref()),
+        (1, 1, Some(WORK_REPLY))
+    );
+    assert_eq!(
+        (b_p.revision, b_p.received, b_p.report.as_deref()),
+        (1, 1, Some(OLD_REPLY))
+    );
+    assert_eq!(
+        b_p.staged[0].sha256,
+        format!("{:x}", Sha256::digest(HTML.as_bytes()))
+    );
+    assert!(
+        h.open_asset(&a, &a1_asset).is_err()
+            && h.open_asset(&b, &b1_asset).is_err()
+    );
+    assert!(guard(&a_rep).is_ok() && guard(&b1_rep).is_ok());
+    assert_eq!(sessions(), [a_rep.as_str()]);
+
+    // 3. Revise only B while A's first review is held and B v1 waits.
+    let edit = trace.submit(&h, EDIT);
+    let mid = trace
+        .wait(&h, "B v2 started", |s| {
+            has_reply(s, &edit, EDIT_ACK)
+                && done_msg(s, &edit)
+                && pair.revised.entered()
+                && by_source(s, &b).received == 2
+        })
+        .await;
+    let (ma, mb) = (by_source(&mid, &a), by_source(&mid, &b));
+    assert!(
+        mid.messages.iter().all(|m| m.assets.is_empty())
+            && sessions().len() == 1
+    );
+    assert_eq!(
+        (ma.status.as_str(), ma.revision, ma.received),
+        ("pending_report", 1, 1)
+    );
+    assert_eq!(
+        (mb.status.as_str(), mb.revision, mb.received),
+        ("running", 2, 2)
+    );
+    assert!(
+        guard(&a_rep).is_ok()
+            && guard(&b1_rep).is_err()
+            && guard(&format!("work/{b_id}/2")).is_ok()
+    );
+
+    // 4. First A review is superseded by Main's EDIT turn; waiting B v1 is
+    // skipped (0 calls to report/<B>/1), then A v1 and B v2 settle serially.
+    first_review.release.notify_one();
+    trace
+        .wait(&h, "first A review exited", |_| {
+            first_review.accepted.lock().unwrap().is_some()
+                && reviews.lock().unwrap()[0].3.is_cancelled()
+        })
+        .await;
+    assert_eq!(
+        (*first_review.accepted.lock().unwrap(), sessions().len()),
+        (Some(true), 1)
+    );
+    pair.revised.release.notify_one();
+    trace
+        .wait(&h, "both done", |s| {
+            no_old_guide(s, &b);
+            by_source(s, &a).status == "done"
+                && by_source(s, &b).status == "done"
+        })
+        .await;
+    let q = trace.submit(&h, QUESTION);
+    let end = trace
+        .wait(&h, "main fence", |s| {
+            has_reply(s, &q, SHORT) && done_msg(s, &q)
+        })
+        .await;
+
+    // 5. Verify serial sessions, work runs, receipts, isolation, and bytes.
+    assert_eq!(
+        sessions(),
+        [a_rep.as_str(), a_rep.as_str(), b2_rep.as_str()]
+    );
+    let rec = reviews.lock().unwrap();
+    assert!(rec.iter().all(|c| !c.2
+        && c.0 != b1_rep
+        && c.1.contains(WORK_REPLY)
+        && !c.1.contains(OLD_REPLY)));
+    assert!(rec[..2].iter().all(|c| c.1.contains("fts5.md")
+        && !c.1.contains("shenzhen.html")
+        && !c.1.contains(b_id.as_str())));
+    assert!(
+        rec[2].1.contains("shenzhen.html")
+            && rec[2].1.contains(EDIT)
+            && !rec[2].1.contains("fts5.md")
+            && !rec[2].1.contains(a_id.as_str())
+    );
+    drop(rec);
+    let ws = works.lock().unwrap();
+    assert!(
+        ws.len() == 3
+            && ws.contains(&format!("work/{a_id}/1"))
+            && ws.contains(&format!("work/{b_id}/1"))
+            && ws.contains(&format!("work/{b_id}/2"))
+    );
+    drop(ws);
+    no_old_guide(&end, &b);
+    assert_eq!(
+        end.messages.iter().map(|m| m.assets.len()).sum::<usize>(),
+        2
+    );
+    assert_eq!(
+        end.messages.iter().filter(|m| m.origin == "report").count(),
+        2
+    );
+    for (m, tid, rev, recv) in [
+        (&a, a_id, "1", "1"),
+        (&b, b_id, "1", "2"),
+        (&edit, b_id, "2", "2"),
+    ] {
+        let r = h.input_get(m).unwrap();
+        assert_eq!((r.intake, r.links.len()), ("accepted", 1));
+        let l = &r.links[0];
+        assert_eq!(
+            (&l.task_id, l.revision.as_str(), l.received.as_str()),
+            (tid, rev, recv)
+        );
+    }
+    let md = trace.open(&h, &a, RESEARCH, "fts5.md", MD);
+    let html = trace.open(
+        &h,
+        &edit,
+        EDIT,
+        "shenzhen.html",
+        &HTML.replace("去盐田吃海鲜。", "去盐田吃海鲜粥。"),
+    );
+    assert!(md == a1_asset && md != html && html != b1_asset);
+    for (s, id) in [
+        (&b, &md),
+        (&edit, &md),
+        (&q, &md),
+        (&a, &html),
+        (&b, &html),
+        (&q, &html),
+    ] {
+        assert!(h.open_asset(s, id).is_err());
+    }
+    for s in [&a, &b, &edit] {
+        assert!(h.open_asset(s, &b1_asset).is_err());
+    }
+    assert!(
+        guard(&a_rep).is_err()
+            && guard(&b1_rep).is_err()
+            && guard(&b2_rep).is_err()
+    );
+    drop(h);
+    drop(release);
+}
