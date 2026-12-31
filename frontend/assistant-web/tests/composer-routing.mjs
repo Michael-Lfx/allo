@@ -8,6 +8,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT);
 const entry = resolve("frontend/assistant-web/tests/composer-routing-entry.mjs").replaceAll("\\", "/");
 const { output } = await build({
   configFile: false,
+  worker: { format: "es" },
   css: { postcss: { plugins: [tailwind()] } },
   logLevel: "error",
   esbuild: { jsx: "automatic" },

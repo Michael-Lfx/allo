@@ -1002,6 +1002,7 @@
     "doneEditing": "完成",
     "filterLabel": "显示",
     "today": "今天",
+    "undated": "日期未知",
     "earlier": "更早",
     "filters": {
       "all": "全部",

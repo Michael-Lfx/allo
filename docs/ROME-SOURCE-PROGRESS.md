@@ -213,3 +213,20 @@ C5 files/spreadsheet-preview-pane.tsx 148/170 match=89.2% length=87.1%
 C5 library/file-browser/ContextMenu.tsx 395/392 match=90.9% length=100.8%
 C5 library/file-browser/hooks/useContextMenuActions.ts 60/67 match=81.7% length=89.6%
 ```
+
+## C5c · 全聊成果与快捷成果（#881）
+
+- 候选基于 `68db7e3f6`。本批迁入全部 8 个成果原件并拆出精确版本投影 `files/outputs/project-outputs.ts`，同时在 `QuickListParts.tsx` 补齐 `QuickListSkeleton` 与可扩展属性，接入 `ConciergeQuickBar.tsx` 的 `OutputSourceContext` 与 `useOutputsPane`。保留既有单消息 `files/OutputsPanel.tsx` 一字不动。
+- 按 `[taskId, parentId, assetId, revision]` 精确去重与隔离任务成果，快照不伪造日期；快捷成果列表保留最多 5 项、同任务最多 2 张图、排除代码与 memory 路径规则；未接后端的下载、分享与新标签页打开均保持不可用；在线编辑门禁 `useEditablePath` 无授权路径时维持只读预览。
+- 复验 `bun run check:frontend`（261 通过、2 跳过、类型、边界、来源、离线生产构建）、`workspace-routes.mjs`（桌面与触屏）、`composer-routing.mjs`、`chat-workspace.mjs`、`library-preview.mjs` 全部通过。全量累计 146/246（59.3%），C5 仍有 32 项（C5d 26 + C5e 6）未通过，全量仍有 100 项。
+
+```text
+C5 files/outputs/ChatOutputsPanel.tsx 608/681 match=84.7% length=89.3%
+C5 files/outputs/OutputsPane.tsx 69/58 match=73.9% length=119.0%
+C5 files/outputs/OutputActions.tsx 101/107 match=89.1% length=94.4%
+C5 files/outputs/OutputEditor.tsx 57/81 match=66.7% length=70.4%
+C5 files/outputs/chat-outputs.ts 54/89 match=68.5% length=60.7%
+C5 files/outputs/use-output-share.tsx 148/157 match=70.9% length=94.3%
+C5 files/outputs/QuickOutputList.tsx 68/69 match=92.6% length=98.6%
+C5 files/outputs/quick-outputs.ts 26/26 match=84.6% length=100.0%
+```

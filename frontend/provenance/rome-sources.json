@@ -1499,8 +1499,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/quick-bar/QuickOutputList.tsx",
     "target": "frontend/assistant-web/src/files/outputs/QuickOutputList.tsx",
-    "changes": "Exact PA asset references from loaded messages and current task outputs",
-    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
     "license": "MIT"
   },
   {
@@ -2701,6 +2701,70 @@
     "target": "frontend/assistant-web/src/hooks/use-long-press-menu.ts",
     "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/OutputsPanel.tsx",
+    "target": "frontend/assistant-web/src/files/outputs/ChatOutputsPanel.tsx",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/OutputsPane.tsx",
+    "target": "frontend/assistant-web/src/files/outputs/OutputsPane.tsx",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/OutputActions.tsx",
+    "target": "frontend/assistant-web/src/files/outputs/OutputActions.tsx",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/OutputEditor.tsx",
+    "target": "frontend/assistant-web/src/files/outputs/OutputEditor.tsx",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/chat-outputs.ts",
+    "target": "frontend/assistant-web/src/files/outputs/chat-outputs.ts",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/use-output-share.tsx",
+    "target": "frontend/assistant-web/src/files/outputs/use-output-share.tsx",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/outputs/chat-outputs.ts",
+    "target": "frontend/assistant-web/src/files/outputs/project-outputs.ts",
+    "changes": "拆出 PA 消息与任务快照精确版本成果投影（按任务/资产/版本去重），不伪造快照时间。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/quick-outputs.ts",
+    "target": "frontend/assistant-web/src/files/outputs/quick-outputs.ts",
+    "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
+    "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
     "license": "MIT"
   }
 ]

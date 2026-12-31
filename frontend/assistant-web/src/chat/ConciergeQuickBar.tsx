@@ -1,15 +1,16 @@
 import type { Transcript } from "../assistant-api/transcript";
 import { QuickOutputList } from "../files/outputs/QuickOutputList";
-import { useEffect } from "react";
+import { OutputSourceContext, projectOutputs } from "../files/outputs/chat-outputs";
+import { useOutputsPane } from "../files/outputs/OutputsPane";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { BrainCircuit, FolderOpen, Button, Input } from "@flowy/design-system";
+import { BrainCircuit, FolderOpen, Button, Input, Package } from "@flowy/design-system";
 import { FilesPane } from "../library/files-pane";
 import { useBackendStubs, type MemoryItem, type StubResult } from "../backend-stubs";
 import { MemoryFileSheet } from "../memory/MemoryFileSheet";
 import { ChatMemoryLayer } from "./quick-bar/ChatMemoryLayer";
 import { useWorkingFolders } from "./quick-bar/use-working-folders";
 import { WorkingFoldersLayer } from "./quick-bar/WorkingFoldersLayer";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Cpu,
@@ -89,7 +90,7 @@ export function ConciergeQuickBar({ app, chat, onOpenTask, onOpenTasks }: Concie
         <MemoryLayer kind="memory" chip={chip} />
         <MemoryLayer kind="folders" chip={chip} />
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {app.files && <QuickOutputList app={app} chat={chat} chip={chip} />}
+          {app.files && <OutputsLayer app={app} chat={chat} chip={chip} onOpenTask={openTask} />}
           <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
               <button
@@ -225,6 +226,93 @@ export function Memories({compact = false}: {compact?: boolean}) {
 export function Folders() {
   const folders = useWorkingFolders({chatId:"workspace", open:true});
   return <WorkingFoldersLayer {...folders} />;
+}
+
+function OutputsLayer({
+  app,
+  chat,
+  chip,
+  onOpenTask,
+}: {
+  app: SessionController;
+  chat: Transcript;
+  chip: string;
+  onOpenTask: (taskId: string) => void;
+}) {
+  const { t } = useTranslation("files", { keyPrefix: "outputs" });
+  const [open, setOpen] = useState(false);
+  const { messages } = useSyncExternalStore(chat.subscribe, () => chat.view);
+  const chatId = app.targetTask ?? "main";
+  const tasks = (app.view.snapshot?.tasks ?? []).map((task) => ({
+    taskId: task.taskId,
+    title: task.title,
+    latest: task.latest ?? null,
+  }));
+  const outputs = projectOutputs(messages, tasks, app.targetTask ?? null);
+  const pane = useOutputsPane(chatId, {
+    taskChats: !app.targetTask,
+    onOpenTaskChat: (taskChatId) => onOpenTask(taskChatId),
+  });
+  return (
+    <OutputSourceContext.Provider
+      value={{ app, chatId, outputs, loading: false, unavailable: false }}
+    >
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-quick-outputs
+            className={chip}
+            title={t("title")}
+            aria-label={t("title")}
+          >
+            <Package aria-hidden />
+            <span className="hidden @xl:inline">{t("title")}</span>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="end"
+          sideOffset={8}
+          collisionPadding={12}
+          aria-label={t("title")}
+          data-quick-layer
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            if (document.querySelector("[data-concierge-quick-bar] [data-state=open]")) {
+              event.preventDefault();
+            }
+          }}
+          className="max-h-[min(32rem,var(--radix-popover-content-available-height))] w-88 max-w-[calc(100vw-1.5rem)] gap-0 overflow-hidden rounded-12 p-0 shadow-10"
+        >
+          <p data-outputs-unavailable className="border-b border-border-subtle px-3 py-2 text-aux text-muted-foreground">
+            {t("partial")}
+          </p>
+          <QuickOutputList
+            chatId={chatId}
+            onOpen={(outputId) => {
+              setOpen(false);
+              pane.open(outputId);
+            }}
+          />
+          <LayerFooter
+            data-quick-tasks-all={undefined}
+            data-all-outputs=""
+            onClick={() => {
+              setOpen(false);
+              pane.open();
+            }}
+          >
+            <span>{t("all")}</span>
+          </LayerFooter>
+        </PopoverContent>
+      </Popover>
+      {pane.sheet}
+    </OutputSourceContext.Provider>
+  );
 }
 
 export function MemoryLayer({kind, chip}: {kind: "memory" | "folders"; chip: string}) {

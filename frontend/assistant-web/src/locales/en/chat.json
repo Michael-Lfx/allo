@@ -1002,6 +1002,7 @@
     "doneEditing": "Done",
     "filterLabel": "Show",
     "today": "Today",
+    "undated": "Date unavailable",
     "earlier": "Earlier",
     "filters": {
       "all": "All",

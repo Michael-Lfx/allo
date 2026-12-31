@@ -29,14 +29,21 @@ export function loadedMessages(app:SessionController) {
 // replace the document in the active reader.
 type Compare=(a:Asset,b:Asset)=>Promise<[string,string]|undefined>;
 const comparisons=new WeakMap<FileStore,Compare>();
+// The outputs sheet owns its reader so it cannot steal the library dialog.
+const outputReaders = new WeakMap<FileStore, () => FileStore | undefined>();
+export function outputReader(app: SessionController) {
+  return app.files ? outputReaders.get(app.files)?.() : undefined;
+}
 export function workspaceSession(port:Port) {
   const app=new SessionController(port);
   app.subscribe(()=>{
     const files=app.files;
     const epoch=app.view.session?.epoch;
     if(!files || !epoch || comparisons.has(files))return;
+    const active=()=>app.files===files && !!app.briefPort && app.view.session?.epoch===epoch;
+    outputReaders.set(files,()=>active()?new FileStore(port,epoch,()=>{if(active())void app.start();}):undefined);
     comparisons.set(files,revisionReader(port,epoch,
-      ()=>app.files===files && !!app.briefPort && app.view.session?.epoch===epoch,
+      active,
       ()=>void app.start()));
   });
   return app;
