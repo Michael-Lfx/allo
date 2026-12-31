@@ -487,6 +487,15 @@ impl Harness {
                         task.status = "queued".into();
                     }
                     task.amend(&msg.id, &msg.text, msg.upload_ids.clone());
+                    // A direct amendment already carries the user's decision.
+                    // Report review cannot send that request back to Work.
+                    if msg.wait_id.is_none()
+                        && task.chat_reply.is_some()
+                        && super::chat::reply::verify_document_update(&msg.text)
+                            .is_ok()
+                    {
+                        task.chat_reply = None;
+                    }
                     super::locations::assign(
                         &mut task, &msg.id, &msg.text, None,
                     );

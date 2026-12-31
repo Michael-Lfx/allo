@@ -26,7 +26,7 @@ fn assert_chat_tools(ctx: &Context, web: bool) {
     for t in &ctx.tools {
         let ok = matches!(
             t.name.as_str(),
-            "ask_question" | "progress_report" | "TodoWrite"
+            "ask_question" | "progress_report" | "TodoWrite" | "show_card"
         ) || (web
             && matches!(t.name.as_str(), "WebSearch" | "WebFetch"));
         assert!(ok, "unexpected tool {} on chat-only work", t.name);

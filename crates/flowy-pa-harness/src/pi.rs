@@ -410,6 +410,43 @@ impl AgentTool for LocalTool {
     }
 }
 
+// Only the validation failure of a known local call is eligible. Never
+// reinterpret an edit with an unexpected target or a coerced scope flag.
+fn can_revise_arguments(name: &str, args: &Value) -> bool {
+    if name != "edit" {
+        return matches!(name, "write" | "read" | "TodoWrite")
+            || name.starts_with("sa_");
+    }
+    let Some(fields) = args.as_object() else {
+        return false;
+    };
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "name" | "edits"))
+        || fields
+            .get("name")
+            .is_some_and(|v| v.as_str().is_none_or(str::is_empty))
+    {
+        return false;
+    }
+    let Some(edits) = fields.get("edits") else {
+        return true;
+    };
+    edits.as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item.get("old_string").is_none() || item.get("new_string").is_none()
+        }) && items.iter().all(|item| {
+            item.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| match key.as_str() {
+                    "old_string" | "new_string" => value.is_string(),
+                    "replace_all" => value.is_boolean(),
+                    _ => false,
+                })
+            })
+        })
+    })
+}
+
 fn search_tool(name: &str) -> bool {
     matches!(name, "Glob" | "Grep")
 }
@@ -418,7 +455,11 @@ fn search_tool(name: &str) -> bool {
 // assistant turn. A failed mixed batch must stop before another effect.
 struct Turn {
     work: bool,
+    registered: std::collections::HashSet<String>,
     search_only: AtomicBool,
+    awaiting_validation: AtomicBool,
+    split_batch: AtomicBool,
+    rejected: std::sync::Mutex<std::collections::VecDeque<String>>,
     signal: CancellationToken,
     report: bool,
     calls: AtomicUsize,
@@ -440,16 +481,42 @@ impl AgentEmitter for Turn {
                         Content::ToolCall(c) => Some(c.name.as_str()),
                         _ => None,
                     });
+                let local_batch = self.work
+                    && message.stop_reason == StopReason::ToolUse
+                    && message.content.iter().all(|block| match block {
+                        Content::ToolCall(c) => {
+                            c.recorded.is_none()
+                                && !c.id.trim().is_empty()
+                                && self.registered.contains(&c.name)
+                        }
+                        _ => true,
+                    });
                 self.search_only.store(
-                    self.work && calls.clone().all(search_tool),
+                    local_batch && calls.clone().all(search_tool),
                     Ordering::Release,
                 );
+                let research_only = local_batch
+                    && calls.clone().all(|name| {
+                        matches!(
+                            name,
+                            "read" | "Glob" | "Grep" | "WebSearch" | "WebFetch"
+                        )
+                    });
                 let oversized = calls.clone().nth(MAX_BATCH_TOOLS).is_some();
                 let first = calls.next();
                 let multiple = calls.next().is_some();
+                let can_correct = message.content.iter().any(|part| {
+                    matches!(part,Content::ToolCall(c) if can_revise_arguments(&c.name, &c.arguments))
+                });
+                self.awaiting_validation.store(
+                    local_batch && !multiple && can_correct,
+                    Ordering::Release,
+                );
                 self.skipped_write.store(
                     message.stop_reason == StopReason::Length
                         && first == Some("write")
+                        && self.work && self.registered.contains("write")
+                        && message.content.iter().any(|part| matches!(part,Content::ToolCall(c) if c.recorded.is_none() && !c.id.trim().is_empty()))
                         && !multiple
                         && !self.write_seen.load(Ordering::Acquire),
                     Ordering::Release,
@@ -472,12 +539,14 @@ impl AgentEmitter for Turn {
                 });
                 let mixed_web = (has_search && has_fetch)
                     || ((has_search || has_fetch) && has_non_web);
+                let split = research_only && mixed_web;
+                self.split_batch.store(split, Ordering::Release);
                 // The model must see the source before composing any action.
                 // Reject mixed batches before Pi dispatches even the first tool.
                 oversized
                     || multiple
                         && (self.report
-                            || mixed_web
+                            || (mixed_web && !split)
                             || message.content.iter().any(|b| {
                                 matches!(
                                     b,
@@ -495,13 +564,26 @@ impl AgentEmitter for Turn {
             AgentEvent::ToolExecutionEnd {
                 is_error,
                 tool_name,
+                tool_call_id,
                 ..
             } => {
-                is_error
-                    && !(self.search_only.load(Ordering::Acquire)
-                        && search_tool(&tool_name))
-                    && !(tool_name == "write"
-                        && self.skipped_write.swap(false, Ordering::AcqRel))
+                let not_dispatched =
+                    self.awaiting_validation.swap(false, Ordering::AcqRel);
+                let search = self.search_only.load(Ordering::Acquire)
+                    && search_tool(&tool_name);
+                if is_error
+                    && (not_dispatched
+                        || search
+                        || self.split_batch.load(Ordering::Acquire))
+                    && !self.signal.is_cancelled()
+                {
+                    self.rejected.lock().unwrap().push_back(tool_call_id);
+                    false
+                } else {
+                    is_error
+                        && !(tool_name == "write"
+                            && self.skipped_write.swap(false, Ordering::AcqRel))
+                }
             }
             AgentEvent::ToolExecutionStart { tool_name, .. } => {
                 if matches!(tool_name.as_str(), "write" | "edit") {
@@ -830,7 +912,14 @@ pub async fn run(
     let events = Arc::new(Turn {
         signal: signal.clone(),
         work: session.starts_with("work/"),
+        registered: tools
+            .iter()
+            .map(|tool| tool.schema().name.clone())
+            .collect(),
         search_only: AtomicBool::new(false),
+        awaiting_validation: AtomicBool::new(false),
+        split_batch: AtomicBool::new(false),
+        rejected: Default::default(),
         report: session.starts_with("report/"),
         calls: AtomicUsize::new(0),
         write_seen: AtomicBool::new(false),
@@ -848,6 +937,24 @@ pub async fn run(
     let timestamp = i64::try_from(now).map_err(|error| error.to_string())?;
     let staged_summary = Arc::new(AtomicBool::new(false));
     let mut cfg = config(model, signal, session, staged_summary.clone());
+    if events.work {
+        // Pi emits ToolExecutionStart even for invalid arguments. This hook
+        // runs only after validation and before the host can observe a call.
+        let validated = events.clone();
+        cfg.before_tool_call = Some(Arc::new(move |_, _| {
+            let split = validated.split_batch.load(Ordering::Acquire);
+            validated
+                .awaiting_validation
+                .store(false, Ordering::Release);
+            Box::pin(async move {
+                split.then(|| rpi_agent::BeforeToolCallResult {
+                    block: true,
+                    reason: Some("No calls ran. Separate web searches, fetches and local reads.".into()),
+                    ..Default::default()
+                })
+            })
+        }));
+    }
     if prompt.completion.is_some() {
         // A private structured reply has exactly one inference. Never
         // continue a publication attempt as a second paid conversation.
@@ -873,6 +980,12 @@ pub async fn run(
     if cancel.is_cancelled() {
         return Err("turn cancelled".into());
     }
+    let mut rejected = std::mem::take(
+        &mut *events
+            .rejected
+            .lock()
+            .map_err(|_| "tool receipt unavailable")?,
+    );
     let mut missing_write = false;
     for (idx, message) in messages.iter().enumerate() {
         if let AgentMessage::ToolResult(result) = message {
@@ -882,7 +995,8 @@ pub async fn run(
                 }
                 continue;
             }
-            if events.work && search_tool(&result.tool_name) {
+            if rejected.front() == Some(&result.tool_call_id) {
+                rejected.pop_front();
                 continue;
             }
             if result.tool_name == "write"
@@ -895,6 +1009,9 @@ pub async fn run(
             let error = Content::text_only(&result.content, " ");
             return Err(format!("{}: {error}", result.tool_name));
         }
+    }
+    if !rejected.is_empty() {
+        return Err("missing tool rejection receipt".into());
     }
     if missing_write {
         return Err("truncated write was not completed".into());
@@ -1436,6 +1553,144 @@ mod tests {
             .is_err()
         );
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn recorded_truncation_cannot_offer_a_second_write() {
+        let mut first = write_call("first");
+        let Content::ToolCall(c) = &mut first else {
+            unreachable!()
+        };
+        c.recorded = Some(json!({"result":"already handled"}));
+        let log = Arc::default();
+        let result = attempt_write(
+            vec![
+                (StopReason::Length, vec![first]),
+                (StopReason::ToolUse, vec![write_call("again")]),
+                (StopReason::Stop, vec![Content::text("finished")]),
+            ],
+            &log,
+        )
+        .await;
+        assert!(log.lock().unwrap().is_empty());
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn work_can_revise_an_unexecuted_call_but_cannot_replay_a_failed_effect()
+     {
+        for dispatched in [false, true] {
+            let log = Arc::new(Mutex::new(Vec::<String>::new()));
+            let calls = log.clone();
+            let edit = tool(
+                "edit",
+                "change the draft",
+                crate::work::edit_schema(),
+                Arc::new(move |args| {
+                    let next = args["edits"][0]["new_string"].as_str().unwrap();
+                    calls.lock().unwrap().push(next.to_owned());
+                    if next == "fail" {
+                        return Err("effect unconfirmed".into());
+                    }
+                    Ok("edited".into())
+                }),
+            );
+            let patch = |id: &str| {
+                Content::tool_call(
+                    id,
+                    "edit",
+                    json!({"edits":[{"old_string":"old","new_string":id}]}),
+                )
+            };
+            let invalid = if dispatched {
+                patch("fail")
+            } else {
+                Content::tool_call(
+                    "invalid",
+                    "edit",
+                    json!({"edits":[{"old_string":"old"}]}),
+                )
+            };
+            let result = run(
+                local(),
+                stream(vec![
+                    (StopReason::ToolUse, vec![invalid]),
+                    (StopReason::ToolUse, vec![patch("new")]),
+                    (StopReason::Stop, vec![Content::text("done")]),
+                ]),
+                "local".into(),
+                "check".to_owned().into(),
+                vec![edit],
+                CancellationToken::new(),
+                "work/item/1".into(),
+            )
+            .await;
+            if dispatched {
+                assert!(result.is_err());
+                assert_eq!(log.lock().unwrap().as_slice(), ["fail"]);
+            } else {
+                let reply = result.unwrap();
+                assert_eq!(reply.text, "done");
+                assert!(reply.messages.iter().any(|m|matches!(m,AgentMessage::ToolResult(r) if r.is_error && r.tool_call_id=="invalid")));
+                assert_eq!(log.lock().unwrap().as_slice(), ["new"]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn work_sees_rejection_of_a_mixed_research_batch_before_choosing_a_new_call()
+     {
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let tools = ["read", "WebSearch"]
+            .into_iter()
+            .map(|name| {
+                let log = log.clone();
+                tool(
+                    name,
+                    "inspect",
+                    json!({"type":"object","properties":{}}),
+                    Arc::new(move |_| {
+                        log.lock().unwrap().push(name.to_string());
+                        Ok("observed".into())
+                    }),
+                )
+            })
+            .collect();
+        let result = run(
+            local(),
+            stream(vec![
+                (
+                    StopReason::ToolUse,
+                    vec![
+                        Content::tool_call("local", "read", json!({})),
+                        Content::tool_call("web", "WebSearch", json!({})),
+                    ],
+                ),
+                (
+                    StopReason::ToolUse,
+                    vec![Content::tool_call("new", "read", json!({}))],
+                ),
+                (StopReason::Stop, vec![Content::text("done")]),
+            ]),
+            "local".into(),
+            "request".to_owned().into(),
+            tools,
+            CancellationToken::new(),
+            "work/research/1".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(log.lock().unwrap().as_slice(), ["read"]);
+        assert_eq!(
+            result
+                .messages
+                .iter()
+                .filter(
+                    |r| matches!(r,AgentMessage::ToolResult(t) if t.is_error)
+                )
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]

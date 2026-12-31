@@ -590,7 +590,7 @@ fn verify_scope(
     Ok(goal_text.to_owned())
 }
 
-fn verify_document_update(text: &str) -> Outcome<String> {
+pub(crate) fn verify_document_update(text: &str) -> Outcome<String> {
     let audit = audit_text(text);
     if audit.has_file_evidence()
         && let Some(clause) = audit.first_file_clause

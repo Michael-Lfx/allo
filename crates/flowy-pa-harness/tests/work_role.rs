@@ -549,7 +549,12 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
         } else {
             assert_eq!(
                 names,
-                vec!["TodoWrite", "ask_question", "progress_report"]
+                vec![
+                    "TodoWrite",
+                    "ask_question",
+                    "progress_report",
+                    "show_card"
+                ]
             );
             for tool_ref in [
                 "`write`",
@@ -1101,7 +1106,11 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
     let rev1_entered = Arc::new(tokio::sync::Notify::new());
     let rev1_release = Arc::new(tokio::sync::Notify::new());
     let held_rev1 = Arc::new(AtomicBool::new(false));
-    let sent_back_rev2 = Arc::new(AtomicBool::new(false));
+    let held_review = AtomicBool::new(false);
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let release_review = Arc::new(tokio::sync::Notify::new());
+    let review = ready.clone();
+    let released = release_review.clone();
     let (entered_s, release_s, seen_w) =
         (rev1_entered.clone(), rev1_release.clone(), seen.clone());
     let stream = stream_fn(move |m, ctx, opts| {
@@ -1144,23 +1153,31 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
         }
         if session.starts_with("report/")
             && session.ends_with("/2")
-            && !sent_back_rev2.swap(true, Ordering::AcqRel)
+            && !held_review.swap(true, Ordering::AcqRel)
         {
             record_seen(&seen_w, &session, ctx);
-            let tid = session.split('/').nth(1).unwrap();
+            let input = user_texts(ctx);
+            let raw = input
+                .last()
+                .unwrap()
+                .strip_prefix("<task_events>")
+                .unwrap()
+                .strip_suffix("</task_events>")
+                .unwrap();
+            let event: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(event["by"], "guardian");
+            assert!(!ctx.tools.iter().any(|tool| tool.name == "chat_send"));
             let mut msg =
                 Am::empty(m.api.clone(), m.provider.clone(), m.id.clone(), 0);
             let reason = Dr::ToolUse;
-            (msg.stop_reason, msg.content) = (
-                reason.into(),
-                call(
-                    "chat_send",
-                    json!({"chatId": tid, "text": "请补充标题版本号。"}),
-                ),
-            );
+            (msg.stop_reason, msg.content) =
+                (reason.into(), approve_report(ctx));
             let (mut tx, rx) = make_stream();
             let signal = opts.signal.clone();
+            let proceed = released.clone();
+            review.notify_one();
             tokio::spawn(async move {
+                proceed.notified().await;
                 if !signal.is_cancelled() {
                     let _ = tx
                         .push(Ev::Start {
@@ -1206,7 +1223,17 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
     amend(&h, &doc_id, 1, &follow_before_draft);
     rev1_release.notify_one();
 
-    // Rev2 runs without any editing base; review sends back once so rev3 gets a private_draft.
+    // A second direct revision supersedes the private copy during review.
+    tokio::time::timeout(Duration::from_secs(20), ready.notified())
+        .await
+        .expect("rev2 awaiting review");
+    let pending = h.snapshot().unwrap();
+    let task = &pending.tasks[0];
+    assert_eq!(task.status, "pending_report");
+    assert_eq!(task.staged.len(), 1);
+    let private = task.staged[0].id.clone();
+    amend(&h, &doc_id, 2, "请补充标题版本号。");
+    release_review.notify_one();
     wait_snap(&h, "doc rev3 done", |s| {
         s.tasks
             .iter()
@@ -1214,6 +1241,16 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
             .is_some_and(|t| t.status == "done" && t.revision == 3)
     })
     .await;
+
+    let published = h.snapshot().unwrap();
+    assert!(published.tasks[0].feedback.is_empty());
+    assert!(
+        !published
+            .messages
+            .iter()
+            .flat_map(|msg| &msg.assets)
+            .any(|asset| asset.id == private)
+    );
 
     // Rev4 runs after delivery with last_delivery + read_previous.
     amend(&h, &doc_id, 3, follow_delivered);

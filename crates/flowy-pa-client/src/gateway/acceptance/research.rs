@@ -890,6 +890,16 @@ pub(super) async fn verify() -> Check<()> {
         json!({"scenario":"research","ok":run.is_ok(),"checks":checks})
     );
     drop(collector);
+    // A Work can fail while Main is still acknowledging the submission.
+    // Keep the original verdict, but wait for accepted inputs to settle
+    // before enumerating their receipts. Never resubmit an input here.
+    if run.is_err() && !keys.is_empty() {
+        let _ = w
+            .wait(120, |view| {
+                keys.iter().all(|key| super::documents::terminal(view, key))
+            })
+            .await;
+    }
     let settled = if w.gateway.requests() > 0 {
         w.settle(&keys).await
     } else {

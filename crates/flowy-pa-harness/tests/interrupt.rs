@@ -151,9 +151,12 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
             let schema = serde_json::to_value(&action.parameters).unwrap();
             assert_eq!(schema["required"], json!(["action_name", "json_args"]));
             assert_eq!(
-                schema["properties"]["json_args"]["required"],
-                json!(["path"])
+                schema["properties"]["action_name"]["enum"],
+                json!(["core:show_file"])
             );
+            let arguments = &schema["properties"]["json_args"];
+            assert_eq!(arguments["type"], "object");
+            assert_eq!(arguments["additionalProperties"], true);
             assert_eq!(schema["additionalProperties"], false);
         } else {
             assert!(system.contains(

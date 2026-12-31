@@ -116,7 +116,7 @@ fn assert_read_only(ctx: &Context) {
     assert!(ctx.tools.iter().any(|t| t.name == "ask_question"));
     assert!(ctx.tools.iter().all(|t| matches!(
         t.name.as_str(),
-        "ask_question" | "progress_report" | "TodoWrite"
+        "ask_question" | "progress_report" | "TodoWrite" | "show_card"
     )));
 }
 
@@ -788,20 +788,7 @@ fn answer_or_document(
     if input.starts_with("<task_events>") {
         let event = task_event(input);
         if let Some(chat) = event.get("reply_in_chat") {
-            let update = &chat["update"];
-            if update.is_object() {
-                assert_eq!(update["allow_document"], true);
-                assert_eq!(update["allow_reply"], false);
-                assert_eq!(event["files"], json!([]));
-                return Content::tool_call(
-                    "revise",
-                    "chat_send",
-                    json!({
-                        "chatId":event["task"],"document_for":update["for_input"],
-                        "text":"按本次要求将比较结果整理成 Markdown 文件。"
-                    }),
-                );
-            }
+            assert!(chat.get("update").is_none());
             return approve();
         }
         assert_eq!(event["files"].as_array().unwrap().len(), 1);
@@ -828,9 +815,10 @@ fn answer_or_document(
         return make_file(last, "cycling.md", DOCUMENT);
     }
     assert_read_only(ctx);
-    if input.contains(CHANGE_TO_FILE) {
-        return Content::text("当前需要以文件形式交付，尚未生成文件。");
-    }
+    assert!(
+        !input.contains(CHANGE_TO_FILE),
+        "explicit document revision requires a writer"
+    );
     Content::text(ANSWER)
 }
 
@@ -865,7 +853,9 @@ async fn mixed_delivery_uses_the_goal_and_only_an_explicit_revision_can_switch_t
                 && last.is_none()
                 && task_event(&input)["requests"].as_array().unwrap().len()
                     == 2
-                && task_event(&input)["reply_in_chat"]["update"].is_object())
+                && task_event(&input)["files"]
+                    .as_array()
+                    .is_some_and(|files| files.len() == 1))
             .then(|| hold.enter());
             respond_batch(model, steps, log.clone(), wait, opts.signal.clone())
         });
@@ -916,9 +906,14 @@ async fn mixed_delivery_uses_the_goal_and_only_an_explicit_revision_can_switch_t
             assert_eq!(state.tasks[0].id, original.id);
             assert_eq!(
                 state.tasks[0].received,
-                if during_review { 4 } else { 3 }
+                if during_review { 3 } else { 2 }
             );
-            assert_eq!(state.tasks[0].feedback.len(), 1);
+            assert!(state.tasks[0].feedback.is_empty());
+            assert_eq!(state.tasks[0].revision, state.tasks[0].received);
+            assert_eq!(
+                state.messages.iter().flat_map(|m| &m.assets).count(),
+                1
+            );
             assert_eq!(state.tasks[0].status, "done");
             (side, state, ANSWER)
         };

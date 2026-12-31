@@ -330,13 +330,16 @@ fn report_response(
     last: Option<&str>,
 ) -> Content {
     assert!(context.tools.iter().any(|tool| tool.name == "say"));
-    assert!(context.tools.iter().any(|tool| tool.name == "chat_send"));
     assert!(!context.tools.iter().any(|tool| tool.name == "chat_start"));
     let raw = input
         .strip_prefix("<task_events>")
         .and_then(|s| s.strip_suffix("</task_events>"))
         .expect("report envelope");
     let event: Value = serde_json::from_str(raw).expect("task report");
+    assert_eq!(
+        context.tools.iter().any(|tool| tool.name == "chat_send"),
+        event["by"] != "guardian"
+    );
     assert_eq!(event["answer"], WORK_REPLY);
     let files = event["files"].as_array().expect("displayed copies");
     assert_eq!(files.len(), 1);

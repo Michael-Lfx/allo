@@ -398,7 +398,10 @@ async fn setup_case_with_gates(
                     && ctx.tools.iter().all(|t| {
                         matches!(
                             t.name.as_str(),
-                            "ask_question" | "progress_report" | "TodoWrite"
+                            "ask_question"
+                                | "progress_report"
+                                | "TodoWrite"
+                                | "show_card"
                         )
                     });
             let saw_secret_brief = serde_json::to_string(&ctx.messages)
