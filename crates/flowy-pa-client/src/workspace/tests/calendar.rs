@@ -543,7 +543,71 @@ async fn wait_task_state(
     status: &str,
     min_revision: u64,
 ) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    if status != "done" {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(t) = h
+                    .snapshot()
+                    .unwrap()
+                    .tasks
+                    .into_iter()
+                    .find(|t| t.id == task_id)
+                    && t.status == status
+                    && t.revision >= min_revision
+                    && (status != "done" || t.received == t.revision)
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("task {task_id} did not reach {status} rev>={min_revision}")
+        });
+        return;
+    }
+
+    let started = tokio::time::Instant::now();
+    let (received_ms, receipt_status) =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(t) = h
+                    .snapshot()
+                    .unwrap()
+                    .tasks
+                    .into_iter()
+                    .find(|t| t.id == task_id)
+                {
+                    assert!(
+                        t.revision <= min_revision,
+                        "target rev {min_revision} superseded by rev {} (repeat execution)",
+                        t.revision
+                    );
+                    assert!(
+                        matches!(
+                            t.status.as_str(),
+                            "queued" | "running" | "pending_report" | "done"
+                        ),
+                        "target rev {min_revision} hit status {} (rev {}, received {})",
+                        t.status,
+                        t.revision,
+                        t.received
+                    );
+                    if t.revision >= min_revision && t.received == t.revision {
+                        break (started.elapsed().as_millis(), t.status);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("target rev {min_revision} not received within 5000 ms")
+        });
+
+    // One 10s batch interval plus the original 5s margin.
+    let done_ms = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(t) = h
                 .snapshot()
@@ -551,19 +615,33 @@ async fn wait_task_state(
                 .tasks
                 .into_iter()
                 .find(|t| t.id == task_id)
-                && t.status == status
-                && t.revision >= min_revision
-                && (status != "done" || t.received == t.revision)
             {
-                return;
+                assert_eq!(
+                    t.revision, min_revision,
+                    "target rev {min_revision} changed to {} while awaiting done",
+                    t.revision
+                );
+                if t.status == "done" && t.received == t.revision {
+                    break started.elapsed().as_millis();
+                }
+                assert!(
+                    matches!(t.status.as_str(), "running" | "pending_report"),
+                    "target rev {min_revision} unexpected status {} (received {})",
+                    t.status,
+                    t.received
+                );
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap_or_else(|_| {
-        panic!("task {task_id} did not reach {status} rev>={min_revision}")
+        panic!("target rev {min_revision} not done within 15000 ms")
     });
+
+    println!(
+        "calendar_done_obs target_revision={min_revision} received_ms={received_ms} receipt_status={receipt_status} done_ms={done_ms}"
+    );
 }
 
 async fn wait_due_ready(h: &Harness, at: Timestamp, tz: &jiff::tz::TimeZone) {
