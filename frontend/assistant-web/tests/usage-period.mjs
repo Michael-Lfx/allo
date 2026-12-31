@@ -13,7 +13,8 @@ try {
   const page=await browser.newPage({locale:"en-US"});
   page.setDefaultTimeout(5000);
   await page.route("**/*",route=>route.abort());
-  await page.setContent('<div id="root"></div>');
+  await page.route("http://localhost/",route=>route.fulfill({contentType:"text/html",body:'<div id="root"></div>'}));
+  await page.goto("http://localhost/");
   await page.addScriptTag({content:bundle[0].output[0].code});
   const balance=page.locator(".usage-cards output");
   const spent=page.locator(".usage-cards strong").first();
@@ -22,6 +23,7 @@ try {
   await page.getByRole("button",{name:"Last 14 days"}).click();
   await page.locator("progress").waitFor();
   await page.evaluate(()=>usage.login("B","222"));
+  await page.evaluate(()=>usage.details("A"));
   await page.evaluate(()=>usage.reply("A","days14","333","444","2026-04-03T02:00:00Z"));
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
   assert.equal(await balance.innerText(),"222");
@@ -31,8 +33,30 @@ try {
   await done();
   assert.equal(await spent.innerText(),"12");
   assert.equal(await balance.innerText(),"222","UC05: older period data cannot replace current balance");
+  assert.equal(await page.getByText(/Draft/).count(),0);
+  await page.evaluate(()=>usage.details("B"));
+  const task=page.getByRole("row").filter({hasText:"Draft"});
+  await task.waitFor();
+  assert.match(await task.innerText(),/0.*71234567890123456.*Partial/s);
+  assert.match(await page.getByRole("row").filter({hasText:"Unattributed"}).innerText(),/Unconfirmed.*0/s);
+  await page.locator(".recharts-bar-rectangle path").last().hover();
+  const tip=page.locator('[role="status"]');
+  await tip.getByText("2026-04-14").waitFor();
+  assert.match(await tip.innerText(),/71234567890123456.*Partial/s);
+  // Move by category width so the zero and missing days need no artificial bar height.
+  const plot=await page.locator(".recharts-surface").first().evaluate(svg=>{
+    const rect=svg.querySelector("clipPath rect");
+    return {x:svg.getBoundingClientRect().x+rect.x.baseVal.value,width:rect.width.baseVal.value};
+  });
+  const slot=await page.locator(".recharts-tooltip-cursor").boundingBox();
+  for(const [distance,date,expected] of [[13,"2026-04-01","0"],[12,"2026-04-02","Unconfirmed"]]){
+    await page.mouse.move(plot.x+plot.width*(13.5-distance)/14,slot.y+slot.height/2);
+    await tip.getByText(date).waitFor();
+    await tip.getByText(expected,{exact:true}).waitFor();
+  }
   await page.getByRole("button",{name:"All time"}).click();
   await page.locator("progress").waitFor();
+  assert.equal(await task.count(),0);
   await page.evaluate(()=>usage.reply("B","all","666","42","2026-04-02T03:00:00Z"));
   await done();
   assert.equal(await balance.innerText(),"666");

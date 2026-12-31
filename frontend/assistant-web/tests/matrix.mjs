@@ -82,6 +82,17 @@ try {
     await page.evaluate(()=>document.fonts.ready);
 
     const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll(".pa-route,main,.chat-panel,.usage-dashboard,.library")].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>[n.className,n.scrollWidth,n.clientWidth]));
+    const content = {
+      login: "main", usage: ".usage-dashboard > div", library: ".library",
+      settings: "[data-settings-flat] [data-slot=page]",
+    }[view];
+    if (content) {
+      const insets = await page.locator(content).first().evaluate(node => {
+        const css = getComputedStyle(node);
+        return [parseFloat(css.paddingLeft), parseFloat(css.paddingRight)];
+      });
+      assert.ok(insets.every(value => value >= 12), tag + " " + view + " insets " + insets);
+    }
     assert.deepEqual(overflow,[],tag+" "+view+" "+JSON.stringify(overflow));
     assert.deepEqual(issues,[]);
     count++;
@@ -110,6 +121,19 @@ try {
   const usable=await page.locator(".pa-route").evaluate(el=>el.clientWidth);
   assert.equal(await page.locator(".chat-page").isVisible(),width>=768 && usable>=721);
   assert.ok((await page.locator(".task-workspace textarea").boundingBox()).width>100);
+  const layout = await page.locator(".task-workspace .chat-panel").evaluate(panel => {
+    const bounds = panel.getBoundingClientRect();
+    const rect = selector => panel.querySelector(selector).getBoundingClientRect();
+    const title = rect("header h1"), card = rect("[data-task-card]"), form = rect(".composer");
+    return {
+      width: bounds.width,
+      edges: [title, card, form].map(r => [r.left - bounds.left, bounds.right - r.right]),
+      gap: card.top - title.bottom,
+    };
+  });
+  const inset = layout.width >= 512 ? 24 : 12;
+  assert.ok(layout.edges.flat().every(value => Math.abs(value - inset) <= 1) && layout.gap >= 8,
+    tag + " task title, card and composer " + JSON.stringify(layout));
   await checkView("tasks");
   await page.click("aside > button");
   // Check the actual workspace CSS at every breakpoint, including after closing a task.

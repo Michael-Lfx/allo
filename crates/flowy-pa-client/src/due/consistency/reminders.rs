@@ -62,13 +62,19 @@ async fn a_revoked_publication_and_an_oversized_page_neither_commit_nor_notify()
     let mut cursor = None;
     h.snapshot_since(&mut cursor).unwrap().unwrap();
     let now = "2100-03-01T09:00:00Z".parse().unwrap();
-    let saved = schedule::load(&h, "a").unwrap();
-    let err = schedule::check(&h, &Closing, &NoAlerts, &saved, now, now)
-        .await
-        .unwrap_err();
-    assert!(err.contains("login ended"));
-    assert_eq!(schedule::load(&h, "a").unwrap(), saved);
-    assert!(h.notice_get("once/a").unwrap().is_none());
+    let mut saved = schedule::load(&h, "a").unwrap();
+    for notify in [false, true] {
+        if notify {
+            saved.plan.notify = true;
+            saved = schedule::save(&h, saved.plan, saved.revision).unwrap();
+        }
+        let err = schedule::check(&h, &Closing, &NoAlerts, &saved, now, now)
+            .await
+            .unwrap_err();
+        assert!(err.contains("login ended"));
+        assert_eq!(schedule::load(&h, "a").unwrap(), saved);
+        assert!(h.notice_get("once/a").unwrap().is_none());
+    }
     assert!(
         h.publish_notices("due", "once/other", |_, _| Ok(()))
             .is_err()
@@ -84,6 +90,33 @@ async fn a_revoked_publication_and_an_oversized_page_neither_commit_nor_notify()
     assert_eq!(schedule::load(&h, "a").unwrap(), saved);
     assert!(h.snapshot_since(&mut cursor).unwrap().is_none());
     assert!(h.snapshot().unwrap().messages.is_empty());
+}
+
+#[tokio::test]
+async fn a_finished_once_plan_keeps_its_original_text_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = open(dir.path());
+    let work = Work::default();
+    for id in ["delivered", "missed"] {
+        setup(&h, id);
+    }
+    run_page(&h, &work).await.unwrap();
+    for id in ["delivered", "missed"] {
+        let original = schedule::load(&h, id).unwrap();
+        assert!(original.outcome.is_some());
+        let mut edited = original.plan.clone();
+        edited.purpose = Purpose::Once {
+            text: "新的安排".into(),
+        };
+        edited.time = "10:00".into();
+        assert_eq!(
+            schedule::save(&h, edited, original.revision).unwrap_err(),
+            "retired schedule"
+        );
+        assert_eq!(schedule::load(&h, id).unwrap(), original);
+    }
+    assert_eq!(h.snapshot().unwrap().messages.len(), 1);
+    assert_eq!(work.0.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

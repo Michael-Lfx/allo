@@ -231,41 +231,213 @@ fn read(h: &Harness, parent: &str, key: &str) -> Result<Update, String> {
     })
 }
 
+const IGNORED_HTML_TAGS: &[&str] = &[
+    "script", "style", "template", "iframe", "object", "noscript", "svg",
+    "canvas",
+];
+const INLINE_HTML_TAGS: &[&str] = &[
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "del", "dfn", "em",
+    "font", "i", "ins", "kbd", "mark", "q", "s", "samp", "small", "span",
+    "strong", "sub", "sup", "time", "u", "var",
+];
+
+fn ignored_html_element(el: &scraper::node::Element) -> bool {
+    IGNORED_HTML_TAGS.contains(&el.name())
+        || el.attr("hidden").is_some()
+        || el.attr("aria-hidden") == Some("true")
+}
+
+fn push_inline_text(
+    out: &mut String,
+    text: &str,
+    brk: &mut bool,
+    space: &mut bool,
+) {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        if !out.is_empty() && !*brk {
+            *space = true;
+        }
+        return;
+    };
+    let lead = text.chars().next().is_some_and(char::is_whitespace);
+    let trail = text.chars().next_back().is_some_and(char::is_whitespace);
+    if !out.is_empty() {
+        if *brk {
+            out.push('\n');
+        } else if *space
+            || lead
+            || (out.as_bytes().last().is_some_and(u8::is_ascii_digit)
+                && first.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        {
+            out.push(' ');
+        }
+    }
+    out.push_str(first);
+    for word in words {
+        out.push(' ');
+        out.push_str(word);
+    }
+    *brk = false;
+    *space = trail;
+}
+
+#[derive(Default)]
+struct PreBlock {
+    buf: String,
+    brk: bool,
+    line_has_content: bool,
+}
+
+impl PreBlock {
+    fn push_text(&mut self, text: &str) {
+        let text = if text.contains('\r') {
+            std::borrow::Cow::Owned(
+                text.replace("\r\n", "\n").replace('\r', "\n"),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
+        if text.is_empty() {
+            return;
+        }
+        if self.brk && !text.starts_with('\n') && self.line_has_content {
+            self.buf.push('\n');
+            self.line_has_content = false;
+        }
+        self.buf.push_str(&text);
+        self.brk = false;
+        if let Some((_, tail)) = text.rsplit_once('\n') {
+            self.line_has_content = tail.chars().any(|c| !c.is_whitespace());
+        } else {
+            self.line_has_content |= text.chars().any(|c| !c.is_whitespace());
+        }
+    }
+
+    fn push_br(&mut self) {
+        self.buf.push('\n');
+        self.brk = false;
+        self.line_has_content = false;
+    }
+
+    fn flush(&mut self, out: &mut String) {
+        if let (Some(first), Some(last)) = (
+            self.buf.find(|c: char| !c.is_whitespace()),
+            self.buf.rfind(|c: char| !c.is_whitespace()),
+        ) {
+            let start = self.buf[..first].rfind('\n').map_or(0, |idx| idx + 1);
+            let end = self.buf[last..]
+                .find('\n')
+                .map_or(self.buf.len(), |off| last + off);
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&self.buf[start..end]);
+        }
+        self.clear();
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.brk = false;
+        self.line_has_content = false;
+    }
+}
+
 // Only inert text from the selected snapshot reaches the caller. There is no webview,
 // URL loading, CSS execution or navigation.
 pub(crate) fn static_html(html: &str) -> Result<String, String> {
     let doc = scraper::Html::parse_document(html);
-    let mut out = String::new();
-    for node in doc.tree.nodes() {
-        let Some(text) = node.value().as_text() else {
-            continue;
-        };
-        let mut body = false;
-        let hidden = node
-            .ancestors()
-            .filter_map(|p| p.value().as_element())
-            .any(|el| {
-                body |= el.name() == "body";
-                matches!(
-                    el.name(),
-                    "script"
-                        | "style"
-                        | "template"
-                        | "iframe"
-                        | "object"
-                        | "noscript"
-                        | "svg"
-                        | "canvas"
-                ) || el.attr("hidden").is_some()
-                    || el.attr("aria-hidden") == Some("true")
-            });
-        if hidden || !body || text.trim().is_empty() {
-            continue;
+    let (mut out, mut pre) = (String::new(), PreBlock::default());
+    let (mut body_depth, mut pre_depth) = (0_usize, 0_usize);
+    let (mut brk, mut space) = (false, false);
+    let mut cursor = Some((doc.tree.root(), true));
+    while let Some((node, open)) = cursor {
+        if open {
+            let mut descend = true;
+            if let Some(el) = node.value().as_element() {
+                if ignored_html_element(el) {
+                    descend = false;
+                    if body_depth > 0 {
+                        if pre_depth > 0 {
+                            pre.brk = true;
+                        } else {
+                            (brk, space) = (true, false);
+                        }
+                    }
+                } else {
+                    body_depth += usize::from(el.name() == "body");
+                    if pre_depth > 0 {
+                        if body_depth > 0 && el.name() == "br" {
+                            pre.push_br();
+                        } else if body_depth > 0
+                            && !INLINE_HTML_TAGS.contains(&el.name())
+                        {
+                            pre.brk = true;
+                        }
+                        pre_depth += usize::from(el.name() == "pre");
+                    } else {
+                        if body_depth > 0
+                            && !INLINE_HTML_TAGS.contains(&el.name())
+                        {
+                            (brk, space) = (true, false);
+                        }
+                        if el.name() == "pre" {
+                            pre_depth = 1;
+                            pre.clear();
+                        }
+                    }
+                }
+            } else if body_depth > 0
+                && let Some(text) = node.value().as_text()
+            {
+                if pre_depth > 0 {
+                    pre.push_text(text);
+                } else {
+                    push_inline_text(&mut out, text, &mut brk, &mut space);
+                }
+            }
+            cursor = if descend {
+                node.first_child()
+                    .map(|c| (c, true))
+                    .or(Some((node, false)))
+            } else {
+                Some((node, false))
+            };
+        } else {
+            if let Some(el) = node.value().as_element()
+                && !ignored_html_element(el)
+            {
+                if pre_depth > 0 {
+                    if el.name() == "pre" {
+                        pre_depth -= 1;
+                        if pre_depth == 0 {
+                            pre.flush(&mut out);
+                            if body_depth > 0 {
+                                (brk, space) = (true, false);
+                            }
+                        } else if body_depth > 0 {
+                            pre.brk = true;
+                        }
+                    } else if body_depth > 0
+                        && el.name() != "br"
+                        && !INLINE_HTML_TAGS.contains(&el.name())
+                    {
+                        pre.brk = true;
+                    }
+                } else if body_depth > 0
+                    && !INLINE_HTML_TAGS.contains(&el.name())
+                {
+                    (brk, space) = (true, false);
+                }
+                body_depth =
+                    body_depth.saturating_sub(usize::from(el.name() == "body"));
+            }
+            cursor = node
+                .next_sibling()
+                .map(|s| (s, true))
+                .or_else(|| node.parent().map(|p| (p, false)));
         }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(text.trim());
     }
     if out.is_empty() {
         return Err("empty static document".to_owned());
@@ -394,5 +566,100 @@ mod tests {
         assert!(
             super::static_html("<body><script>only()</script></body>").is_err()
         );
+    }
+
+    #[test]
+    fn static_html_preserves_inline_boundaries_and_breaks_blocks() {
+        let inline = "<body><p><span>21</span><small>℃</small></p>\
+            <p><span>21</span> <small>℃</small></p>\
+            <p><em><strong>Deep</strong>Grid</em> \
+            <strong>v<span>1</span>.<span>2</span></strong> \
+            on <em>December</em> <strong>29</strong>, 2026 \
+            (<span>2026</span>-<em>12</em>-<span>29</span>)</p>\
+            <p><em>Hello</em> <strong>world</strong>! \
+            <em>Keep </em><strong>space</strong></p>\
+            <p><span>17</span><span>24</span></p></body>";
+        assert_eq!(
+            super::static_html(inline).unwrap(),
+            "21℃\n21 ℃\nDeepGrid v1.2 on December 29, 2026 (2026-12-29)\n\
+             Hello world! Keep space\n17 24"
+        );
+        let separated = "<body><p>21</p><p>℃</p>\
+            <table><tr><td>18</td><td>℃</td></tr>\
+            <tr><td>https://a.test</td><td>/x</td></tr></table>\
+            <p><span>19</span><br><small>℃</small></p>\
+            <p><span>20</span><span hidden>secret</span><small>℃</small></p>\
+            <p><span>22</span><span aria-hidden='true'>x</span><small>℃</small></p>\
+            <p><span>https://b.test</span><script>x()</script><span>/y</span></p>\
+            <p><span>23</span><x-slot></x-slot><small>℃</small></p></body>";
+        assert_eq!(
+            super::static_html(separated).unwrap(),
+            "21\n℃\n18\n℃\nhttps://a.test\n/x\n19\n℃\n20\n℃\n22\n℃\n\
+             https://b.test\n/y\n23\n℃"
+        );
+        let deep = format!(
+            "<body>{}21{}<small>℃</small></body>",
+            "<span>".repeat(256),
+            "</span>".repeat(256)
+        );
+        assert_eq!(super::static_html(&deep).unwrap(), "21℃");
+    }
+
+    #[test]
+    fn static_html_preserves_preformatted_code_and_excludes_hidden() {
+        let html = concat!(
+            "<title>skip</title><body>",
+            "<p><span>21</span><small>℃</small></p>",
+            "<pre><code>\n",
+            "  <span>fn</span> <span>demo</span>() {\n",
+            "    <span>let</span> x = <span>1</span>;\n",
+            "\n",
+            "    <span>a</span><br>    <span>b</span>\n",
+            "    <span>left</span><span hidden>secret</span>",
+            "<span>right</span>\n",
+            "    <span>u</span><span aria-hidden='true'>h</span>",
+            "<span>v</span>\n",
+            "    <span>p</span><script>evil()</script>",
+            "<style>.s{}</style><span>q</span>\n",
+            "  }\n",
+            "</code></pre>",
+            "<pre><div>  d1</div><div>  d2</div></pre>",
+            "<p><span>17</span><span>24</span></p></body>",
+        );
+        assert_eq!(
+            super::static_html(html).unwrap(),
+            concat!(
+                "21℃\n",
+                "  fn demo() {\n",
+                "    let x = 1;\n",
+                "\n",
+                "    a\n",
+                "    b\n",
+                "    left\n",
+                "right\n",
+                "    u\n",
+                "v\n",
+                "    p\n",
+                "q\n",
+                "  }\n",
+                "  d1\n",
+                "  d2\n",
+                "17 24",
+            )
+        );
+        assert_eq!(
+            super::static_html(
+                "<body><p>ok</p><pre>  \n  </pre><p>end</p></body>"
+            )
+            .unwrap(),
+            "ok\nend"
+        );
+        for blank in [
+            "<body><pre>   \n\t\n  </pre></body>",
+            "<body><pre><code>  </code><br><span>\t</span></pre></body>",
+            "<body><pre><span hidden>secret</span>  \n </pre></body>",
+        ] {
+            assert!(super::static_html(blank).is_err(), "{blank}");
+        }
     }
 }

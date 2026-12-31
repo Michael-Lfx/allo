@@ -639,7 +639,7 @@ async fn prior_account_session(
     (workspace, input.to_string(), attempts)
 }
 
-pub(super) async fn closed_snapshot(
+pub(crate) async fn closed_snapshot(
     workspace: &Path,
 ) -> flowy_pa_harness::Snapshot {
     tokio::time::timeout(Duration::from_secs(5), async {

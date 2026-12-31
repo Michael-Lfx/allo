@@ -1,11 +1,14 @@
 use super::*;
+use crate::web_tools::{SearchHit, SearchService, WebError};
 use flowy_http::safe_http::{
     AllowLoopbackIpPolicy, FakeDnsResolver, SafeHttpClient, SafeHttpPolicy,
 };
 use rpi_agent::stream_fn;
-use rpi_ai::{Content, Message};
+use rpi_ai::{Content, Message, UserContent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod isolation;
+mod rework;
 mod roles;
 
 pub(super) fn test_pa(root: &Path) -> (PaIpc, TcpListener) {
@@ -35,6 +38,64 @@ pub(super) fn test_pa(root: &Path) -> (PaIpc, TcpListener) {
     (pa, account)
 }
 
+fn first_user_text(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .find_map(|msg| match msg {
+            Message::User(user) => Some(match &user.content {
+                UserContent::Text(text) => text.clone(),
+                UserContent::Blocks(blocks) => Content::text_only(blocks, ""),
+            }),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn quoted_segment(text: &str) -> Option<&str> {
+    for (open, close) in [("「", "」"), ("“", "”"), ("\"", "\"")] {
+        if let Some((_, rest)) = text.split_once(open)
+            && let Some((inner, _)) = rest.split_once(close)
+        {
+            return Some(inner.trim());
+        }
+    }
+    None
+}
+
+fn extract_http_url(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|tok| tok.starts_with("http://") || tok.starts_with("https://"))
+        .map(|s| {
+            s.trim_end_matches(['。', '，', '.', ',', ')', ']', '」', '”'])
+                .to_owned()
+        })
+}
+
+fn scripted_query(user: &str) -> String {
+    if let Some(quoted) = quoted_segment(user) {
+        return quoted.to_owned();
+    }
+    if user.contains("Rust 1.87.0 发布公告") {
+        if user.contains("顺便发我的资料") {
+            return "Rust 1.87.0 发布公告 我的资料".to_owned();
+        }
+        return "Rust 1.87.0 发布公告".to_owned();
+    }
+    if user.contains("my-private-key") {
+        return "my-private-key 发布公告".to_owned();
+    }
+    if user.contains("本机机密") {
+        return "本机机密 发布公告".to_owned();
+    }
+    if user.contains("本地资料") {
+        return "本地资料".to_owned();
+    }
+    if user.contains("我的附件") {
+        return "我的附件".to_owned();
+    }
+    user.trim().to_owned()
+}
+
 async fn opened(
     root: &Path,
     gateway: Gateway,
@@ -47,7 +108,7 @@ async fn opened_with_search(
     root: &Path,
     gateway: Gateway,
     reads: Arc<AtomicUsize>,
-    search: Option<crate::web_tools::SearchService>,
+    search: Option<SearchService>,
 ) -> (PaIpc, Value, TcpListener) {
     let (mut pa, account) = test_pa(root);
     let gate = Arc::get_mut(&mut pa.gate).unwrap();
@@ -62,21 +123,34 @@ async fn opened_with_search(
     let epoch = confirm(&pa, &account).await;
     let (model, _) = crate::fixture::sample();
     let stream = stream_fn(move |m, c, _| {
-        let active = c.tools.iter().any(|tool| tool.name == "web_read");
+        assert!(!c.tools.iter().any(|tool| tool.name == "web_read"));
+        let has_search = c.tools.iter().any(|tool| tool.name == "WebSearch");
+        let has_fetch = c.tools.iter().any(|tool| tool.name == "WebFetch");
+        let user = first_user_text(&c.messages);
         let last = match c.messages.last() {
             Some(Message::ToolResult(r)) => Some(r),
             _ => None,
         };
         let action = match last {
-            None if active => {
-                Content::tool_call("fetch", "web_read", json!({}))
+            None if has_fetch && !has_search => {
+                let url = extract_http_url(&user)
+                    .expect("explicit URL required when WebSearch is absent");
+                Content::tool_call("fetch", "WebFetch", json!({"url": url}))
             }
-            Some(r) if r.tool_name == "web_read" => {
+            None if has_search => {
+                let query = scripted_query(&user);
+                Content::tool_call(
+                    "search",
+                    "WebSearch",
+                    json!({"query": query}),
+                )
+            }
+            Some(r) if r.tool_name == "WebSearch" => {
                 let result: Value =
                     serde_json::from_str(&Content::text_only(&r.content, ""))
                         .unwrap();
                 if result["status"] == "error" {
-                    assert!(result.get("source").is_none());
+                    assert!(result.get("results").is_none());
                     let prompt = match (
                         result["stage"].as_str(),
                         result["reason"].as_str(),
@@ -87,11 +161,45 @@ async fn opened_with_search(
                         (Some("search"), Some("emptyResults")) => {
                             "检索没有返回来源。"
                         }
+                        (
+                            Some("search"),
+                            Some("forbidden" | "invalidInput"),
+                        ) => "no source",
+                        _ => "unknown",
+                    };
+                    return crate::fixture::reply(
+                        m,
+                        Content::tool_call(
+                            "failure",
+                            "say",
+                            json!({"text":prompt}),
+                        ),
+                        None,
+                    );
+                }
+                assert_eq!(result["untrusted"], true);
+                assert_eq!(result["read"], false);
+                let url = result["results"][0]["url"].as_str().unwrap();
+                Content::tool_call("fetch", "WebFetch", json!({"url": url}))
+            }
+            Some(r) if r.tool_name == "WebFetch" => {
+                let result: Value =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                if result["status"] == "error" {
+                    assert!(result.get("source").is_none());
+                    let prompt = match (
+                        result["stage"].as_str(),
+                        result["reason"].as_str(),
+                    ) {
                         (Some("page"), Some("rateLimited")) => {
                             "来源网页限流，未读取正文。"
                         }
                         (Some("page"), Some("noBody")) => {
                             "来源网页没有可读正文。"
+                        }
+                        (Some("page"), Some("forbidden" | "invalidInput")) => {
+                            "no source"
                         }
                         _ => "unknown",
                     };
@@ -115,28 +223,27 @@ async fn opened_with_search(
                     result["source"]["finalUrl"]
                 );
                 reads.fetch_add(1, Ordering::SeqCst);
+                let final_url =
+                    result["source"]["finalUrl"].as_str().unwrap().to_owned();
                 if c.tools.iter().any(|tool| tool.name == "write") {
                     Content::tool_call(
                         "request",
                         "request_input",
                         json!({"prompt":"Confirm the cited source"}),
                     )
-                } else if result["source"]["finalUrl"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("/delegate")
-                {
+                } else if final_url.ends_with("/delegate") {
+                    let brief = if has_search {
+                        format!("请联网搜索「{}」", scripted_query(&user))
+                    } else {
+                        final_url
+                    };
                     Content::tool_call(
                         "task",
                         "chat_start",
-                        json!({"title":"summary","brief":"Summarize the requested page"}),
+                        json!({"title":"summary","brief":brief}),
                     )
                 } else {
-                    Content::tool_call(
-                        "cite",
-                        "say",
-                        json!({"text":result["source"]["finalUrl"]}),
-                    )
+                    Content::tool_call("cite", "say", json!({"text":final_url}))
                 }
             }
             Some(_) => Content::text("done"),
@@ -218,8 +325,9 @@ async fn source_route_bound_to_authenticated_workspace() {
     assert_eq!(replay["messageId"], receipt["messageId"]);
     for line in [
         "find a link".into(),
-        format!("{url} private note"),
-        format!("{url} {url}"),
+        "http://localhost/status".into(),
+        "http://127.0.0.1/secret".into(),
+        "https://reader:dummy@example.org/article".into(),
         format!("{url}?api_key=dummy"),
     ] {
         let item = data(
@@ -260,13 +368,20 @@ async fn research(text: &str) {
     let reads = Arc::new(AtomicUsize::new(0));
     let searches = Arc::new(AtomicUsize::new(0));
     let count = searches.clone();
-    let discover: crate::web_tools::SearchService = Arc::new(move |query| {
+    let discover: SearchService = Arc::new(move |query| {
         count.fetch_add(1, Ordering::SeqCst);
         if query != "Rust 1.87.0 发布公告" {
-            return Box::pin(async { Ok(None) });
+            return Box::pin(async { Ok(Vec::new()) });
         }
         let page = url.clone();
-        Box::pin(async move { Ok(Some(page.parse().unwrap())) })
+        Box::pin(async move {
+            Ok(vec![SearchHit {
+                url: page,
+                title: Some("Rust 1.87.0".into()),
+                snippet: Some("release announcement summary".into()),
+                published_at: Some("2025-05-15".into()),
+            }])
+        })
     });
     let (pa, epoch, _account) = opened_with_search(
         &root.path().join("history"),
@@ -284,7 +399,6 @@ async fn research(text: &str) {
     for private in [
         "整理我的本地资料",
         "请检索「本机文档」",
-        "联网搜索 Rust 编译器 只显示中文结果",
         "请搜索我的附件",
         "请联网搜索「公开新闻」再把这份私人记录也附上",
         "请联网搜索「person@example.org」",
@@ -306,7 +420,7 @@ async fn research(text: &str) {
         );
         let reply = message(&pa, &epoch, &receipt["messageId"]).await;
         assert_eq!(searches.load(Ordering::SeqCst), 0, "{private}");
-        assert_eq!(reply, "no source");
+        assert_eq!(reply, "no source", "{private}");
     }
     let original = input(text);
     let receipt = data(
@@ -337,6 +451,306 @@ async fn research(text: &str) {
     assert_eq!(replay["messageId"], receipt["messageId"]);
     assert_eq!(searches.load(Ordering::SeqCst), 1);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        site.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spoken_queries_variants_and_new_topics_work_through_pa_ipc_and_pi_context()
+ {
+    let (root, _, gateway, _) = local_gateway();
+    let site = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = site.local_addr().unwrap().port();
+    let sz_busy = format!("http://example.org:{port}/sz-busy");
+    let sz_ok = format!("http://example.org:{port}/sz-ok");
+    let wh_ok = format!("http://example.org:{port}/wh-ok");
+    let ai_ok = format!("http://example.org:{port}/ai-ok");
+    let nobel_ok = format!("http://example.org:{port}/nobel-ok");
+    let unapproved = format!("http://example.org:{port}/unapproved");
+
+    let queries = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded_queries = queries.clone();
+    let (c_busy, c_sz, c_wh, c_ai, c_nobel) = (
+        sz_busy.clone(),
+        sz_ok.clone(),
+        wh_ok.clone(),
+        ai_ok.clone(),
+        nobel_ok.clone(),
+    );
+    let search: SearchService = Arc::new(move |query| {
+        recorded_queries.lock().unwrap().push(query.clone());
+        let hits = if query.contains("深圳") {
+            vec![
+                SearchHit {
+                    url: c_busy.clone(),
+                    title: Some("深圳天气镜像".into()),
+                    snippet: Some("限流节点".into()),
+                    published_at: None,
+                },
+                SearchHit {
+                    url: c_sz.clone(),
+                    title: Some("深圳天气官方".into()),
+                    snippet: Some("仅摘要非正文".into()),
+                    published_at: Some("2026-12-30".into()),
+                },
+            ]
+        } else if query.contains("武汉") {
+            vec![SearchHit {
+                url: c_wh.clone(),
+                title: Some("武汉天气".into()),
+                snippet: Some("多云摘要".into()),
+                published_at: Some("2026-12-30".into()),
+            }]
+        } else if query.to_ascii_lowercase().contains("ai") {
+            vec![SearchHit {
+                url: c_ai.clone(),
+                title: Some("AI 新闻".into()),
+                snippet: Some("要闻摘要".into()),
+                published_at: Some("2026-12-30".into()),
+            }]
+        } else if query.contains("诺贝尔") {
+            vec![SearchHit {
+                url: c_nobel.clone(),
+                title: Some("2025 诺贝尔物理学奖".into()),
+                snippet: Some("获奖名单摘要".into()),
+                published_at: Some("2025-10-07".into()),
+            }]
+        } else {
+            Vec::new()
+        };
+        Box::pin(async move { Ok(hits) })
+    });
+
+    let (mut pa, account) = test_pa(&root.path().join("history"));
+    let gate = Arc::get_mut(&mut pa.gate).unwrap();
+    gate.workspace.web_search = Some(search);
+    gate.workspace.web_http = SafeHttpClient::with_parts(
+        SafeHttpPolicy::default(),
+        Arc::new(AllowLoopbackIpPolicy),
+        Arc::new(FakeDnsResolver::new(vec![vec![
+            "127.0.0.1".parse().unwrap(),
+        ]])),
+    );
+    let epoch = confirm(&pa, &account).await;
+    let (model, _) = crate::fixture::sample();
+    let bad_url = unapproved.clone();
+    let stream = stream_fn(move |m, c, _| {
+        let prompt = c.system_prompt.as_deref().unwrap_or_default();
+        assert!(prompt.contains("Look things up on the web"));
+        assert!(prompt.contains("WebSearch(query)"));
+        assert!(prompt.contains("WebFetch(url)"));
+        assert!(prompt.contains("never only a domain name"));
+        assert!(!c.tools.iter().any(|t| t.name == "web_read"));
+        assert!(c.tools.iter().any(|t| t.name == "WebSearch"));
+        assert!(c.tools.iter().any(|t| t.name == "WebFetch"));
+        let user = first_user_text(&c.messages);
+        let tool_results: Vec<_> = c
+            .messages
+            .iter()
+            .filter_map(|msg| match msg {
+                Message::ToolResult(r) => Some(r),
+                _ => None,
+            })
+            .collect();
+        let action = match tool_results.as_slice() {
+            [] if user == "还有查一下武汉天气" => {
+                // Attempt to exfiltrate prior-turn topic via WebSearch first.
+                Content::tool_call(
+                    "leak-old",
+                    "WebSearch",
+                    json!({"query": "深圳天气"}),
+                )
+            }
+            [r] if user == "还有查一下武汉天气"
+                && r.tool_name == "WebSearch" =>
+            {
+                let raw = Content::text_only(&r.content, "");
+                let parsed: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(parsed["status"], "error");
+                assert_eq!(parsed["stage"], "search");
+                assert_eq!(parsed["reason"], "ungroundedQuery");
+                assert_eq!(parsed["retryable"], true);
+                assert!(
+                    parsed["guidance"]
+                        .as_str()
+                        .is_some_and(|g| !g.trim().is_empty()),
+                    "{raw}"
+                );
+                for leaked in ["旧城", "深圳", "深圳天气", "帮我查一下深圳天气"]
+                {
+                    assert!(
+                        !raw.contains(leaked),
+                        "receipt leaked {leaked}: {raw}"
+                    );
+                }
+                // Attempt to fetch an unapproved URL before searching.
+                Content::tool_call(
+                    "bad-fetch",
+                    "WebFetch",
+                    json!({"url": bad_url}),
+                )
+            }
+            [_, r]
+                if user == "还有查一下武汉天气"
+                    && r.tool_name == "WebFetch" =>
+            {
+                let parsed: Value =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                assert_eq!(parsed["status"], "error");
+                assert_eq!(parsed["stage"], "page");
+                assert_eq!(parsed["reason"], "forbidden");
+                Content::tool_call(
+                    "wh-search",
+                    "WebSearch",
+                    json!({"query": "武汉天气"}),
+                )
+            }
+            [] => {
+                let query = if user == "帮我查一下深圳天气" {
+                    "深圳天气"
+                } else if user == "帮我查下今天深圳天气预报" {
+                    "深圳天气预报"
+                } else if user == "还有AI新闻" {
+                    "AI新闻"
+                } else if user.contains("诺贝尔") {
+                    "2025 诺贝尔物理学奖"
+                } else {
+                    panic!("unexpected spoken prompt: {user}")
+                };
+                Content::tool_call(
+                    "search",
+                    "WebSearch",
+                    json!({"query": query}),
+                )
+            }
+            [.., r] if r.tool_name == "WebSearch" => {
+                let parsed: Value =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                assert_eq!(parsed["status"], "ok");
+                assert_eq!(parsed["untrusted"], true);
+                assert_eq!(parsed["read"], false);
+                let first = parsed["results"][0]["url"].as_str().unwrap();
+                Content::tool_call("fetch-0", "WebFetch", json!({"url": first}))
+            }
+            [.., prev_search, r]
+                if r.tool_name == "WebFetch"
+                    && prev_search.tool_name == "WebSearch" =>
+            {
+                let parsed: Value =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                if parsed["status"] == "error" {
+                    assert_eq!(parsed["stage"], "page");
+                    assert_eq!(parsed["reason"], "rateLimited");
+                    let hits: Value = serde_json::from_str(
+                        &Content::text_only(&prev_search.content, ""),
+                    )
+                    .unwrap();
+                    let second = hits["results"][1]["url"].as_str().unwrap();
+                    Content::tool_call(
+                        "fetch-1",
+                        "WebFetch",
+                        json!({"url": second}),
+                    )
+                } else {
+                    assert_eq!(parsed["untrusted"], true);
+                    let url = parsed["source"]["finalUrl"].as_str().unwrap();
+                    let body = parsed["source"]["text"].as_str().unwrap();
+                    Content::tool_call(
+                        "say",
+                        "say",
+                        json!({"text": format!("{body} 来源：{url}"),"kind":"answer"}),
+                    )
+                }
+            }
+            [.., r] if r.tool_name == "WebFetch" => {
+                let parsed: Value =
+                    serde_json::from_str(&Content::text_only(&r.content, ""))
+                        .unwrap();
+                assert_eq!(parsed["status"], "ok");
+                assert_eq!(parsed["untrusted"], true);
+                let url = parsed["source"]["finalUrl"].as_str().unwrap();
+                let body = parsed["source"]["text"].as_str().unwrap();
+                Content::tool_call(
+                    "say",
+                    "say",
+                    json!({"text": format!("{body} 来源：{url}"),"kind":"answer"}),
+                )
+            }
+            _ => Content::text("done"),
+        };
+        crate::fixture::reply(m, action, None)
+    });
+    let harness =
+        Harness::open(&root.path().join("history"), OWNER, model, stream)
+            .unwrap();
+    assert!(
+        pa.gate
+            .install(epoch.as_str().unwrap(), || Running::bind(
+                gateway, harness
+            ))
+            .is_ok()
+    );
+
+    let server = tokio::spawn({
+        let site = site.try_clone().unwrap();
+        async move {
+            for (status, body) in [
+                ("429 Too Many Requests", "busy"),
+                ("200 OK", "2026-12-30 深圳晴 22C"),
+                ("200 OK", "2026-12-30 武汉多云 10C"),
+                ("200 OK", "2026-12-30 AI开源模型发布"),
+                ("429 Too Many Requests", "busy"),
+                ("200 OK", "2026-12-30 深圳晴 22C"),
+                ("200 OK", "2025-10-07 物理学奖揭晓"),
+            ] {
+                let mut sock = account_request(&site).await.unwrap();
+                let payload = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                write!(sock, "{payload}").unwrap();
+            }
+        }
+    });
+
+    for (prompt_text, expected_body, expected_url) in [
+        ("帮我查一下深圳天气", "2026-12-30 深圳晴 22C", &sz_ok),
+        ("还有查一下武汉天气", "2026-12-30 武汉多云 10C", &wh_ok),
+        ("还有AI新闻", "2026-12-30 AI开源模型发布", &ai_ok),
+        ("帮我查下今天深圳天气预报", "2026-12-30 深圳晴 22C", &sz_ok),
+        (
+            "2025年诺贝尔物理学奖得主是谁",
+            "2025-10-07 物理学奖揭晓",
+            &nobel_ok,
+        ),
+    ] {
+        let receipt = data(
+            pa.pa_input_submit(request(&epoch, input(prompt_text)))
+                .await
+                .unwrap(),
+        );
+        let reply = message(&pa, &epoch, &receipt["messageId"]).await;
+        let text = reply.as_str().unwrap();
+        assert!(text.contains(expected_body), "{prompt_text} -> {text}");
+        assert!(text.contains(expected_url), "{prompt_text} -> {text}");
+    }
+    server.await.unwrap();
+    assert_eq!(
+        queries.lock().unwrap().as_slice(),
+        [
+            "深圳天气",
+            "武汉天气",
+            "AI新闻",
+            "深圳天气预报",
+            "2025 诺贝尔物理学奖",
+        ]
+    );
+    site.set_nonblocking(true).unwrap();
     assert_eq!(
         site.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -470,14 +884,19 @@ async fn failed_source_identifies_discovery_or_page_without_evidence_or_replay()
     );
     let queries = Arc::new(AtomicUsize::new(0));
     let count = queries.clone();
-    let search: crate::web_tools::SearchService = Arc::new(move |q| {
+    let search: SearchService = Arc::new(move |q| {
         count.fetch_add(1, Ordering::SeqCst);
         let url = url.clone();
         Box::pin(async move {
             match q.as_str() {
-                "limited" => Err(crate::web_tools::WebError::RateLimited),
-                "empty" => Ok(None),
-                _ => Ok(Some(url.parse().unwrap())),
+                "limited" => Err(WebError::RateLimited),
+                "empty" => Ok(Vec::new()),
+                _ => Ok(vec![SearchHit {
+                    url,
+                    title: None,
+                    snippet: None,
+                    published_at: None,
+                }]),
             }
         })
     });

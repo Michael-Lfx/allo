@@ -112,16 +112,17 @@ impl Account {
         Self(TcpListener::bind("127.0.0.1:0").unwrap())
     }
 
+    fn config(&self) -> Config {
+        Config {
+            base_url: format!("http://{}", self.0.local_addr().unwrap()),
+            channel: String::new(),
+            app: String::new(),
+            invite_code: String::new(),
+        }
+    }
+
     fn open(&self, path: &Path) -> PaIpc {
-        PaIpc::with_auth(
-            path.to_owned(),
-            AuthClient::new(Config {
-                base_url: format!("http://{}", self.0.local_addr().unwrap()),
-                channel: String::new(),
-                app: String::new(),
-                invite_code: String::new(),
-            }),
-        )
+        PaIpc::with_auth(path.to_owned(), AuthClient::new(self.config()))
     }
 
     fn reply(
@@ -333,6 +334,125 @@ async fn confirmed_profile_gates_local_history_independently_of_catalog_and_cred
     let service = account
         .reply(vec![("GET /user/me ", json!({"code":200,"data":{"id":8}}))]);
     assert_eq!(session(&reopened).await["state"], "reauthRequired");
+    service.await.unwrap();
+}
+
+async fn still_requires_login(pa: &PaIpc, account: &Account) -> Value {
+    let read = tokio::time::timeout(Duration::from_secs(3), session(pa)).await;
+    account.0.set_nonblocking(true).unwrap();
+    assert!(
+        matches!(account.0.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the retired session made another identity request"
+    );
+    let locked = read.unwrap();
+    assert_eq!(locked["state"], "reauthRequired");
+    assert!(locked["profile"].is_null());
+    locked
+}
+
+#[tokio::test]
+async fn recheck_rejects_a_denied_session_until_new_login() {
+    let root = tempfile::tempdir().unwrap();
+    let account = Account::local();
+    let pa = account.open(root.path());
+    let guest = session(&pa).await;
+    let first = login(&pa, &account, &guest["epoch"], 7).await;
+    let mut events = pa.subscribe();
+    pa.window_closed();
+    let service = account.reply(vec![("GET /user/me ", json!({"code":401}))]);
+    let denied = session(&pa).await;
+    service.await.unwrap();
+    assert_eq!(denied["state"], "reauthRequired");
+    assert_ne!(denied["epoch"], first);
+    assert_eq!(events.try_recv().unwrap()["kind"], "session");
+    assert_eq!(still_requires_login(&pa, &account).await, denied);
+    assert!(events.try_recv().is_err());
+    pa.window_closed();
+    let locked = still_requires_login(&pa, &account).await;
+    assert_ne!(locked["epoch"], denied["epoch"]);
+    rejected(
+        &pa.pa_snapshot_get(request(&locked["epoch"], json!({})))
+            .await
+            .unwrap(),
+        "AUTH_REQUIRED",
+    );
+    let current = login(&pa, &account, &locked["epoch"], 7).await;
+    let service = account
+        .reply(vec![("GET /user/me ", json!({"code":200,"data":{"id":7}}))]);
+    assert_eq!(session(&pa).await["epoch"], current);
+    service.await.unwrap();
+}
+
+#[tokio::test]
+async fn recheck_cannot_revive_a_denial_that_arrived_after_window_close() {
+    for replace_cache in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let account = Account::local();
+        let pa = std::sync::Arc::new(account.open(root.path()));
+        let guest = session(&pa).await;
+        let first = login(&pa, &account, &guest["epoch"], 7).await;
+        let pending = pa.clone();
+        let read = tokio::spawn(async move {
+            pending
+                .pa_session_get(request(&first, json!({})))
+                .await
+                .unwrap()
+        });
+        let server = account.0.try_clone().unwrap();
+        let mut delayed = tokio::task::spawn_blocking(move || {
+            receive(&server, "GET /user/me ")
+        })
+        .await
+        .unwrap();
+        pa.window_closed();
+        if replace_cache {
+            flowy_account::SessionStore::for_config(
+                root.path().to_owned(),
+                &account.config(),
+            )
+            .save(&flowy_account::Session {
+                access_token: "replacement-for-test".into(),
+                email: "second@example.test".into(),
+                display_name: "Second".into(),
+                user_id: Some(8),
+            })
+            .unwrap();
+        }
+        answer(&mut delayed, &json!({"code":401}));
+        rejected(&read.await.unwrap(), "STALE_EPOCH");
+        if replace_cache {
+            let service = account.reply(vec![(
+                "GET /user/me ",
+                json!({"code":200,"data":{"id":8,"nickname":"Second"}}),
+            )]);
+            let current = session(&pa).await;
+            assert_eq!(current["state"], "signedIn");
+            assert_eq!(current["profile"]["displayName"], "Second");
+            service.await.unwrap();
+        } else {
+            still_requires_login(&pa, &account).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn recheck_can_confirm_after_a_temporary_service_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let account = Account::local();
+    let pa = account.open(root.path());
+    let guest = session(&pa).await;
+    login(&pa, &account, &guest["epoch"], 7).await;
+    pa.window_closed();
+    let service = account.reply(vec![
+        ("GET /user/me ", json!({"code":503})),
+        ("GET /user/me ", json!({"code":200,"data":{"id":7}})),
+    ]);
+    let locked = session(&pa).await;
+    assert_eq!(locked["state"], "unverified");
+    assert!(locked["profile"].is_null());
+    let checked = session(&pa).await;
+    assert_eq!(checked["state"], "signedIn");
+    assert_ne!(checked["epoch"], locked["epoch"]);
     service.await.unwrap();
 }
 

@@ -50,8 +50,15 @@ pub(super) fn call_shape(
     message: &AssistantMessage,
     mut outcome: Value,
 ) -> Value {
+    outcome["web_search_available"] =
+        json!(context.tools.iter().any(|t| t.name == "WebSearch"));
+    outcome["web_fetch_available"] =
+        json!(context.tools.iter().any(|t| t.name == "WebFetch"));
     if let Some(verified) = network::observe(turn, context) {
         outcome["verifiedWeb"] = json!(verified);
+    }
+    if let Some(web) = quick::observe(turn, context) {
+        outcome["quickWeb"] = web;
     }
     if let Some(rpi_ai::Message::ToolResult(result)) = context.messages.last()
         && result.tool_name == "execute_action"
@@ -189,7 +196,10 @@ mod brief;
 mod documents;
 mod history;
 mod network;
+mod quick;
 mod reminder;
+#[cfg(test)]
+pub(crate) mod research;
 mod statement;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -220,6 +230,18 @@ async fn live_brief() -> Check<()> {
 #[ignore = "Manual approved account, one public topic and a paid inference window required"]
 async fn live_network() -> Check<()> {
     network::verify().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required for three quick web lookups"]
+async fn live_quick() -> Check<()> {
+    quick::verify().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required for one delegated multi-source research task"]
+async fn live_research() -> Check<()> {
+    research::verify().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -341,7 +363,14 @@ impl Window {
         // otherwise unambiguous revision ambiguous. Keep its evidence.
         let trial = matches!(
             scenario,
-            "pair" | "revision" | "brief" | "network" | "reminder" | "history"
+            "pair"
+                | "revision"
+                | "brief"
+                | "network"
+                | "quick"
+                | "reminder"
+                | "history"
+                | "research"
         )
         .then(uuid::Uuid::now_v7);
         let mut workspace = gate.store.root().to_owned();

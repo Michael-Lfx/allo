@@ -1222,6 +1222,8 @@ fn completed_outcome(
         "work_summary"
     } else if context.tools.is_empty() {
         "probe"
+    } else if session.is_some_and(|s| s.starts_with("work/")) {
+        "work"
     } else {
         "review"
     };
@@ -1339,7 +1341,7 @@ fn reconcile(
 }
 
 #[cfg(test)]
-mod acceptance;
+pub(crate) mod acceptance;
 mod billing;
 pub(crate) use billing::read_attribution;
 #[cfg(test)]

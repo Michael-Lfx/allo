@@ -30,15 +30,32 @@ pub type WorkResolver = Arc<
         + Sync,
 >;
 
-/// One authorized operation. The client checks current authorization before
-/// sending and again before returning evidence, including cancellation.
-pub type WebRead = Arc<
-    dyn Fn(CancellationToken) -> BoxFuture<'static, Outcome<String>>
+/// One authorized parameterized web operation (`WebSearch` query or `WebFetch`
+/// URL). The client checks current authorization, input scope, and cancellation
+/// before sending and again before returning evidence.
+pub type WebOperation = Arc<
+    dyn Fn(String, CancellationToken) -> BoxFuture<'static, Outcome<String>>
         + Send
         + Sync,
 >;
-pub type WebResolver =
-    Arc<dyn Fn(&str, Option<(&str, u64)>) -> Option<WebRead> + Send + Sync>;
+
+/// Parameterized web capabilities installed for one authorized input or work
+/// revision. Absent fields omit the corresponding tool from the model context.
+#[derive(Clone, Default)]
+pub struct WebCapabilities {
+    pub search: Option<WebOperation>,
+    pub fetch: Option<WebOperation>,
+}
+
+impl WebCapabilities {
+    pub fn is_empty(&self) -> bool {
+        self.search.is_none() && self.fetch.is_none()
+    }
+}
+
+pub type WebResolver = Arc<
+    dyn Fn(&str, Option<(&str, u64)>) -> Option<WebCapabilities> + Send + Sync,
+>;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Operation {

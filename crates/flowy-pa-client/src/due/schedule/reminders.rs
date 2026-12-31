@@ -92,7 +92,7 @@ pub(crate) fn apply(
                 return Ok(None);
             }
         }
-        let saved = save_in(tx, plan, expected)?;
+        let saved = save_in(tx, notices, plan, expected)?;
         if revoked() {
             return Err("reminder login ended".into());
         }

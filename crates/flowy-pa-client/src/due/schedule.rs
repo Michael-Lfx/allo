@@ -176,8 +176,9 @@ pub fn save(
     plan: Plan,
     expected: u64,
 ) -> Result<Schedule, String> {
-    h.app_store(SPACE)?
-        .transaction(|tx| save_in(tx, plan, expected))
+    h.publish_notices(SPACE, "once", |tx, notices| {
+        save_in(tx, notices, plan, expected)
+    })
 }
 
 #[cfg(test)]
@@ -185,9 +186,9 @@ pub(crate) fn create_plans(
     h: &Harness,
     plans: Vec<Plan>,
 ) -> Result<(), String> {
-    h.app_store(SPACE)?.transaction(|tx| {
+    h.publish_notices(SPACE, "once", |tx, notices| {
         for plan in plans {
-            save_in(tx, plan, 0)?;
+            save_in(tx, notices, plan, 0)?;
         }
         Ok(())
     })
@@ -195,6 +196,7 @@ pub(crate) fn create_plans(
 
 fn save_in(
     tx: &flowy_pa_harness::AppTx<'_>,
+    notices: &flowy_pa_harness::NoticeBatch<'_>,
     plan: Plan,
     expected: u64,
 ) -> Result<Schedule, String> {
@@ -202,6 +204,15 @@ fn save_in(
     let old = tx.get(&key(&plan.id))?.map(|s| decode(&s)).transpose()?;
     if expected != old.as_ref().map_or(0, |p| p.revision) {
         return Err("schedule changed".into());
+    }
+    // Older writers could commit the message before its schedule receipt.
+    if matches!(plan.purpose, Purpose::Once { .. })
+        && (old
+            .as_ref()
+            .is_some_and(|p| p.last.is_some() || p.outcome.is_some())
+            || notices.get(&plan.id)?.is_some())
+    {
+        return Err("retired schedule".into());
     }
     if let Some(previous) = old.as_ref()
         && (previous.plan.mode == Mode::Cancelled
@@ -265,42 +276,80 @@ pub trait Notifications {
     fn send(&self, message_id: &str) -> Result<bool, String>;
 }
 
-pub(super) fn notify_once(
+fn write_notification(
+    tx: &flowy_pa_harness::AppTx<'_>,
+    id: &str,
+    state: &Notification,
+) -> Result<(), String> {
+    tx.put(
+        &format!("notification/{id}"),
+        &serde_json::to_string(state).map_err(|_| "invalid notification")?,
+    )
+}
+
+/// Only the transaction returning None owns the first attempt.
+fn reserve_notification(
+    tx: &flowy_pa_harness::AppTx<'_>,
+    id: &str,
+    allow: bool,
+) -> Result<Option<Notification>, String> {
+    if let Some(value) = tx.get(&format!("notification/{id}"))? {
+        return serde_json::from_str(&value)
+            .map(Some)
+            .map_err(|_| "invalid notification receipt".to_owned());
+    }
+    if !allow {
+        return Ok(Some(Notification::Skipped));
+    }
+    write_notification(tx, id, &Notification::Unknown)?;
+    Ok(None)
+}
+
+fn send_reserved(
     h: &Harness,
     port: &impl Notifications,
     id: &str,
+    reminder: Option<&str>,
 ) -> Result<Notification, String> {
-    let records = h.app_store(SPACE)?;
-    let key = format!("notification/{id}");
-    let existing = records.transaction(|tx| {
-        if let Some(value) = tx.get(&key)? {
-            return serde_json::from_str(&value)
-                .map(Some)
-                .map_err(|_| "invalid notification receipt".to_owned());
-        }
-        tx.put(
-            &key,
-            &serde_json::to_string(&Notification::Unknown)
-                .map_err(|_| "invalid notification")?,
-        )?;
-        Ok(None)
-    })?;
-    if let Some(state) = existing {
-        return Ok(state);
-    }
     let result = match port.send(id) {
         Ok(true) => Notification::Accepted,
         Ok(false) => Notification::Failed,
         Err(_) => return Ok(Notification::Unknown),
     };
-    records.transaction(|tx| {
-        tx.put(
-            &key,
-            &serde_json::to_string(&result)
-                .map_err(|_| "invalid notification")?,
-        )
+    h.app_store(SPACE)?.transaction(|tx| {
+        if let Some(plan_id) = reminder {
+            let mut saved =
+                decode(&tx.get(&key(plan_id))?.ok_or("unknown schedule")?)?;
+            match &mut saved.outcome {
+                Some(Effect::Delivered {
+                    message_id,
+                    notification,
+                }) if message_id == id
+                    && *notification == Notification::Unknown =>
+                {
+                    *notification = result.clone();
+                }
+                _ => return Err("reminder receipt changed".into()),
+            }
+            write(tx, &saved)?;
+        }
+        write_notification(tx, id, &result)
     })?;
     Ok(result)
+}
+
+pub(super) fn notify_once(
+    h: &Harness,
+    port: &impl Notifications,
+    id: &str,
+) -> Result<Notification, String> {
+    let existing = h
+        .app_store(SPACE)?
+        .transaction(|tx| reserve_notification(tx, id, true))?;
+    match existing {
+        Some(state) => Ok(state),
+        None => send_reserved(h, port, id, None),
+    }
 }
 
 /// One bounded pass for callers driving the cursor themselves.
@@ -539,14 +588,9 @@ async fn check_bound(
         } else if allow_alert && current()? {
             notify_once(h, notifications, &id)?
         } else {
-            // An expired alert may have been attempted before a crash. Keep
-            // the original receipt or explicitly skip it, without sending.
             h.app_store(SPACE)?.transaction(|tx| {
-                let Some(value) = tx.get(&format!("notification/{id}"))? else {
-                    return Ok(Notification::Skipped);
-                };
-                serde_json::from_str(&value)
-                    .map_err(|_| "invalid notification receipt".to_owned())
+                reserve_notification(tx, &id, false)?
+                    .ok_or_else(|| "missing notification receipt".into())
             })?
         };
         Ok(Effect::Delivered {
@@ -555,20 +599,16 @@ async fn check_bound(
         })
     };
     let effect = match &plan.purpose {
-        Purpose::Once { text } => {
-            let key = format!("once/{}", plan.id);
-            if let Some(previous) = h.notice_get(&key)? {
-                if previous.text != *text {
-                    return Ok(Check::Pending);
-                }
-                delivered(previous.id, !missed)?
-            } else if missed {
-                Effect::Missed
-            } else if current()? {
-                delivered(h.publish_notice(&key, text)?, true)?
-            } else {
-                return Ok(Check::Idle);
-            }
+        Purpose::Once { .. } => {
+            return local::alert(
+                h,
+                work,
+                grant,
+                notifications,
+                saved,
+                period.day,
+                missed,
+            );
         }
         Purpose::DailyBrief => {
             if !super::enabled(h)? {

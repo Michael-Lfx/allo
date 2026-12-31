@@ -135,3 +135,63 @@ async fn usage_uses_both_service_offsets_across_a_clock_change() {
     assert_eq!(data["timeZone"], "-04:00");
     service.await.unwrap();
 }
+
+#[tokio::test]
+async fn personal_usage_keeps_cache_inside_input_across_the_public_command() {
+    let root = tempfile::tempdir().unwrap();
+    let (account, pa, epoch) = signed(root.path()).await;
+    let at = "2028-03-01T12:00:00+08:00";
+    for (case, prompt, observed, expected) in [
+        ("weighted", 300_i64, Some(60), Some(140)),
+        ("missing", 300, None, None),
+        ("zero", 300, Some(0), Some(80)),
+        ("no-input", 0, Some(0), Some(0)),
+        ("negative-input", -1, Some(0), None),
+        ("negative", 300, Some(-1), None),
+        ("oversized", 300, Some(301), None),
+        ("large", 9_007_199_254_740_893, Some(0), Some(80)),
+    ] {
+        let (first, cache) = if prompt == 0 { (0, 0) } else { (100, 80) };
+        let mut second = json!({
+            "chatId":2, "createdAt":at, "promptTokens":prompt,
+            "completionTokens":30, "creditConsumed":14
+        });
+        if let Some(cached) = observed {
+            second["cacheTokens"] = json!(cached);
+        }
+        let service = account.reply(vec![
+            (BALANCE, json!({"code":200,"data":{"balance":120}})),
+            (CALENDAR, anchor()),
+            (MONTH, json!({"code":200,"data":{"dim":"day","total":20,
+                "startTime":"2028-03-01T00:00:00+08:00","endTime":at}})),
+            (CALLS, json!({"code":200,"data":{"total":2,"list":[second,{
+                "chat_id":1,"created_at":at,"prompt_tokens":first,
+                "completion_tokens":20,"cache_tokens":cache,"credit_consumed":10
+            }]}})),
+        ]);
+        let query = request(&epoch, json!({"period":"month"}));
+        let reply = pa.pa_usage_get(query.clone()).await.unwrap();
+        service.await.unwrap();
+        assert_eq!(reply["requestId"], query["requestId"]);
+        assert_eq!(reply["epoch"], epoch);
+        let view = success(reply.clone());
+        let complete =
+            |n: i64| json!({"state":"complete","value":n.to_string()});
+        assert_eq!(view["balance"], complete(120));
+        assert_eq!(view["spent"], complete(20));
+        let unknown = json!({"state":"unknown","value":null});
+        let input = if prompt < 0 {
+            unknown.clone()
+        } else {
+            complete(first + prompt)
+        };
+        assert_eq!(view["inputTokens"], input, "{case}");
+        assert_eq!(view["outputTokens"], complete(50));
+        let cache = expected.map(complete).unwrap_or(unknown);
+        assert_eq!(view["cachedTokens"], cache, "{case}");
+        println!(
+            "\nu4_case={}",
+            json!({"case":case,"request":query,"response":reply})
+        );
+    }
+}

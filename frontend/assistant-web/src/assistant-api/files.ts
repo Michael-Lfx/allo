@@ -138,13 +138,20 @@ export class FileStore {
     this.replace(uploadId,{cancelling:true});
     await this.apply(uploadId,"pa_upload_cancel",{uploadId});
   }
+  private seenCursors=new Set<string>();
   async search(query:string,more=false):Promise<void> {
     if (more && (!this.view.cursor || this.view.query!==query || this.view.searching)) return;
+    if (!more) this.seenCursors.clear();
     const cursor=more?this.view.cursor:null;
     this.update({query,searching:true,searchFailed:false,...(more?{}:{items:[],cursor:null})});
     try {
       const page=await this.call("library","pa_library_get",{query:query||null,cursor});
       if (!page) return;
+      if (page.nextCursor && this.seenCursors.has(page.nextCursor)) {
+        this.update({searching:false,searchFailed:true,cursor:null});
+        return;
+      }
+      if (page.nextCursor) this.seenCursors.add(page.nextCursor);
       this.update({items:[...this.view.items,...page.items],cursor:page.nextCursor,searching:false});
     } catch (error) {
       if (cursor && error instanceof Error && error.message==="CURSOR_EXPIRED") return this.search(query);
