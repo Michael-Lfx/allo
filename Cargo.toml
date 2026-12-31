@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/agent/*", "crates/backend/*", "crates/shared/*", "crates/vendor/*", "apps/agent-store", "apps/voice-companion", "apps/desktop", "apps/web"]
 
 [workspace.package]
-version = "1.7.7"
+version = "1.7.8"
 edition = "2024"
 license = "Apache-2.0"
 repository = "local/nomifun-tauri"
@@ -30,7 +30,11 @@ nomifun-model-invoke = { path = "crates/backend/nomifun-model-invoke" }
 nomifun-conversation = { path = "crates/backend/nomifun-conversation" }
 nomifun-extension = { path = "crates/backend/nomifun-extension", default-features = false }
 nomifun-channel = { path = "crates/backend/nomifun-channel" }
-nomifun-cron = { path = "crates/backend/nomifun-cron" }
+# default-features=false: runtime (agent-turn execution) is opt-in so a
+# resource-only host can store/schedule jobs without linking the agent engine.
+# Cargo 1.96 / edition 2024 rejects a member `default-features = false` unless
+# the workspace dependency already disables defaults.
+nomifun-cron = { path = "crates/backend/nomifun-cron", default-features = false }
 nomifun-requirement = { path = "crates/backend/nomifun-requirement" }
 nomifun-idmm = { path = "crates/backend/nomifun-idmm" }
 nomifun-knowledge = { path = "crates/backend/nomifun-knowledge" }
@@ -40,8 +44,9 @@ nomifun-companion = { path = "crates/backend/nomifun-companion" }
 nomifun-appearance = { path = "crates/backend/nomifun-appearance" }
 nomifun-gateway = { path = "crates/backend/nomifun-gateway" }
 nomifun-public = { path = "crates/backend/nomifun-public" }
-nomifun-webhook = { path = "crates/backend/nomifun-webhook" }
-nomifun-notify = { path = "crates/backend/nomifun-notify" }
+# default-features=false: runtime (requirement-completion bridge) is opt-in.
+nomifun-webhook = { path = "crates/backend/nomifun-webhook", default-features = false }
+nomifun-notify = { path = "crates/backend/nomifun-notify", default-features = false }
 nomifun-agent-execution = { path = "crates/backend/nomifun-agent-execution" }
 nomifun-terminal = { path = "crates/backend/nomifun-terminal" }
 nomifun-preset = { path = "crates/backend/nomifun-preset" }
@@ -50,7 +55,9 @@ nomifun-customer-service = { path = "crates/backend/nomifun-customer-service" }
 nomifun-workshop = { path = "crates/backend/nomifun-workshop" }
 nomifun-creation = { path = "crates/backend/nomifun-creation" }
 nomifun-app = { path = "crates/backend/nomifun-app", default-features = false }
-nomifun-app-server = { path = "crates/backend/nomifun-app-server" }
+# default-features=false: the agent runtime surface is opt-in. Agent-hosting
+# builds enable `nomifun-app-server/runtime`; the Agent Store host leaves it off.
+nomifun-app-server = { path = "crates/backend/nomifun-app-server", default-features = false }
 nomifun-cloud = { path = "crates/backend/nomifun-cloud" }
 nomifun-insights = { path = "crates/backend/nomifun-insights" }
 nomifun-media = { path = "crates/backend/nomifun-media" }

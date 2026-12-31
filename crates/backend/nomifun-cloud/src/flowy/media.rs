@@ -111,6 +111,9 @@ pub fn build_flowy_image_body(req: &ImageGenerationRequest) -> Value {
     if has_shaped_input || has_shaped_prompt {
         if let Value::Object(extra) = &req.extra {
             for (k, v) in extra {
+                if seedream_rejects_group_field(&req.model, k) {
+                    continue;
+                }
                 body.insert(k.clone(), v.clone());
             }
         }
@@ -141,16 +144,36 @@ fn uses_openai_style_image_body(model: &str) -> bool {
 
 /// Whether Volcengine Seedream accepts `sequential_image_generation`.
 ///
-/// Supported on 4.0 / 4.5 / 5.0-lite. Seedream 5.0 Pro is single-image only and
-/// returns 400 if the field is present at all (including `"disabled"`).
+/// ModelArk supports this field on Seedream 4.0 / 4.5 / 5.0-lite only.
+/// Seedream 5.0 Flash, 5.0 Pro, and 5.5 reject the field entirely, including
+/// `"disabled"`. The same models also reject `sequential_image_generation_options`,
+/// `stream`, and `tools`.
 fn seedream_supports_sequential_image_generation(model: &str) -> bool {
     let m = model.to_ascii_lowercase();
     if !m.contains("seedream") {
         return false;
     }
-    let is_v5 = m.contains("5-0") || m.contains("5.0") || m.contains("5_0");
+    let is_flash = m.contains("flash");
     let is_pro = m.contains("pro");
-    !(is_v5 && is_pro)
+    let is_v55 = m.contains("5-5") || m.contains("5.5") || m.contains("5_5");
+    !(is_flash || is_pro || is_v55)
+}
+
+/// Group-mode / stream / web-search fields that Flash, Pro, and 5.5 reject.
+fn seedream_rejects_group_field(model: &str, key: &str) -> bool {
+    if seedream_supports_sequential_image_generation(model) {
+        return false;
+    }
+    if !model.to_ascii_lowercase().contains("seedream") {
+        return false;
+    }
+    matches!(
+        key,
+        "sequential_image_generation"
+            | "sequential_image_generation_options"
+            | "stream"
+            | "tools"
+    )
 }
 
 fn build_openai_style_image_body(req: &ImageGenerationRequest) -> Value {
@@ -178,7 +201,7 @@ fn build_openai_style_image_body(req: &ImageGenerationRequest) -> Value {
     body.insert("watermark".into(), json!(false));
     // Resolution tier — works across Seedream 4.x/5.x (incl. lite); avoid `*` DashScope sizes.
     body.insert("size".into(), json!("2K"));
-    // Omit on Seedream 5.0 Pro — upstream rejects the parameter entirely.
+    // Omit on Seedream 5.0 Flash / Pro / 5.5 — upstream rejects the parameter entirely.
     if seedream_supports_sequential_image_generation(&req.model) {
         body.insert("sequential_image_generation".into(), json!("disabled"));
     }
@@ -189,10 +212,8 @@ fn build_openai_style_image_body(req: &ImageGenerationRequest) -> Value {
             {
                 continue;
             }
-            // Pro rejects this even when callers put it in `extra`.
-            if k == "sequential_image_generation"
-                && !seedream_supports_sequential_image_generation(&req.model)
-            {
+            // Flash / Pro / 5.5 reject these even when callers put them in `extra`.
+            if seedream_rejects_group_field(&req.model, k) {
                 continue;
             }
             body.insert(k.clone(), v.clone());
@@ -859,6 +880,65 @@ mod tests {
             body.get("sequential_image_generation").is_none(),
             "Seedream 5.0 Pro rejects sequential_image_generation entirely"
         );
+    }
+
+    #[test]
+    fn build_flowy_image_body_seedream_flash_omits_sequential_image_generation() {
+        let body = build_flowy_image_body(&ImageGenerationRequest {
+            model: "AIPC-doubao-seedream-5-0-flash-260915".into(),
+            prompt: "a red fox in snow".into(),
+            image_url: None,
+            image_urls: vec![],
+            extra: json!({
+                "sequential_image_generation": "disabled",
+                "sequential_image_generation_options": { "max_images": 1 },
+                "stream": false,
+                "tools": [{ "type": "web_search" }]
+            }),
+        });
+        assert_eq!(body["prompt"], json!("a red fox in snow"));
+        assert_eq!(body["size"], json!("2K"));
+        assert_eq!(body["watermark"], json!(false));
+        assert!(
+            body.get("sequential_image_generation").is_none(),
+            "Seedream 5.0 Flash rejects sequential_image_generation entirely"
+        );
+        assert!(body.get("sequential_image_generation_options").is_none());
+        assert!(body.get("stream").is_none());
+        assert!(body.get("tools").is_none());
+    }
+
+    #[test]
+    fn build_flowy_image_body_seedream_55_omits_sequential_image_generation() {
+        let body = build_flowy_image_body(&ImageGenerationRequest {
+            model: "AIPC-doubao-seedream-5-5-261028".into(),
+            prompt: "a red fox in snow".into(),
+            image_url: None,
+            image_urls: vec![],
+            extra: json!({ "sequential_image_generation": "auto" }),
+        });
+        assert!(
+            body.get("sequential_image_generation").is_none(),
+            "Seedream 5.5 rejects sequential_image_generation entirely"
+        );
+    }
+
+    #[test]
+    fn build_flowy_image_body_seedream_flash_shaped_extra_strips_group_fields() {
+        let body = build_flowy_image_body(&ImageGenerationRequest {
+            model: "AIPC-doubao-seedream-5-0-flash-260915".into(),
+            prompt: "ignored".into(),
+            image_url: None,
+            image_urls: vec![],
+            extra: json!({
+                "prompt": "from extra",
+                "sequential_image_generation": "disabled",
+                "stream": false
+            }),
+        });
+        assert_eq!(body["prompt"], json!("from extra"));
+        assert!(body.get("sequential_image_generation").is_none());
+        assert!(body.get("stream").is_none());
     }
 
     #[test]
