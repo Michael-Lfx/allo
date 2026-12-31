@@ -1,3 +1,4 @@
+import { formatMessageTimestamp } from "../chat/message-timestamp";
 import type { BuiltinNavEntry } from "./builtin-nav";
 import { TileIcon } from "./app-tile-icon";
 import { type ReactNode, type RefObject, useRef, useState, useEffect } from "react";
@@ -17,7 +18,7 @@ import {
   IconButton,
   X,
   Kbd,
-  ListTodo,
+  ListTodo, MessageSquare,
 } from "@flowy/design-system";
 import { chatSearchShortcutForPlatform, isChatSearchShortcut } from "../lib/chat-search-shortcut";
 import type { SessionController } from "../assistant-api/session";
@@ -92,7 +93,7 @@ function HighlightedText({ text, terms }: { text: string; terms: string[] }) {
   return <>{parts}</>;
 }
 
-type SearchTab = "all" | "pages" | "tasks";
+type SearchTab = "all" | "pages" | "tasks" | "topics" | "messages";
 
 export function ChatSearchDialog({
   open,
@@ -110,6 +111,7 @@ export function ChatSearchDialog({
   const { t } = useTranslation("common");
   const navigate = useNavigate();
   const location = useLocation();
+  const pendingMessage = useRef<ReturnType<SessionController["loadedMessages"]>[number] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<SearchTab>("all");
@@ -122,10 +124,17 @@ export function ChatSearchDialog({
     if (open) return;
     setQuery("");
     setTab("all");
+    const message = pendingMessage.current;
+    pendingMessage.current = null;
+    if (message && app.loadedMessages().includes(message)) {
+      app.selectTask(message.taskId ?? undefined);
+      app.anchor = {taskId:message.taskId,messageId:message.messageId};
+      navigate("/");
+    }
     const target = returnFocus.current;
     returnFocus.current = null;
     if (target?.isConnected && !target.closest("[inert]")) target.focus({ preventScroll: true });
-  }, [open, returnFocus]);
+  }, [open, returnFocus, app, navigate]);
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing || !isChatSearchShortcut(event)) return;
@@ -152,7 +161,7 @@ export function ChatSearchDialog({
       });
     }
   const matchingPageEntries = pages
-    .filter((page) => page.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+    .filter((page) => normalizeSearchText(page.label).includes(normalizeSearchText(query)))
     .map((page) => ({ page, label: page.label }));
   function openPage(page: (typeof pages)[number]) {
     returnFocus.current = null;
@@ -182,19 +191,58 @@ export function ChatSearchDialog({
   );
   const pageItems = matchingPageEntries.filter(({ page }) => page.taskId === undefined).map(renderItem);
   const taskItems = matchingPageEntries.filter(({ page }) => page.taskId !== undefined).map(renderItem);
+  const needle = queryTerms[0];
+  const hits = open && needle && app.phase === "p1" ? app.loadedMessages()
+    .filter(message => normalizeSearchText(message.text).includes(needle))
+    .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : [];
+  const messageItems = hits.map(message => {
+    const {messageId,taskId,text,createdAt} = message;
+    // Avoid building a per-character index of a long message for ordinary matches.
+    const direct = text.toLocaleLowerCase().indexOf(needle);
+    const index = direct >= 0 ? direct : matchRanges(text,queryTerms)[0]?.start ?? 0;
+    const start = Math.max(0,index-28);
+    const snippet = (start ? "…" : "") + text.slice(start,index + needle.length + 64);
+    const title = taskId === null ? t("chat") : app.view.snapshot?.tasks.find(row => row.taskId === taskId)?.title;
+    return (
+      <CommandItem key={JSON.stringify([taskId,messageId])} data-search-message
+        value={"message:" + JSON.stringify([taskId,messageId])}
+        onSelect={() => {
+          pendingMessage.current = message;
+          returnFocus.current = null;
+          onOpenChange(false);
+        }}
+        className="min-h-14 gap-3 rounded-8 px-2 py-2 text-left data-[selected=true]:bg-surface-hover">
+        <TileIcon BuiltinIcon={MessageSquare} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-ui"><HighlightedText text={snippet} terms={queryTerms} /></span>
+          <span className="mt-1 flex gap-2 text-aux text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">{title}</span>
+            <time dateTime={createdAt}>{formatMessageTimestamp(createdAt)}</time>
+          </span>
+        </span>
+      </CommandItem>
+    );
+  });
+  const counts = {
+    all: matchingPageEntries.length + hits.length, pages: pageItems.length,
+    tasks: taskItems.length, messages: hits.length, topics: 0,
+  };
   const tabLabel = (label: string, count: number) => (
     <span className="whitespace-nowrap">
       {label} <span className="tabular-nums text-muted-foreground">{count}</span>
     </span>
   );
   const tabOptions: { value: SearchTab; label: ReactNode }[] = [
-    { value: "all", label: tabLabel(t("recentChats.searchTabAll"), matchingPageEntries.length) },
+    { value: "all", label: tabLabel(t("recentChats.searchTabAll"), counts.all) },
     { value: "pages", label: tabLabel(t("recentChats.searchPagesGroup"), pageItems.length) },
     { value: "tasks", label: tabLabel(t("recentChats.searchTasksGroup"), taskItems.length) },
   ];
-  const resultCount = tab === "all" ? matchingPageEntries.length
-    : tab === "pages" ? pageItems.length : taskItems.length;
-  const resultsElsewhere = resultCount === 0 && matchingPageEntries.length > 0;
+  if (app.phase === "p1") tabOptions.push(
+    {value:"topics", label:t("recentChats.searchTopicsGroup")},
+    {value:"messages", label:tabLabel(t("recentChats.searchMessagesGroup"),counts.messages)},
+  );
+  const resultCount = counts[tab];
+  const resultsElsewhere = resultCount === 0 && counts.all > 0;
   return (
     <Dialog
       open={open}
@@ -273,13 +321,20 @@ export function ChatSearchDialog({
           ? "min-h-0 max-h-[55vh] px-2 pb-2 sm:max-h-96"
           : "min-h-0 max-h-[calc(55vh+2rem)] px-2 pb-2 sm:max-h-[26rem]"
         }>
-          {tab !== "tasks" && pageItems.length > 0 && (
+          {(tab === "all" || tab === "pages") && pageItems.length > 0 && (
             <CommandGroup className={query.trim() ? "px-0" : "px-0 pt-2"} heading={t("recentChats.searchPagesGroup")}>{pageItems}</CommandGroup>
           )}
-          {tab !== "pages" && taskItems.length > 0 && (
+          {(tab === "all" || tab === "tasks") && taskItems.length > 0 && (
             <CommandGroup className="px-0" heading={t("recentChats.searchTasksGroup")}>{taskItems}</CommandGroup>
           )}
-          {resultCount === 0 && (
+          {(tab === "all" || tab === "messages") && messageItems.length > 0 && (
+            <CommandGroup className="px-0" heading={t("recentChats.searchMessagesGroup")}>{messageItems}</CommandGroup>
+          )}
+          {tab === "topics" && <p role="status" data-topics-unavailable className="p-6 text-center text-ui text-muted-foreground">
+            {t("recentChats.topicsUnavailable")}
+          </p>}
+          {tab === "messages" && <p className="p-3 text-aux text-muted-foreground">{t("recentChats.loadedOnly")}</p>}
+          {tab !== "topics" && resultCount === 0 && (
             <div className="flex min-h-40 flex-col items-center justify-center px-6 text-center" role="status">
               <SearchX className="mb-3 size-6 text-muted-foreground" aria-hidden />
               <p className="text-ui text-foreground">

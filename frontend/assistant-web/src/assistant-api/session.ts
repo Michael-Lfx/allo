@@ -118,6 +118,14 @@ export class SessionController {
     this.publish({...this.view});
   }
   private chats = new Map<string|null,Transcript>();
+  // Never open a conversation or page backwards as a side effect of typing.
+  loadedMessages() {
+    if (this.exiting || this.view.session?.state !== "signedIn" || !this.view.snapshot) return [];
+    const visible = new Set(this.view.snapshot.tasks.map(task => task.taskId));
+    return [...this.chats.values()].flatMap(chat =>
+      (chat.taskId === null || visible.has(chat.taskId)) && !chat.view.unavailable
+        ? chat.view.messages.filter(message => message.taskId === chat.taskId) : []);
+  }
   readonly drafts = new Map<string|null,string>();
   openChat(taskId:string|null) {
     if (this.phase==="p0" || !this.epoch || this.view.session?.state!=="signedIn") return;

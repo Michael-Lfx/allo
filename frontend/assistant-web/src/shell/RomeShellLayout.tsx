@@ -14,7 +14,7 @@ import { SLIDE_MS, useSwipeSidebar } from "./use-swipe-sidebar";
 import { RailLabelsContext } from "./sidebar-shared";
 import { AppGrid } from "./AppGrid";
 import { ProfileMenu } from "./ProfileMenu";
-import { RecentChats } from "./RecentChats";
+import { RecentChats, TopicActionDialog } from "./RecentChats";
 import type { SessionController } from "../assistant-api/session";
 import { isApplePlatform } from "../lib/platform";
 import { readStored, writeStored } from "../lib/stored-preference";
@@ -54,6 +54,19 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
   // On a phone the chat list is a full-screen layer over the Chat page, not a
   // drawer column: the master of a master-detail pair whose detail is the
   // chat. It is UI state, not a route, so `/chat` still means a new chat.
+  const [newTopic, setNewTopic] = useState(false);
+  useEffect(() => {
+    if (app.phase !== "p1") return;
+    function create(event: KeyboardEvent) {
+      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey ||
+          event.key.toLowerCase() !== "o" || event.isComposing || event.repeat ||
+          event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      setNewTopic(true);
+    }
+    window.addEventListener("keydown", create);
+    return () => window.removeEventListener("keydown", create);
+  }, [app.phase]);
   const [chatListOpen, setChatListOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
   const [railNames, setRailNames] = useState(readRailNames);
@@ -294,7 +307,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     </div>
   );
   const chatList = (
-    <RecentChats app={app}
+    <RecentChats app={app} onCreate={() => setNewTopic(true)}
       belowTitlebar={titlebar}
       headerControls={
         titlebar ? null : (
@@ -311,7 +324,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     />
   );
   const peekList = (
-    <RecentChats app={app}
+    <RecentChats app={app} onCreate={() => setNewTopic(true)}
       belowTitlebar={titlebar}
       headerControls={
         <IconButton
@@ -433,13 +446,14 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
             </header>
           ) : null}
           {routed}
+          {newTopic && <TopicActionDialog action="newTopic" close={() => setNewTopic(false)} />}
           {phoneChatList ? (
             // Inside the page, so the drawer pushes it along like the page.
             <div
               data-phone-chat-list
               className="fixed inset-0 z-20 flex flex-col bg-background pb-safe pt-safe md:hidden"
             >
-              <RecentChats app={app} dismiss={()=>setChatListOpen(false)}
+              <RecentChats app={app} onCreate={() => setNewTopic(true)} dismiss={()=>setChatListOpen(false)}
                 headerLeading={
                   <IconButton
                     size="sm"

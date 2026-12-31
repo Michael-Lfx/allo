@@ -95,7 +95,7 @@ for(const early of [true,false]){
        Math.abs(parseFloat(getComputedStyle(list).maxHeight)-innerHeight*.55)<1));
      await page.locator('[role="option"]').first().waitFor();
      assert.deepEqual(await results.locator("mark").allTextContents(),["用量"]);
-     assert.equal(await results.getByRole("radio").count(),3);
+     assert.equal(await results.getByRole("radio").count(),5);
      await results.getByRole("radio",{name:/任务/}).click();
      assert.equal(await results.getByRole("option").count(),0);
      assert.match(await results.innerText(),/其他分类有结果/);

@@ -1059,7 +1059,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RecentChats.tsx",
     "target": "frontend/assistant-web/src/shell/RecentChats.tsx",
-    "changes": "Original header and scroll viewport, main chat and PA snapshot task targets only",
+    "changes": "PA snapshot tasks, status glyphs, channel groups and unavailable topic action dialogs",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -1075,7 +1075,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/ChatSearchDialog.tsx",
     "target": "frontend/assistant-web/src/shell/ChatSearchDialog.tsx",
-    "changes": "Original Command and keyboard navigation over PA routes and authorized task titles. Reserve initial heading space within the grouped list. No upstream service or message writes.",
+    "changes": "Original Command, keyboard navigation and heading space. Local routes, task titles and current-session loaded messages with time and focus restoration.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },

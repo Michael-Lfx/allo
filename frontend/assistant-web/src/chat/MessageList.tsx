@@ -71,6 +71,9 @@ export function MessageList({chat}:{chat:Transcript}) {
       target.tabIndex=-1;
       target.focus({preventScroll:true});
       target.scrollIntoView({block:"center"});
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        target.animate([{backgroundColor:"var(--surface-hover)"},{backgroundColor:"transparent"}],1200);
+      }
       app.anchor=undefined;
     } else if (unavailable) {
       visited.current.clear();
@@ -82,7 +85,7 @@ export function MessageList({chat}:{chat:Transcript}) {
       setMissing(true);
       app.anchor=undefined;
     }
-  },[app,messages,next,loading,unavailable,chat,paused]);
+  },[app,app?.anchor,messages,next,loading,unavailable,chat,paused]);
   return (
     <div data-message-list className="relative z-0 flex min-h-0 flex-1 flex-col overflow-clip">
       <ScrollArea

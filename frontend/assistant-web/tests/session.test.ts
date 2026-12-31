@@ -608,3 +608,20 @@ test("UC04 identity-only account view never requests additional periods",async()
   expect(calls.filter(c=>c==="pa_usage_get")).toHaveLength(1);
   app.stop();
 });
+
+test("W5 loaded message search never opens chats or retains results across sign-out", async () => {
+  const {app,replies,calls}=harness();
+  const message={taskId:null,messageId:"found",turnId:null,replyTo:null,origin:"main" as const,
+    text:"Local",uploadIds:[],assets:[],createdAt:"2026-12-22T01:00:00Z"};
+  replies.pa_messages_get=()=>({items:[message],nextCursor:"older"});
+  await app.start();
+  expect(app.loadedMessages()).toEqual([]);
+  app.openChat(null);
+  await tick();
+  const count=calls.length;
+  expect(app.loadedMessages()).toEqual([message]);
+  expect(calls.length).toBe(count);
+  await app.logout();
+  expect(app.loadedMessages()).toEqual([]);
+  app.stop();
+});
