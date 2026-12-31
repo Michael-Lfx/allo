@@ -205,7 +205,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
             {tray}
           </ConciergeComposer>
         )}
-        {taskId === null && <ConciergeQuickBar app={app} />}
+        {taskId === null && <ConciergeQuickBar app={app} onOpenTasks={() => { location.hash = "/tasks"; }} />}
       </div>
     </div>
   );

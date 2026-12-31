@@ -51,7 +51,11 @@ export function AppGrid({
   }, []);
   const entries: BuiltinNavEntry[] = [
     { ...APP_NAV.chat, href: "/", labelKey: app.phase === "p1" ? APP_NAV.chat.labelKey : "overview" },
-    ...(app.phase === "p1" ? [{ ...APP_NAV.library, href: "/library" }] : []),
+    ...(app.phase === "p1" ? [
+      { ...APP_NAV.tasks, href: "/tasks" },
+      { ...APP_NAV.routines, href: "/routines" },
+      { ...APP_NAV.library, href: "/library" },
+    ] : []),
     ...(app.briefPort ? [{ ...APP_NAV.brief, href: "/apps/morning-brief" }] : []),
     { ...APP_NAV.usage, href: "/usage" },
   ];
@@ -81,7 +85,7 @@ export function AppGrid({
         </button>
         {entries.map((entry) => {
           const label = t(entry.labelKey);
-          const active = location.pathname === entry.href;
+          const active = location.pathname === entry.href || (entry.href !== "/" && location.pathname.startsWith(entry.href + "/"));
           const tile = (
             <Link
               to={entry.href}

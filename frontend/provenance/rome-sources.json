@@ -1462,5 +1462,37 @@
     "changes": "PA turn-scoped read-only sheet with public step summaries and unavailable state",
     "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TaskListPane.tsx",
+    "target": "frontend/assistant-web/src/tasks/TaskListPane.tsx",
+    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/RoutinesPage.tsx",
+    "target": "frontend/assistant-web/src/routines/RoutinesPage.tsx",
+    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/routines.json",
+    "target": "frontend/assistant-web/src/locales/en/routines.json",
+    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/routines.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/routines.json",
+    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
   }
 ]

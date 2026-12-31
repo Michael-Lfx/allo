@@ -1,4 +1,4 @@
-import { BookOpen, ChartColumn, MessageSquare, Sun } from "@flowy/design-system";
+import { BookOpen, Clock, ListChecks, ChartColumn, MessageSquare, Sun } from "@flowy/design-system";
 import type { ComponentType } from "react";
 
 export interface BuiltinNavEntry {
@@ -12,6 +12,8 @@ export interface BuiltinNavEntry {
 // Only visual metadata is shared. AppGrid owns availability and destinations.
 export const APP_NAV = {
   chat: { id: "chat", labelKey: "chat", Icon: MessageSquare, sidebarIconMotion: "tilt" },
+  tasks: { id: "tasks", labelKey: "tasks", Icon: ListChecks },
+  routines: { id: "routines", labelKey: "routines:title", Icon: Clock },
   library: { id: "library", labelKey: "library", Icon: BookOpen },
   brief: { id: "brief", labelKey: "brief", Icon: Sun },
   usage: { id: "usage", labelKey: "usage", Icon: ChartColumn },

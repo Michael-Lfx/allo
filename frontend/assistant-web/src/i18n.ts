@@ -1,3 +1,5 @@
+import routines from "./locales/en/routines.json";
+import zhRoutines from "./locales/zh-CN/routines.json";
 import i18n from "i18next";
 import Detector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
@@ -28,8 +30,8 @@ detector.addDetector({
 
 void i18n.use(detector).use(initReactI18next).init({
   resources: {
-    en: { files, chat, common, settings, auth, usage },
-    "zh-CN": { files: zhFiles, chat: zhChat, common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
+    en: { routines, files, chat, common, settings, auth, usage },
+    "zh-CN": { routines: zhRoutines, files: zhFiles, chat: zhChat, common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
   },
   detection: {
     order: ["preference", "navigator"], caches: [],
