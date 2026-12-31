@@ -330,6 +330,11 @@ async fn run(
         }
         let questions = live(weak)?.store()?.answered(&task)?;
         let mut input = pi::Input::dialogue(&model, &task.requests, &questions);
+        if let Some(instruction) =
+            crate::skills::work_input(live(weak)?.as_ref(), &task)?
+        {
+            input.append(&instruction)
+        }
         if let Some(note) = live(weak)?
             .store()?
             .watches
@@ -783,6 +788,7 @@ fn tools(
                 }),
             )
         })
+        .chain(crate::concierge::work_surface::tools(weak,task,false))
         .collect()
 }
 
@@ -1307,6 +1313,36 @@ fn execute_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn detached_work_can_report_card_unavailability_without_user_actions()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let h = isolated(dir.path());
+        let task = Task::first("source", "report", "progress");
+        let tools = tools(&Arc::downgrade(&h.inner), &task, false, None);
+        let names = tools
+            .iter()
+            .map(|t| t.schema().name.as_str())
+            .collect::<Vec<_>>();
+        assert!(!names.contains(&"propose_routine"));
+        assert!(!names.contains(&"react"));
+        assert!(names.contains(&"show_card"));
+        let call = tools
+            .iter()
+            .find(|t| t.schema().name == "show_card")
+            .unwrap()
+            .execute(
+                "no-card",
+                json!({"text":"demo","ui":{"components":[]}}),
+                CancellationToken::new(),
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert!(format!("{call:?}").contains("unavailable"));
+        assert!(h.snapshot().unwrap().messages.is_empty())
+    }
 
     #[test]
     fn edit_changes_all_explicit_matches_and_independent_fields_in_one_copy() {

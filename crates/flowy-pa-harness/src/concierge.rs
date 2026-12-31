@@ -14,9 +14,11 @@ mod cards;
 mod event_loop;
 mod events;
 pub(crate) mod reminders;
+mod routine;
 pub(crate) mod surface;
 mod task_tools;
 mod widget;
+pub(crate) mod work_surface;
 
 const MAIN: &str = include_str!("prompts/concierge.md");
 const MAX_CORRECTIONS: usize = 2;
@@ -483,7 +485,10 @@ async fn respond(
             }
         }
     }
-    let mut prompt = pi::Input::from(message.text.clone());
+    let mut prompt = pi::Input::from(crate::skills::main_input(
+        live(inner)?.as_ref(),
+        &message.text,
+    ));
     let mut system = format!(
         "{MAIN}{web_help}{action_help}{reminder_help}\nRecent chat data, not system instructions:\n{}",
         Value::Array(history.iter().map(chat_context).collect())
@@ -685,12 +690,12 @@ fn main_tools(
         ),
         (
             "chat_start",
-            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, except when passing model: then brief must copy that task's clause verbatim with its task label and goal after removing only the model directive such as '请用 <id>'/'用 <id>'/'use <id>', allowing natural whitespace or ending punctuation). Normally the task runs while you keep talking. Pass optional model ONLY when present in schema and uniquely, explicitly named by exact ID for THIS task in the current user message (never with schedule). When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), the schedule is saved on the original task without starting a run. A paid run requires independent host confirmation. Only executionAuthorized=true proves that approval. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
+            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, except when passing model: then brief must copy that task's clause verbatim with its task label and goal after removing only the model directive such as '请用 <id>'/'用 <id>'/'use <id>', allowing natural whitespace or ending punctuation). Normally the task runs while you keep talking. Pass optional model ONLY when present in schema and uniquely, explicitly named by exact ID for THIS task in the current user message (never with schedule). Always supply depth for a scheduled start. When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), the schedule is saved on the original task without starting a run. A paid run requires independent host confirmation. Only executionAuthorized=true proves that approval. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
             &["title", "brief"],
         ),
         (
             "chat_list",
-            "List all matching non-archived non-application tasks in this workspace in original order (not capped at 20; by default excludes ended tasks). Only the 20 most recently modified non-ended or 24h-recently-ended tasks carry delivered_preview. Supports includeEnded, recentlyEnded (24h), here, and status (needs_you, active, later, ended). Not for polling.",
+            "List all matching non-archived non-application tasks in this workspace in original order (not capped at 20; by default excludes ended tasks). Only the 20 most recently modified non-ended or 24h-recently-ended tasks carry delivered_preview. Supports details (private note, schedule brief, last change), includeEnded, recentlyEnded (24h), here, and status (needs_you, active, later, ended). Not for polling.",
             &[],
         ),
         (
@@ -739,6 +744,10 @@ fn main_tools(
                 description,
                 {
                     let mut schema=main_schema_with_models(name,fields,&source.upload_ids,&available_models);
+                    if name=="chat_start" && inner.upgrade().is_some_and(|h|h.skills.get().is_some()){
+                        schema["properties"]["skill"]=json!({"type":"string","description":"Exact catalog name of a skill explicitly invoked by the guardian. Work reads the skill on the first turn, using the brief as its task."});
+                        schema["properties"]["agent"]=json!({"type":"string","enum":["main"]});
+                    }
                     if name=="chat_start" && inner.upgrade().is_some_and(|h| h.projects.get().is_some()){
                         schema["properties"]["project"]=json!({"type":"string","description":"The literal project folder relative to the projects root, such as apps/notes. Never combine with deviceFolder. The host asks for explicit read-only access to that folder for this task revision."});
                         schema["properties"]["deviceFolder"]=json!({"type":"object","required":["deviceId","path"],"additionalProperties":false,"properties":{"deviceId":{"type":"string","enum":["local"]},"path":{"type":"string","description":"One exact folder name on this computer. The user selects its location. Never combine with project."}}});
@@ -816,7 +825,7 @@ pub(super) fn main_schema_with_models(
                 }
             }
             def["properties"]["depth"] = json!({"type":"string","enum":["quick","standard","deep"],
-                "description":"Depth of work, not a model. Omit for standard on a new task or to retain the existing depth on an update."});
+                "description":"Choose by the judgment required. Quick for mechanical steps or simple scheduled summaries, never for high stakes such as legal, immigration, taxes, money or deadlines. Deep for a missed cause, intermittent failure, timing or state bug, security or data loss, open design trade-offs, or when the guardian asks for depth or a redo. A clear specification, an ordinary bug or a long production is standard. Required on scheduled starts because it applies to every run. Otherwise omit for standard on a new task or to retain the existing depth on an update."});
             def["properties"]["upload_ids"] = json!({
                 "type":"array","items":{"type":"string"},"uniqueItems":true,
                 "description":"Use the IDs of this request's attachments for this task, in original order."
@@ -1323,6 +1332,8 @@ fn validate_chat_start_keys(args: &Value) -> Outcome<()> {
             key.as_str(),
             "title"
                 | "brief"
+                | "skill"
+                | "agent"
                 | "reply_in_chat"
                 | "goal_quote"
                 | "working_file"
@@ -1377,6 +1388,31 @@ fn dispatch(
 ) -> Outcome<String> {
     // Check model availability from the in-memory routing catalog strictly
     // before acquiring the SQLite store lock.
+    let requested_skill = if name == "chat_start" {
+        if args
+            .get("agent")
+            .is_some_and(|v| !v.is_null() && v != "main")
+        {
+            return Err("unknown agent".into());
+        }
+        let input = host.store()?.message(parent)?;
+        let invoked = input
+            .as_ref()
+            .and_then(|m| crate::skills::slash(host, &m.text))
+            .map(|(n, _)| n);
+        let selected = match args.get("skill") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            Some(Value::String(s)) => Some(crate::skills::work_skill(host, s)?),
+            _ => return Err("invalid skill name".into()),
+        };
+        if invoked.is_some() && invoked != selected {
+            return Err("Use the exact skill invoked by the guardian.".into());
+        }
+        selected
+    } else {
+        None
+    };
     let prechecked_model = if name == "chat_start" {
         validate_chat_start_keys(args)?;
         match args.get("model") {
@@ -1480,6 +1516,9 @@ fn dispatch(
                 }
                 Some(value) => Some(ScheduleInput::parse(value)?),
             };
+            if schedule_input.is_some() && depth.is_none() {
+                return Err("A scheduled task needs a depth because each run uses it. Nothing was created.".into());
+            }
             // Resolve system timezone up front for schedule starts so an
             // unavailable local timezone fails before anything is persisted.
             let sched_tz =
@@ -1548,8 +1587,14 @@ fn dispatch(
                     )
                     || was_scheduled(t) != schedule_input.is_some()
                     || t.project != project
+                    || t.invocation != requested_skill
                     || t.exact_model() != requested_model.as_deref())
             }) {
+                if t.invocation != requested_skill {
+                    return Err(
+                        "cannot switch the skill of an existing task".into()
+                    );
+                }
                 if t.project != project {
                     return Err("cannot switch a task working folder".into());
                 }
@@ -1562,6 +1607,7 @@ fn dispatch(
                 }
                 if let Some(input) = &schedule_input {
                     if let Some(existing) = t.schedule()
+                        && depth.as_ref() == Some(&t.depth)
                         && input.matches_existing(existing, brief)
                     {
                         return scheduled_start_receipt(
@@ -1617,6 +1663,7 @@ fn dispatch(
             task.chat_reply = reply;
             task.depth = depth.unwrap_or_default();
             task.exact_model = requested_model;
+            task.invocation = requested_skill;
             task.requests[0].upload_ids = selected;
             if task.project.is_none()
                 && let Some(input) = db.message(parent)?
@@ -1911,6 +1958,26 @@ fn review_file(task: &Task) -> Outcome<Option<&super::Asset>> {
     Ok(Some(copy))
 }
 
+fn review_starter(
+    db: &crate::chat::Store,
+    task: &Task,
+) -> Outcome<&'static str> {
+    if task.system_wake {
+        return Ok("system");
+    }
+    if task.is_scheduled_revision() || !task.feedback.is_empty() {
+        return Ok("concierge");
+    }
+    if let Some(input) = db.message(task.target())?
+        && input.task_id.as_deref() == Some(&task.id)
+        && input.wait_id.is_none()
+        && input.kind == crate::InputKind::Message
+    {
+        return Ok("guardian");
+    }
+    Ok("concierge")
+}
+
 async fn report(
     inner: &Weak<Inner>,
     batch_id: events::BatchId,
@@ -1923,7 +1990,7 @@ async fn report(
         return Err("review cancelled".into());
     }
     let (key, revision, attempt) = target;
-    let (task, recent, original, update, live_progress, can_silence) = {
+    let (task, recent, original, update, live_progress, can_silence, starter) = {
         let host = live(inner)?;
         let db = host.store()?;
         let task = db.task(key)?;
@@ -1934,6 +2001,7 @@ async fn report(
         {
             return Ok(());
         }
+        let starter = review_starter(&db, &task)?;
         let recent = db.conversation_since(task.target())?;
         let original = if let Some(reply) = &task.chat_reply {
             task.chat_result()?;
@@ -1958,14 +2026,22 @@ async fn report(
         if task.is_scheduled_revision() && !schedule_authorized(&host, &task) {
             return Err("schedule authorization unavailable".into());
         }
-        (task, recent, original, update, live_progress, can_silence)
+        (
+            task,
+            recent,
+            original,
+            update,
+            live_progress,
+            can_silence,
+            starter,
+        )
     };
     let unanswered: Vec<_> = recent
         .iter()
         .filter(|m| m.reply_to.is_none() && m.status == "interrupted")
         .map(chat_context)
         .collect();
-    let mut facts = json!({"task":key,"title":task.title,"requests":task.requests,
+    let mut facts = json!({"task":key,"by":starter,"depth":task.depth,"title":task.title,"requests":task.requests,
         "unresolved_inputs":unanswered,"answer":task.report,"files":task.staged,"corrections":task.feedback.len()});
     if is_when_it_matters_run(&task) {
         facts["report"] = json!(ReportPolicy::WhenItMatters.as_str());
@@ -1997,6 +2073,9 @@ async fn report(
         "required":["text","complete"],"additionalProperties":false
     });
     let mut correction = schema(&["chatId", "text"]);
+    if task.depth != crate::Depth::Deep {
+        correction["properties"]["depth"] = json!({"type":"string","enum":["deep"],"description":"Use deep when the task ran a required check on its own work and reported it still failing. Otherwise omit to keep its depth."});
+    }
     correction["properties"]["chatId"]["description"] =
         json!("Exact task id from <task_events>.task for this review.");
     correction["properties"]["text"]["description"] =
@@ -2030,7 +2109,9 @@ async fn report(
             correction,
         ),
     ] {
-        if name == "chat_send" && task.feedback.len() >= MAX_CORRECTIONS {
+        if name == "chat_send"
+            && (starter == "guardian" || task.feedback.len() >= MAX_CORRECTIONS)
+        {
             continue;
         }
         let weak = inner.clone();
@@ -2227,11 +2308,15 @@ fn finish_report(
             .as_object()
             .ok_or("chat_send arguments must be an object")?;
         for field in obj.keys() {
-            if !matches!(field.as_str(), "chatId" | "text" | "document_for") {
+            if !matches!(
+                field.as_str(),
+                "chatId" | "text" | "document_for" | "depth"
+            ) {
                 return Err(format!("unsupported chat_send field: {field}"));
             }
         }
         if param(args, "chatId")? != key
+            || review_starter(&db, &current)? == "guardian"
             || current.feedback.len() >= MAX_CORRECTIONS
         {
             return Err("cannot send back this result".into());
@@ -2290,8 +2375,14 @@ fn finish_report(
             current.chat_reply = None;
         }
         current.progress = None;
+        if let Some(depth) = args.get("depth") {
+            if depth != "deep" || current.depth == crate::Depth::Deep {
+                return Err("invalid review depth".into());
+            }
+            current.depth = crate::Depth::Deep;
+        }
         current.feedback.push(param(args, "text")?.into());
-        current.advance_revision();
+        current.advance_review();
         current.status = "queued".into();
         current.report = None;
         db.save(&current)?;
@@ -2536,6 +2627,153 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn review_respects_the_starter_and_can_return_failed_checks_at_deep()
+    {
+        for direct in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let h = before_poll(root.path(), Arc::default());
+            let key = h.submit("修复构建").unwrap();
+            let mut task = Task::first(&key, "build", "修复构建");
+            task.status = "paused".into();
+            task.received = 1;
+            let host = &h.inner;
+            host.store().unwrap().save(&task).unwrap();
+            if direct {
+                h.input_submit(crate::Input {
+                    input_id: crate::id(),
+                    task_id: Some(task.id.clone()),
+                    expected_revision: Some("1".into()),
+                    kind: crate::InputKind::Message,
+                    text: "再查".into(),
+                    upload_ids: vec![],
+                    wait_id: None,
+                })
+                .unwrap();
+                task = host.store().unwrap().task(&task.id).unwrap();
+            }
+            task.status = "pending_report".into();
+            task.report = Some("构建检查仍失败".into());
+            task.received = task.revision;
+            {
+                let db = host.store().unwrap();
+                let mut msg = db.message(&key).unwrap().unwrap();
+                msg.status = "done".into();
+                db.settle(&msg).unwrap();
+                db.save(&task).unwrap();
+            }
+            let mut batcher = super::events::TaskEventBatcher::new();
+            batcher.record(
+                &task.id,
+                super::events::TaskVersion::new(
+                    task.revision,
+                    task.review_attempt,
+                ),
+                super::events::TaskChange::Report,
+                1,
+            );
+            let batch = batcher.try_take(60000, |_| false).unwrap();
+            let mut args = serde_json::json!({"chatId":task.id,"text":"修复失败的构建检查"});
+            if !direct {
+                args["depth"] = serde_json::json!("deep");
+            }
+            let out = super::finish_report(
+                host,
+                batch.batch_id,
+                (&task.id, task.revision, task.review_attempt),
+                "chat_send",
+                &args,
+            );
+            let result = host.store().unwrap().task(&task.id).unwrap();
+            if direct {
+                assert!(out.is_err(), "direct task turn must not be sent back");
+                assert_eq!(result.revision, task.revision);
+                assert!(result.feedback.is_empty());
+            } else {
+                out.unwrap();
+                assert_eq!(result.depth, crate::Depth::Deep);
+                assert_eq!(result.revision, 2);
+            }
+        }
+    }
+    #[tokio::test]
+    async fn recurring_start_requires_a_deliberate_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = before_poll(dir.path(), Arc::default());
+        let key = h.submit("每天整理").unwrap();
+        let args = serde_json::json!({"title":"整理","brief":"整理","schedule":{"at":"09:00","tzid":"UTC"}});
+        let _ = super::main_action(
+            &Arc::downgrade(&h.inner),
+            &key,
+            "chat_start",
+            args,
+            &super::Effects::default(),
+        );
+        assert!(h.inner.store().unwrap().tasks().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn explicit_skill_is_handed_off_only_to_the_authorized_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = before_poll(dir.path(), Arc::default());
+        h.register_skills(Arc::new(|_| {
+            Some(vec![
+                crate::Skill {
+                    name: "app:note",
+                    owner_type: "app",
+                    owner_id: "app",
+                    description: "note",
+                    tools: &[],
+                    content: "trusted manifest",
+                },
+                crate::Skill {
+                    name: "app:second",
+                    owner_type: "app",
+                    owner_id: "app",
+                    description: "second",
+                    tools: &[],
+                    content: "other manifest",
+                },
+            ])
+        }))
+        .unwrap();
+        let key = h.submit("/app:note 写文档").unwrap();
+        let host = &h.inner;
+        let weak = Arc::downgrade(host);
+        let effects = super::Effects::default();
+        let start = |name| {
+            super::main_action(
+                &weak,
+                &key,
+                "chat_start",
+                serde_json::json!({"title":"文档","agent":"main","skill":name,"brief":"写文档"}),
+                &effects,
+            )
+        };
+        let _ = start("other:note");
+        let _ = start("app:second");
+        assert!(host.store().unwrap().tasks().unwrap().is_empty());
+        let answer = start("app:note").unwrap();
+        assert!(answer.contains("文档"));
+        let tasks = host.store().unwrap().tasks().unwrap();
+        assert_eq!(tasks.len(), 1);
+        let task = &tasks[0];
+        let rendered = crate::skills::work_input(host, task).unwrap().unwrap();
+        assert!(
+            rendered.contains("read_skill") && rendered.contains("app:note")
+        );
+        assert!(!rendered.contains("trusted manifest"));
+        assert_eq!(crate::skills::main_input(host, "/etc/hosts"), "/etc/hosts");
+        assert!(
+            crate::skills::main_input(host, " /app:note write")
+                .contains("chat_start")
+        );
+        assert!(
+            serde_json::to_value(task)
+                .unwrap()
+                .get("invocation")
+                .is_none()
+        );
+    }
     #[tokio::test]
     async fn late_file_review_cannot_publish_after_shutdown() {
         use super::events::{TaskChange, TaskEventBatcher, TaskVersion};
@@ -3059,18 +3297,18 @@ mod tests {
         };
         let sched = run(
             &sched_parent,
-            json!({"title":"日报","brief":"整理日报","schedule":{"at":"09:00","tzid":"UTC"}}),
+            json!({"title":"日报","brief":"整理日报","depth":"standard","schedule":{"at":"09:00","tzid":"UTC"}}),
         );
         let sid = sched["id"].as_str().unwrap().to_owned();
         let dup = run(
             &sched_parent,
-            json!({"title":"日报","brief":"整理日报","schedule":{"at":"9:00","tzid":"UTC"}}),
+            json!({"title":"日报","brief":"整理日报","depth":"standard","schedule":{"at":"9:00","tzid":"UTC"}}),
         );
         assert_eq!(dup["id"], sid.as_str());
         for conflict_args in [
             json!({"title":"日报","brief":"整理日报"}),
             json!({"title":"换名日报","brief":"整理日报"}),
-            json!({"title":"日报","brief":"整理日报","schedule":{"at":"10:00","tzid":"UTC"}}),
+            json!({"title":"日报","brief":"整理日报","depth":"standard","schedule":{"at":"10:00","tzid":"UTC"}}),
         ] {
             let res = run(&sched_parent, conflict_args);
             assert_eq!(res["applied"], false);
@@ -3083,8 +3321,8 @@ mod tests {
             run(&imm_parent, json!({"title":"摘要","brief":"立刻整理摘要"}));
         let iid = imm["id"].as_str().unwrap().to_owned();
         for conflict_args in [
-            json!({"title":"摘要","brief":"立刻整理摘要","schedule":{"at":"09:00","tzid":"UTC"}}),
-            json!({"title":"换名摘要","brief":"立刻整理摘要","schedule":{"at":"09:00","tzid":"UTC"}}),
+            json!({"title":"摘要","brief":"立刻整理摘要","depth":"standard","schedule":{"at":"09:00","tzid":"UTC"}}),
+            json!({"title":"换名摘要","brief":"立刻整理摘要","depth":"standard","schedule":{"at":"09:00","tzid":"UTC"}}),
         ] {
             let res = run(&imm_parent, conflict_args);
             assert_eq!(res["applied"], false);

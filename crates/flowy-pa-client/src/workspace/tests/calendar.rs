@@ -1480,7 +1480,7 @@ async fn schedule_saved_in_main_uses_the_installed_host_for_independent_consent(
                 _ => Content::tool_call(
                     "new",
                     "chat_start",
-                    serde_json::json!({"title":"巡检","brief":"检查本地资料","schedule":{"at":"09:00","tzid":"UTC","brief":"巡检"}}),
+                    serde_json::json!({"title":"巡检","brief":"检查本地资料","depth":"standard","schedule":{"at":"09:00","tzid":"UTC","brief":"巡检"}}),
                 ),
             };
             crate::fixture::reply(m, action, None)
@@ -1620,4 +1620,82 @@ async fn offline_command_requires_current_approval_and_receives_no_paths() {
         );
         assert_eq!(started.load(Ordering::SeqCst), usize::from(ok));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn chat_host_card_fallback_and_receipt_are_bound_to_the_visible_epoch() {
+    use rpi_ai::{Content, Message};
+    let (root, _listener, gateway, _) = local_gateway();
+    let path = root.path().join("chat-host");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let output = seen.clone();
+    let want = epoch.clone();
+    assert!(pa.on_chat_host(crate::ipc::ChatHost {
+        reactions: true,
+        topic_folder: Some(Arc::new(|_, _| false)),
+        present: Some(Arc::new(move |id, card| {
+            assert_eq!(want, id);
+            output.lock().unwrap().push(card.message_id.clone());
+            Ok(card.message_id.clone())
+        })),
+        ..Default::default()
+    }));
+    let stream = rpi_agent::stream_fn(move |m, c, _| {
+        let action = match c.messages.last() {
+            Some(Message::ToolResult(t)) => {
+                let result = Content::text_only(&t.content, "");
+                if result.contains("messageId") {
+                    Content::text("done")
+                } else {
+                    assert!(
+                        result.contains("Invalid display card"),
+                        "{result}"
+                    );
+                    Content::tool_call(
+                        "short",
+                        "show_card",
+                        json!({"text":"items 3","ui":{"components":[{"component":"Stat","id":"root","label":"items","value":3}]}}),
+                    )
+                }
+            }
+            _ => {
+                assert!(c.tools.iter().any(|t| t.name == "topic_start"));
+                assert!(!c.tools.iter().any(|t| t.name == "propose_routine"));
+                Content::tool_call(
+                    "long",
+                    "show_card",
+                    json!({"text":"x".repeat(2001),"ui":{"components":[{"component":"Text","id":"root","text":"x"}]}}),
+                )
+            }
+        };
+        crate::fixture::reply(m, action, None)
+    });
+    let h = Harness::open(&path, OWNER, crate::fixture::sample().0, stream)
+        .unwrap();
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
+        .unwrap_or_else(|_| panic!("bind"));
+    let h = &running.harness;
+    let key = h.submit("比较").unwrap();
+    for _ in 0..300 {
+        if h.snapshot()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.id == key && m.status == "done")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let snap = h.snapshot().unwrap();
+    assert_eq!(snap.messages[0].status, "done");
+    assert_eq!(snap.messages.len(), 2);
+    assert_eq!(*seen.lock().unwrap(), vec![snap.messages[1].id.clone()]);
+    assert_eq!(h.chats().unwrap().len(), 1);
+    assert!(pa.gate.logout(epoch.as_str().unwrap()).is_ok());
+    assert!(h.chats().is_err());
 }

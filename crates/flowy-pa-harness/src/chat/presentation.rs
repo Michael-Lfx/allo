@@ -30,12 +30,21 @@ impl Store {
             .transpose()
     }
     pub(crate) fn reserve_presentation(
-        &self,
+        &mut self,
         item: &Presentation,
     ) -> Outcome<()> {
+        self.reserve_effect(item, None)
+    }
+
+    pub(crate) fn reserve_effect(
+        &mut self,
+        item: &Presentation,
+        activation: Option<(&str, &Value)>,
+    ) -> Outcome<()> {
+        let tx = self.db.transaction().map_err(err)?;
         // An unknown presentation blocks every further card in the turn,
         // including retries with a fresh tool id or altered fallback text.
-        let n=self.db.execute("INSERT INTO presentation_attempt(turn,call,message)
+        let n=tx.execute("INSERT INTO presentation_attempt(turn,call,message)
           SELECT ?1,?2,?3 WHERE NOT EXISTS (
              SELECT 1 FROM presentation_attempt p LEFT JOIN chat_message m ON m.id=p.message
              WHERE p.turn=?1 AND m.id IS NULL)",
@@ -43,7 +52,28 @@ impl Store {
         if n != 1 {
             return Err("unconfirmed presentation".into());
         }
-        self.private_changes.set(self.private_changes.get() + 1);
+        // A change of tool id, wording or review revision cannot authorize
+        // a second execution. Commit the effect key BEFORE either host call.
+        if let Some((task, draft)) = activation {
+            use sha2::{Digest, Sha256};
+            let mut identity = serde_json::json!([
+                draft["trigger"],
+                draft["account"],
+                draft["actionName"],
+                draft["args"]
+            ]);
+            identity.sort_all_objects();
+            let effect = format!(
+                "{:x}",
+                Sha256::digest(identity.to_string().as_bytes())
+            );
+            tx.execute("INSERT INTO routine_activation(task,effect,message) VALUES(?1,?2,?3)",
+                params![task,effect,item.message_id]).map_err(|_|"activation already reserved".to_string())?;
+        }
+        tx.commit().map_err(err)?;
+        self.private_changes.set(
+            self.private_changes.get() + 1 + u64::from(activation.is_some()),
+        );
         Ok(())
     }
     pub(crate) fn post_presentation(

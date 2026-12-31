@@ -301,11 +301,15 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         !usched.contains_key("cron"),
         "schedule must never accept arbitrary cron"
     );
-    assert!(
-        uprops["schedule"]["description"]
-            .as_str()
-            .is_some_and(|d| d.contains("not yet in effect"))
-    );
+    assert!(uprops["schedule"]["description"].as_str().is_some_and(|d| {
+        d.contains("every authorized run")
+            && d.contains(
+                "only for completed no-change plain-text reply_in_chat runs",
+            )
+            && d.contains(
+                "never file deliverables, waits, approvals, or format changes",
+            )
+    }));
 
     // 2. Main chat_list exposes includeEnded/recentlyEnded/here/status and only caps previews at 20.
     let list =
@@ -314,6 +318,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
     assert_eq!(list.2["additionalProperties"], json!(false));
     let lprops = list.2["properties"].as_object().unwrap();
     assert_eq!(lprops["includeEnded"]["type"], json!("boolean"));
+    assert_eq!(lprops["details"]["type"], json!("boolean"));
     assert_eq!(lprops["recentlyEnded"]["type"], json!("boolean"));
     assert_eq!(lprops["here"]["type"], json!("boolean"));
     assert_eq!(
@@ -432,7 +437,11 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         json!(["every_run", "when_it_matters"])
     );
     assert!(
-        start.1.contains("NOT started") && start.1.contains("authorization"),
+        start
+            .1
+            .contains("saved on the original task without starting a run")
+            && start.1.contains("requires independent host confirmation")
+            && start.1.contains("Only executionAuthorized=true"),
         "chat_start description must mark scheduled start as saved-only and unauthorized: {}",
         start.1
     );
@@ -457,6 +466,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
     let rsprops = report_send.2["properties"].as_object().unwrap();
     assert_eq!(rsprops["chatId"]["type"], json!("string"));
     assert_eq!(rsprops["text"]["type"], json!("string"));
+    assert_eq!(rsprops["depth"]["enum"], json!(["deep"]));
     assert!(
         !rsprops.contains_key("task") && !rsprops.contains_key("message"),
         "Report chat_send must not expose legacy task/message fields: {rsprops:?}"
@@ -1105,6 +1115,19 @@ async fn legacy_task_and_message_tool_inputs_are_rejected_without_side_effects()
         .unwrap()
         .push_back(call("chat_resume", json!({"task": tid})));
     let resume_in = h.submit("继续复核").unwrap();
+    // Resuming review and reporting the revised work occupy separate
+    // batch windows (10 s minimum gap). Check both transitions independently.
+    let revised = wait_snap(&h, &notify, "resume dispatched rev2", |s| {
+        s.messages
+            .iter()
+            .any(|m| m.id == resume_in && m.status == "done")
+            && s.tasks.iter().any(|t| t.id == tid && t.revision == 2)
+    })
+    .await;
+    assert_eq!(
+        revised.tasks.iter().find(|t| t.id == tid).unwrap().feedback,
+        vec!["补齐校验说明"]
+    );
     let done_snap = wait_snap(&h, &notify, "report chat_send rev2 done", |s| {
         s.messages
             .iter()
@@ -1286,6 +1309,7 @@ async fn scheduled_chat_tools_save_only_read_update_clear_and_fail_atomically()
     // 1. Real chat_start with schedule: saved only, same-delegation resend deduped,
     // conflicting immediate/changed-schedule retries refused without side effects.
     let sched_args = json!({
+        "depth":"standard",
         "title": "每日日报",
         "brief": "整理每日日报",
         "schedule": {
@@ -1314,7 +1338,7 @@ async fn scheduled_chat_tools_save_only_read_update_clear_and_fail_atomically()
                 json!({
                     "title": "每日日报",
                     "brief": "整理每日日报",
-                    "schedule": {"at": "18:00", "tzid": "UTC"}
+                    "depth":"standard", "schedule": {"at": "18:00", "tzid": "UTC"}
                 }),
             ),
         ],
@@ -1350,7 +1374,11 @@ async fn scheduled_chat_tools_save_only_read_update_clear_and_fail_atomically()
         let next = first["next"].as_str().unwrap();
         assert!(next.contains("Nothing was started"));
         assert!(next.contains("separate independent execution authorization"));
-        assert!(next.contains("not yet in effect"));
+        assert!(next.contains("Main reviews every authorized run"));
+        assert!(next.contains(
+            "only for completed no-change plain-text reply_in_chat runs"
+        ));
+        assert!(next.contains("never promise silence for file deliverables, waits, approvals, or format changes"));
         for conflict in [&as_immediate, &diff_sched] {
             assert_eq!(conflict["applied"], json!(false));
             assert_eq!(conflict["error"], json!("schedule_conflict"));
@@ -1671,7 +1699,7 @@ async fn scheduled_chat_tools_save_only_read_update_clear_and_fail_atomically()
                 json!({
                     "title": "立即摘要",
                     "brief": "立刻整理摘要",
-                    "schedule": {"at": "09:00", "tzid": "UTC"}
+                    "depth":"standard", "schedule": {"at": "09:00", "tzid": "UTC"}
                 }),
             ),
         ],

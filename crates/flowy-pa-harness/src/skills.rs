@@ -34,6 +34,76 @@ impl Harness {
     }
 }
 
+pub(crate) fn work_skill(host: &Inner, name: &str) -> Outcome<String> {
+    let items = host
+        .skills
+        .get()
+        .and_then(|f| f(SkillRole::Work))
+        .ok_or("skills unavailable")?;
+    let mut matches = items.iter().filter(|item| item.name == name);
+    let skill = matches.next().ok_or("unknown skill")?;
+    if matches.next().is_some() {
+        return Err("ambiguous skill".into());
+    }
+    Ok(skill.name.to_owned())
+}
+pub(crate) fn slash<'a>(
+    host: &Inner,
+    text: &'a str,
+) -> Option<(String, &'a str)> {
+    let request = text.trim_start().strip_prefix('/')?;
+    let (name, body) = request
+        .split_once(char::is_whitespace)
+        .unwrap_or((request, ""));
+    Some((work_skill(host, name).ok()?, body.trim()))
+}
+pub(crate) fn main_input(host: &Inner, text: &str) -> String {
+    let Some((name, body)) = slash(host, text) else {
+        return text.into();
+    };
+    let body = if body.is_empty() {
+        "No task text was supplied. Tell the task to ask what to do with the skill."
+    } else {
+        body
+    };
+    format!(
+        "The guardian explicitly invoked skill {}. Do not read or run it yourself. Delegate it with chat_start, agent main, the exact skill name and a short title. Write a self-contained brief. Send no acknowledgement.\n\nRequest: {body}",
+        json!(name)
+    )
+}
+pub(crate) fn work_input(
+    host: &Inner,
+    task: &crate::Task,
+) -> Outcome<Option<String>> {
+    let scheduled = task.is_scheduled_revision();
+    let name = if task.received == 0 || scheduled {
+        task.invocation.clone()
+    } else {
+        None
+    };
+    let direct = if !scheduled
+        && let Some(request) = task.requests.last()
+        && request.revision == Some(task.revision)
+    {
+        let source = host.store()?.message(&request.parent)?;
+        source
+            .filter(|m| {
+                m.task_id.as_deref() == Some(&task.id) && m.wait_id.is_none()
+            })
+            .and_then(|m| slash(host, &m.text).map(|(n, _)| n))
+    } else {
+        None
+    };
+    let Some(name) = direct.or(name) else {
+        return Ok(None);
+    };
+    work_skill(host, &name)?;
+    Ok(Some(format!(
+        "The guardian invoked skill {} for this turn. Read it now using read_skill with this exact skill_name and follow its instructions for this task, within your existing permissions. If no task was given, ask what the guardian wants to do.",
+        json!(name)
+    )))
+}
+
 fn matcher(query: &str) -> Outcome<Regex> {
     let trimmed = query.trim();
     let literal = trimmed

@@ -15,6 +15,26 @@ use tokio::sync::broadcast;
 type Choose =
     Box<dyn FnOnce(&str) -> Result<Vec<PathBuf>, &'static str> + Send>;
 
+pub use flowy_pa_harness::{
+    ConnectionState, Connector, Presentation, ProjectTarget, Proposal,
+};
+pub type ShowCard =
+    Arc<dyn Fn(&str, &Presentation) -> Result<String, String> + Send + Sync>;
+pub type ConnectorList =
+    Arc<dyn Fn(&str) -> Result<Vec<Connector>, String> + Send + Sync>;
+pub type FolderCheck = Arc<dyn Fn(&str, &ProjectTarget) -> bool + Send + Sync>;
+pub type CheckDraft =
+    Arc<dyn Fn(&str, &str, u64, &Value) -> Proposal + Send + Sync>;
+
+/// Optional native capabilities. No v1 request can enable them.
+#[derive(Default)]
+pub struct ChatHost {
+    pub reactions: bool,
+    pub connectors: Option<ConnectorList>,
+    pub present: Option<ShowCard>,
+    pub topic_folder: Option<FolderCheck>,
+    pub proposal: Option<CheckDraft>,
+}
 pub struct PaIpc {
     pub(crate) gate: Arc<SessionGate>,
 }

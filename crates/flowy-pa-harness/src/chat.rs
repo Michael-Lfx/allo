@@ -189,6 +189,10 @@ pub struct Task {
     pub(super) scheduled_run: Option<schedule::ScheduledRun>,
     #[serde(default, skip_serializing)]
     pub(super) exact_model: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(crate) invocation: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(crate) system_wake: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -252,6 +256,8 @@ impl Task {
             schedule_version: 0,
             scheduled_run: None,
             exact_model: None,
+            invocation: None,
+            system_wake: false,
         }
     }
 
@@ -328,7 +334,22 @@ impl Task {
             self.schedule_version = self.schedule_version.saturating_add(1);
         }
     }
+    /// A review correction is another turn of the same run, not a new
+    /// user instruction. Preserve the exact claim; never mint a new grant.
+    pub(super) fn advance_review(&mut self) {
+        let bound = self.scheduled_run().cloned();
+        self.advance_revision();
+        if let Some(mut run) = bound {
+            run.revision = self.revision;
+            self.scheduled_run = Some(run);
+            if let Some(schedule) = &mut self.schedule {
+                schedule.last_run_revision = Some(self.revision);
+            }
+        }
+    }
+
     pub(super) fn advance_revision(&mut self) {
+        self.system_wake = false;
         match self.staged.as_slice() {
             [copy]
                 if !self.needs_selection
@@ -453,6 +474,9 @@ impl Store {
         INSERT OR IGNORE INTO concierge_chat(id,name) VALUES('main','主聊');
         CREATE TABLE IF NOT EXISTS topic_call(turn TEXT NOT NULL,call TEXT NOT NULL,PRIMARY KEY(turn,call)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS presentation_attempt(turn TEXT NOT NULL,call TEXT NOT NULL,message TEXT NOT NULL UNIQUE,PRIMARY KEY(turn,call)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS routine_activation(
+          task TEXT NOT NULL, effect TEXT NOT NULL, message TEXT NOT NULL UNIQUE,
+          PRIMARY KEY(task,effect)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS memory_file(
           owner TEXT NOT NULL, path TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
           PRIMARY KEY(owner,path)) WITHOUT ROWID;
@@ -1037,6 +1061,12 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     let mut scheduled_run = t.scheduled_run.clone();
     let mut origin_chat = t.origin_chat.clone();
     let mut ended_at = t.ended_at.clone();
+    if existing
+        .as_ref()
+        .is_some_and(|old| old.invocation != t.invocation)
+    {
+        return Err("task skill is immutable".into());
+    }
     let exact_model = if let Some(prev) = &existing {
         if t.exact_model != prev.exact_model {
             return Err("task model binding is immutable".into());
@@ -1193,6 +1223,12 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if let Some(run) = &scheduled_run {
         body["scheduled_run"] = serde_json::to_value(run).map_err(err)?;
+    }
+    if let Some(name) = &t.invocation {
+        body["invocation"] = serde_json::json!(name);
+    }
+    if t.system_wake {
+        body["system_wake"] = serde_json::json!(true);
     }
     if let Some(model) = &exact_model {
         body["exact_model"] = serde_json::Value::String(model.clone());

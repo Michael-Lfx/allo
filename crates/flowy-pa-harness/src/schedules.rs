@@ -725,11 +725,21 @@ mod tests {
         );
         assert!(is_run_authorized(&h.inner, &claimed));
 
+        let mut correction = claimed.clone();
+        correction.advance_review();
+        assert!(correction.is_scheduled_revision());
+        assert_eq!(
+            correction.active_scheduled_run_binding(),
+            claimed.active_scheduled_run_binding()
+        );
+        assert!(is_run_authorized(&h.inner, &correction));
+
         // Same owner with rotated non-empty generation must be rejected.
         *state.lock().unwrap() =
             Some(("owner-alpha".into(), "gen-alpha-2".into()));
         assert!(!is_run_authorized(&h.inner, &claimed));
 
+        assert!(!is_run_authorized(&h.inner, &correction));
         // Different non-empty owner with original generation must be rejected.
         *state.lock().unwrap() =
             Some(("owner-beta".into(), "gen-alpha-1".into()));

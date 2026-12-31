@@ -351,6 +351,7 @@ pub(super) fn install(
             .filter(|t| role.allowed.contains(&t.schema().name.as_str()))
             .cloned()
             .chain(reads.iter().cloned())
+            .chain(crate::concierge::work_surface::tools(owner, task, true))
             .collect();
         crate::skills::install(
             owner,

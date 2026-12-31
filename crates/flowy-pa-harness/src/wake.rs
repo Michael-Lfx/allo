@@ -625,6 +625,7 @@ impl Harness {
             if entry.revision.is_some() {
                 let mut t = db.task(&key)?;
                 t.advance_revision();
+                t.system_wake = true;
                 t.status = "queued".into();
                 t.report = None;
                 db.save(&t)?;

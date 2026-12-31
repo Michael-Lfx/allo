@@ -80,6 +80,9 @@ fn tool_and_depth_section(
     if has_field("read", "scope") {
         out.push_str("\n\nUse scope project with read, Glob and Grep for the selected read-only folder. Never modify original files.");
     }
+    if has(tools, "propose_routine") {
+        out.push_str("\n\nUse propose_routine to propose an automation. Ask for activation only on an explicit request, using an available action. Verify the receipt: a draft does not run. Never repeat an unconfirmed operation.");
+    }
     let can_ask = has(tools, "ask_question");
     let can_progress = has(tools, "progress_report");
     if can_ask {

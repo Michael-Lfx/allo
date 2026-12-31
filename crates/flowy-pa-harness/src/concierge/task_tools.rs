@@ -21,6 +21,7 @@ pub(super) fn list_schema() -> Value {
         "type": "object",
         "description": "Returns every non-archived Main-owned task matching the filters, in original order (not capped at 20). Only the 20 most recently modified non-ended or 24h-recently-ended tasks carry a 200-char delivered_preview from their latest published delivery; other rows omit preview and unreviewed report text. Use chat_read for full content.",
         "properties": {
+            "details":{"type":"boolean","description":"Include the private note, schedule brief and last change time. Default false."},
             "includeEnded": {
                 "type": "boolean",
                 "description": "Include ended tasks (done, stopped, incomplete, failed) in the returned list. Default false. Expired ended tasks (>24h) are listed but do not receive a delivered_preview."
@@ -221,13 +222,14 @@ pub(super) fn list_in(
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "includeEnded" | "recentlyEnded" | "here" | "status"
+            "includeEnded" | "recentlyEnded" | "here" | "status" | "details"
         ) {
             return Err(format!("unsupported chat_list field: {key}"));
         }
     }
     let include_ended = optional_bool(obj, "includeEnded")?;
     let recently_ended = optional_bool(obj, "recentlyEnded")?;
+    let details = optional_bool(obj, "details")?;
     let here = optional_bool(obj, "here")?;
     let status = match obj.get("status") {
         None => None,
@@ -309,13 +311,20 @@ pub(super) fn list_in(
     for (_, _, task) in &matched {
         if preview_ids.contains(&task.id) {
             let preview = db.delivered_preview(task)?;
-            rows.push(main_row(task, preview, false)?);
+            rows.push(main_row(task, preview, details)?);
         } else {
             // Listed without a preview; never bypass via summary.report or
             // expose unreviewed drafts, and skip preview body scans.
-            let mut row = main_row(task, None, false)?;
+            let mut row = main_row(task, None, details)?;
             row["report"] = Value::Null;
             rows.push(row);
+        }
+        if let Some(row) = rows.last_mut() {
+            if details {
+                row["updatedAt"] = json!(task.updated_at);
+            } else if let Some(obj) = row.as_object_mut() {
+                obj.remove("note");
+            }
         }
         if topics && let Some(row) = rows.last_mut() {
             row["kind"] = json!("task chat");
@@ -530,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn schedule_view_reads_store_and_never_leaks_brief_in_list() {
+    fn schedule_view_reads_store_and_only_includes_brief_on_explicit_details() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let base = done_task(&store, "日报");
@@ -546,6 +555,13 @@ mod tests {
         assert_eq!(v, want);
         let sr = main_row(&t, None, true).unwrap();
         assert_eq!(sr["schedule"]["brief"], SECRET);
+        let detailed =
+            list(&store, &json!({"includeEnded":true,"details":true})).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&detailed).unwrap();
+        let selected = rows.iter().find(|r| r["id"] == t.id).unwrap();
+        assert_eq!(selected["schedule"]["brief"], SECRET);
+        assert!(selected["updatedAt"].is_string());
+        assert!(list(&store, &json!({"details":1})).is_err());
 
         // Projection reads current persisted Store state, not a stale handle.
         sched(&mut store, id, json!({"at": "10:30"}));

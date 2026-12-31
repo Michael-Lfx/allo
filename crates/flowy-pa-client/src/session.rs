@@ -399,6 +399,7 @@ impl SessionGate {
         self.workspace.wire_task_files(self, &running)?;
         self.workspace.wire_skills(self, &running)?;
         self.workspace.wire_commands(self, &running)?;
+        self.workspace.wire_chat_host(self, &running)?;
         running.wire_memory()?;
         if self.workspace.has_project_picker() {
             self.workspace.wire_projects(self, &running)?;

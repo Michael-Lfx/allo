@@ -21,6 +21,7 @@ const OWNER: &str = "local-workspace";
 mod actions;
 mod brief;
 mod calendar;
+mod chat_host;
 mod commands;
 mod locations;
 mod plans;
@@ -125,6 +126,7 @@ pub(crate) struct Workspace {
     pub(crate) files: Uploads,
     sources: sources::Sources,
     projects_root: PathBuf,
+    chat_host: std::sync::OnceLock<Arc<crate::ipc::ChatHost>>,
     interpreter: std::sync::OnceLock<commands::Interpreter>,
     confirm_watch: std::sync::OnceLock<plans::ConfirmWatch>,
     choose_project: std::sync::OnceLock<projects::ChooseProject>,
@@ -152,6 +154,7 @@ impl Workspace {
             restore_checked: Default::default(),
             sources: sources::Sources::default(),
             projects_root: root.join("projects"),
+            chat_host: Default::default(),
             interpreter: Default::default(),
             confirm_watch: Default::default(),
             choose_project: Default::default(),

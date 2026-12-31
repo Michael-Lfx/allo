@@ -49,7 +49,10 @@ impl crate::Harness {
 }
 
 const EMOJI: [&str; 8] = ["👍", "✅", "❤️", "🙏", "😂", "🎉", "🤔", "👌"];
-fn connector<'a>(list: &'a [Connector], name: &str) -> Option<&'a Connector> {
+pub(super) fn connector<'a>(
+    list: &'a [Connector],
+    name: &str,
+) -> Option<&'a Connector> {
     use ConnectionState::*;
     let key = name.trim().to_lowercase();
     if key.is_empty() {

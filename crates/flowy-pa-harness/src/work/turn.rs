@@ -82,6 +82,9 @@ impl WorkTurn {
         {
             return None;
         }
+        if !matches!(crate::skills::work_input(&host, &next), Ok(None)) {
+            return None;
+        }
         let exact = next.exact_model();
         if exact.is_some_and(|id| id != original.id.as_str()) {
             return None;
