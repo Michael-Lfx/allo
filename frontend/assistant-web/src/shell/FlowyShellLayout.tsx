@@ -38,11 +38,12 @@ function BriefPage({app,epoch}:{app:SessionController;epoch:string}) {
     active.current=true;
     return ()=>{active.current=false;};
   },[]);
+  const {i18n}=useTranslation();
   const port=app.briefPort;
   if (!port) return null;
   const current=()=>active.current && port===app.briefPort;
   return <Suspense fallback={<progress/>}>
-    <MorningBrief key={epoch} port={port} epoch={epoch}
+    <MorningBrief locale={i18n.resolvedLanguage} key={epoch} port={port} epoch={epoch}
       onSessionInvalid={()=>{ if(current()) void app.start(); }}
       openSource={async source=>{
         await app.openBriefSource(source,current);
