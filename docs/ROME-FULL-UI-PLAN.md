@@ -2,7 +2,7 @@
 
 > **更新日期**：2026-12-31 14:00
 > **主工作树**：[pa-rome-full-ui](file:///C:/code/flowy/pa-rome-full-ui)（分支 `feat/pa-rome-full-ui`，基线提交 `cf107d2a2`）
-> **执行状态** W0 已恢复并完成前端检查，下一批 W1。第 1.2、1.3 节保留原始暂停记录。
+> **执行状态** W0 已恢复并完成前端检查，W1 主聊交互首批已验证。第 1.2、1.3 节保留原始暂停记录。
 > **对齐依据**：
 > 1. 上游只读归档 [frontend/rome](../frontend/rome/)（固定提交 `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b`）实扫全量 **726 个 Web 非测试源文件**；
 > 2. 后端追踪 Issue [#895](https://github.com/Michael-Lfx/allo/issues/895)（H0–H5）及 `@hoye1113` 2026-12-31 13:08《Flowy 前后端联验安排》；
@@ -100,7 +100,7 @@
 | ✅ 完成（W0.4） | `packages/ui/src/markdown/markdown.tsx` | `design-system/src/markdown/markdown.tsx` | **修 `InertLink` 吞链 Bug**：`safeInertUrl` 仅放行显式 `http(s)://`（拒 `javascript:`/`data:`/`file:`），零 `<a>` 标签禁止外跳；裸 URL 原样显示+一键复制，带标题 `[标题](url)` 同行展示标题+完整 URL+一键复制；兼容流式/正式/重开历史与查询参数 |
 | ✅ 完成（W0.5） | `components/chat/ChatMarkdown.tsx`、`ChatCodeBlock.tsx`、`FilePreview.tsx` | `assistant-web/src/chat/*`、`files/FilePreview.tsx` | 增加 `allowMermaid`（复用 `diagram-renderer.ts` 严格 DOMParser SVG 净化与 22 项 sRGB 主题色），在聊天与 Markdown 文件预览中解封离线 `pele` 流程图渲染，同时保持外链/图片/原生 HTML 零放行；补 `chat.json` `markdown.mermaid` 词条 |
 
-### M2 · 主聊全功能交互与输入框（对齐 H3 + H4）· 状态：⏳ 待开始（W1）
+### M2 · 主聊全功能交互与输入框（对齐 H3 + H4）· 状态：进行中（W1）
 | Rome 源文件 | PA 目标路径 | 改造要点 |
 |---|---|---|
 | `components/chat/composer/ConciergeComposer.tsx` | `assistant-web/src/chat/ConciergeComposer.tsx` | 统一主聊与右侧任务分栏胶囊输入框视觉（消除 `task={true}` 矩形大白框割裂） |
@@ -172,7 +172,7 @@
 | 批次 | 状态 | 对应模块与 `#895` 阶段 | 具体交付物与验收门禁 |
 |---|---|---|---|
 | **W0 · 同步、底座与即刻联验** | ✅ **完成 6/6** | M1 + `#895` 联验要点 | ✅ W0.1 快进 `cf107d2a2` 与装包<br>✅ W0.2 `src/backend-stubs/` + `docs/BACKEND-GAPS.md` + `backend-stubs.test.ts`（3/3 通过，323 断言）<br>✅ W0.3 `pending-image-preview.css` 落盘与 `workspace.css`/`rome-sources.json`/`rome-kit.test.ts` 接入<br>✅ **已完成**：W0.4 修 `InertLink` 来源网址可见+一键复制 → W0.5 解封离线 Mermaid → W0.6 刷新 `provenance/README.md` + 全量 `typecheck/build/provenance/test:frontend` 全绿并提交 W0 |
-| **W1 · 主聊全功能与输入体系** | ⏳ 待开始 | M2 · 对齐 H3/H4 | 统一主聊/任务输入框；回复引用、划词问 Flowy、`/` 斜杠、`@` 提及、置顶消息、语音与模型菜单 UI；保留 IME/幂等/上传/滚锚测试零回归 |
+| **W1 · 主聊全功能与输入体系** | 进行中 | M2 · 对齐 H3/H4 | 统一主聊/任务输入框；回复引用、划词问 Flowy、`/` 斜杠、`@` 提及、置顶消息、语音与模型菜单 UI；保留 IME/幂等/上传/滚锚测试零回归 |
 | **W2 · 提问、审批与轨迹/子代理** | ⏳ 待开始 | M3 · 对齐 H3/H4 | 完整审批预览体、多题 `QuestionCard`、思考/工具/子代理卡片与 `TraceDrawer`；保留旧 `waitId` 只读与 8 态卡测试零回归 |
 | **W3 · 独立任务页与周期任务/提醒** | ⏳ 待开始 | M4 · 对齐 H3/H5 | 新增 `/tasks` 与 `/routines`、`/routines/:id`、`RoutineDraftCard` + `routines.json`；保留 PA 全部 8 态与真控命令 |
 | **W4 · 记忆、工作文件夹与完整文件/成果/同步** | ⏳ 待开始 | M5 + M6 · 对齐 H4 | `/memory` + 快捷栏记忆/工作目录层；`FilePreview`（Shiki 高亮/源码切换）、`FileChip` 分类型图标、`QuickOutputList`/全聊成果、`file-browser` 树/历史/菜单、`sync` diff、DOCX/XLSX 预览；保持 `files.test.ts` 与单消息 `OutputsPanel` 零回退 |
@@ -183,6 +183,8 @@
 
 W0 复验（基线 cf107d2a2）首次浏览器断言为 0 个网址复制按钮且无图形文字。启用图形后 V03 首败为源码缺失，补可展开源码后复跑通过。原始记录在本机 .scratch/w0/red2.log、check.log、states2.log、check2.log。check:frontend 通过，227 项通过、2 项 Rust 联测跳过。桌面及触屏均验证了流式、完整、历史组件重挂载与文件预览。未验证真实持久化重开、正式窗口和非作者验收。
 ---
+
+W0 工作区预览 DOM 矩阵 224/224 通过。W1 首批统一输入框，支持已加载任务及文件名称补全、引用摘录和定位、选择文字、未读提示。引用写、模型、技能、助手、语音、置顶仍不可用。未验真实账号、跨页定位和非作者签收。首次任务内边距 16px 与主聊 8px 不一致，触屏取消引用出现失焦移位，未读分隔缺失。复跑 composer、composer-routing、chat-workspace、chat-geometry、scroll 和 check:frontend 通过。原始日志见本机 .scratch/w1/。
 
 ## 六、34 项后端缺口总索引
 

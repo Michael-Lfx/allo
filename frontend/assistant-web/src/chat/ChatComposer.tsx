@@ -1,5 +1,6 @@
+import { ReplyContext } from "./reply/context";
 import { ChatEdgeBlur } from "./ChatEdgeBlur";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, CircleAlert, cn } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
@@ -27,6 +28,7 @@ export function ChatComposer(props: ChatComposerProps) {
 function TargetComposer({ app, chat, queue }: ChatComposerProps) {
   const { t } = useTranslation();
   const { taskId } = chat;
+  const reply = useContext(ReplyContext);
   const attempt = useSyncExternalStore(queue.subscribe, () => queue.get(taskId));
   const [text, setText] = useState(() => app.drafts.get(taskId) ?? "");
   const task = app.view.snapshot?.tasks.find((row) => row.taskId === taskId);
@@ -49,7 +51,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
     taskId !== null &&
     (!task || !actions(task).includes("message") || queue.answered(bindTask(task, "message")));
   const textDisabled = hidden || textState !== "available";
-  const disabled = textDisabled || !ready;
+  const disabled = textDisabled || !ready || !!reply?.quote;
   const drop = useFileDropArea(files, taskId, !busy && !textDisabled && upload);
 
   function edit(value: string) {
@@ -157,6 +159,13 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
           ))}
         {!hidden && (
           <ConciergeComposer
+            mentions={[
+              ...(app.view.snapshot?.tasks ?? []).map(row => ({
+                group: t("chat:picker.task"), label: row.title, value: row.title,
+              })),
+              ...(files.view.items ?? []).filter(item => item.kind === "output" || item.ref.state === "accepted")
+                .map(item => ({ group: t("chat:picker.file"), label: item.ref.name, value: item.ref.name })),
+            ]}
             text={text}
             busy={busy}
             disabled={disabled}
@@ -182,6 +191,17 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
               );
             }}
           >
+            {reply?.quote && (
+              <div data-reply-banner className="mb-2 flex items-center gap-2 rounded-12 bg-muted px-3 py-2">
+                <div className="min-w-0 flex-1 border-l-2 border-foreground pl-2">
+                  <p className="truncate text-ui">{reply.quote.text}</p>
+                  <p role="status" className="text-aux text-muted-foreground">{t("chat:reply.unavailable")}</p>
+                </div>
+                <Button type="button" variant="ghost" size="xs" onMouseDown={event => event.preventDefault()} onClick={() => reply.select(null)}>
+                  {t("chat:reply.cancel")}
+                </Button>
+              </div>
+            )}
             {tray}
           </ConciergeComposer>
         )}

@@ -1,6 +1,7 @@
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@flowy/design-system";
+import { HOLD_STICK_EVENT } from "./use-stick-to-bottom";
 import { OutputsPanel } from "../files/OutputsPanel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import type { Message } from "../assistant-api/decode";
@@ -28,7 +29,7 @@ export function AgentEntry({
   );
 }
 
-export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival }: { message: Message; arrival?: number }) {
+export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, source, ask }: { message: Message; arrival?: number; source?: Message; ask?: ReactNode }) {
   const { t } = useTranslation();
   const sent = message.origin === "user";
   const side = sent ? "items-end" : "items-start";
@@ -42,6 +43,22 @@ export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival }:
         {t("origin." + message.origin)}
       </span>
       <div className={cn("flex w-full flex-col gap-2 empty:hidden", side)}>
+        {message.replyTo && (
+          <button type="button" data-quoted-reply disabled={!source}
+            className="max-w-[85%] truncate rounded-8 border-l-2 border-border-strong bg-muted px-3 py-1 text-left text-aux text-muted-foreground hover:text-foreground"
+            onClick={event => {
+              const scope = event.currentTarget.closest("[data-chat-transcript]");
+              const target = Array.from(scope?.querySelectorAll<HTMLElement>("[data-chat-card-message]") ?? [])
+                .find(node => node.dataset.chatCardMessage === source?.messageId);
+              if (!target) return;
+              target.dispatchEvent(new CustomEvent(HOLD_STICK_EVENT, { bubbles: true }));
+              target.tabIndex = -1;
+              target.focus({ preventScroll: true });
+              target.scrollIntoView({ block: "center" });
+            }}>
+            {source ? source.text || t("origin." + source.origin) : t("missingSource")}
+          </button>
+        )}
         {message.text && (sent ? (
           <ConciergeBubble side="end" anchorId={message.messageId} createdAt={message.createdAt} copyText={message.text} className={GUARDIAN_BUBBLE_GAP}>
             <UserMessageBubble text={message.text} arrival={arrival} />
@@ -49,6 +66,7 @@ export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival }:
         ) : (
           <AgentEntry arrival={arrival} text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
         ))}
+        {ask}
         <OutputsPanel message={message}/>
       </div>
     </div>

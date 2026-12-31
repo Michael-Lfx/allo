@@ -3,5 +3,29 @@
     "mermaid": "流程图",
     "copyUrl": "复制网址",
     "code": "代码"
+  },
+  "picker": {
+    "title": "插入文本",
+    "assistant": "助手",
+    "task": "任务",
+    "file": "文件",
+    "noSkills": "技能目录暂不可用",
+    "noAssistants": "助手目录暂不可用",
+    "empty": "无匹配项",
+    "model": "模型",
+    "reasoning": "推理强度",
+    "unavailable": "暂不可用",
+    "voice": "语音输入暂不可用"
+  },
+  "reply": {
+    "action": "回复",
+    "pinUnavailable": "置顶暂不可用",
+    "unavailable": "暂不支持发送引用回复",
+    "cancel": "取消回复",
+    "ask": "问 Flowy"
+  },
+  "unread": {
+    "divider": "新消息",
+    "countLabel": "{{total}} 条新消息"
   }
 }

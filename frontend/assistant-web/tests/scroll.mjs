@@ -92,11 +92,14 @@ try {
 
   assert.equal(await log.locator('[data-chat-card-message="bg-main"] [data-arrival="0"]').count(), 1);
 
+  assert.equal(await log.locator("[data-unread-divider]").count(), 1);
+  assert.equal(await jump.getAttribute("data-unread-count"), "2");
   // Clicking jump-to-latest recovers stick-to-bottom immediately and follows new streams.
   await jump.click();
   await settle();
   assert.equal(await distance(), 0, "jump-to-latest scrolls to bottom immediately");
   assert.equal(await jump.isVisible(), false, "jump-to-latest hides after reaching bottom");
+  assert.equal(await log.locator("[data-unread-divider]").count(), 0);
   await page.evaluate(() => window.stream(30, "after-jump"));
   await log.getByText("line 29", { exact: true }).waitFor();
   await settle();

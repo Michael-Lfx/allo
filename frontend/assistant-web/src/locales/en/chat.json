@@ -3,5 +3,29 @@
     "mermaid": "Diagram",
     "copyUrl": "Copy URL",
     "code": "Code"
+  },
+  "picker": {
+    "title": "Insert text",
+    "assistant": "Assistant",
+    "task": "Task",
+    "file": "File",
+    "noSkills": "Skills unavailable",
+    "noAssistants": "Assistants unavailable",
+    "empty": "No matches",
+    "model": "Model",
+    "reasoning": "Reasoning",
+    "unavailable": "Unavailable",
+    "voice": "Voice input unavailable"
+  },
+  "reply": {
+    "action": "Reply",
+    "pinUnavailable": "Pin unavailable",
+    "unavailable": "Sending a quoted reply is unavailable",
+    "cancel": "Cancel reply",
+    "ask": "Ask Flowy"
+  },
+  "unread": {
+    "divider": "New messages",
+    "countLabel": "{{total}} new"
   }
 }

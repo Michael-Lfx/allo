@@ -20,6 +20,7 @@ export function verify(entries: Entry[], files: string[]) {
 // Explicit Flowy originals and separately verified font assets. New files require review.
 const localFiles = new Set([
   "frontend/assistant-web/src/Workspace.tsx",
+  "frontend/assistant-web/src/chat/reply/context.ts",
   "frontend/assistant-web/src/assistant-api/decode.ts",
   "frontend/assistant-web/src/assistant-api/files.ts",
   "frontend/assistant-web/src/assistant-api/inputs.ts",

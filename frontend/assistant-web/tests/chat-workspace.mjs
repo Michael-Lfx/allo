@@ -91,6 +91,30 @@ try {
       assert.equal(await reply.locator("button[aria-label='Copy message'], button[aria-label='Copied']:not([data-copy-code])").count(), 0);
     }
 
+    if (hasTouch) await bubble.locator('[data-streamdown="strong"]').tap();
+    else await bubble.hover();
+    await reply.getByRole("button", { name: "Reply", exact: true }).click({timeout: 2000});
+    await form.locator("[data-reply-banner]").waitFor();
+    await form.locator("textarea").fill("draft preserved");
+    assert.equal(await form.locator("button[type=submit]").isDisabled(), true);
+    await form.getByRole("button", { name: "Cancel reply" }).click();
+    await form.locator("[data-reply-banner]").waitFor({state: "detached", timeout: 2000});
+    assert.equal(await form.locator("textarea").inputValue(), "draft preserved");
+    assert.equal(await form.locator("button[type=submit]").isEnabled(), true);
+
+    await reply.locator("[data-quoted-reply]").click({timeout: 2000});
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.origin), "user");
+    await bubble.locator('[data-streamdown="strong"]').evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await reply.getByRole("button", { name: "Ask Flowy" }).click({timeout: 2000});
+    assert.equal(await form.locator("[data-reply-banner] p").first().innerText(), "Local");
+    await form.getByRole("button", { name: "Cancel reply" }).click();
+
     // Security redline: user Markdown/HTML is rendered verbatim, never executed, and copied isolated.
     const unsafeUserText = '<script>window.__xss=1</script><img src="https://example.invalid/x" onerror="window.__xss=2">\n**verbatim**';
     await form.locator("textarea").fill(unsafeUserText);

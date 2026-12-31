@@ -2,7 +2,7 @@ import { useCallback, useContext, useState, useLayoutEffect, useRef, useSyncExte
 import { useTranslation } from "react-i18next";
 import { ProviderOutageNotice } from "./ProviderOutageNotice";
 import { FileContext } from "../files/OutputsPanel";
-import { ArrowUp, IconButton, Button, ScrollArea, cn } from "@flowy/design-system";
+import { ArrowUp, Button, ScrollArea, cn } from "@flowy/design-system";
 import type { Transcript } from "../assistant-api/transcript";
 import { HOLD_STICK_EVENT, useStickToBottom } from "./use-stick-to-bottom";
 import { ConciergeTranscript } from "./ConciergeTranscript";
@@ -29,6 +29,16 @@ export function MessageList({chat}:{chat:Transcript}) {
   const {contentRef,scrollRef,isAtBottom,scrollToBottom}=useStickToBottom({
     initialStuck: app?.anchor?.taskId!==chat.taskId,
   });
+  // Reading position is local to this mounted transcript. A replaced page
+  // has no shared boundary, so it cannot be counted as incoming messages.
+  const [readThrough, setReadThrough] = useState(last?.messageId);
+  const boundary = messages.findIndex(message => message.messageId === readThrough);
+  const unread = !isAtBottom && boundary >= 0 ? messages.slice(boundary + 1) : [];
+  useLayoutEffect(() => {
+    if (!loading && (isAtBottom || boundary < 0 || last?.origin === "user")) {
+      setReadThrough(last?.messageId);
+    }
+  }, [loading, isAtBottom, boundary, last]);
   useLayoutEffect(() => {
     if (loading) return;
     const node = scroller.current;
@@ -95,18 +105,18 @@ export function MessageList({chat}:{chat:Transcript}) {
           )}
           {unavailable && <ProviderOutageNotice retry={()=>void chat.refresh()}/>}
           <ChatCodeBlockStateContext.Provider value={folds}>
-            <ConciergeTranscript messages={messages} previews={previews}/>
+            <ConciergeTranscript firstUnread={unread[0]?.messageId} messages={messages} previews={previews}/>
           </ChatCodeBlockStateContext.Provider>
         </div>
       </ScrollArea>
       {!isAtBottom && (
-        <IconButton
-          data-jump-to-latest
-          label={t("message.latest", "View latest")}
-          icon={<ArrowUp className="rotate-180" />}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-surface shadow-4"
-          onClick={() => scrollToBottom("auto")}
-        />
+        <button type="button" data-jump-to-latest data-unread-count={unread.length}
+          aria-label={t("message.latest", "View latest")}
+          className="absolute bottom-3 left-1/2 flex h-8 min-w-8 -translate-x-1/2 items-center justify-center gap-1 rounded-full border border-border bg-surface px-2 text-aux shadow-4"
+          onClick={() => scrollToBottom("auto")}>
+          <ArrowUp aria-hidden className="size-4 rotate-180" />
+          {unread.length > 0 && t("chat:unread.countLabel", { total: unread.length })}
+        </button>
       )}
     </div>
   );

@@ -90,7 +90,7 @@ export const ConciergeBubble = memo(function ConciergeBubble({
               "pointer-events-none opacity-0 transition-opacity group-focus-within/bubble:pointer-events-auto group-focus-within/bubble:opacity-100 group-hover/bubble:pointer-events-auto group-hover/bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100 motion-reduce:transition-none",
             )}
           >
-            <ConciergeMessageMeta
+            <ConciergeMessageMeta messageId={anchorId}
               size="xs"
               copyText={copyText}
               createdAt={createdAt}
@@ -100,7 +100,7 @@ export const ConciergeBubble = memo(function ConciergeBubble({
       </div>
       {touch && open && createdAt && copyText ? (
         <div className="mt-1">
-          <ConciergeMessageMeta
+          <ConciergeMessageMeta messageId={anchorId}
             copyText={copyText}
             createdAt={createdAt}
           />

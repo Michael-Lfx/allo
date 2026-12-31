@@ -47,16 +47,29 @@ export function ConciergeQuickBar({ app, onOpenTask, onOpenTasks }: ConciergeQui
       className="@container pointer-events-auto mt-1 max-md:[@media(hover:none)]:group-has-[textarea:focus]/composer:hidden"
     >
       <div className="flex min-w-0 items-center gap-1 px-1">
-        <span
-          title={capability}
-          className="inline-flex h-7 min-w-0 items-center gap-1 px-2 text-aux text-muted-foreground"
-        >
-          <Cpu aria-hidden className="size-3.5 shrink-0" />
-          <span className="truncate">
-            <span className="sr-only @md:not-sr-only">{t("text")} · </span>
-            {status}
-          </span>
-        </span>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" data-model-picker title={capability}
+              aria-label={t("chat:picker.model") + " · " + capability} className={chip + " min-w-0"}>
+              <Cpu aria-hidden />
+              <span className="truncate">
+                <span className="sr-only @md:not-sr-only">{t("text")} · </span>
+                {status}
+              </span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent side="top" align="start" className="w-64 p-2">
+            <div data-model-options className="grid gap-1 text-ui">
+              <p className="px-2 py-1 text-aux">{capability}</p>
+              {["model", "reasoning"].map(key => (
+                <button type="button" key={key} disabled
+                  className="flex justify-between rounded-8 px-2 py-1 text-muted-foreground">
+                  {t("chat:picker." + key)}<span>{t("chat:picker.unavailable")}</span>
+                </button>
+              ))}
+            </div>
+          </PopoverContent>
+        </Popover>
         <a href="#/library" aria-label={t("library")} title={t("library")} className={chip}>
           <Folder aria-hidden />
           <span className="hidden @md:inline">{t("library")}</span>
