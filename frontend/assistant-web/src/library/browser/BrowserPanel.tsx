@@ -1,3 +1,4 @@
+import {LibrarySyncStatus} from "../sync/SyncStatusPanel";
 import {HistoryEntries} from "../file-browser/HistoryPanel";
 import {UnifiedDiffViewer} from "../sync/UnifiedDiffViewer";
 import { AssetPreview, type PreviewAsset } from "../../files/OutputsPanel";
@@ -7,29 +8,7 @@ import { useTranslation } from "react-i18next";
 import { Button, IconButton, Sheet, SheetDescription, SheetTitle, X } from "@flowy/design-system";
 import type { Asset, LibraryItem, Upload } from "../../assistant-api/decode";
 import type { FileStore } from "../../assistant-api/files";
-import { useBackendStubs } from "../../backend-stubs";
 import { FileChip } from "../../files/FileChip";
-
-function SyncStatusPanel() {
-  const {t} = useTranslation("files", {keyPrefix: "browser"});
-  const backend = useBackendStubs();
-  const [sync, setSync] = useState<{status:string; changedCount:number} | null>();
-  useEffect(() => {
-    let active = true;
-    void backend.readSyncStatus().then(result => {
-      if (active) setSync(result.ok ? result.data : null);
-    }).catch(() => { if (active) setSync(null); });
-    return () => { active = false; };
-  }, [backend]);
-  return (
-    <div className="space-y-1 rounded-12 border border-border p-3">
-      <h3 className="font-medium">{t("sync")}</h3>
-      <p role="status" data-sync-unavailable={sync === null || undefined} className="text-muted-foreground">
-        {sync ? t(sync.status) + " · " + t("changes") + " " + sync.changedCount : sync === null ? t("offline") : "…"}
-      </p>
-    </div>
-  );
-}
 
 // One contiguous hunk. Keep comparison linear even when both files are unrelated.
 function VersionComparison({pair,path}: {pair: [string,string];path:string}) {
@@ -150,7 +129,7 @@ export function BrowserPanel({items, files, drafts, selected, close}: {
             <h3>{t("uploads")}</h3>
             {drafts.map(row => <p className="truncate" key={row.uploadId}>{row.name} · {t(row.state)}</p>)}
           </div>}
-          <SyncStatusPanel />
+          <LibrarySyncStatus />
         </>}
         <div className="border-t border-border pt-2">
           {(ref ? ["rename","move"] : ["mkdir"]).map(action =>

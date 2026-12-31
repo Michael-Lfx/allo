@@ -1,3 +1,5 @@
+import {useTranslation} from "react-i18next";
+import {useBackendStubs} from "../../backend-stubs";
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowDownToLine,
@@ -144,15 +146,7 @@ export function SyncStatusPanel({ path, className }: SyncStatusPanelProps) {
     return (
       <Card ref={measure} className={className}>
         <CardContent>
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-section">Sync</p>
-              <p className="text-aux text-muted-foreground">Not connected to any source</p>
-            </div>
-            <Button size="sm" onClick={() => setConnectOpen(true)}>
-              <Link2 data-icon="inline-start" className="size-4" aria-hidden /> Connect…
-            </Button>
-          </div>
+          <ConnectionRow description="Not connected to any source" connect={() => setConnectOpen(true)} />
           <SourceConnect
             projectPath={path}
             open={connectOpen}
@@ -274,6 +268,45 @@ export function SyncStatusPanel({ path, className }: SyncStatusPanelProps) {
           onClose={() => setChangesOpen(false)}
           onChangesRestored={() => void refresh()}
         />
+      </CardContent>
+    </Card>
+  );
+}
+
+function ConnectionRow({description, unavailable, connect}: {
+  description:string; unavailable?:boolean; connect?:()=>void;
+}) {
+  const {t}=useTranslation("files",{keyPrefix:"browser"});
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div>
+        <p className="text-section">{t("sync")}</p>
+        <p role="status" data-sync-unavailable={unavailable} className="text-aux text-muted-foreground">{description}</p>
+      </div>
+      <Button size="sm" disabled={!connect} onClick={connect}>
+        <Link2 data-icon="inline-start" className="size-4" aria-hidden /> {t("connectSource")}
+      </Button>
+    </div>
+  );
+}
+
+// Library assets have no project path. A missing status never means "unlinked".
+export function LibrarySyncStatus() {
+  const {t} = useTranslation("files", {keyPrefix: "browser"});
+  const backend = useBackendStubs();
+  const [sync, setSync] = useState<{status:string; changedCount:number} | null>();
+  useEffect(() => {
+    let active = true;
+    void backend.readSyncStatus().then(result => {
+      if (active) setSync(result.ok ? result.data : null);
+    }).catch(() => { if (active) setSync(null); });
+    return () => { active = false; };
+  }, [backend]);
+  return (
+    <Card>
+      <CardContent>
+        <ConnectionRow unavailable={sync === null || undefined}
+          description={sync ? t(sync.status) + " · " + t("changes") + " " + sync.changedCount : sync === null ? t("offline") : "…"} />
       </CardContent>
     </Card>
   );

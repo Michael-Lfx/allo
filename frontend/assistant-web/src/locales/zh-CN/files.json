@@ -266,6 +266,7 @@
     "failedCompare": "无法比较这两个版本。",
     "limit": "文本过长，无法在此比较。",
     "sync": "同步",
+    "connectSource": "连接…",
     "offline": "暂时无法读取同步状态和远端变更。",
     "idle": "空闲",
     "syncing": "同步中",

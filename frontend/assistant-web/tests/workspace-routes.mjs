@@ -102,6 +102,8 @@ try {
     await page.getByRole("button", {name:"More files"}).click();
     await page.locator("[data-library-browser]").click({timeout:2500});
     await page.locator("[data-sync-unavailable]").waitFor({timeout:2500});
+    const syncCard=page.locator("div.flex.items-center.justify-between").filter({has:page.locator("[data-sync-unavailable]")}).last();
+    assert.equal(await syncCard.locator("button:disabled svg").count(),1,"offline sync connection card");
     await page.locator("[data-library-tree] summary").first().click();
     assert.equal(await page.locator("[data-library-tree] .file-chip:visible").count(), 2);
     await page.keyboard.press("Escape");
