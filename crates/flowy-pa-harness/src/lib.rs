@@ -10,6 +10,7 @@ pub use concierge::surface::{
 };
 mod grants;
 mod intake;
+pub use chat::topics::{Topic, TopicHost};
 mod locations;
 mod projects;
 pub use projects::{ProjectOpener, ProjectTarget, ProjectView};
@@ -81,6 +82,7 @@ struct Inner {
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
+    topics: std::sync::OnceLock<TopicHost>,
     surface: std::sync::OnceLock<ChatSurface>,
     commands: std::sync::OnceLock<CommandHost>,
     action: std::sync::OnceLock<ApprovedAction>,
@@ -202,6 +204,7 @@ impl Harness {
             incoming,
             runtime,
             cancel: CancellationToken::new(),
+            topics: Default::default(),
             surface: Default::default(),
             commands: Default::default(),
             action: std::sync::OnceLock::new(),

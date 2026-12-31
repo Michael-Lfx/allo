@@ -89,7 +89,12 @@ impl Source {
         match file {
             None => Ok(String::new()),
             Some(path) if path.starts_with("memory/") => {
-                crate::chat::memory::command_input(h, path)
+                crate::chat::memory::command_input(
+                    h,
+                    &self.key,
+                    self.revision,
+                    path,
+                )
             }
             Some(name) => crate::assets::read(
                 &h.root,

@@ -340,6 +340,7 @@ pub(super) fn live_progress_entries(
     db: &Store,
     items: &[BatchProgress],
     exclude_task: Option<&str>,
+    chat: &str,
 ) -> Vec<Value> {
     let mut entries = Vec::new();
     for item in items {
@@ -352,6 +353,7 @@ pub(super) fn live_progress_entries(
             continue;
         };
         if task.archived
+            || task.origin_chat.as_deref().unwrap_or("main") != chat
             || task.is_application()
             || task.revision != item.version.revision
             || task.review_attempt != item.version.review_attempt

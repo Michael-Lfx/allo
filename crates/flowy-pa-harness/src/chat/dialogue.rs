@@ -449,7 +449,10 @@ impl Store {
             });
         };
 
-        if !self.is_main_owned(&task)? || !task.is_origin_here() {
+        if !self.is_main_owned(&task)?
+            || !task.is_origin_here()
+            || self.chat_of(caller_id)? != self.chat_of(&task.source)?
+        {
             return Ok(CardForwardOutcome::Refused {
                 error: "card_not_found",
                 reason: "No active information question matches this cardId in this main chat."
@@ -528,7 +531,9 @@ impl Store {
         let valid_target = self
             .message(target_id)?
             .is_some_and(|m| is_valid_main_reply_target(&m, target_id));
-        if !valid_target {
+        if !valid_target
+            || self.chat_of(target_id)? != self.chat_of(caller_id)?
+        {
             return Ok(CardForwardOutcome::Refused {
                 error: "invalid_reply_target",
                 reason: "replyTo must identify an existing user message in this main chat."

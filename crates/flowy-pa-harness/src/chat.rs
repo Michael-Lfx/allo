@@ -15,6 +15,7 @@ pub(super) mod reply;
 pub(super) mod schedule;
 mod task_attempts;
 pub(super) mod task_meta;
+pub(crate) mod topics;
 pub(super) mod turn;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -272,10 +273,12 @@ impl Task {
     }
 
     pub(super) fn is_origin_here(&self) -> bool {
-        self.origin_chat
+        let id = self
+            .origin_chat
             .as_deref()
-            .unwrap_or(task_meta::MAIN_ORIGIN_CHAT)
-            == task_meta::MAIN_ORIGIN_CHAT
+            .unwrap_or(task_meta::MAIN_ORIGIN_CHAT);
+        id == task_meta::MAIN_ORIGIN_CHAT
+            || uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 7)
     }
 
     pub(super) fn amend(
@@ -446,6 +449,9 @@ impl Store {
         CREATE UNIQUE INDEX IF NOT EXISTS notice_operation
           ON chat_message(json_extract(body,'$.notice_key'))
           WHERE json_extract(body,'$.origin')='notice';
+        CREATE TABLE IF NOT EXISTS concierge_chat(id TEXT PRIMARY KEY,name TEXT NOT NULL,folders TEXT NOT NULL DEFAULT '[]',archived INTEGER NOT NULL DEFAULT 0,version INTEGER NOT NULL DEFAULT 1);
+        INSERT OR IGNORE INTO concierge_chat(id,name) VALUES('main','主聊');
+        CREATE TABLE IF NOT EXISTS topic_call(turn TEXT NOT NULL,call TEXT NOT NULL,PRIMARY KEY(turn,call)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS presentation_attempt(turn TEXT NOT NULL,call TEXT NOT NULL,message TEXT NOT NULL UNIQUE,PRIMARY KEY(turn,call)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS memory_file(
           owner TEXT NOT NULL, path TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
@@ -486,14 +492,27 @@ impl Store {
     pub(super) fn add(&self, msg: &Message) -> Outcome<()> {
         insert(&self.db, msg)
     }
+    #[cfg(test)]
     pub(super) fn accept(
         &mut self,
         msg: &Message,
         uploads: &[UploadBinding],
         task: Option<&Task>,
     ) -> Result<(), InputError> {
+        self.accept_in(msg, uploads, task, "main")
+    }
+    pub(super) fn accept_in(
+        &mut self,
+        msg: &Message,
+        uploads: &[UploadBinding],
+        task: Option<&Task>,
+        chat: &str,
+    ) -> Result<(), InputError> {
         let mut body =
             serde_json::to_value(msg).map_err(|_| InputError::InvalidInput)?;
+        if chat != "main" {
+            body["topic"] = serde_json::json!(chat);
+        }
         let prior = if msg.kind == InputKind::Message && msg.wait_id.is_some() {
             Some(
                 self.task(msg.task_id.as_deref().ok_or(InputError::StaleWait)?)
@@ -626,7 +645,8 @@ impl Store {
         source: &str,
     ) -> Outcome<Vec<Message>> {
         rows(&self.db,
-            "SELECT body FROM chat_message WHERE rowid > (SELECT rowid FROM chat_message WHERE id=?)
+            "SELECT body FROM chat_message WHERE rowid > (SELECT rowid FROM chat_message WHERE id=?1)
+              AND json_extract(body,'$.topic') IS (SELECT json_extract(body,'$.topic') FROM chat_message WHERE id=?1)
              AND json_extract(body,'$.task_id') IS NULL
              AND json_extract(body,'$.origin') IS NOT 'notice'
              AND json_extract(body,'$.status') NOT IN ('queued','running') ORDER BY rowid",
@@ -882,8 +902,14 @@ impl Store {
     }
 
     pub(super) fn snapshot(&self) -> Outcome<Snapshot> {
-        let mut messages: Vec<Message> =
-            rows(&self.db, "SELECT body FROM chat_message ORDER BY rowid", [])?;
+        self.snapshot_for("main")
+    }
+    pub(super) fn snapshot_for(&self, chat: &str) -> Outcome<Snapshot> {
+        let mut messages: Vec<Message> = rows(
+            &self.db,
+            "SELECT body FROM chat_message WHERE COALESCE(json_extract(body,'$.topic'),'main')=? ORDER BY rowid",
+            [chat],
+        )?;
         for msg in &mut messages {
             if msg.origin.is_empty() {
                 msg.origin = if msg.reply_to.is_none() {
@@ -898,13 +924,18 @@ impl Store {
         }
         Ok(Snapshot {
             messages,
-            tasks: self.tasks()?,
+            tasks: self
+                .tasks()?
+                .into_iter()
+                .filter(|t| t.origin_chat.as_deref().unwrap_or("main") == chat)
+                .collect(),
         })
     }
     pub(super) fn history(&self, source: &str) -> Outcome<Vec<Message>> {
         let mut messages: Vec<Message> = rows(
             &self.db,
-            "SELECT body FROM chat_message WHERE rowid < (SELECT rowid FROM chat_message WHERE id=?)
+            "SELECT body FROM chat_message WHERE rowid < (SELECT rowid FROM chat_message WHERE id=?1)
+              AND json_extract(body,'$.topic') IS (SELECT json_extract(body,'$.topic') FROM chat_message WHERE id=?1)
              AND json_extract(body,'$.origin') IS NOT 'notice'
              AND json_extract(body,'$.task_id') IS NULL ORDER BY rowid DESC LIMIT 24",
             [source],
@@ -975,7 +1006,8 @@ fn is_main_owned_in(db: &Connection, task: &Task) -> Outcome<bool> {
 
 fn insert(db: &Connection, m: &Message) -> Outcome<()> {
     db.execute(
-        "INSERT INTO chat_message VALUES(?,?,json_set(?,'$.created_at',strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
+        "INSERT INTO chat_message VALUES(?1,?2,json_set(?3,'$.created_at',strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+          '$.topic',(SELECT json_extract(body,'$.topic') FROM chat_message WHERE id=?2)))",
         params![m.id, m.reply_to, serde_json::to_string(m).map_err(err)?],
     )
     .map_err(err)?;
@@ -1221,4 +1253,43 @@ fn one(
 ) -> Outcome<Task> {
     let raw: String = db.query_row(sql, args, |r| r.get(0)).map_err(err)?;
     serde_json::from_str(&raw).map_err(err)
+}
+
+#[cfg(test)]
+mod topic_isolation {
+    use super::*;
+    #[test]
+    fn topic_history_and_later_reports_follow_only_the_original_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(dir.path()).unwrap();
+        for (key, scope) in [
+            ("a", None),
+            ("b", Some("topic-1")),
+            ("c", None),
+            ("d", Some("topic-1")),
+        ] {
+            let m = Message::input(
+                Input {
+                    input_id: key.into(),
+                    task_id: None,
+                    expected_revision: None,
+                    kind: InputKind::Message,
+                    text: key.into(),
+                    upload_ids: vec![],
+                    wait_id: None,
+                },
+                &[],
+            );
+            db.add(&m).unwrap();
+            db.db.execute("UPDATE chat_message SET body=json_set(body,'$.topic',?,'$.status','done') WHERE id=?",params![scope,key]).unwrap();
+            db.add(&Message::reply(key, key, vec![])).unwrap();
+        }
+        let text = |ms: Vec<Message>| {
+            ms.into_iter().map(|m| m.text).collect::<String>()
+        };
+        assert_eq!(text(db.history("c").unwrap()), "aa");
+        assert_eq!(text(db.history("d").unwrap()), "bb");
+        assert_eq!(text(db.conversation_since("b").unwrap()), "bdd");
+        assert_eq!(text(db.snapshot().unwrap().messages), "aacc");
+    }
 }

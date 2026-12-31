@@ -36,7 +36,27 @@ impl Harness {
             .map_err(|_| "memory already registered".into())
     }
 }
+fn chat_path(db: &Store, key: &str, rev: Option<u64>) -> Outcome<String> {
+    let id = match rev {
+        Some(n) => current_work(db, key, n)?
+            .origin_chat
+            .unwrap_or_else(|| "main".to_owned()),
+        None => db.chat_of(key)?,
+    };
+    Ok(format!("memory/chats/{id}.md"))
+}
+fn visible(path: &str, chat_path: &str) -> bool {
+    !path.starts_with("memory/chats/") || path == chat_path
+}
 fn allowed(path: &str) -> bool {
+    if let Some(id) = path
+        .strip_prefix("memory/chats/")
+        .and_then(|p| p.strip_suffix(".md"))
+        && uuid::Uuid::parse_str(id)
+            .is_ok_and(|u| u.get_version_num() == 7 && u.to_string() == id)
+    {
+        return true;
+    }
     if matches!(path, CHAT | "memory/MEMORY.md") {
         return true;
     }
@@ -91,6 +111,7 @@ fn search(
     owner: &str,
     grep: bool,
     args: &Value,
+    chat: &str,
 ) -> Outcome<String> {
     let pattern = param(args, "pattern")?;
     let root = args["path"]
@@ -100,7 +121,7 @@ fn search(
     if !matches!(
         root,
         "memory" | "memory/chats" | "memory/projects" | "memory/topics"
-    ) && !allowed(root)
+    ) && (!allowed(root) || !visible(root, chat))
     {
         return Err("invalid memory scope".into());
     }
@@ -141,7 +162,7 @@ fn search(
     let mut truncated = false;
     'files: while let Some(row) = rows.next().map_err(super::err)? {
         let path: String = row.get(0).map_err(super::err)?;
-        if !allowed(&path) {
+        if !allowed(&path) || !visible(&path, chat) {
             continue;
         }
         let relative = if path == root {
@@ -229,11 +250,15 @@ impl Turn {
         {
             return Err("inactive conversation".into());
         }
+        let chat = chat_path(&db, &self.requester, self.revision)?;
         let owner = &grant.owner;
         let out = if matches!(name, "Grep" | "Glob") {
-            search(&db, owner, name == "Grep", args)?
+            search(&db, owner, name == "Grep", args, &chat)?
         } else {
             let path = param(args, "file_path")?;
+            if !visible(path, &chat) {
+                return Err("memory outside the current chat".into());
+            }
             let existing = contents(&db, owner, path)?;
             let mut inspected = self
                 .inspected
@@ -293,12 +318,21 @@ impl Turn {
     }
 }
 
-pub(crate) fn command_input(host: &Inner, path: &str) -> Outcome<String> {
+pub(crate) fn command_input(
+    host: &Inner,
+    key: &str,
+    rev: Option<u64>,
+    path: &str,
+) -> Outcome<String> {
     let grant = host.memory.get().ok_or("memory unavailable")?;
     if !(grant.active)() {
         return Err("memory expired".into());
     }
-    contents(&*host.store()?, &grant.owner, path)?
+    let db = host.store()?;
+    if !visible(path, &chat_path(&db, key, rev)?) {
+        return Err("memory outside the current chat".into());
+    }
+    contents(&db, &grant.owner, path)?
         .map(|(_, body)| body)
         .ok_or_else(|| "memory input unavailable".into())
 }
@@ -420,8 +454,12 @@ mod tests {
             Some((1, "other".into()))
         );
         let result =
-            search(&db, "two", true, &json!({"pattern":"changed"})).unwrap();
+            search(&db, "two", true, &json!({"pattern":"changed"}), CHAT)
+                .unwrap();
         assert!(!result.contains(CHAT));
-        assert!(search(&db, "one", false, &json!({"pattern":"../*"})).is_err());
+        assert!(
+            search(&db, "one", false, &json!({"pattern":"../*"}), CHAT)
+                .is_err()
+        );
     }
 }

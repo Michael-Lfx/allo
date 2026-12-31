@@ -205,7 +205,16 @@ fn is_recent_ended(db: &Store, task: &Task, now_ms: i64) -> Outcome<bool> {
         && age_ms <= task_meta::RECENT_ENDED_MS)
 }
 
-pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
+#[cfg(test)]
+fn list(db: &Store, args: &Value) -> Outcome<String> {
+    list_in(db, args, "main", false)
+}
+pub(super) fn list_in(
+    db: &Store,
+    args: &Value,
+    current: &str,
+    topics: bool,
+) -> Outcome<String> {
     let obj = args
         .as_object()
         .ok_or("chat_list arguments must be an object")?;
@@ -232,7 +241,9 @@ pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
         if !db.is_main_owned(&task)? || task.archived {
             continue;
         }
-        if here && !task.is_origin_here() {
+        if (here || !topics)
+            && task.origin_chat.as_deref().unwrap_or("main") != current
+        {
             continue;
         }
         let bucket = if db.watches.later(&task)
@@ -286,6 +297,15 @@ pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
     matched.sort_by_key(|(_, rowid, _)| *rowid);
 
     let mut rows = Vec::with_capacity(matched.len());
+    if topics && !here && status.is_none() {
+        for t in db
+            .chats()?
+            .into_iter()
+            .filter(|t| t.chat_id != current && !t.archived)
+        {
+            rows.push(json!({"chatId":t.chat_id,"title":t.name,"kind":if t.chat_id=="main"{"main chat"}else{"topic chat"}}));
+        }
+    }
     for (_, _, task) in &matched {
         if preview_ids.contains(&task.id) {
             let preview = db.delivered_preview(task)?;
@@ -296,6 +316,11 @@ pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
             let mut row = main_row(task, None, false)?;
             row["report"] = Value::Null;
             rows.push(row);
+        }
+        if topics && let Some(row) = rows.last_mut() {
+            row["kind"] = json!("task chat");
+            row["chatId"] = json!(task.id);
+            row["from"] = json!(task.origin_chat.as_deref().unwrap_or("main"));
         }
         if db.watches.later(task)
             && !task_meta::is_ended_status(&task.status)

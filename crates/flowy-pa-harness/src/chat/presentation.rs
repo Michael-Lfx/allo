@@ -33,8 +33,16 @@ impl Store {
         &self,
         item: &Presentation,
     ) -> Outcome<()> {
-        self.db.execute("INSERT INTO presentation_attempt(turn,call,message) VALUES(?,?,?)",
-            params![item.turn,item.tool_use_id,item.message_id]).map_err(err)?;
+        // An unknown presentation blocks every further card in the turn,
+        // including retries with a fresh tool id or altered fallback text.
+        let n=self.db.execute("INSERT INTO presentation_attempt(turn,call,message)
+          SELECT ?1,?2,?3 WHERE NOT EXISTS (
+             SELECT 1 FROM presentation_attempt p LEFT JOIN chat_message m ON m.id=p.message
+             WHERE p.turn=?1 AND m.id IS NULL)",
+          params![item.turn,item.tool_use_id,item.message_id]).map_err(err)?;
+        if n != 1 {
+            return Err("unconfirmed presentation".into());
+        }
         self.private_changes.set(self.private_changes.get() + 1);
         Ok(())
     }

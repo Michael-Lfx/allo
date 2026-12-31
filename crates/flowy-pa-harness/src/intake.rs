@@ -378,16 +378,48 @@ impl Harness {
         input: Input,
         uploads: &[UploadBinding],
     ) -> Result<Receipt, InputError> {
+        self.submit_in("main", input, uploads)
+    }
+
+    pub fn topic_submit(
+        &self,
+        chat: &str,
+        input: Input,
+    ) -> Result<Receipt, InputError> {
+        if chat == "main"
+            || !self.inner.topic_active()
+            || input.task_id.is_some()
+            || !input.upload_ids.is_empty()
+        {
+            return Err(InputError::InvalidInput);
+        }
+        self.submit_in(chat, input, &[])
+    }
+
+    fn submit_in(
+        &self,
+        chat: &str,
+        input: Input,
+        uploads: &[UploadBinding],
+    ) -> Result<Receipt, InputError> {
         let key = &input.input_id;
         validate_key(key)?;
         let mut db = self.inner.store().map_err(|_| InputError::Unconfirmed)?;
+        let owner = input
+            .task_id
+            .as_deref()
+            .and_then(|task| db.task(task).ok())
+            .and_then(|t| t.origin_chat);
+        let chat = owner.as_deref().unwrap_or(chat);
         if let Some(saved) =
             db.message(key).map_err(|_| InputError::Unconfirmed)?
         {
             if !saved.is_input() {
                 return Err(InputError::InvalidInput);
             }
-            if !input.matches(&saved, uploads) {
+            if !input.matches(&saved, uploads)
+                || db.chat_of(key).map_err(|_| InputError::Unconfirmed)? != chat
+            {
                 return Err(InputError::Conflict);
             }
             return Receipt::lookup(&db, &saved);
@@ -396,6 +428,9 @@ impl Harness {
             return Err(InputError::InvalidInput);
         }
         input.validate(uploads)?;
+        if chat != "main" && db.topic(chat).ok().is_none_or(|t| t.archived) {
+            return Err(InputError::NotFound);
+        }
         let approval =
             (input.kind == InputKind::Approve).then(|| input.clone());
         let mut msg = Message::input(input, uploads);
@@ -506,7 +541,12 @@ impl Harness {
                             if !saved.is_input() {
                                 return Err(InputError::InvalidInput);
                             }
-                            if !approval.matches(&saved, uploads) {
+                            if !approval.matches(&saved, uploads)
+                                || db
+                                    .chat_of(&saved.id)
+                                    .map_err(|_| InputError::Unconfirmed)?
+                                    != chat
+                            {
                                 return Err(InputError::Conflict);
                             }
                             return Receipt::lookup(&db, &saved);
@@ -540,7 +580,13 @@ impl Harness {
             if msg.kind != InputKind::Message {
                 msg.control_revision = Some(task.revision);
             }
-            db.accept(&msg, uploads, Some(&task))?;
+            if task.origin_chat.as_deref().unwrap_or("main") != chat
+                || (chat != "main"
+                    && db.topic(chat).ok().is_none_or(|t| t.archived))
+            {
+                return Err(InputError::NotFound);
+            }
+            db.accept_in(&msg, uploads, Some(&task), chat)?;
             receipt.link(
                 &task,
                 task.revision,
@@ -556,7 +602,7 @@ impl Harness {
             }
             return Ok(receipt);
         }
-        db.accept(&msg, uploads, None)?;
+        db.accept_in(&msg, uploads, None, chat)?;
         if let Err(SendError(concierge::Turn::User(mut input))) = self
             .inner
             .incoming

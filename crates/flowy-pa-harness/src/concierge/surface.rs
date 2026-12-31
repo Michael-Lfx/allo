@@ -115,6 +115,10 @@ pub(super) fn tools(
                     match handle(&weak, &e, (&input, &turn), name, call, &args)
                     {
                         Ok(v) => v.to_string(),
+                        Err(UNKNOWN) => {
+                            json!({"status":"unknown","reason":UNKNOWN})
+                                .to_string()
+                        }
                         Err(why) => {
                             json!({"applied":false,"reason":why}).to_string()
                         }
@@ -142,7 +146,7 @@ pub(super) fn tools(
     add(
         "show_card",
         "Present structured facts as a display-only card with matching plain text. ui.components is a flat array of unique ids starting at root. Use Text(text), Row, Column or List(children by id), Stat(label,value), Chart(kind bar, points), Image(url https) or Progress(value). No binding, input controls or events. If unavailable use say. Do not repeat a shown card.",
-        json!({"type":"object","required":["ui","text"],"additionalProperties":false,"properties":{"ui":{"type":"object","required":["components"],"properties":{"components":{"type":"array","items":{"type":"object"}}}},"text":{"type":"string","maxLength":2000}}}),
+        json!({"type":"object","required":["ui","text"],"additionalProperties":false,"properties":{"ui":{"type":"object","required":["components"],"properties":{"components":{"type":"array","items":{"type":"object"}}}},"text":{"type":"string"}}}),
     );
     tools
 }
@@ -274,6 +278,8 @@ fn handle(
     current()?
         .post_presentation(&item, &reply)
         .map_err(|_| UNKNOWN)?;
+    *effects.displayed.lock().map_err(|_| UNKNOWN)? =
+        Some(text.trim().to_owned());
     effects.spoken.store(true, Ordering::Release);
     Ok(
         json!({"sent":"Shown. Do not repeat the card or assume a service connected.","messageId":reply.id}),
@@ -285,6 +291,13 @@ mod tests {
     use super::*;
     use crate::{ChatSurface, ConnectionState::*, Connector, Harness};
     use std::sync::atomic::AtomicUsize;
+    #[test]
+    fn reaction_alone_cannot_close_a_web_lookup() {
+        let e = Effects::default();
+        e.reacted.store(true, Ordering::Release);
+        e.web.lock().unwrap().used = true;
+        assert!(!e.responded());
+    }
     fn fixture(path: &std::path::Path) -> Harness {
         Harness::open(
             path,
@@ -354,11 +367,24 @@ mod tests {
         assert!(!e.responded());
         assert!(h.message_presentation(&key).unwrap().is_none());
         let card = json!({"ui":{"components":[{"component":"Stat","id":"root","label":"items","value":3}]},"text":"items 3"});
-        for _ in 0..2 {
-            assert!(call("show_card", "stale", card.clone()).is_err())
+        let first = h.submit("展示另一张").unwrap();
+        let mut m = h.inner.store().unwrap().message(&first).unwrap().unwrap();
+        h.inner.store().unwrap().start_main(&mut m).unwrap();
+        for id in ["stale", "stale", "different"] {
+            assert_eq!(
+                handle(
+                    &weak,
+                    &Effects::default(),
+                    (&first, m.turn_id.as_deref().unwrap()),
+                    "show_card",
+                    id,
+                    &card
+                ),
+                Err(UNKNOWN)
+            )
         }
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert_eq!(h.snapshot().unwrap().messages.len(), 1);
+        assert_eq!(h.snapshot().unwrap().messages.len(), 2);
         assert!(!e.responded());
         let kind = json!({"kind":"Gmail"});
         assert_eq!(
@@ -377,6 +403,15 @@ mod tests {
                 .unwrap()["service"],
             "google"
         );
+        let duplicate = super::super::main_action(
+            &weak,
+            &key,
+            "say",
+            json!({"text":"Connect Mail"}),
+            &e,
+        )
+        .unwrap();
+        assert!(duplicate.contains("already_displayed"));
         let ok = handle(
             &weak,
             &Effects::default(),
@@ -394,6 +429,6 @@ mod tests {
             call("react", "late", json!({"message_id":msg,"emoji":"👍"}))
                 .is_err()
         );
-        assert_eq!(h.snapshot().unwrap().messages.len(), 3);
+        assert_eq!(h.snapshot().unwrap().messages.len(), 4);
     }
 }
