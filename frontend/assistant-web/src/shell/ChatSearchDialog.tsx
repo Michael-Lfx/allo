@@ -267,9 +267,14 @@ export function ChatSearchDialog({
             )}
           </>
         )}
-        <CommandList className="min-h-0 max-h-[55vh] px-2 pb-2 sm:max-h-96">
+        {/* Keep both PA headings with their scrolling groups. In Rome the
+            initial heading sits above the list and does not consume row space. */}
+        <CommandList className={query.trim()
+          ? "min-h-0 max-h-[55vh] px-2 pb-2 sm:max-h-96"
+          : "min-h-0 max-h-[calc(55vh+2rem)] px-2 pb-2 sm:max-h-[26rem]"
+        }>
           {tab !== "tasks" && pageItems.length > 0 && (
-            <CommandGroup className="px-0" heading={t("recentChats.searchPagesGroup")}>{pageItems}</CommandGroup>
+            <CommandGroup className={query.trim() ? "px-0" : "px-0 pt-2"} heading={t("recentChats.searchPagesGroup")}>{pageItems}</CommandGroup>
           )}
           {tab !== "pages" && taskItems.length > 0 && (
             <CommandGroup className="px-0" heading={t("recentChats.searchTasksGroup")}>{taskItems}</CommandGroup>

@@ -79,7 +79,20 @@ for(const early of [true,false]){
      await search.waitFor();
      const results=page.locator('[role="dialog"]');
      assert.deepEqual(await results.locator("[cmdk-group-heading]").allTextContents(),["页面","任务"]);
+     await page.evaluate(()=>document.fonts.ready);
+     const metrics=await results.evaluate(dialog=>{
+       const box=selector=>dialog.querySelector(selector).getBoundingClientRect();
+       const bottom=box("[data-slot=command-input-wrapper]").bottom;
+       const list=dialog.querySelector("[cmdk-list]");
+       return {gap:box("[cmdk-item]").top-bottom,offset:list.getBoundingClientRect().top-bottom,
+         height:list.clientHeight,content:list.scrollHeight,limit:innerHeight*.55};
+     });
+     assert.ok(Math.abs(metrics.gap-32)<1,JSON.stringify(metrics));
+     if(early)assert.ok(metrics.offset>=0 && metrics.content>metrics.limit &&
+       Math.abs(metrics.height-metrics.gap-metrics.limit)<=1,JSON.stringify(metrics));
      await search.fill("用量");
+     if(early)assert.ok(await results.locator("[cmdk-list]").evaluate(list=>
+       Math.abs(parseFloat(getComputedStyle(list).maxHeight)-innerHeight*.55)<1));
      await page.locator('[role="option"]').first().waitFor();
      assert.deepEqual(await results.locator("mark").allTextContents(),["用量"]);
      assert.equal(await results.getByRole("radio").count(),3);
@@ -251,7 +264,11 @@ function simulatedPort(){
       case "pa_login_begin":reply.data=data("L1");break;
       case "pa_login_finish":session=data("L2");stored=true;reply.data=session;break;
       case "pa_messages_get":reply.data={items:[],nextCursor:null};break;
-      case "pa_snapshot_get":reply.data=shell ? data("H1") : {seq:"1",mainChatId:"main",tasks:[],nextCursor:null};break;
+      case "pa_snapshot_get":
+        reply.data=shell ? data("H1") : {seq:"1",mainChatId:"main",tasks:[],nextCursor:null};
+        if(shell)for(let i=0;i<20;i++)
+          reply.data.tasks.push({...reply.data.tasks[0],taskId:"history-"+i,title:"历史 "+i});
+        break;
       case "pa_capabilities_get":reply.data={...data("M1"),taskId:body.taskId};break;
       case "pa_usage_get":reply.data=data("U1");break;
       case "pa_logout":

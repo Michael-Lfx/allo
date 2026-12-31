@@ -94,18 +94,22 @@ try {
     const overlay = document.querySelector("[data-drop-overlay]");
     const form = document.querySelector("#root form[data-chat-composer-box]");
     const overlayVisibleAfterChildCross = !!overlay;
-    const overlayZ = overlay ? Number(getComputedStyle(overlay).zIndex) : 0;
+    const overlayStyle = overlay && getComputedStyle(overlay);
+    const overlayZ = overlayStyle ? Number(overlayStyle.zIndex) : 0;
+    const backdropFilter = overlayStyle?.backdropFilter;
     const formZ = Number(getComputedStyle(form).zIndex);
     const dropTarget = window.files.dropTarget;
     textarea.dispatchEvent(fileDrag("drop"));
     await paint();
     const overlayAfterDrop = !!document.querySelector("[data-drop-overlay]");
-    return { onTextDrag, overlayVisibleAfterChildCross, overlayZ, formZ, dropTarget, overlayAfterDrop };
+    return { onTextDrag, overlayVisibleAfterChildCross, overlayZ, backdropFilter, formZ, dropTarget, overlayAfterDrop };
   });
   console.log("Drop overlay result:", dropResult);
   assert.equal(dropResult.onTextDrag, false, "non-file drag must not show drop overlay");
   assert.equal(dropResult.overlayVisibleAfterChildCross, true, "crossing into child must not dismiss drop overlay");
   assert.ok(dropResult.overlayZ > dropResult.formZ, `drop overlay z-index (${dropResult.overlayZ}) must exceed form (${dropResult.formZ})`);
+  assert.equal(dropResult.overlayZ, 30, "match Rome Chat drop overlay stacking order");
+  assert.equal(dropResult.backdropFilter, "none", "keep the composer clear behind the drop overlay");
   assert.equal(dropResult.dropTarget, null);
   assert.equal(dropResult.overlayAfterDrop, false, "drop must dismiss overlay");
 

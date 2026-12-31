@@ -779,7 +779,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/FileView.tsx",
     "target": "frontend/assistant-web/src/files/FileView.tsx",
-    "changes": "Remove path operations and editor. Show exact revision or scoped error. Use FileDetail inside existing dialog.",
+    "changes": "Remove path operations and editor. Show exact revision or scoped error. Use FileDetail inside existing dialog with the kit header spacing and file-specific scrolling.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -811,7 +811,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/DropOverlay.tsx",
     "target": "frontend/assistant-web/src/files/DropOverlay.tsx",
-    "changes": "Display host selection hint without paths.",
+    "changes": "Use chat overlay colors and stacking within the active composer, without native paths.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -851,7 +851,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx",
-    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only. Reuse table, chart legend, skeleton and percentage bars.",
+    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only. Reuse table, numeric cell alignment, segmented metric switch, legend, pending-period placeholders and percentage bars.",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
   },
@@ -1075,7 +1075,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/ChatSearchDialog.tsx",
     "target": "frontend/assistant-web/src/shell/ChatSearchDialog.tsx",
-    "changes": "Original Command and keyboard navigation over PA routes and authorized task titles; no upstream service or message writes",
+    "changes": "Original Command and keyboard navigation over PA routes and authorized task titles. Reserve initial heading space within the grouped list. No upstream service or message writes.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },

@@ -177,11 +177,13 @@ P6 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): alig
 
 ### 5.1 最新回归与剩余工作
 
+**逐态视觉复查** 见[差异与验证记录](ROME-REBUILD.md#逐态视觉复查)。本轮修正默认搜索、文件预览、聊天拖放和用量展示，提交标题为 `fix(frontend): align Rome search, file preview, drop overlay and usage visuals (#881)`。旧记录中 144 对仅表示尺寸相同，独立任务页与快捷浮层的误配已拆开，项目用量与个人消费分开核查。保留单侧状态、业务差异及正式入口缺口，未签收整页一致。
+
 [全量复跑记录](ROME-REBUILD.md#全量复跑与验收差距)对应代码提交 `9dfa08b55`。P0 扫描 10/10，前端单测 224 通过、0 失败、2 项 Rust 联测跳过。迁移批次 0–6、类型检查、正式及预览构建通过，DOM 224/224，BP07 长历史焦点复验 2/2。此前中断的矩阵已完整重跑。
 
 本次文档提交的 [Commit subject](ROME-REBUILD.md#提交索引) 为 `docs(frontend): record Rome migration regression results and remaining acceptance work (#881)`。
 
-补验提交 `test(frontend): verify Rome message bindings and record desktop regression evidence (#881)`。仅修改测试和记录，产品代码仍对应 `9dfa08b55`。详见[补验结果](ROME-REBUILD.md#p6-补验结果)。
+补验提交 `test(frontend): verify Rome message bindings and record desktop regression evidence (#881)`。该次仅修改测试和记录，当时产品代码对应 `9dfa08b55`。详见[补验结果](ROME-REBUILD.md#p6-补验结果)。
 
 | 验收项 | 本轮结果与边界 |
 |---|---|

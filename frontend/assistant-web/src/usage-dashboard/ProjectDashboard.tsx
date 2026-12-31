@@ -1,7 +1,7 @@
 import {useContext,useEffect,useId,useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
-import {Button, Skeleton, Table, TableBody, TableRow, TableHeader, TableCell, TableHead} from "@flowy/design-system";
+import {Button, SegmentedControl, Skeleton, Table, TableBody, TableRow, TableHeader, TableCell, TableHead} from "@flowy/design-system";
 import {BarChart,Bar,Cell,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import type {SessionController} from "../assistant-api/session";
 import {DetailContext,useUsageDetail,full,type Period,type Usage} from "./model";
@@ -24,6 +24,14 @@ const axisNumberFormat = new Intl.NumberFormat("en", {
   maximumSignificantDigits: 3,
   notation: "compact",
 });
+
+// Keep all PA columns scrollable, including the breakdown on narrow screens.
+const providerCellClassName = "h-11 border-t border-border px-2 py-0 align-middle";
+const providerRowLabelClassName = providerCellClassName + " text-left text-ui font-normal text-foreground";
+const providerNumericCellClassName =
+  providerCellClassName + " text-right font-mono tabular-nums whitespace-nowrap text-foreground";
+const providerHeaderCellClassName =
+  "h-8 px-2 align-middle text-aux font-normal whitespace-nowrap text-muted-foreground";
 
 const AUXILIARY_CHART_TEXT = {
   fill: "var(--subtle-foreground)",
@@ -101,7 +109,10 @@ export function ProjectDashboard({app}:{app:SessionController}) {
       .map((point,i)=>({...point,state:values[i].state}));
   const parts=data?shares(data.sources.map(s=>full(s.spent)),data.complete):null;
 
-  const empty=<p className="text-ui text-subtle-foreground">{t("empty")}</p>;
+  const loading=remote && !selected;
+  const fallback=loading
+    ? <Skeleton data-usage-placeholder="" aria-hidden="true" className="h-12 w-full shrink-0" />
+    : <p className="text-ui text-subtle-foreground">{t("empty")}</p>;
   return <section className={"usage-dashboard "+dashboardClassName}>
     <div className={dashboardBodyClassName}>
       <header className={heroClassName+" flex-wrap justify-between"}>
@@ -112,7 +123,7 @@ export function ProjectDashboard({app}:{app:SessionController}) {
               onClick={()=>setPeriod(key)}>{t(key)}</Button>)}
         </div>}
       </header>
-      {remote && !selected && (
+      {loading && (
         <div data-usage-loading className="flex shrink-0 items-center gap-3">
           <progress className="sr-only" aria-label={t("period")}/>
           <Skeleton className="size-9 shrink-0" />
@@ -132,9 +143,14 @@ export function ProjectDashboard({app}:{app:SessionController}) {
               <div className={sectionSubtitleClassName}>{t(metric==="spent"?"charged":"called")} · {timeZone??"—"}
                 {days.length>0 && <div>{days[0].day} – {days[days.length-1].day}</div>}</div>
             </div>
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("trend")}>
-              {(["spent","tokens"] as const).map(key=><Button key={key} size="sm" variant="outline"
-                aria-pressed={metric===key} onClick={()=>setMetric(key)}>{t(key)}</Button>)}
+            <div className="max-w-full overflow-x-auto" role="group" aria-label={t("trend")}>
+              <SegmentedControl<"spent" | "tokens">
+                size="sm"
+                aria-label={t("trend")}
+                value={metric}
+                onValueChange={setMetric}
+                options={(["spent","tokens"] as const).map(key=>({value:key,label:t(key)}))}
+              />
             </div>
           </header>
           {points.some(p=>p.y!==null) && (
@@ -172,37 +188,40 @@ export function ProjectDashboard({app}:{app:SessionController}) {
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
-          </div>:empty}
+          </div>:loading
+            ? <Skeleton data-usage-placeholder="" aria-hidden="true" className="min-h-[120px] flex-1" />
+            : fallback}
         </section>
       </div>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("sources")}</h2>
         {data?.sources.length?<div className="usage-scroll"><Table>
-          <TableHeader><TableRow>{["source","input","output","cached","tokens","spent",...(parts?["share"]:[])].map(k=>
-            <TableHead key={k}>{t(k)}</TableHead>)}</TableRow></TableHeader>
+          <TableHeader><TableRow>{["source","input","output","cached","tokens","spent",...(parts?["share"]:[])].map((key,i)=>
+            <TableHead key={key} scope="col" className={providerHeaderCellClassName+(i?" text-right":" text-left")}>{t(key)}</TableHead>)}</TableRow></TableHeader>
           <TableBody>{data.sources.map((s,i)=>{
             const f=figures(full(s.inputTokens),full(s.outputTokens),full(s.cachedTokens));
-            return <TableRow key={s.source}><TableCell>{t(s.source)}</TableCell>
-              {[f.input,f.output,f.cached,f.tokens,full(s.spent)].map((v,j)=><TableCell key={j}>{v??"—"}</TableCell>)}
-              {parts && <TableCell><ShareBar value={parts[i]}/></TableCell>}</TableRow>;
+            return <TableRow key={s.source}><TableHead scope="row" className={providerRowLabelClassName}>{t(s.source)}</TableHead>
+              {[f.input,f.output,f.cached,f.tokens,full(s.spent)].map((v,j)=><TableCell className={providerNumericCellClassName} key={j}>{v??"—"}</TableCell>)}
+              {parts && <TableCell className={providerNumericCellClassName}><ShareBar value={parts[i]}/></TableCell>}</TableRow>;
           })}</TableBody>
-        </Table></div>:empty}
+        </Table></div>:fallback}
       </section>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("local")}</h2>
         {tasks?<div className="usage-scroll">
           <Table>
             <caption className="text-left text-aux text-subtle-foreground">{t("called")}</caption>
-            <TableHeader><TableRow>{["task","calls","spent","share"].map(key=><TableHead key={key}>{t(key)}</TableHead>)}</TableRow></TableHeader>
+            <TableHeader><TableRow>{["task","calls","spent","share"].map((key,i)=>
+              <TableHead key={key} scope="col" className={providerHeaderCellClassName+(i?" text-right":" text-left")}>{t(key)}</TableHead>)}</TableRow></TableHeader>
             <TableBody>{[...tasks.items,{...tasks.unassigned,taskId:null,sharePercent:null}].map(row=>{
               const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
               return <TableRow key={JSON.stringify(row.taskId)}>
-                <TableHead scope="row">{task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
+                <TableHead scope="row" className={providerRowLabelClassName}>{task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
                   {task.title} · {task.taskId}</Button>:row.taskId??t("other")}</TableHead>
-                {[row.calls,row.spent].map(({state,value},i)=><TableCell key={i}>
+                {[row.calls,row.spent].map(({state,value},i)=><TableCell className={providerNumericCellClassName} key={i}>
                   {value??t("unknown")}{state==="partial" && " · "+t("partial")}
                 </TableCell>)}
-                <TableCell>{row.sharePercent===null?"—":<ShareBar value={row.sharePercent+"%"}/>}</TableCell>
+                <TableCell className={providerNumericCellClassName}>{row.sharePercent===null?"—":<ShareBar value={row.sharePercent+"%"}/>}</TableCell>
               </TableRow>;
             })}</TableBody>
           </Table>
@@ -212,7 +231,7 @@ export function ProjectDashboard({app}:{app:SessionController}) {
             {task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
               {task.title} · {task.taskId}</Button>:t("other")} <span>{row.spent??"—"}</span>
           </div>;
-        }):empty}
+        }):fallback}
       </section>
     </div>
   </section>;

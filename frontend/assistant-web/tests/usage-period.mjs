@@ -18,11 +18,13 @@ try {
   await page.addScriptTag({content:bundle[0].output[0].code});
   const balance=page.locator(".usage-cards output");
   const spent=page.locator(".usage-cards strong").first();
+  const placeholders=page.locator("[data-usage-placeholder]");
   const done=()=>page.locator("progress").waitFor({state:"detached"});
   await page.evaluate(()=>usage.login("A","111"));
   await page.getByRole("button",{name:"Last 14 days"}).click();
   await page.locator("progress").waitFor();
   assert.equal(await page.locator("[data-usage-loading]").count(), 1);
+  assert.ok(await placeholders.count()>0,"Expected usage placeholders during loading");
   await page.evaluate(()=>usage.login("B","222"));
   await page.evaluate(()=>usage.details("A"));
   await page.evaluate(()=>usage.reply("A","days14","333","444","2026-04-03T02:00:00Z"));
@@ -32,6 +34,7 @@ try {
   console.log("UC04: discarded account A response while B was loading");
   await page.evaluate(()=>usage.reply("B","days14","555","12","2026-04-02T09:00:00+08:00"));
   await done();
+  assert.equal(await placeholders.count(),0);
   assert.equal(await spent.innerText(),"12");
   assert.equal(await balance.innerText(),"222","UC05: older period data cannot replace current balance");
   assert.equal(await page.getByText(/Draft/).count(),0);

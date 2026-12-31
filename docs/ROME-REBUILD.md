@@ -6,6 +6,7 @@
 
 | 阶段 | Commit subject | 范围 |
 |---|---|---|
+| 逐态视觉复查 | `fix(frontend): align Rome search, file preview, drop overlay and usage visuals (#881)` | 搜索、预览、拖放、趋势及表格，修正截图配对 |
 | P0 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | v3 主计划、基线、源码和依赖清单、扫描工具与任务数量回归 |
 | P1 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | 公共组件、依赖、双主题、双语与 Markdown 配色 |
 | P2 | `feat(frontend): align Rome quick task popover and preserve all PA tasks (#881)` | 快捷任务弹窗、八态图标、全部任务保序与 BP01 回归 |
@@ -296,7 +297,7 @@ Windows 本机 WebView2 159.0.4402.78，以独立 WinForms 窗口、临时用户
 
 ### 六维对照与例外
 
-源码和业务沿用上表 W09、逐文件清单与各阶段反例。结构、视觉、交互、适配按下表复核。独立 Rome 仍为基线 SHA，沿用 P0 回环隔离。新增 `rome-refs/records.json` 120 张，`confirmed.json` 记录其中 48 张文件正文及网络错误等待就绪后重拍。加上 P0 登录 24 张，`rome-win/index.json` 索引 144 对同环境同尺寸图片。每场景为 Ember/Slate × 明暗 × 中英 × 三尺寸。截图配对仅核对维度，不表示逐像素相同。
+源码和业务沿用上表 W09、逐文件清单与各阶段反例。结构、视觉、交互、适配按下表复核。独立 Rome 仍为基线 SHA，沿用 P0 回环隔离。新增 `rome-refs/records.json` 120 张，`confirmed.json` 记录其中 48 张文件正文及网络错误等待就绪后重拍。加上 P0 登录 24 张，`rome-win/index.json` 原索引收录 144 对同环境同尺寸图片，后续发现入口和统计范围误配，见[逐态视觉复查](#逐态视觉复查)。每场景为 Ember/Slate × 明暗 × 中英 × 三尺寸。截图配对仅核对维度，不表示逐像素相同。
 
 PA 在 `rome-win/verified/` 复跑 144 张，检查主题、语言、字体、根节点与主要容器溢出、请求及写入。首次脚本漏计登录，实际 144 张却断言 120，保留 pairs.log，修正计数后 verified.log 到 144。另拍两日趋势 24 张，见 trend0.log、trend1.log 与 trend/。交互对照见 `rome-refs/interaction-1440.webm`、`interaction-1024.webm` 与 `rome-win/{ember-light-zh-CN,slate-light-en}-1024.webm`、clip.log（18 次视图检查）。Rome 1024 文件切换点击超时，录像用直接导航，1440 完成切换。PA 录像包含 Esc 回焦、选任务、搜索、留稿、阅读与设置。
 
@@ -310,3 +311,51 @@ PA 在 `rome-win/verified/` 复跑 144 张，检查主题、语言、字体、�
 | P1 用量残差 | `visual-check/pairs.tsv`、usage.txt、`rome-win/clip.log`。Slate 浅色英文 1024 的 21 点在 P1 复拍与 P56 均比 P0 各通道低 1。坐标位于卡片圆角边缘，未发现由此造成的布局位移。P56 相对 P1 另有 51,436 点改变，包含 P6 布局改造。保留微差记录，不以调色抵消或宣称归零 |
 
 本轮覆盖上述可比输入，未逐态复现两端全部业务数据、原生操作或像素一致性。正式入口、合入和非作者复核按本轮安排另计。
+
+## 逐态视觉复查
+
+本轮沿用 #881 独立参考版本 `7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b` 与 PA 隔离预览。对照范围取自 v3 §8.2，逐文件映射见 [清单](ROME-REBUILD.tsv) 和 [W09](../frontend/provenance/README.md)。本节更正上轮索引。环境相同只说明可并排看图，业务输入、展示范围和实际操作另核。
+
+### 同输入修复与复验
+
+| Rome 源 → PA 目标 | 原因和修复 | 本机反例及复验（路径相对 .scratch） |
+|---|---|---|
+| ChatSearchDialog → shell/ChatSearchDialog | PA 初始列表把标题放进滚动组，第一行提前 4 px，长列表少 32 px。恢复标题留白和默认列表总高度，查询后仍按原上限滚动 | visual-red/search-red.log 首行间隔 28 px。identity.mjs 加长列表验证 32 px。360 宽英文浅色抽查，双方框顶 80、首行 169、框底 610 px |
+| FileDetail → files/FileView、workspace.css | 旧设置弹窗选择器给阅读器叠加了内边距和段落外边距。去掉旧覆盖，保留只读内容、长文件名截断、版本、副标题与关闭 | visual-red/preview-red2.log、preview-green.log。1440、360 宽头部 87→56 px，标题 18→14 px、字重 500→400，弹窗内边距 24→0 px。matrix.mjs 固化断言 |
+| ProjectDashboard → usage-dashboard/ProjectDashboard、workspace.css | 趋势的两个描边按钮缺少可辨选中态，改用小号 SegmentedControl。旧通用表格规则覆盖列对齐和间距，来源表、任务表改为首列左对齐、数值右对齐和等宽数字 | visual-red/preview-red2.log、task-red.log 和对应 green 日志。分段项 0→2，matrix.mjs 验证选中项切换。表头 40→32 px，数据行 43 或 55→44 px，横向内边距 9.6→8 px。窄窗可横滚查看所有列 |
+| Chat.tsx 拖放区、file-browser/DropOverlay → files/DropOverlay | 输入区沿用了文件浏览器的白底阴影。改用聊天区虚线、提示色、字号与层级。PA 拖放监听绑定到具体输入区，提示范围随当前接收区，避免指示不接收文件的位置 | visual-next/drop-red.log、drop-green.log。层级 20→30，移除 12 px 模糊。composer-routing.mjs 复验跨子元素、非文件、禁用和放下清除。三宽新图见 visual-next/drag-over |
+| ProjectDashboard → 周期等待 | usage-loading 参考为完整项目骨架。PA 请求期间曾同时出现加载提示和空结果，改为未返回且无内容的区域显示骨架，已返回的明细和可核实余额仍可见 | usage-placeholder-red.log、usage-placeholder-green.log。usage-period.mjs 验等待时存在占位、返回后移除，跨账号复验 UC04、UC05、V10 |
+
+### 分页状态与裁决
+
+| 页面及源、目标组件 | 对照内容、差异及保留项 |
+|---|---|
+| LoginPage → 登录页 | login、login-busy、login-error、login-short。PA 邮箱验证码分步输入，Rome 用户名和密码同屏。英文窄窗默认表单少一行，居中后首项下移约 36 px。440 高语言入口可见。short 另有 PA 320 高短窗，单列 |
+| SettingsDialog → 设置 | settings 比较弹窗边框和遮罩。PA 仅有现行外观、语言等选项。切换语言、主题及关闭回焦由 settings-dialog 和 BP07 验证，不按空白通用页作像素结论 |
+| PageShell、RecentChats → 外壳与导航 | main-chat、drawer 比较顶栏、抽屉和遮罩。profile 底边对齐，PA 宽触发器已有账号名，缺少套餐时不重复显示标题，保留设置和退出。PA 入口随可用应用变化，未补项目或外部入口。peek、drag、phone-tasks 是侧栏探出、分栏拖动和移动任务入口的 PA 证据 |
+| ChatSearchDialog → 搜索 | search、search-match、search-keyboard。默认近期对话与页面加任务分组不同。Lisbon 在 PA 只有一个匹配，另用 the 命中三项，16 组验证上下键唯一选中 1→2→1、Esc 还焦、零写入，见 visual-keys/run.log。empty 两边均无结果，文案行数不同。other-tab 分别选 Apps 和页面，空分类提示位置一致。match 为早期不同查询 |
+| ConciergeEmptyState、MessageRow → ConciergeGroup、MessageList | chat-empty 的 Rome 参考是 /chat/new，新会话问候居中。PA 主聊沿用 ConciergeEmptyState 靠近输入区。long-chat、code 比较正文、围栏、行号和高亮。上游普通对话有头像和工具栏，PA 主聊没有。仅取 code-visible，排除已滚到提问处的 code 及误拍空页的 running。receiving、folded、outage、unknown 与历史前插按 PA 流式、折叠、断连及滚动行为核查 |
+| ConciergeComposer → ChatComposer | draft、multiline、attachment、drag-over、drop。360 宽三行输入与附件框底部对齐。Rome 预览文件文本，PA 提示解析状态。DOM drop 后无附件，模拟宿主选择后才出现 notes.txt。interrupted 及异常留稿按 composer-routing 验证。未实测原生文件投递 |
+| QuickTaskList、TaskList → 快捷任务 | quick-empty、quick-tasks 对应空列表和六个同标题项目。旧 all-tasks 下的 PA 图片实际为快捷浮层，改配 P0/quick-tasks。桌面浮层随触发器位置变化，缺少全部任务页脚和成果入口。quick-long、任务红点与选择另据 BP01。独立全部任务页面与 quick-outputs 按 G002、G003 单列 |
+| QuestionCard、ApprovalCard、SettledCard → TaskChatCard | question、approval 仅比组件。Rome 支持多题、外发对象和审批详情，PA 只展示已有问题、版本及可选动作。execution、paused、settled、expanded、stale、unconfirmed 在 PA 独立验卡片，24 环境各 8 态，见 visual-next/cards.log。已回执卡片不等于任务终态。任务切换与标签保活另见 split-pane、journey。Rome task-error 是模型额度提示，不配 PA 未确认错误 |
+| FileDetail、files-pane → FileView、资料库 | file 核对 trip-plan.md 两条正文。Rome 为项目编辑页，PA 保留只读弹窗。library、list、grid、resized、notes.txt、photo.png、missing、offline 分列。HTML 继续执行 CSP、无脚本和外链限制，原件与版本按 BP03、LIB01 核验。未将项目文件树冒充 PA 资料库 |
+| ProjectDashboard → 个人用量 | dashboard-error 的项目接口 503 和 PA 金额未知、dashboard-fixture 的项目统计与个人统计分别标记输入不同。usage-empty 使用 Rome 空数组和 PA 零值夹具，PA 缺失项仍标为待核实。相同两日 60、90 Token 仅比趋势。usage、usage-partial、周期切换按 PA 权威数据验算。保留 P1 圆角边缘 21 点微差 |
+
+### 复跑与证据边界
+
+首次全量日志 visual-red/migration.log 止于分栏测试，未计通过。独立测试代理重跑 `bun run test:migration`，见 visual-red/migration-recheck.log。批次 0–6 通过，前端单测 224 通过、2 跳过、0 失败，DOM 224/224。两项 Rust 宿主用例沿用前次单独记录。之后调整拖放和用量加载样式，按影响范围复验。拖放单独复跑 composer-routing、来源核对和预览构建，三宽各 7 态共 21 张。最终用量改动通过类型检查、usage.test.ts 6/6、usage-period.mjs、来源检查和预览构建，usage-loading、usage-partial 各复拍 24 张，见 visual-next/usage-states.log。构建仍有 Rollup 注释和包体积警告。
+
+本机 visual-next/index.html 可按场景、环境切换两端图，index.tsv 记录相对路径、尺寸与不同像素数。Windows Chromium，标准组为 1440×900、1024×768、360×800，Ember/Slate × 明暗 × 中英，短窗及专项检查另列。PA 加载本地字体，独立参考在 Windows 有字体回退，未用替换字体抵消换行差。仅对部分截图人工查看，其余以尺寸、像素统计和专项断言为准。截图与隔离脚本留在本机，不随仓库提交。
+
+**索引共 61 个场景、1,150 行环境记录。** 双侧共 30 个场景、620 行，其中 23 个同类场景 452 行、4 个仅比组件 96 行、3 个输入或统计范围不同 72 行。以下单侧场景共 530 行，不计为双侧验收。自动化交互通过不能替代缺失的对照图。
+
+| 单侧材料 | 状态 | 缺少的对照 |
+|---|---|---|
+| Rome 3 项 | all-tasks、quick-outputs、task-error | G002、G003 与独立模型额度错误。PA 未提供对应页面或同义状态 |
+| PA 外壳和登录 5 项 | drag、peek、phone-tasks、match、short | 同样分栏操作、悬停及移动入口、历史搜索词和 320 高短窗。另有 search-match 和 440 高短窗双侧材料 |
+| PA 主聊 5 项 | folded、interrupted、outage、receiving、unknown | 同一折叠位置、失败草稿、断线、流式时序和写入结果未知的参考输入 |
+| PA 任务 8 项 | execution、expanded、paused、quick-long、settled、stale、tasks、unconfirmed | 对应任务版本、长标题、回执与执行时序。卡片快照和工作区交互分别保留 |
+| PA 文件 8 项 | grid、library、list、missing、notes.txt、offline、photo.png、resized | 对应资料库入口、文件读取拒绝、相同文件类型和双栏宽度 |
+| PA 用量 2 项 | usage、usage-partial | 与个人用量相同的统计字段、周期和部分核实标记 |
+
+另有历史前插、任务结束和标签保活、HTML 沙箱、文件版本、设置切换与关闭焦点等按交互测试记录，未取得逐帧双侧材料。G001 正式工作区、系统输入法及原生拖放仍未覆盖。按本轮安排不处理合入和非作者复核。
