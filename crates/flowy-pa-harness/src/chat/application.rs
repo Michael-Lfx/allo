@@ -248,9 +248,20 @@ impl AppStore {
     }
 }
 
+/// A single structured reply for a private application turn. The tool
+/// records only a proposal. The owner checks and commits the actual effect.
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct AppCompletion {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
 /// Built by the trusted workspace binding, never deserialized from an IPC request.
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct AppWorkRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<AppCompletion>,
     pub operation: String,
     pub owner: String,
     pub generation: String,

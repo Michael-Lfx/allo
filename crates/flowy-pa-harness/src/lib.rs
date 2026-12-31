@@ -26,8 +26,8 @@ pub use attempts::{
     AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef, TaskAttempts,
 };
 pub use chat::application::{
-    AppPublication, AppStore, AppTx, AppWork, AppWorkRequest, AppWorkState,
-    NoticeBatch,
+    AppCompletion, AppPublication, AppStore, AppTx, AppWork, AppWorkRequest,
+    AppWorkState, NoticeBatch,
 };
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use concierge::reminders::{ReminderRequest, ReminderResolver, Reminders};

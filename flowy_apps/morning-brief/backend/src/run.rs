@@ -52,6 +52,11 @@ pub struct WorkInput {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkResult {
+    Proposed {
+        task_id: String,
+        revision: u64,
+        proposal: String,
+    },
     Pending,
     Failed,
     Complete {
@@ -85,6 +90,8 @@ pub enum Step {
 
 #[derive(Serialize, Deserialize)]
 struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proposal: Option<String>,
     grant: Grant,
     period: String,
     sources: Vec<Source>,
@@ -191,6 +198,7 @@ pub fn begin(
         State::Pending
     };
     let run = Run {
+        proposal: None,
         period: op.period().into(),
         grant: grant.clone(),
         sources,
@@ -232,6 +240,32 @@ pub fn finish(
     match result {
         WorkResult::Pending => return Ok(State::Pending),
         WorkResult::Failed => run.state = State::Failed,
+        WorkResult::Proposed {
+            task_id,
+            revision,
+            proposal,
+        } => {
+            if task_id.is_empty()
+                || revision == 0
+                || !matches!(op, Operation::Daily { .. })
+            {
+                return Err("not a scheduled brief".into());
+            }
+            run.work = Some((task_id, revision));
+            run.state = match super::publication::render_proposal(
+                &key,
+                &run.sources,
+                &proposal,
+            ) {
+                Ok(Some(draft)) => {
+                    run.proposal = Some(proposal);
+                    State::Ready(draft)
+                }
+                Ok(None) => State::Silent(Silence::NoNewSources),
+                Err(_) => State::Failed,
+            };
+            invalidate_stale(rows, op, &mut run, visible)?;
+        }
         WorkResult::Complete {
             task_id,
             revision,
@@ -313,7 +347,7 @@ pub fn published(
     };
     if !valid_id(message_id)
         || draft.text != text
-        || super::render(&draft.sources)? != text
+        || !matches_draft(&key, &run, &draft.sources, text)?
     {
         return Err("notice does not match the generated brief".into());
     }
@@ -329,6 +363,9 @@ pub fn published(
         return Err("notice conflict".into());
     }
     rows.put(&code, &value)?;
+    if run.proposal.is_some() {
+        rows.put(&format!("provenance/{message_id}"), &key)?;
+    }
     for source in &brief.sources {
         rows.put(&told(source)?, message_id)?;
     }
@@ -386,6 +423,39 @@ pub fn work_for_notice(
     linked_work(rows, key, owner, Some((message_id, text)))
 }
 
+fn matches_draft(
+    key: &str,
+    run: &Run,
+    sources: &[Source],
+    text: &str,
+) -> Result<bool, String> {
+    if let Some(proposal) = &run.proposal {
+        return Ok(key.starts_with("daily/")
+            && super::publication::render_proposal(
+                key,
+                &run.sources,
+                proposal,
+            )?
+            .is_some_and(|d| d.text == text && d.sources == sources));
+    }
+    Ok(super::render(sources)? == text)
+}
+pub(super) fn matches_history(
+    rows: &dyn Records,
+    brief: &Brief,
+) -> Result<bool, String> {
+    let Some(key) = rows.get(&format!("provenance/{}", brief.message_id))?
+    else {
+        return Ok(super::render(&brief.sources)? == brief.text);
+    };
+    let Some(run) = Run::load(rows, &key)? else {
+        return Ok(false);
+    };
+    Ok(matches!(&run.state,State::Published(saved) if saved==brief)
+        && run.proposal.is_some()
+        && matches_draft(&key, &run, &brief.sources, &brief.text)?)
+}
+
 fn linked_work(
     rows: &dyn Records,
     key: &str,
@@ -421,8 +491,6 @@ fn linked_work(
     };
     let stored: Brief = serde_json::from_str(&archived)
         .map_err(|_| "invalid published brief")?;
-    Ok(
-        (stored == brief && super::render(&brief.sources)? == brief.text)
-            .then_some((task, revision)),
-    )
+    Ok((stored == brief && matches_history(rows, &brief)?)
+        .then_some((task, revision)))
 }

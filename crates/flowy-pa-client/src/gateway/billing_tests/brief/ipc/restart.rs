@@ -46,6 +46,9 @@ async fn child(boundary: &str) {
                 WorkResult::Complete {
                     task_id, revision, ..
                 } => break format!("work/{task_id}/{revision}"),
+                WorkResult::Proposed { .. } => {
+                    panic!("manual generation cannot publish proactively")
+                }
                 WorkResult::Failed => panic!("private task failed"),
                 WorkResult::Pending => sleep(Duration::from_millis(20)).await,
             }

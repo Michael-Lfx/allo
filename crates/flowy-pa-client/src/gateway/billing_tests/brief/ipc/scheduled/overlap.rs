@@ -46,7 +46,7 @@ async fn check_overlap(change: Change) {
         assert!(payload["messages"].to_string().contains(&task));
         assert_eq!(wake().await.unwrap(), Check::Pending);
         no_request(&listener);
-        scheduled = Some((socket, turn));
+        scheduled = Some((socket, turn, payload));
     }
     let mut manual_id = None;
     if change == Change::Stopped {
@@ -76,7 +76,11 @@ async fn check_overlap(change: Change) {
         assert_eq!(run().await.unwrap(), State::Pending);
         let (socket, turn, payload) = receive(&listener).await;
         assert!(payload["messages"].to_string().contains(&task));
-        assert!(scheduled.as_ref().is_none_or(|(_, other)| other != &turn));
+        assert!(
+            scheduled
+                .as_ref()
+                .is_none_or(|(_, other, _)| other != &turn)
+        );
         answer(socket, &task);
         let published = timeout(Duration::from_secs(8), async {
             loop {
@@ -93,8 +97,8 @@ async fn check_overlap(change: Change) {
         expected_notices.push((published.message_id.clone(), published.text));
         manual_id = Some(published.message_id);
     }
-    if let Some((socket, _)) = scheduled {
-        answer(socket, &task);
+    if let Some((socket, _, payload)) = scheduled {
+        propose(socket, &payload, &task);
     }
     let result = timeout(Duration::from_secs(8), async {
         loop {

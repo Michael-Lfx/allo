@@ -269,12 +269,26 @@ async fn run(
                 &turn.id,
                 Landing::Started,
             )?;
+            let mut prompt = pi::Input::from(request.input);
+            let tools = request
+                .completion
+                .map(|tool| {
+                    prompt.completion = Some(tool.name.clone());
+                    pi::tool(
+                        &tool.name,
+                        &tool.description,
+                        tool.parameters,
+                        Arc::new(|args| Ok(args.to_string())),
+                    )
+                })
+                .into_iter()
+                .collect();
             let result = pi::run(
                 model,
                 stream,
                 request.instruction,
-                request.input.into(),
-                vec![],
+                prompt,
+                tools,
                 signal.clone(),
                 format!("work/{key}/{}", task.revision),
             )

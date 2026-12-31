@@ -1309,6 +1309,7 @@ async fn application_work_stays_private_and_starts_once_while_other_tasks_run()
     }))
     .unwrap();
     let job = AppWorkRequest {
+        completion: None,
         operation: "manual/one".into(),
         owner: "owner".into(),
         generation: "one".into(),
@@ -1348,6 +1349,7 @@ async fn application_work_is_private_bounded_and_recoverable() {
     let h = open(dir.path(), FIRST, count_requests(&calls)).unwrap();
     let store = h.app_store("morning-brief").unwrap();
     let job = AppWorkRequest {
+        completion: None,
         operation: "daily/plan/2026-12-29".into(),
         owner: "test-owner".into(),
         generation: "grant-a".into(),

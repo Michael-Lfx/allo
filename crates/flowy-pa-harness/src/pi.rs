@@ -564,6 +564,7 @@ pub struct Reply {
 }
 
 pub struct Input {
+    pub(super) completion: Option<String>,
     text: String,
     history: Vec<AgentMessage>,
     steer: Option<Steer>,
@@ -674,6 +675,7 @@ impl From<String> for Input {
             text,
             history: vec![],
             steer: None,
+            completion: None,
         }
     }
 }
@@ -731,6 +733,7 @@ impl Reply {
             text: text.to_owned(),
             history: self.messages,
             steer: None,
+            completion: None,
         }
     }
 }
@@ -765,6 +768,12 @@ pub async fn run(
     let timestamp = i64::try_from(now).map_err(|error| error.to_string())?;
     let staged_summary = Arc::new(AtomicBool::new(false));
     let mut cfg = config(model, signal, session, staged_summary.clone());
+    if prompt.completion.is_some() {
+        // A private structured reply has exactly one inference. Never
+        // continue a publication attempt as a second paid conversation.
+        cfg.should_stop_after_turn =
+            Some(Arc::new(|_| Box::pin(async { true })));
+    }
     let stream = match prompt.steer {
         Some(steer) => with_steering(&mut cfg, stream, steer, timestamp),
         None => stream,
@@ -809,6 +818,51 @@ pub async fn run(
     }
     if missing_write {
         return Err("truncated write was not completed".into());
+    }
+    if let Some(name) = prompt.completion {
+        let Some(AgentMessage::ToolResult(result)) = messages.last() else {
+            return Err("missing structured reply".into());
+        };
+        if result.tool_name != name
+            || result.is_error
+            || events.calls.load(Ordering::Acquire) != 1
+        {
+            return Err("ambiguous structured reply".into());
+        }
+        let Some(AgentMessage::Assistant(reply)) = messages.iter().rev().nth(1)
+        else {
+            return Err("unbound reply".into());
+        };
+        if reply.stop_reason != StopReason::ToolUse
+            || reply.error_message.is_some()
+        {
+            return Err("incomplete structured reply".into());
+        }
+        let mut calls = reply.content.iter().filter_map(|block| {
+            if let Content::ToolCall(tool) = block {
+                Some(tool)
+            } else {
+                None
+            }
+        });
+        let tool = calls.next().ok_or("missing completion")?;
+        if calls.next().is_some()
+            || tool.id != result.tool_call_id
+            || tool.name != name
+        {
+            return Err("unexpected completion".into());
+        }
+        let text = Content::text_only(&result.content, "");
+        if serde_json::from_str::<Value>(&text).ok().as_ref()
+            != Some(&tool.arguments)
+        {
+            return Err("ambiguous reply arguments".into());
+        }
+        return Ok(Reply {
+            text,
+            staged_summary: false,
+            messages,
+        });
     }
     if events.report
         && matches!(messages.last(), Some(AgentMessage::ToolResult(t)) if !t.is_error && matches!(t.tool_name.as_str(), "say" | "chat_send"))

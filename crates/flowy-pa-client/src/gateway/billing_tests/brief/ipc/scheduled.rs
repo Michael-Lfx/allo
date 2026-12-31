@@ -78,6 +78,31 @@ pub(super) async fn payer(root: &Path) -> (Gateway, TcpListener, Value) {
     (gateway, listener, epoch)
 }
 
+fn propose(socket: std::net::TcpStream, payload: &Value, task: &str) {
+    let tools = payload["tools"]
+        .as_array()
+        .expect("a proactive run needs its publication tool");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["function"]["name"], "brief_publish");
+    let user = payload["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    let raw = user["content"]
+        .as_str()
+        .or_else(|| user["content"][0]["text"].as_str())
+        .unwrap();
+    let input: Value = serde_json::from_str(raw).unwrap();
+    let item = &input[0];
+    assert_eq!(item["id"], task);
+    assert_eq!(item["ref"], "item:1");
+    let args = json!({"text":"请查看[需要你答复的问题](item:1)。","items":[{"id":task,"fingerprint":item["fingerprint"]}]});
+    let tool = json!({"index":0,"id":"publish","type":"function","function":{"name":"brief_publish","arguments":args.to_string()}});
+    let data = json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[tool]},"finish_reason":"tool_calls"}]});
+    respond(socket, 200, &format!("data: {data}\n\ndata: [DONE]\n\n"));
+}
 async fn run_period(
     root: &Path,
     id: &str,
@@ -95,8 +120,7 @@ async fn run_period(
     let (socket, turn, payload) = receive(&listener).await;
     assert!(payload["messages"].to_string().contains(task));
     assert_eq!(tick().await.unwrap(), Check::Pending);
-    let reply = json!({"choices":[{"delta":{"content":json!([task]).to_string()},"finish_reason":"stop"}]});
-    respond(socket, 200, &format!("data: {reply}\n\ndata: [DONE]\n\n"));
+    propose(socket, &payload, task);
     let message = timeout(Duration::from_secs(6), async {
         loop {
             match tick().await.unwrap() {
@@ -197,6 +221,7 @@ async fn first_daily_trigger_uses_current_payer_after_switch_and_lost_alert() {
         assert_eq!(items[0]["messageId"], message);
         assert_eq!(items[0]["sources"][0]["taskId"], task);
         assert_eq!(items[0]["period"], "2100-03-01");
+        assert_eq!(items[0]["text"], "请查看需要你答复的问题。");
         let plans = pa
             .pa_schedules_get(request(
                 &epoch,
