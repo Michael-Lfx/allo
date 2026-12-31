@@ -3414,5 +3414,205 @@
     "changes": "Consolidated offline app store, lifecycle, keys and vault adapters",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/ConnectionDetailPage.tsx",
+    "target": "frontend/assistant-web/src/connections/ConnectionDetailPage.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/ConnectAccountPage.tsx",
+    "target": "frontend/assistant-web/src/connections/ConnectAccountPage.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/access-kept-warning.ts",
+    "target": "frontend/assistant-web/src/connections/access-kept-warning.ts",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/account-actions.tsx",
+    "target": "frontend/assistant-web/src/connections/account-actions.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/account-blocks.tsx",
+    "target": "frontend/assistant-web/src/connections/account-blocks.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/added-service.tsx",
+    "target": "frontend/assistant-web/src/connections/added-service.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/address-form.tsx",
+    "target": "frontend/assistant-web/src/connections/address-form.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/chat-rules-section.tsx",
+    "target": "frontend/assistant-web/src/connections/chat-rules-section.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/community-trust.tsx",
+    "target": "frontend/assistant-web/src/connections/community-trust.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/detail-pane.tsx",
+    "target": "frontend/assistant-web/src/connections/detail-pane.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/discord-servers.tsx",
+    "target": "frontend/assistant-web/src/connections/discord-servers.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/other-account-notice.ts",
+    "target": "frontend/assistant-web/src/connections/other-account-notice.ts",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/page-after-connect.ts",
+    "target": "frontend/assistant-web/src/connections/page-after-connect.ts",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/search-field.tsx",
+    "target": "frontend/assistant-web/src/connections/search-field.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/service-page.tsx",
+    "target": "frontend/assistant-web/src/connections/service-page.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/setting-text.tsx",
+    "target": "frontend/assistant-web/src/connections/setting-text.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/spaces.tsx",
+    "target": "frontend/assistant-web/src/connections/spaces.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/tile-connect.tsx",
+    "target": "frontend/assistant-web/src/connections/tile-connect.tsx",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/connections/use-install-step.ts",
+    "target": "frontend/assistant-web/src/connections/use-install-step.ts",
+    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/setup/setup-renderer.tsx",
+    "target": "frontend/assistant-web/src/onboard/setup-renderer.tsx",
+    "changes": "C8 1:1 source port used by C6c tile-connect and onboarding",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/setup/use-setup.ts",
+    "target": "frontend/assistant-web/src/onboard/use-setup.ts",
+    "changes": "C8 1:1 source port used by C6c tile-connect and onboarding",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ConnectionsSection.tsx",
+    "target": "frontend/assistant-web/src/connections/ConnectionsPaBridge.tsx",
+    "changes": "PA offline connections directory bridge preserving workspace-routes contract",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/connections-api.ts",
+    "target": "frontend/assistant-web/src/connections/lib/connections-offline.tsx",
+    "changes": "Consolidated offline connections, spaces and setup adapters",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-settings-back.ts",
+    "target": "frontend/assistant-web/src/hooks/use-settings-back.ts",
+    "changes": "Settings back navigation context and hook",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-copy-feedback.ts",
+    "target": "frontend/assistant-web/src/hooks/use-copy-feedback.ts",
+    "changes": "Clipboard copy feedback hook",
+    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "license": "MIT"
   }
 ]

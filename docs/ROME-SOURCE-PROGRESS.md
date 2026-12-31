@@ -317,3 +317,34 @@ C6 apps/components/app-keys-section.tsx 839/839 match=97.0% length=100.0%
 C6 apps/components/app-remix-dialog.tsx 81/81 match=92.6% length=100.0%
 C7 shell/settings/vault-pin-input.tsx 76/76 match=97.4% length=100.0%
 ```
+
+## C6c · 连接服务全量页面与规则编辑器（#881）
+
+- 候选基于 `f378bc06a`。本批按原文件 1:1 迁入 C6c 全部 20 个连接服务原件（`ConnectionsSection`、`ConnectionDetailPage`、`ConnectAccountPage` 与 `connections/` 下全部 17 个子模块，含 1,284 行的 `chat-rules-section`、664 行的 `service-page`、425 行的 `tile-connect` 等），并提前 1:1 迁入被 `tile-connect` 消费的 C8 原件 `onboard/setup-renderer.tsx`（98.1% / 100%）与 `onboard/use-setup.ts`（99.4% / 100%）。
+- 将既有 PA 离线目录提取至 `connections/ConnectionsPaBridge.tsx` 作为无远端连接数据时的安全回退，保持 `/settings/connections` 路由、GitHub 详情及 `[data-connect]:disabled` 与 `workspace-routes.mjs` 全量断言零退化；新增离线适配层 `connections/lib/connections-offline.tsx` 与通用钩子 `hooks/{use-settings-back,use-copy-feedback}`，所有连接安装、OAuth 外跳、账号码签发、Spaces 监听切换与断开连接均失败关闭（501 / offline），零网络请求与外跳。
+- 新增单测 `tests/connections-center.test.ts`，登记 26 条 W09 来源。复验 `bun scripts/check-source-fidelity.ts C6`（`Through C6 216 mappings, 0 failures`，C6 38/38 清零）、`bun run check:frontend`（273 通过、2 跳过、B1 边界 27/27、类型、来源、离线构建全绿）及 Playwright `workspace-routes.mjs`（桌面端与触屏端双通）。全量累计 **219/246（89.0%）**（C7 剩 18 项，C8 剩 9 项）。
+
+```text
+C6 connections/ConnectionsSection.tsx 340/322 match=89.1% length=105.6%
+C6 connections/ConnectionDetailPage.tsx 147/147 match=93.2% length=100.0%
+C6 connections/ConnectAccountPage.tsx 162/162 match=92.0% length=100.0%
+C6 connections/access-kept-warning.ts 7/7 match=71.4% length=100.0%
+C6 connections/account-actions.tsx 113/113 match=93.8% length=100.0%
+C6 connections/account-blocks.tsx 271/271 match=94.8% length=100.0%
+C6 connections/added-service.tsx 121/121 match=94.2% length=100.0%
+C6 connections/address-form.tsx 94/94 match=95.7% length=100.0%
+C6 connections/chat-rules-section.tsx 1284/1284 match=98.5% length=100.0%
+C6 connections/community-trust.tsx 57/57 match=94.7% length=100.0%
+C6 connections/detail-pane.tsx 44/44 match=97.7% length=100.0%
+C6 connections/discord-servers.tsx 196/191 match=92.3% length=102.6%
+C6 connections/other-account-notice.ts 27/27 match=85.2% length=100.0%
+C6 connections/page-after-connect.ts 14/14 match=85.7% length=100.0%
+C6 connections/search-field.tsx 57/57 match=93.0% length=100.0%
+C6 connections/service-page.tsx 664/664 match=96.7% length=100.0%
+C6 connections/setting-text.tsx 36/36 match=97.2% length=100.0%
+C6 connections/spaces.tsx 278/278 match=96.0% length=100.0%
+C6 connections/tile-connect.tsx 425/425 match=96.7% length=100.0%
+C6 connections/use-install-step.ts 46/46 match=91.3% length=100.0%
+C8 onboard/setup-renderer.tsx 420/420 match=98.1% length=100.0%
+C8 onboard/use-setup.ts 173/173 match=99.4% length=100.0%
+```
