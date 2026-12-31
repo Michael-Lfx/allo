@@ -26,8 +26,8 @@ pub use chat::application::{
 pub use chat::{Message, Request, Snapshot, Task, Waiting};
 pub use concierge::reminders::{ReminderRequest, ReminderResolver, Reminders};
 pub use grants::{
-    ApprovedAction, Depth, Operation, WebCapabilities, WebOperation,
-    WebResolver, WorkResolver,
+    ApprovedAction, Depth, ExactWorkResolver, Operation, WebCapabilities,
+    WebOperation, WebResolver, WorkModelCatalog, WorkResolver, WorkRouting,
 };
 pub use intake::{
     Input, InputError, InputKind, InputLink, Receipt, UploadBinding,
@@ -75,7 +75,7 @@ struct Inner {
     applications: std::sync::OnceLock<ApplicationResolver>,
     reminders: std::sync::OnceLock<ReminderResolver>,
     schedules: std::sync::OnceLock<ScheduleAuthorizer>,
-    resolve_work: std::sync::OnceLock<WorkResolver>,
+    resolve_work: std::sync::OnceLock<WorkRouting>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
 }

@@ -142,6 +142,16 @@ impl AgentTool for LocalTool {
     }
 
     fn prepare_arguments(&self, mut args: Value) -> Result<Value, AgentError> {
+        if self.schema.name == "chat_start"
+            && let Some(value) = args.get("model")
+            && !value
+                .as_str()
+                .is_some_and(crate::grants::valid_exact_model_id)
+        {
+            return Err(AgentError::Tool(
+                "model must be an exact enabled model id string".into(),
+            ));
+        }
         if let Some(value) = args.get("schedule") {
             match self.schema.name.as_str() {
                 "chat_start" if value.is_null() => {
@@ -1779,5 +1789,75 @@ mod tests {
         let chat_turns = chat_tools.lock().unwrap();
         assert_eq!(chat_turns.len(), 2);
         assert_eq!(chat_turns[1], vec!["write", "execute_action"]);
+    }
+
+    #[tokio::test]
+    async fn chat_start_prepare_arguments_rejects_null_non_string_and_invalid_model_ids()
+     {
+        let schema = crate::concierge::main_schema_with_models(
+            "chat_start",
+            &["title", "brief"],
+            &[],
+            &["AIPC-qwen3.8-flash".to_owned()],
+        );
+        for bad in [
+            json!(null),
+            json!(123),
+            json!(true),
+            json!(""),
+            json!(" AIPC-qwen3.8-flash"),
+            json!("auto"),
+            json!("AIPC-auto"),
+            json!("default"),
+            json!("local"),
+            json!("flowy-workspace"),
+            json!("flowy/AIPC-qwen3.8-flash"),
+        ] {
+            let called = Arc::new(AtomicBool::new(false));
+            let mark = called.clone();
+            let action = tool(
+                "chat_start",
+                "start",
+                schema.clone(),
+                Arc::new(move |_| {
+                    mark.store(true, Ordering::Release);
+                    Ok("ok".into())
+                }),
+            );
+            assert!(
+                action
+                    .prepare_arguments(
+                        json!({"title":"T","brief":"B","model":bad}),
+                    )
+                    .is_err(),
+                "prepare_arguments must reject {bad}"
+            );
+            let result = run(
+                local(),
+                stream(vec![(
+                    StopReason::ToolUse,
+                    vec![Content::tool_call(
+                        "bad-model",
+                        "chat_start",
+                        json!({"title":"T","brief":"B","model":bad}),
+                    )],
+                )]),
+                "local".into(),
+                "request".to_owned().into(),
+                vec![action],
+                CancellationToken::new(),
+                "chat/model".into(),
+            )
+            .await;
+            assert!(result.is_err(), "run must reject {bad}");
+            assert!(!called.load(Ordering::Acquire), "handler ran for {bad}");
+        }
+        let ok_tool =
+            tool("chat_start", "start", schema, Arc::new(|_| Ok("ok".into())));
+        assert!(
+            ok_tool
+                .prepare_arguments(json!({"title":"T","brief":"B","model":"AIPC-qwen3.8-flash"}))
+                .is_ok()
+        );
     }
 }

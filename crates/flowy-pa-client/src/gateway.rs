@@ -15,7 +15,7 @@ use flowy_account::{
 };
 use flowy_pa_harness::{
     AttemptGuard, AttemptLookup, AttemptRecorder, AttemptRef, Harness,
-    WorkResolver,
+    WorkRouting,
 };
 use rpi_agent::StreamFn;
 use rpi_ai::{
@@ -759,36 +759,99 @@ impl Gateway {
     }
 
     pub fn stream(&self) -> StreamFn {
-        self.bound_stream(self.model(), None)
+        self.bound_stream(self.model(), None, None)
+    }
+
+    /// Read-only list of exact enabled catalog model IDs currently permitted
+    /// in memory for this binding. Never performs I/O or acquires harness locks.
+    pub(crate) fn available_models(&self) -> Vec<String> {
+        if self.is_revoked() {
+            return Vec::new();
+        }
+        let Ok(routes) = self.0.routes.lock() else {
+            return Vec::new();
+        };
+        self.0
+            .priority
+            .iter()
+            .copied()
+            .filter(|&id| routes.iter().any(|route| route.id == id))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Formal work routing binding: read-only memory catalog plus exact or
+    /// default work stream resolution through `Gateway::resolve_work`.
+    pub(crate) fn work_routing(&self) -> WorkRouting {
+        let catalog_gateway = self.clone();
+        let resolve_gateway = self.clone();
+        WorkRouting {
+            catalog: Arc::new(move || catalog_gateway.available_models()),
+            resolve: Arc::new(move |task, revision, depth, exact_model| {
+                resolve_gateway.resolve_work(task, revision, depth, exact_model)
+            }),
+        }
     }
 
     /// Each Work revision has its own stream and Pi budget. Depth shapes
     /// the Work instructions, never the account tier or catalog priority.
-    pub(crate) fn work_resolver(&self) -> WorkResolver {
+    #[cfg(test)]
+    pub(crate) fn work_resolver(&self) -> flowy_pa_harness::WorkResolver {
         let gateway = self.clone();
-        Arc::new(move |task, revision, _depth| {
-            if task.is_empty()
-                || task.contains('/')
-                || revision == 0
-                || gateway.is_revoked()
-            {
-                return Err("invalid or unavailable work".into());
-            }
-            let model = gateway
-                .0
-                .routes
-                .lock()
-                .map_err(|_| "routes unavailable")?
-                .first()
-                .cloned()
-                .ok_or("no enabled cloud route")?;
-            let target = format!("work/{task}/{revision}");
-            let stream = gateway.bound_stream(model.clone(), Some(target));
-            Ok((model, stream))
+        Arc::new(move |task, revision, depth| {
+            gateway.resolve_work(task, revision, depth, None)
         })
     }
 
-    fn bound_stream(&self, model: Model, target: Option<String>) -> StreamFn {
+    fn resolve_work(
+        &self,
+        task: &str,
+        revision: u64,
+        _depth: flowy_pa_harness::Depth,
+        exact_model: Option<&str>,
+    ) -> Result<(Model, StreamFn), String> {
+        if task.is_empty()
+            || task.contains('/')
+            || revision == 0
+            || self.is_revoked()
+        {
+            return Err("invalid or unavailable work".into());
+        }
+        let routes = self.0.routes.lock().map_err(|_| "routes unavailable")?;
+        let (model, exact_route) = match exact_model {
+            Some(requested) => {
+                let exact = self
+                    .0
+                    .priority
+                    .iter()
+                    .copied()
+                    .find(|&id| id == requested)
+                    .ok_or("requested model unavailable")?;
+                let selected = routes
+                    .iter()
+                    .find(|route| route.id == exact)
+                    .cloned()
+                    .ok_or("requested model unavailable")?;
+                (selected, Some(exact))
+            }
+            None => (
+                routes.first().cloned().ok_or("no enabled cloud route")?,
+                None,
+            ),
+        };
+        drop(routes);
+        let target = format!("work/{task}/{revision}");
+        let stream =
+            self.bound_stream(model.clone(), Some(target), exact_route);
+        Ok((model, stream))
+    }
+
+    fn bound_stream(
+        &self,
+        model: Model,
+        target: Option<String>,
+        exact_model: Option<&'static str>,
+    ) -> StreamFn {
         let gateway = self.clone();
         Arc::new(move |requested, context, options| {
             // Register before spawn so even an unpolled task counts.
@@ -825,7 +888,14 @@ impl Gateway {
                 let _active = active;
                 let result = if matched {
                     gateway
-                        .forward(&context, tokens, &mut tx, &mut actual, run)
+                        .forward(
+                            &context,
+                            tokens,
+                            &mut tx,
+                            &mut actual,
+                            run,
+                            exact_model,
+                        )
                         .await
                 } else {
                     Err("model does not match account route")
@@ -856,6 +926,7 @@ impl Gateway {
         tx: &mut AssistantMessageEventStreamProducer,
         actual: &mut String,
         run: Option<(String, tokio_util::sync::CancellationToken)>,
+        exact_model: Option<&'static str>,
     ) -> Result<(), &'static str> {
         let binding = &self.0;
         let rejected = run
@@ -887,6 +958,9 @@ impl Gateway {
         };
         let inference = uuid::Uuid::now_v7().to_string();
         'routes: for (index, &id) in binding.priority.iter().enumerate() {
+            if exact_model.is_some_and(|exact| id != exact) {
+                continue;
+            }
             if rejected & (1 << index) != 0 {
                 continue;
             }
@@ -964,6 +1038,7 @@ impl Gateway {
                         && *reason == ErrorReason::Error
                         && unavailable_before_start(detail)
                         && !self.is_revoked()
+                        && exact_model.is_none()
                         && binding.routes.lock().is_ok_and(|routes| {
                             binding
                                 .priority

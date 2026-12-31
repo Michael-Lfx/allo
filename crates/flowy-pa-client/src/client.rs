@@ -114,7 +114,7 @@ pub(crate) fn open_account_harness(
         account.model(),
         account.stream(),
     )?;
-    harness.register_work_resolver(account.work_resolver())?;
+    harness.register_work_routing(account.work_routing())?;
     account.attach_attempts(&harness)?;
     Ok(harness)
 }

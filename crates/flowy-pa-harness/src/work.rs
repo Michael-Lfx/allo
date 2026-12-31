@@ -185,20 +185,17 @@ async fn run(
             }
             *attempted = t.revision;
             drop(db);
-            let (model, stream) = if let Some(resolve) = host.resolve_work.get()
-            {
-                resolve(key, t.revision, t.depth)?
-            } else if t.is_application() {
-                return Err("application work unavailable".into());
-            } else {
-                (host.model.clone(), host.stream.clone())
-            };
+            let (model, stream) =
+                host.resolve_work_route(&t, t.revision, t.depth)?;
             let db = host.store()?;
             let current = db.task(key)?;
             if signal.is_cancelled() || current.status != "queued" {
                 return Ok(());
             }
-            if current.revision != t.revision || current.depth != t.depth {
+            if current.revision != t.revision
+                || current.depth != t.depth
+                || current.exact_model() != t.exact_model()
+            {
                 continue;
             }
             t = current;

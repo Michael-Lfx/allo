@@ -82,12 +82,19 @@ impl WorkTurn {
         {
             return None;
         }
-        let stream = if let Some(resolve) = host.resolve_work.get() {
-            let (model, stream) = resolve(key, next.revision, depth).ok()?;
+        let exact = next.exact_model();
+        if exact.is_some_and(|id| id != original.id.as_str()) {
+            return None;
+        }
+        let stream = if let Some(routing) = host.resolve_work.get() {
+            let (model, stream) =
+                (routing.resolve)(key, next.revision, depth, exact).ok()?;
             if model != *original {
                 return None;
             }
             stream
+        } else if exact.is_some() {
+            return None;
         } else {
             host.stream.clone()
         };

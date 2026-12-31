@@ -521,6 +521,10 @@ fn main_tools(
     source: &Message,
     effects: &Arc<Effects>,
 ) -> Vec<Arc<dyn AgentTool>> {
+    let available_models = inner
+        .upgrade()
+        .map(|host| host.available_work_models())
+        .unwrap_or_default();
     let specs: &[(&str, &str, &[&str])] = &[
         (
             "say",
@@ -529,7 +533,7 @@ fn main_tools(
         ),
         (
             "chat_start",
-            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, but must never drop requirements or be just a reply-format instruction). Normally the task runs while you keep talking. When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), ONLY the schedule is saved on the original task in schedule-wait state: it is NOT started, NOT executed, and NOT authorized, and still needs separate independent execution authorization before any paid run. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
+            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, except when passing model: then brief must copy that task's clause verbatim with its task label and goal after removing only the model directive such as '请用 <id>'/'用 <id>'/'use <id>', allowing natural whitespace or ending punctuation). Normally the task runs while you keep talking. Pass optional model ONLY when present in schema and uniquely, explicitly named by exact ID for THIS task in the current user message (never with schedule). When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), ONLY the schedule is saved on the original task in schedule-wait state: it is NOT started, NOT executed, and NOT authorized, and still needs separate independent execution authorization before any paid run. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
             &["title", "brief"],
         ),
         (
@@ -581,7 +585,12 @@ fn main_tools(
             pi::tool(
                 name,
                 description,
-                main_schema(name, fields, &source.upload_ids),
+                main_schema_with_models(
+                    name,
+                    fields,
+                    &source.upload_ids,
+                    &available_models,
+                ),
                 Arc::new(move |args| {
                     main_action(&weak, &parent, name, args, &effects)
                 }),
@@ -590,10 +599,20 @@ fn main_tools(
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn main_schema(
     name: &str,
     fields: &[&str],
     uploads: &[String],
+) -> Value {
+    main_schema_with_models(name, fields, uploads, &[])
+}
+
+pub(super) fn main_schema_with_models(
+    name: &str,
+    fields: &[&str],
+    uploads: &[String],
+    available_models: &[String],
 ) -> Value {
     if name == "say" {
         let mut def = schema(fields);
@@ -632,6 +651,13 @@ pub(super) fn main_schema(
             if name == "chat_start" {
                 def["properties"]["schedule"] =
                     task_tools::schedule_schema(false);
+                if !available_models.is_empty() {
+                    def["properties"]["model"] = json!({
+                        "type": "string",
+                        "enum": available_models,
+                        "description": "Optional exact enabled model ID for THIS task only. Set ONLY when the CURRENT user message contains one unique, explicit selection directive naming this exact standalone ID for THIS task, AND brief copies that task's clause verbatim (preserving its task label and goal, removing only the model directive such as '请用 <id>'/'用 <id>'/'use <id>', allowing natural whitespace or ending punctuation). Never pass provider names, aliases, proxy/local names, null, empty strings, guessed IDs, negated/example/conditional/effort mentions, another task's preference, or an ID from earlier messages. Omit whenever this task is not explicitly bound to an exact ID in the current message (normal depth and fallback apply). Cannot be combined with schedule, and never changes after creation."
+                    });
+                }
             }
             def["properties"]["depth"] = json!({"type":"string","enum":["quick","standard","deep"],
                 "description":"Depth of work, not a model. Omit for standard on a new task or to retain the existing depth on an update."});
@@ -918,6 +944,188 @@ fn missing_selection(db: &super::chat::Store, parent: &str) -> Outcome<String> {
         "next":"Nothing was applied. Repeat only this action once. Include the guardian's attached material by copying the applicable available_upload_ids to upload_ids. Only for a separate unrelated task, supply upload_ids=[] and uploads_unrelated=true."}).to_string())
 }
 
+fn model_refusal(reason: &str) -> String {
+    json!({
+        "applied": false,
+        "error": "model_rejected",
+        "reason": reason,
+        "next": "Nothing was created, started, or changed. Only pass an exact model ID enabled in chat_start's model enum when the current user message has one unique explicit selection directive for THIS task and brief copies that task's clause verbatim (preserving task label and goal, removing only the model directive). Never pass negated, example, ambiguous, conditional/effort, or another task's model, never combine with schedule, and never downgrade silently to default. Clarify once with say, or omit model only when the guardian did not request an exact model for this task."
+    })
+    .to_string()
+}
+
+fn standalone_model(text: &str, id: &str) -> bool {
+    let ok = |c: char| !(c.is_ascii_alphanumeric() || "-_./\\:@".contains(c));
+    text.match_indices(id).any(|(s, _)| {
+        let e = s + id.len();
+        text[..s].chars().next_back().is_none_or(ok)
+            && match text[e..].chars().next() {
+                None => true,
+                Some('.') => text[e + 1..].chars().next().is_none_or(ok),
+                Some(c) => ok(c),
+            }
+    })
+}
+
+fn normalize_verbatim(text: &str) -> String {
+    let s = text.trim().trim_end_matches(|c: char| {
+        c.is_whitespace() || "。！!？?；;.".contains(c)
+    });
+    let (mut out, mut sp) = (String::with_capacity(s.len()), false);
+    for c in s.chars() {
+        if c.is_whitespace() {
+            sp = !out.is_empty();
+        } else {
+            if sp
+                && out
+                    .bytes()
+                    .last()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+                && c.is_ascii_alphanumeric()
+            {
+                out.push(' ');
+            }
+            sp = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn verify_model_in_message(
+    text: &str,
+    brief: &str,
+    req: &str,
+    available: &[String],
+) -> Result<(), &'static str> {
+    use regex::Regex;
+    static GUARDS: std::sync::OnceLock<(Regex, Regex, Regex)> =
+        std::sync::OnceLock::new();
+    let (bad_ctx, bad_pre, bad_post) = GUARDS.get_or_init(|| {
+        (
+            Regex::new(r"(?i)(?:如果不行|若不行|要是失败|不行就|失败就|失败时|兜底|回退|降级|备选|或者用|还是用|或换|或者换|或改用|不限模型|随便|任意模型|都可以|都用|均用|全部用|全都用|两者都|两个都|每项都|所有任务都|比如|例如|举例|示例|努力档位|思考档位|推理档位|reasoning_effort|\beffort\s*[:=]|\b(?:low|medium|high|xhigh)\s+effort\b|\bfallback\b|\bif it fails\b|\botherwise use\b|\beither\b|\bany model\b|\bfor example\b|\be\.g\.|\bsuch as\b|\bboth use\b|\ball use\b|\bfor both\b|\bfor all\b)").unwrap(),
+            Regex::new(r"(?i)(?:不|别|勿|未|非|禁|免|不要|不能|不可|无需|除了|排除|不是|而非|而不是|关于|介绍|对比|比较|评测|评估|解释|或|或者|还是|\b(?:not|no|never|don't|dont|avoid|without|except|instead|about|compare|benchmark|or|vs\.?))$").unwrap(),
+            Regex::new(r"(?i)^(?:或|或者|还是|(?:or|vs\.?)\b)").unwrap(),
+        )
+    });
+    let hits: Vec<_> = text.match_indices(req).map(|(i, _)| i).collect();
+    if hits.len() != 1
+        || text
+            .to_ascii_lowercase()
+            .matches(&req.to_ascii_lowercase())
+            .count()
+            != 1
+        || !standalone_model(text, req)
+    {
+        return Err("model id must appear once as a standalone exact id");
+    }
+    let (hs, he) = (hits[0], hits[0] + req.len());
+    let sep = |i: usize, c: char| {
+        if c == '.' {
+            let h = text[..i].to_ascii_lowercase();
+            !(h.ends_with("e.g") || h.ends_with("i.e") || h.ends_with("vs"))
+                && !text[..i].bytes().last().is_some_and(|b| b.is_ascii_digit())
+                && !text[i + 1..]
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphanumeric())
+        } else {
+            "。；;！!？?\n\r".contains(c)
+        }
+    };
+    let sl = text[..hs]
+        .char_indices()
+        .rev()
+        .find(|&(i, c)| sep(i, c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let sr = text[he..]
+        .char_indices()
+        .find(|&(o, c)| sep(he + o, c))
+        .map_or(text.len(), |(o, _)| he + o);
+    let sent = text[sl..sr].trim();
+    let other = available
+        .iter()
+        .any(|id| id != req && standalone_model(sent, id))
+        || sent
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)))
+            .any(|t| {
+                let t = t.trim_end_matches('.');
+                t != req
+                    && t.len() > 5
+                    && t.get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("aipc-"))
+            });
+    if other || bad_ctx.is_match(sent) {
+        return Err(
+            "ambiguous, conditional, example, or unsupported model context",
+        );
+    }
+    let id = regex::escape(req);
+    let dir_re = Regex::new(&format!(
+        r##"(?:(?:请\s*)?(?:使用|选用|指定|采用|改用|换用|用)\s*(?:模型\s*[:：]?\s*)?|(?i:\b(?:please\s+)?(?:use|using|with|via)\s+(?:model\s+)?))['"`「『“]?{id}['"`」』”]?(?:\s*模型|(?i:\s+model))?"##
+    )).map_err(|_| "invalid model directive pattern")?;
+    let Some(dm) = dir_re.find(sent) else {
+        return Err("missing explicit model selection directive");
+    };
+    let pre = sent[..dm.start()].trim_end_matches(|c: char| {
+        c.is_whitespace() || "「『“\"'`（(".contains(c)
+    });
+    let post = sent[dm.end()..].trim_start_matches(|c: char| {
+        c.is_whitespace() || "」』”\"'`）)".contains(c)
+    });
+    if bad_pre.is_match(pre) || bad_post.is_match(post) {
+        return Err("model mention is negated, subject-only, or ambiguous");
+    }
+    let want = normalize_verbatim(brief);
+    let check = |clause: &str, need_pre: bool| -> bool {
+        let Some(m) = dir_re.find(clause) else {
+            return false;
+        };
+        let (mut p, mut s) = (
+            clause[..m.start()].trim_end(),
+            clause[m.end()..].trim_start(),
+        );
+        if let Some((a, b)) = p
+            .strip_suffix('（')
+            .zip(s.strip_prefix('）'))
+            .or_else(|| p.strip_suffix('(').zip(s.strip_prefix(')')))
+        {
+            (p, s) = (a.trim_end(), b.trim_start());
+        }
+        if need_pre && p.is_empty() {
+            return false;
+        }
+        let edge = |c: char| c.is_whitespace() || "，,：:".contains(c);
+        if p.is_empty() {
+            s = s.trim_start_matches(edge);
+        } else if normalize_verbatim(s).is_empty() {
+            p = p.trim_end_matches(edge);
+            s = "";
+        }
+        let eq = |tail: &str| {
+            let r = normalize_verbatim(&format!("{p} {tail}"));
+            !r.is_empty() && r == want
+        };
+        eq(s)
+            || s.strip_prefix('来').is_some_and(eq)
+            || (s.get(..2).is_some_and(|h| h.eq_ignore_ascii_case("to"))
+                && s[2..].starts_with(char::is_whitespace)
+                && eq(s[2..].trim_start()))
+    };
+    let tail = (!sent[dm.end()..].contains(['，', ',']))
+        .then(|| {
+            sent[..dm.start()].rfind(['，', ',']).map(|i| {
+                sent[i + sent[i..].chars().next().unwrap().len_utf8()..].trim()
+            })
+        })
+        .flatten();
+    if check(sent, false) || tail.is_some_and(|c| check(c, true)) {
+        Ok(())
+    } else {
+        Err("brief does not verbatim match the model-selected task clause")
+    }
+}
+
 fn validate_chat_start_keys(args: &Value) -> Outcome<()> {
     let obj = args
         .as_object()
@@ -934,6 +1142,7 @@ fn validate_chat_start_keys(args: &Value) -> Outcome<()> {
                 | "upload_ids"
                 | "uploads_unrelated"
                 | "schedule"
+                | "model"
         ) {
             return Err(format!("unsupported chat_start field: {key}"));
         }
@@ -973,6 +1182,35 @@ fn dispatch(
     args: &Value,
     limit: &mut LimitNotice,
 ) -> Outcome<String> {
+    // Check model availability from the in-memory routing catalog strictly
+    // before acquiring the SQLite store lock.
+    let prechecked_model = if name == "chat_start" {
+        validate_chat_start_keys(args)?;
+        match args.get("model") {
+            None => None,
+            Some(value) => {
+                let Some(raw) = value.as_str() else {
+                    return Err(
+                        "model must be an exact enabled model id".into()
+                    );
+                };
+                if args.get("schedule").is_some() {
+                    return Ok(model_refusal(
+                        "model cannot be combined with schedule",
+                    ));
+                }
+                let available = host.available_work_models();
+                if !available.iter().any(|id| id == raw) {
+                    return Ok(model_refusal(
+                        "requested model is not enabled in the current catalog",
+                    ));
+                }
+                Some((raw.to_owned(), available))
+            }
+        }
+    } else {
+        None
+    };
     let mut db = host.store()?;
     let depth = args
         .get("depth")
@@ -1007,9 +1245,28 @@ fn dispatch(
             return cards::forward(&mut db, parent, args);
         }
         "chat_start" => {
-            validate_chat_start_keys(args)?;
             let title = param(args, "title")?;
             let brief = param(args, "brief")?;
+            let requested_model = match prechecked_model {
+                Some((id, available)) => {
+                    let source = db.message(parent)?.ok_or("unknown input")?;
+                    if !source.is_input() || source.task_id.is_some() {
+                        return Ok(model_refusal(
+                            "exact model selection must come from the current main-chat user message",
+                        ));
+                    }
+                    if let Err(reason) = verify_model_in_message(
+                        &source.text,
+                        brief,
+                        &id,
+                        &available,
+                    ) {
+                        return Ok(model_refusal(reason));
+                    }
+                    Some(id)
+                }
+                None => None,
+            };
             let schedule_input = match args.get("schedule") {
                 None => None,
                 Some(Value::Null) => {
@@ -1068,7 +1325,8 @@ fn dispatch(
                         t.chat_reply.as_ref(),
                         reply.as_ref(),
                     )
-                    || was_scheduled(t) != schedule_input.is_some())
+                    || was_scheduled(t) != schedule_input.is_some()
+                    || t.exact_model() != requested_model.as_deref())
             }) {
                 if !super::chat::reply::ChatReply::same_start(
                     t.chat_reply.as_ref(),
@@ -1094,7 +1352,18 @@ fn dispatch(
                     return Ok(json!({"applied":false,"error":"schedule_conflict","task":t.id,
                         "next":"This task was already saved with a schedule for this input and was not started immediately; nothing new was created or run. Do not treat it as an immediate task; use chat_update or clarify with the guardian."}).to_string());
                 }
+                if t.exact_model() != requested_model.as_deref() {
+                    return Ok(json!({"applied":false,"error":"model_conflict","task":t.id,
+                        "next":"This task was already started with a different model selection; nothing new was created or changed. Never reuse or rewrite an existing task's model."}).to_string());
+                }
                 return Ok(summary(t).to_string());
+            }
+            if let Some(id) = &requested_model
+                && started.iter().any(|t| t.exact_model() == Some(id.as_str()))
+            {
+                return Ok(model_refusal(
+                    "this message only assigns that model to one task; do not reuse it for another task",
+                ));
             }
             if started.len() >= 4 {
                 if matches!(limit, LimitNotice::None) {
@@ -1120,6 +1389,7 @@ fn dispatch(
             let mut task = Task::first(parent, title, brief);
             task.chat_reply = reply;
             task.depth = depth.unwrap_or_default();
+            task.exact_model = requested_model;
             task.requests[0].upload_ids = selected;
             if let Some(input) = db.message(parent)? {
                 super::locations::assign_main(
@@ -2314,5 +2584,404 @@ mod tests {
                 .schedule()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn chat_start_model_validates_exact_mention_scope_conflicts_and_lock_free_catalog()
+     {
+        use crate::{WorkRouting, grants::valid_exact_model_id};
+        use serde_json::json;
+        use std::sync::Mutex;
+
+        const M1: &str = "AIPC-deepseek-v4.1-flash";
+        const M2: &str = "AIPC-qwen3.8-flash";
+
+        // Schema hides model when no models are enabled and exposes exact enum when enabled.
+        let empty_schema = super::main_schema_with_models(
+            "chat_start",
+            &["title", "brief"],
+            &[],
+            &[],
+        );
+        assert!(empty_schema["properties"].get("model").is_none());
+        assert!(empty_schema["properties"].get("effort").is_none());
+
+        let models = vec![M1.to_owned(), M2.to_owned()];
+        let enabled_schema = super::main_schema_with_models(
+            "chat_start",
+            &["title", "brief"],
+            &[],
+            &models,
+        );
+        assert_eq!(
+            enabled_schema["properties"]["model"]["enum"],
+            json!([M1, M2])
+        );
+        assert!(enabled_schema["properties"].get("effort").is_none());
+
+        let start_tool = super::pi::tool(
+            "chat_start",
+            "start",
+            enabled_schema,
+            Arc::new(|_| Ok("ok".into())),
+        );
+        for bad in [
+            json!(null),
+            json!(123),
+            json!(true),
+            json!(""),
+            json!(" AIPC-qwen3.8-flash"),
+            json!("auto"),
+            json!("AIPC-auto"),
+            json!("default"),
+            json!("local"),
+            json!("flowy-workspace"),
+            json!("flowy/AIPC-qwen3.8-flash"),
+        ] {
+            assert!(
+                start_tool
+                    .prepare_arguments(
+                        json!({"title":"T","brief":"B","model":bad}),
+                    )
+                    .is_err(),
+                "prepare_arguments must reject {bad}"
+            );
+        }
+        assert!(
+            start_tool
+                .prepare_arguments(json!({"title":"T","brief":"B","model":M2}))
+                .is_ok()
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let h = before_poll(root.path(), Arc::default());
+        let weak = Arc::downgrade(&h.inner);
+        let catalog = Arc::new(Mutex::new(models));
+        let catalog_ref = Arc::clone(&catalog);
+        let lock_check = weak.clone();
+        h.register_work_routing(WorkRouting {
+            catalog: Arc::new(move || {
+                // Catalog callback MUST never run while holding the SQLite store lock.
+                let host = lock_check.upgrade().unwrap();
+                assert!(
+                    host.db.try_lock().is_ok(),
+                    "store lock must not be held during catalog callback"
+                );
+                catalog_ref.lock().unwrap().clone()
+            }),
+            resolve: Arc::new(|_, _, _, _| Err("controlled".into())),
+        })
+        .unwrap();
+        // Single OnceLock prevents installing a second resolver.
+        assert!(
+            h.register_work_resolver(Arc::new(|_, _, _| Err("dup".into())))
+                .is_err()
+        );
+
+        let run = |parent: &str, args| {
+            let raw = super::main_action(
+                &weak,
+                parent,
+                "chat_start",
+                args,
+                &super::Effects::default(),
+            )
+            .unwrap();
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap()
+        };
+
+        // Effort and non-string model are rejected directly.
+        let p_valid = h.submit(&format!("请用 {M2} 整理星岚通知")).unwrap();
+        assert!(
+            super::main_action(
+                &weak,
+                &p_valid,
+                "chat_start",
+                json!({"title":"星岚","brief":"整理星岚通知","effort":"high"}),
+                &super::Effects::default(),
+            )
+            .is_err()
+        );
+        assert!(
+            super::main_action(
+                &weak,
+                &p_valid,
+                "chat_start",
+                json!({"title":"星岚","brief":"整理星岚通知","model":null}),
+                &super::Effects::default(),
+            )
+            .is_err()
+        );
+
+        // model + schedule is rejected before persisting any schedule or task.
+        let sched_conflict = run(
+            &p_valid,
+            json!({
+                "title":"星岚",
+                "brief":"整理星岚通知",
+                "model":M2,
+                "schedule":{"at":"09:00","tzid":"UTC"}
+            }),
+        );
+        assert_eq!(sched_conflict["applied"], false);
+        assert_eq!(sched_conflict["error"], "model_rejected");
+        assert!(h.snapshot().unwrap().tasks.is_empty());
+
+        // Aliases, providers, auto, local, negation, subject-only, and ambiguity are rejected.
+        for bad_id in [
+            "",
+            "auto",
+            "AIPC-auto",
+            "default",
+            "local",
+            "qwen3.8-flash",
+            "flowy/AIPC-qwen3.8-flash",
+            "aipc-qwen3.8-flash",
+            "AIPC-not-entitled",
+        ] {
+            if !matches!(
+                bad_id,
+                "qwen3.8-flash" | "aipc-qwen3.8-flash" | "AIPC-not-entitled"
+            ) {
+                assert!(!valid_exact_model_id(bad_id), "{bad_id}");
+            }
+            let res = run(
+                &p_valid,
+                json!({"title":"星岚","brief":"整理星岚通知","model":bad_id}),
+            );
+            assert_eq!(res["applied"], false, "{bad_id}");
+            assert_eq!(res["error"], "model_rejected", "{bad_id}");
+        }
+        for bad_msg in [
+            "整理星岚通知",
+            "请用 flowy/AIPC-qwen3.8-flash 整理星岚通知",
+            "请用 provider:AIPC-qwen3.8-flash 整理星岚通知",
+            "请用 AIPC-qwen3.8-flash-pro 整理星岚通知",
+            "不要用 AIPC-qwen3.8-flash 整理星岚通知",
+            "用通俗语言介绍 AIPC-qwen3.8-flash",
+            "用 AIPC-qwen3.8-flash 或 AIPC-deepseek-v4.1-flash 整理星岚通知",
+            "用 AIPC-qwen3.8-flash，失败就兜底默认整理星岚通知",
+            "用 AIPC-qwen3.8-flash，effort=high 整理星岚通知",
+            "比如用 AIPC-qwen3.8-flash 整理星岚通知",
+            "例如用 AIPC-qwen3.8-flash 整理星岚通知",
+            "Do not use AIPC-qwen3.8-flash to 整理星岚通知",
+            "任务A用 AIPC-qwen3.8-flash 整理星岚通知；任务B用 AIPC-qwen3.8-flash 整理青禾通知",
+            "任务A和任务B都用 AIPC-qwen3.8-flash 整理星岚通知",
+        ] {
+            let p = h.submit(bad_msg).unwrap();
+            let res = run(
+                &p,
+                json!({"title":"星岚","brief":"整理星岚通知","model":M2}),
+            );
+            assert_eq!(res["applied"], false, "{bad_msg}");
+            assert_eq!(res["error"], "model_rejected", "{bad_msg}");
+        }
+        // Title alone or verbatim example wording cannot confirm model selection.
+        let p_example = h.submit(&format!("比如用 {M2} 整理星岚通知")).unwrap();
+        assert_eq!(
+            run(
+                &p_example,
+                json!({"title":"星岚","brief":"比如整理星岚通知","model":M2}),
+            )["error"],
+            "model_rejected"
+        );
+        let p_title_only =
+            h.submit(&format!("请用 {M2} 整理星岚通知")).unwrap();
+        assert_eq!(
+            run(
+                &p_title_only,
+                json!({"title":"整理星岚通知","brief":"整理青禾通知","model":M2}),
+            )["error"],
+            "model_rejected"
+        );
+        assert!(h.snapshot().unwrap().tasks.is_empty());
+
+        // Same-theme / long-shared-prefix multi-task anti-examples: A cannot borrow B,
+        // nor drop its label, nor spoof via title, nor resolve ambiguous trailing scope.
+        let long_prefix = h
+            .submit(&format!(
+                "整理2026年第三季度华东区渠道复盘报告（管理层版本）方案A；整理2026年第三季度华东区渠道复盘报告（管理层版本）方案B，请用 {M2}"
+            ))
+            .unwrap();
+        for (title, brief) in [
+            (
+                "华东区渠道复盘报告",
+                "整理2026年第三季度华东区渠道复盘报告（管理层版本）方案A",
+            ),
+            (
+                "整理2026年第三季度华东区渠道复盘报告（管理层版本）方案B",
+                "整理2026年第三季度华东区渠道复盘报告（管理层版本）方案A",
+            ),
+            (
+                "华东区渠道复盘报告",
+                "整理2026年第三季度华东区渠道复盘报告（管理层版本）",
+            ),
+        ] {
+            let denied = run(
+                &long_prefix,
+                json!({"title":title,"brief":brief,"model":M2}),
+            );
+            assert_eq!(denied["applied"], false, "{brief}");
+            assert_eq!(denied["error"], "model_rejected", "{brief}");
+        }
+        assert!(
+            run(
+                &long_prefix,
+                json!({"title":"方案A","brief":"整理2026年第三季度华东区渠道复盘报告（管理层版本）方案A"}),
+            )["id"]
+            .is_string()
+        );
+        assert!(
+            run(
+                &long_prefix,
+                json!({"title":"方案B","brief":"整理2026年第三季度华东区渠道复盘报告（管理层版本）方案B","model":M2}),
+            )["id"]
+            .is_string()
+        );
+        let same_goal_ab = h
+            .submit(&format!(
+                "第一份：写深圳三日游攻略；第二份：请用 {M2} 写深圳三日游攻略"
+            ))
+            .unwrap();
+        for brief in ["第一份：写深圳三日游攻略", "写深圳三日游攻略"]
+        {
+            let denied = run(
+                &same_goal_ab,
+                json!({"title":"深圳三日游攻略","brief":brief,"model":M2}),
+            );
+            assert_eq!(denied["applied"], false, "{brief}");
+            assert_eq!(denied["error"], "model_rejected", "{brief}");
+        }
+        assert!(
+            run(
+                &same_goal_ab,
+                json!({"title":"深圳三日游攻略","brief":"第二份：写深圳三日游攻略","model":M2}),
+            )["id"]
+            .is_string()
+        );
+        let comma_ambig = h
+            .submit(&format!(
+                "整理华东区复盘报告方案A，整理华东区复盘报告方案B，请用 {M2}"
+            ))
+            .unwrap();
+        for brief in ["整理华东区复盘报告方案A", "整理华东区复盘报告方案B"]
+        {
+            let denied = run(
+                &comma_ambig,
+                json!({"title":"复盘报告","brief":brief,"model":M2}),
+            );
+            assert_eq!(denied["applied"], false, "{brief}");
+            assert_eq!(denied["error"], "model_rejected", "{brief}");
+        }
+        let comma_split = h
+            .submit(&format!(
+                "写深圳出差行程（甲组），写深圳出差行程（乙组）请用 {M2}"
+            ))
+            .unwrap();
+        assert_eq!(
+            run(
+                &comma_split,
+                json!({"title":"出差行程","brief":"写深圳出差行程（甲组）","model":M2}),
+            )["error"],
+            "model_rejected"
+        );
+        let comma_b = run(
+            &comma_split,
+            json!({"title":"出差行程","brief":"写深圳出差行程（乙组）","model":M2}),
+        );
+        assert!(comma_b["id"].is_string());
+
+        // English verbatim binding with trailing punctuation works without affecting default tasks.
+        let en_parent = h
+            .submit(&format!(
+                "Task A: summarize Q2 notes; Task B: use {M2} to summarize Q3 notes."
+            ))
+            .unwrap();
+        assert_eq!(
+            run(
+                &en_parent,
+                json!({"title":"Q2","brief":"Task A: summarize Q2 notes","model":M2}),
+            )["error"],
+            "model_rejected"
+        );
+        let en_b = run(
+            &en_parent,
+            json!({"title":"Q3","brief":"Task B: summarize Q3 notes","model":M2}),
+        );
+        assert!(en_b["id"].is_string());
+
+        // Same message: A default, B pinned. A cannot borrow B's model.
+        let split = h
+            .submit(&format!("任务A整理青禾通知；任务B用 {M2} 整理星岚通知"))
+            .unwrap();
+        let borrow = run(
+            &split,
+            json!({"title":"青禾通知","brief":"任务A整理青禾通知","model":M2}),
+        );
+        assert_eq!(borrow["applied"], false);
+        assert_eq!(borrow["error"], "model_rejected");
+
+        let a = run(
+            &split,
+            json!({"title":"青禾通知","brief":"任务A整理青禾通知"}),
+        );
+        let b = run(
+            &split,
+            json!({"title":"星岚通知","brief":"任务B整理星岚通知","model":M2}),
+        );
+        let a_id = a["id"].as_str().unwrap().to_owned();
+        let b_id = b["id"].as_str().unwrap().to_owned();
+        assert_ne!(a_id, b_id);
+
+        // Idempotent retry with same model returns existing task; different model conflicts.
+        let b_same = run(
+            &split,
+            json!({"title":"星岚通知","brief":"任务B整理星岚通知","model":M2}),
+        );
+        assert_eq!(b_same["id"], b_id.as_str());
+        let b_diff = run(
+            &split,
+            json!({"title":"星岚通知","brief":"任务B整理星岚通知"}),
+        );
+        assert_eq!(b_diff["applied"], false);
+        assert_eq!(b_diff["error"], "model_conflict");
+        assert_eq!(b_diff["task"], b_id.as_str());
+
+        // Private persistence: kept on disk, immutable, omitted from Snapshot JSON,
+        // legacy defaults None, and saved empty/invalid exact_model refuses execution.
+        let db = h.inner.store().unwrap();
+        assert_eq!(db.task(&a_id).unwrap().exact_model(), None);
+        assert_eq!(db.task(&b_id).unwrap().exact_model(), Some(M2));
+        let mut tampered = db.task(&b_id).unwrap();
+        tampered.exact_model = None;
+        assert!(db.save(&tampered).is_err());
+        let mut empty_saved = Task::first(&split, "空模型", "测试空模型");
+        empty_saved.exact_model = Some(String::new());
+        assert_eq!(empty_saved.exact_model(), Some(""));
+        assert!(db.save(&empty_saved).is_err());
+        drop(db);
+        assert!(
+            h.inner
+                .resolve_work_route(&empty_saved, 1, crate::Depth::Standard)
+                .is_err()
+        );
+        let snap = h.snapshot().unwrap();
+        let snap_json = serde_json::to_string(&snap).unwrap();
+        assert!(!snap_json.contains("exact_model"));
+        let b_snap = snap.tasks.iter().find(|t| t.id == b_id).unwrap();
+        let legacy: Task =
+            serde_json::from_str(&serde_json::to_string(b_snap).unwrap())
+                .unwrap();
+        assert_eq!(legacy.exact_model(), None);
+
+        // Removing M2 from memory catalog immediately blocks new starts with M2.
+        catalog.lock().unwrap().retain(|id| id != M2);
+        let p_after = h.submit(&format!("请用 {M2} 整理新报告")).unwrap();
+        let denied = run(
+            &p_after,
+            json!({"title":"新报告","brief":"整理新报告","model":M2}),
+        );
+        assert_eq!(denied["applied"], false);
+        assert_eq!(denied["error"], "model_rejected");
     }
 }

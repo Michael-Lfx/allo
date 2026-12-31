@@ -176,6 +176,8 @@ pub struct Task {
     pub(super) schedule_version: u64,
     #[serde(default, skip_serializing)]
     pub(super) scheduled_run: Option<schedule::ScheduledRun>,
+    #[serde(default, skip_serializing)]
+    pub(super) exact_model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -234,7 +236,12 @@ impl Task {
             schedule: None,
             schedule_version: 0,
             scheduled_run: None,
+            exact_model: None,
         }
+    }
+
+    pub(crate) fn exact_model(&self) -> Option<&str> {
+        self.exact_model.as_deref()
     }
     pub(super) fn initial_title(&self) -> &str {
         self.initial_title.as_deref().unwrap_or(&self.title)
@@ -969,6 +976,20 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     let mut scheduled_run = t.scheduled_run.clone();
     let mut origin_chat = t.origin_chat.clone();
     let mut ended_at = t.ended_at.clone();
+    let exact_model = if let Some(prev) = &existing {
+        if t.exact_model != prev.exact_model {
+            return Err("task model binding is immutable".into());
+        }
+        prev.exact_model.clone()
+    } else {
+        if t.exact_model
+            .as_deref()
+            .is_some_and(|id| !super::grants::valid_exact_model_id(id))
+        {
+            return Err("invalid exact model id".into());
+        }
+        t.exact_model.clone()
+    };
 
     if let Some(prev) = &existing {
         // Reject stale saves from before an archive transition so late Work,
@@ -1097,6 +1118,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if let Some(run) = &scheduled_run {
         body["scheduled_run"] = serde_json::to_value(run).map_err(err)?;
+    }
+    if let Some(model) = &exact_model {
+        body["exact_model"] = serde_json::Value::String(model.clone());
     }
     if let Some(ts) = &ended_at {
         body["ended_at"] = serde_json::Value::String(ts.clone());
