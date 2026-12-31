@@ -28,6 +28,42 @@ fn parse_report_event(input: &str) -> Value {
     serde_json::from_str(raw).expect("task report json")
 }
 
+fn assert_staged_reporter_prompt_contract(system: &str) {
+    assert!(system.contains("No tools are available"));
+    assert!(system.contains("plain natural language"));
+    assert!(system.contains("XML/DSML"));
+    assert!(system.contains("internal verification report only"));
+    assert!(system.contains("never a message to the user"));
+    assert!(system.contains("actual file evidence item by item"));
+    assert!(system.contains("Do not ask the user questions"));
+    assert!(system.contains("request user decisions"));
+    assert!(system.contains("suggest follow-up remedies"));
+    assert!(system.contains("distinguish real limitations"));
+    assert!(system.contains("from unmet requirements"));
+}
+
+fn assert_review_prompt_contract(system: &str) {
+    assert!(system.contains("unexecuted tool markup"));
+    assert!(system.contains("actual acceptance criteria"));
+    assert!(system.contains("text-verifiable deliverable"));
+    assert!(system.contains("do not use `chat_send` to request rework"));
+    assert!(system.contains("unrequested extra actions"));
+    assert!(system.contains("rendered preview"));
+    assert!(system.contains("appearance preferences"));
+    assert!(system.contains("polite wording"));
+    assert!(system.contains("Still never approve"));
+    assert!(
+        system.contains(
+            "explicitly required rendering or execution verification"
+        )
+    );
+    assert!(system.contains("genuinely depends on execution"));
+    assert!(system.contains("insufficient evidence"));
+    assert!(system.contains("clear omission"));
+    assert!(system.contains("contradiction"));
+    assert!(system.contains("missing report"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_returns_via_chat_send()
  {
@@ -62,7 +98,7 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
             assert!(tool_names.iter().any(|n| n == "chat_send"));
             assert!(!tool_names.iter().any(|n| n == "chat_start"));
             let system = ctx.system_prompt.as_deref().unwrap_or_default();
-            assert!(system.contains("unexecuted tool markup"));
+            assert_review_prompt_contract(system);
             let event = parse_report_event(&input);
             let answer = event["answer"].as_str().expect("report answer");
             let files = event["files"].as_array().expect("staged files");
@@ -167,8 +203,7 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
                     );
                     let system =
                         ctx.system_prompt.as_deref().unwrap_or_default();
-                    assert!(system.contains("No tools are available"));
-                    assert!(system.contains("XML/DSML"));
+                    assert_staged_reporter_prompt_contract(system);
                     let receipt: Value = serde_json::from_str(
                         &Content::text_only(&tool.content, ""),
                     )
@@ -232,6 +267,9 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
                 }
                 Some(tool) if tool.tool_call_id == "show-v2" => {
                     assert!(tool_names.is_empty());
+                    assert_staged_reporter_prompt_contract(
+                        ctx.system_prompt.as_deref().unwrap_or_default(),
+                    );
                     let receipt: Value = serde_json::from_str(
                         &Content::text_only(&tool.content, ""),
                     )
@@ -358,6 +396,9 @@ async fn forged_dsml_when_correction_budget_exhausted_ends_incomplete_without_de
         let input = prompt(ctx);
         let last = last_tool(ctx);
         let content = if input.starts_with("<task_events>") {
+            assert_review_prompt_contract(
+                ctx.system_prompt.as_deref().unwrap_or_default(),
+            );
             let has_say = ctx.tools.iter().any(|t| t.name == "say");
             let has_send = ctx.tools.iter().any(|t| t.name == "chat_send");
             seen_review_tools.lock().unwrap().push((has_say, has_send));
@@ -424,6 +465,9 @@ async fn forged_dsml_when_correction_budget_exhausted_ends_incomplete_without_de
                 }
                 Some("execute_action") => {
                     assert!(ctx.tools.is_empty());
+                    assert_staged_reporter_prompt_contract(
+                        ctx.system_prompt.as_deref().unwrap_or_default(),
+                    );
                     Content::text(variants[rev - 1].clone())
                 }
                 other => panic!("unexpected work step {other:?}"),
@@ -512,6 +556,9 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
         let input = prompt(ctx);
         let last = last_tool(ctx).map(|r| r.tool_name.as_str());
         let content = if input.starts_with("<task_events>") {
+            assert_review_prompt_contract(
+                ctx.system_prompt.as_deref().unwrap_or_default(),
+            );
             let event = parse_report_event(&input);
             let answer = event["answer"].as_str().expect("report answer");
             if answer == EXAMPLE_SUMMARY {
@@ -559,6 +606,9 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
             match last {
                 Some("execute_action") => {
                     assert!(ctx.tools.is_empty());
+                    assert_staged_reporter_prompt_contract(
+                        ctx.system_prompt.as_deref().unwrap_or_default(),
+                    );
                     Content::text(EXAMPLE_SUMMARY)
                 }
                 _ => make_file(last, "syntax.md", EXAMPLE_DOC),
@@ -567,6 +617,9 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
             match last {
                 Some("execute_action") => {
                     assert!(ctx.tools.is_empty());
+                    assert_staged_reporter_prompt_contract(
+                        ctx.system_prompt.as_deref().unwrap_or_default(),
+                    );
                     Content::text(FIXED_SUMMARY)
                 }
                 _ => make_file(last, "note.md", COMPLETE_TABLE),
@@ -575,6 +628,9 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
             match last {
                 Some("execute_action") => {
                     assert!(ctx.tools.is_empty());
+                    assert_staged_reporter_prompt_contract(
+                        ctx.system_prompt.as_deref().unwrap_or_default(),
+                    );
                     Content::text(DEFECT_SUMMARY)
                 }
                 _ => make_file(last, "note.md", INCOMPLETE_TABLE),
