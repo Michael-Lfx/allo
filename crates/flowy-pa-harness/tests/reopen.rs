@@ -104,11 +104,10 @@ fn next(ctx: &Context, results: &Results) -> Content {
                 panic!("one goal")
             };
             match input.as_str() {
-                ASK => call("chat_read", json!({"task":task["id"]})),
-                EDIT => call(
-                    "chat_send",
-                    json!({"task":task["id"],"message":input}),
-                ),
+                ASK => call("chat_read", json!({"chatId":task["id"]})),
+                EDIT => {
+                    call("chat_send", json!({"chatId":task["id"],"text":input}))
+                }
                 _ => panic!("unexpected follow-up"),
             }
         }

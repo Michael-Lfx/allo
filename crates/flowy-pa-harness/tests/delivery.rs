@@ -436,7 +436,7 @@ async fn conflicting_review_neither_releases_the_file_nor_asks_for_an_edit() {
                 Content::tool_call(
                     "repair",
                     "chat_send",
-                    json!({"task":event["task"],"message":"还有错误，暂不交付。"}),
+                    json!({"chatId":event["task"],"text":"还有错误，暂不交付。"}),
                 ),
             ]
         } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
@@ -761,12 +761,12 @@ fn main_response(
                     EDIT => Content::tool_call(
                         "revise",
                         "chat_send",
-                        json!({"task":id,"message":input}),
+                        json!({"chatId":id,"text":input}),
                     ),
                     STOP => Content::tool_call(
                         "stop",
                         "chat_stop",
-                        json!({"task":id}),
+                        json!({"chatId":id}),
                     ),
                     _ => panic!("unexpected lookup {input}"),
                 };
@@ -1403,7 +1403,7 @@ async fn request_in_main_before_old_work_finishes_owns_the_next_turn() {
                 Content::tool_call(
                     "update",
                     "chat_send",
-                    json!({"task":task["id"],"message":EDIT}),
+                    json!({"chatId":task["id"],"text":EDIT}),
                 ),
                 log.clone(),
                 None,
@@ -1569,7 +1569,7 @@ async fn review_gap(scenario: ReviewGap) {
                 None => Content::tool_call(
                     "repair",
                     "chat_send",
-                    json!({"task":event["task"],"message":"请补齐第三天。"}),
+                    json!({"chatId":event["task"],"text":"请补齐第三天。"}),
                 ),
                 Some("chat_send") => Content::text("已送回。"),
                 _ => panic!("unexpected correction tool"),
@@ -1745,7 +1745,7 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
                 Content::tool_call(
                     "stop",
                     "chat_stop",
-                    json!({"task":task["id"]}),
+                    json!({"chatId":task["id"]}),
                 ),
                 log.clone(),
                 None,
@@ -1844,7 +1844,7 @@ async fn stopped_guide_keeps_amendment_until_explicit_resume() {
                     Content::tool_call(
                         "edit",
                         "chat_send",
-                        json!({"task":guide["id"],"message":input}),
+                        json!({"chatId":guide["id"],"text":input}),
                     )
                 } else {
                     assert_eq!(guide["revision"], 2);

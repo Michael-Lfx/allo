@@ -324,7 +324,7 @@ async fn chat_update_targets_exact_duplicate_title_id_isolates_private_note_and_
             &h,
             "按精确ID更新甲组名称和私注",
             "chat_update",
-            json!({"task": a_id, "name": RENAMED, "note": SECRET_NOTE}),
+            json!({"chatId": a_id, "name": RENAMED, "note": SECRET_NOTE}),
         )
         .await;
     assert_eq!(updated["id"], json!(a_id));
@@ -373,14 +373,14 @@ async fn chat_update_targets_exact_duplicate_title_id_isolates_private_note_and_
     )
     .unwrap();
     let read_a = rig
-        .run_tool(&h2, "重开后读取甲组", "chat_read", json!({"task": a_id}))
+        .run_tool(&h2, "重开后读取甲组", "chat_read", json!({"chatId": a_id}))
         .await;
     assert_eq!(read_a["id"], json!(a_id));
     assert_eq!(read_a["title"], json!(RENAMED));
     assert_eq!(read_a["note"], json!(SECRET_NOTE));
 
     let read_b = rig
-        .run_tool(&h2, "重开后读取乙组", "chat_read", json!({"task": b_id}))
+        .run_tool(&h2, "重开后读取乙组", "chat_read", json!({"chatId": b_id}))
         .await;
     assert_eq!(read_b["id"], json!(b_id));
     assert_eq!(read_b["title"], json!(DUP_TITLE));
@@ -396,7 +396,7 @@ async fn chat_update_targets_exact_duplicate_title_id_isolates_private_note_and_
             &h2,
             "甲组补充下周计划",
             "chat_send",
-            json!({"task": a_id, "message": "补充下周重点安排"}),
+            json!({"chatId": a_id, "text": "补充下周重点安排"}),
         )
         .await;
     assert_eq!(amended["id"], json!(a_id));
@@ -436,7 +436,7 @@ async fn chat_update_targets_exact_duplicate_title_id_isolates_private_note_and_
             &h2,
             "清空甲组私注",
             "chat_update",
-            json!({"task": a_id, "note": null}),
+            json!({"chatId": a_id, "note": null}),
         )
         .await;
     assert_eq!(cleared["id"], json!(a_id));
@@ -459,7 +459,7 @@ async fn chat_update_targets_exact_duplicate_title_id_isolates_private_note_and_
             &h3,
             "重开后确认甲组私注已清空",
             "chat_read",
-            json!({"task": a_id}),
+            json!({"chatId": a_id}),
         )
         .await;
     assert_eq!(read_cleared["title"], json!(RENAMED));
@@ -504,7 +504,7 @@ async fn chat_update_rejects_invalid_combinations_atomically_without_partial_wri
         (
             "无等待时同时改名并putOff",
             json!({
-                "task": tid,
+                "chatId": tid,
                 "name": "不应生效的改名一",
                 "note": "不应落盘的私注",
                 "putOff": true,
@@ -513,7 +513,7 @@ async fn chat_update_rejects_invalid_combinations_atomically_without_partial_wri
         (
             "同时归档与putOff冲突",
             json!({
-                "task": tid,
+                "chatId": tid,
                 "name": "不应生效的改名二",
                 "archived": true,
                 "putOff": true,
@@ -522,7 +522,7 @@ async fn chat_update_rejects_invalid_combinations_atomically_without_partial_wri
         (
             "单独传putOffUntil未开putOff",
             json!({
-                "task": tid,
+                "chatId": tid,
                 "name": "不应生效的改名三",
                 "putOffUntil": "2026-12-31T18:00:00+08:00",
             }),
@@ -530,7 +530,7 @@ async fn chat_update_rejects_invalid_combinations_atomically_without_partial_wri
         (
             "非法传putOff为false",
             json!({
-                "task": tid,
+                "chatId": tid,
                 "name": "不应生效的改名四",
                 "putOff": false,
             }),
@@ -553,7 +553,7 @@ async fn chat_update_rejects_invalid_combinations_atomically_without_partial_wri
             &h,
             "核对拒绝后的任务状态",
             "chat_read",
-            json!({"task": tid}),
+            json!({"chatId": tid}),
         )
         .await;
     assert_eq!(read["title"], json!(ORIGINAL));
@@ -606,7 +606,7 @@ async fn chat_update_archive_stops_active_work_hides_from_list_and_unarchive_sta
             &h,
             "归档活动任务",
             "chat_update",
-            json!({"task": tid, "archived": true}),
+            json!({"chatId": tid, "archived": true}),
         )
         .await;
     assert_eq!(archived["id"], json!(tid));
@@ -648,7 +648,12 @@ async fn chat_update_archive_stops_active_work_hides_from_list_and_unarchive_sta
         );
     }
     let read_archived = rig
-        .run_tool(&h, "精确读取已归档任务", "chat_read", json!({"task": tid}))
+        .run_tool(
+            &h,
+            "精确读取已归档任务",
+            "chat_read",
+            json!({"chatId": tid}),
+        )
         .await;
     assert_eq!(read_archived["archived"], json!(true));
     assert_eq!(read_archived["status"], json!("stopped"));
@@ -659,7 +664,7 @@ async fn chat_update_archive_stops_active_work_hides_from_list_and_unarchive_sta
             &h,
             "取消归档任务",
             "chat_update",
-            json!({"task": tid, "archived": false}),
+            json!({"chatId": tid, "archived": false}),
         )
         .await;
     assert_eq!(unarchived["id"], json!(tid));
@@ -707,7 +712,7 @@ async fn chat_update_archive_stops_active_work_hides_from_list_and_unarchive_sta
             &h2,
             "重开后确认取消归档未恢复运行",
             "chat_read",
-            json!({"task": tid}),
+            json!({"chatId": tid}),
         )
         .await;
     assert_eq!(read_reopen["archived"], json!(false));
@@ -784,7 +789,7 @@ async fn chat_update_put_off_binds_timezone_timestamp_to_wait_id_and_never_inher
         "无时区日期延后",
         "chat_update",
         json!({
-            "task": tid,
+            "chatId": tid,
             "name": "无时区不应生效",
             "putOff": true,
             "putOffUntil": "2026-12-31T18:00:00",
@@ -808,7 +813,7 @@ async fn chat_update_put_off_binds_timezone_timestamp_to_wait_id_and_never_inher
             &h,
             "延后当前等待至含时区时间",
             "chat_update",
-            json!({"task": tid, "putOff": true, "putOffUntil": UNTIL}),
+            json!({"chatId": tid, "putOff": true, "putOffUntil": UNTIL}),
         )
         .await;
     assert_eq!(deferred["id"], json!(tid));
@@ -850,7 +855,12 @@ async fn chat_update_put_off_binds_timezone_timestamp_to_wait_id_and_never_inher
     )
     .unwrap();
     let read_deferred = rig
-        .run_tool(&h2, "重开后读取延后绑定", "chat_read", json!({"task": tid}))
+        .run_tool(
+            &h2,
+            "重开后读取延后绑定",
+            "chat_read",
+            json!({"chatId": tid}),
+        )
         .await;
     assert_eq!(read_deferred["state"], json!("later"));
     assert_eq!(read_deferred["putOff"], json!(true));
@@ -883,7 +893,12 @@ async fn chat_update_put_off_binds_timezone_timestamp_to_wait_id_and_never_inher
     assert_ne!(wait2, wait1, "second wait must allocate a fresh wait_id");
 
     let read2 = rig
-        .run_tool(&h2, "读取新一轮等待状态", "chat_read", json!({"task": tid}))
+        .run_tool(
+            &h2,
+            "读取新一轮等待状态",
+            "chat_read",
+            json!({"chatId": tid}),
+        )
         .await;
     assert_eq!(read2["status"], json!("waiting"));
     assert_eq!(read2["state"], json!("needs_you"));

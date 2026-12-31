@@ -231,7 +231,7 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                     .unwrap();
                     call(
                         "chat_send",
-                        json!({"task":event["task"],"message":"请补充地点。"}),
+                        json!({"chatId":event["task"],"text":"请补充地点。"}),
                     )
                 } else {
                     call("say", json!({"text":"请查看通知。","complete":true}))
@@ -289,9 +289,9 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                     RESEND | CONTINUE => {
                         call("chat_resume", json!({"task":id}))
                     }
-                    PAUSE => call("chat_stop", json!({"task":id})),
+                    PAUSE => call("chat_stop", json!({"chatId":id})),
                     REVISE | NOTE => {
-                        call("chat_send", json!({"task":id,"message":input}))
+                        call("chat_send", json!({"chatId":id,"text":input}))
                     }
                     _ => panic!("unexpected request in controlled exchange"),
                 }
@@ -304,7 +304,7 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
                 assert_eq!(value["tasks"][0]["revision"], 1);
                 call(
                     "chat_send",
-                    json!({"task":value["tasks"][0]["id"],"message":input}),
+                    json!({"chatId":value["tasks"][0]["id"],"text":input}),
                 )
             }
             "chat_start" | "chat_resume" | "chat_send" | "chat_stop"

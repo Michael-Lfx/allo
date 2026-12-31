@@ -1044,19 +1044,19 @@ mod tests {
                     "chat_send",
                     crate::concierge::main_schema(
                         "chat_send",
-                        &["task", "message"],
+                        &["chatId", "text"],
                         &["current".to_owned()],
                     ),
-                    json!({"task":"selected","message":"independent","upload_ids":[],"uploads_unrelated":flag}),
+                    json!({"chatId":"selected","text":"independent","upload_ids":[],"uploads_unrelated":flag}),
                 ),
                 (
                     "chat_send",
                     crate::concierge::main_schema(
                         "chat_send",
-                        &["task", "message"],
+                        &["chatId", "text"],
                         &[],
                     ),
-                    json!({"task":"selected","message":"reread original file","reread_working_file":flag}),
+                    json!({"chatId":"selected","text":"reread original file","reread_working_file":flag}),
                 ),
                 (
                     "edit",

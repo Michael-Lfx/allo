@@ -169,7 +169,7 @@ mod tests {
             &h,
             &inquiry,
             "chat_update",
-            json!({"task": id_a, "note": SECRET_NOTE}),
+            json!({"chatId": id_a, "note": SECRET_NOTE}),
             &Effects::default(),
         );
         h.input_submit(Input {
@@ -198,7 +198,7 @@ mod tests {
             &h,
             &inquiry,
             "chat_read",
-            json!({"task": id_a}),
+            json!({"chatId": id_a}),
             &Effects::default(),
         );
         assert_eq!(read_a["waiting"]["wait_id"], json!(wait_a));
@@ -373,7 +373,7 @@ mod tests {
             &h2,
             &follow,
             "chat_read",
-            json!({"task": tid}),
+            json!({"chatId": tid}),
             &Effects::default(),
         );
         assert!(read_after.get("waiting").is_none());
@@ -545,7 +545,7 @@ mod tests {
             &h,
             &source,
             "chat_update",
-            json!({"task": arch_tid, "archived": true}),
+            json!({"chatId": arch_tid, "archived": true}),
             &Effects::default(),
         );
 
@@ -655,7 +655,7 @@ mod tests {
                 &h,
                 &source,
                 "chat_read",
-                json!({"task": tid}),
+                json!({"chatId": tid}),
                 &Effects::default(),
             );
             assert!(

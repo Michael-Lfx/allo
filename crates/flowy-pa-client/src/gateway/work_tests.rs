@@ -412,7 +412,7 @@ async fn an_omitted_upload_selection_gets_one_effect_free_correction() {
                 .input_submit_with_uploads(edit, std::slice::from_ref(&update))
                 .unwrap();
             let (first, _, _) = receive(&listener).await;
-            let mut args = json!({"task":target,"message":"增补目录"});
+            let mut args = json!({"chatId":target,"text":"增补目录"});
             if empty {
                 args["upload_ids"] = json!([]);
             }

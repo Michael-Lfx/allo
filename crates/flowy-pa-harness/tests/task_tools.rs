@@ -262,13 +262,17 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         .find(|t| t.session.starts_with("report/"))
         .expect("Report Pi turn");
 
-    // 1. Main exposes chat_update with strict schema (no schedule).
+    // 1. Main exposes chat_update with strict chatId schema (no legacy task, no schedule).
     let update = tool_cap(main_turn, "chat_update")
         .expect("Main must expose chat_update");
-    assert_eq!(update.2["required"], json!(["task"]));
+    assert_eq!(update.2["required"], json!(["chatId"]));
     assert_eq!(update.2["additionalProperties"], json!(false));
     let uprops = update.2["properties"].as_object().unwrap();
-    assert_eq!(uprops["task"]["type"], json!("string"));
+    assert_eq!(uprops["chatId"]["type"], json!("string"));
+    assert!(
+        !uprops.contains_key("task"),
+        "chat_update must not expose legacy task field"
+    );
     assert_eq!(uprops["name"]["type"], json!("string"));
     assert_eq!(uprops["note"]["type"], json!(["string", "null"]));
     assert_eq!(uprops["archived"]["type"], json!("boolean"));
@@ -279,9 +283,10 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         "schedule must not be exposed yet"
     );
 
-    // 2. Main chat_list exposes includeEnded/recentlyEnded/here/status.
+    // 2. Main chat_list exposes includeEnded/recentlyEnded/here/status and only caps previews at 20.
     let list =
         tool_cap(main_turn, "chat_list").expect("Main must expose chat_list");
+    assert_eq!(list.2["required"], json!([]));
     assert_eq!(list.2["additionalProperties"], json!(false));
     let lprops = list.2["properties"].as_object().unwrap();
     assert_eq!(lprops["includeEnded"]["type"], json!("boolean"));
@@ -291,21 +296,140 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         lprops["status"]["enum"],
         json!(["needs_you", "active", "later", "ended"])
     );
+    let list_desc = list.1.to_ascii_lowercase();
+    assert!(
+        !list_desc.contains("up to 20"),
+        "chat_list tool description must not claim the list is capped at 20: {}",
+        list.1
+    );
+    assert!(
+        list_desc.contains("not capped at 20")
+            && list.1.contains("delivered_preview")
+            && list.1.contains("20"),
+        "chat_list tool description must state only delivered_preview is capped at 20: {}",
+        list.1
+    );
+    let schema_desc = list.2["description"].as_str().unwrap_or("");
+    assert!(
+        schema_desc.contains("not capped at 20")
+            && schema_desc.contains("delivered_preview"),
+        "chat_list schema description must stay aligned: {schema_desc}"
+    );
 
-    // 3. Main chat_read exposes last (1..=30) and from (>=0).
+    // 3. Main chat_read exposes chatId, last (1..=30), and from (>=0), without legacy task.
     let read =
         tool_cap(main_turn, "chat_read").expect("Main must expose chat_read");
-    assert_eq!(read.2["required"], json!(["task"]));
+    assert_eq!(read.2["required"], json!(["chatId"]));
     assert_eq!(read.2["additionalProperties"], json!(false));
     let rprops = read.2["properties"].as_object().unwrap();
-    assert_eq!(rprops["task"]["type"], json!("string"));
+    assert_eq!(rprops["chatId"]["type"], json!("string"));
+    assert!(
+        !rprops.contains_key("task"),
+        "chat_read must not expose legacy task field"
+    );
     assert_eq!(rprops["last"]["type"], json!("integer"));
     assert_eq!(rprops["last"]["minimum"], json!(1));
     assert_eq!(rprops["last"]["maximum"], json!(30));
     assert_eq!(rprops["from"]["type"], json!("integer"));
     assert_eq!(rprops["from"]["minimum"], json!(0));
 
-    // 4. Main card_forward exposes only cardId (required string) and optional replyTo (string).
+    // 4. Main chat_send uses chatId + text (no legacy task/message) while preserving extensions.
+    let send =
+        tool_cap(main_turn, "chat_send").expect("Main must expose chat_send");
+    assert_eq!(send.2["required"], json!(["chatId", "text"]));
+    assert_eq!(send.2["additionalProperties"], json!(false));
+    let sprops = send.2["properties"].as_object().unwrap();
+    assert_eq!(sprops["chatId"]["type"], json!("string"));
+    assert_eq!(sprops["text"]["type"], json!("string"));
+    assert!(
+        !sprops.contains_key("task") && !sprops.contains_key("message"),
+        "Main chat_send must not expose legacy task/message fields: {sprops:?}"
+    );
+    for ext in [
+        "reply_in_chat",
+        "goal_quote",
+        "deliver_as_file",
+        "working_file",
+        "reread_working_file",
+        "depth",
+        "upload_ids",
+    ] {
+        assert!(
+            sprops.contains_key(ext),
+            "Main chat_send missing extended parameter {ext}"
+        );
+    }
+    assert!(
+        send.1.contains("chatId")
+            && send.1.contains("text")
+            && !send.1.contains("Copy task")
+            && !send.1.contains("as message"),
+        "Main chat_send description must refer to chatId/text: {}",
+        send.1
+    );
+    let deliver_desc = sprops["deliver_as_file"]["description"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        deliver_desc.contains("text")
+            && !deliver_desc.contains("when message summarizes"),
+        "Main chat_send deliver_as_file description must refer to text: {deliver_desc}"
+    );
+
+    // 5. Main chat_stop uses chatId; chat_start keeps title/brief; chat_resume keeps task.
+    let stop =
+        tool_cap(main_turn, "chat_stop").expect("Main must expose chat_stop");
+    assert_eq!(stop.2["required"], json!(["chatId"]));
+    assert_eq!(stop.2["additionalProperties"], json!(false));
+    let stop_props = stop.2["properties"].as_object().unwrap();
+    assert_eq!(stop_props.len(), 1);
+    assert_eq!(stop_props["chatId"]["type"], json!("string"));
+    assert!(!stop_props.contains_key("task"));
+
+    let start =
+        tool_cap(main_turn, "chat_start").expect("Main must expose chat_start");
+    assert_eq!(start.2["required"], json!(["title", "brief"]));
+    assert_eq!(start.2["additionalProperties"], json!(false));
+    let start_props = start.2["properties"].as_object().unwrap();
+    assert_eq!(start_props["title"]["type"], json!("string"));
+    assert_eq!(start_props["brief"]["type"], json!("string"));
+
+    let resume = tool_cap(main_turn, "chat_resume")
+        .expect("Main must expose chat_resume");
+    assert_eq!(resume.2["required"], json!(["task"]));
+    assert_eq!(resume.2["additionalProperties"], json!(false));
+    let resume_props = resume.2["properties"].as_object().unwrap();
+    assert_eq!(resume_props.len(), 1);
+    assert_eq!(resume_props["task"]["type"], json!("string"));
+    assert!(
+        !resume_props.contains_key("chatId"),
+        "chat_resume keeps its independent task contract"
+    );
+
+    // 6. Report chat_send aligns to chatId + text without legacy task/message aliases.
+    let report_send = tool_cap(report_turn, "chat_send")
+        .expect("Report must expose chat_send");
+    assert_eq!(report_send.2["required"], json!(["chatId", "text"]));
+    assert_eq!(report_send.2["additionalProperties"], json!(false));
+    let rsprops = report_send.2["properties"].as_object().unwrap();
+    assert_eq!(rsprops["chatId"]["type"], json!("string"));
+    assert_eq!(rsprops["text"]["type"], json!("string"));
+    assert!(
+        !rsprops.contains_key("task") && !rsprops.contains_key("message"),
+        "Report chat_send must not expose legacy task/message fields: {rsprops:?}"
+    );
+    assert!(
+        report_send.1.contains("chatId") && report_send.1.contains("text"),
+        "Report chat_send description must refer to chatId/text: {}",
+        report_send.1
+    );
+    assert!(
+        report_turn.system.contains("chatId")
+            && report_turn.system.contains("text"),
+        "Report prompt must align chat_send to chatId/text"
+    );
+
+    // 7. Main card_forward exposes only cardId (required string) and optional replyTo (string).
     let forward = tool_cap(main_turn, "card_forward")
         .expect("Main must expose card_forward");
     assert_eq!(forward.2["required"], json!(["cardId"]));
@@ -319,7 +443,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
     assert_eq!(fprops["cardId"]["type"], json!("string"));
     assert_eq!(fprops["replyTo"]["type"], json!("string"));
 
-    // 5. Role isolation: Work and Report never receive chat_update/chat_list/chat_read/card_forward.
+    // 8. Role isolation: Work and Report never receive chat_update/chat_list/chat_read/card_forward.
     for (label, turn) in [("Work", work_turn), ("Report", report_turn)] {
         for forbidden in
             ["chat_update", "chat_list", "chat_read", "card_forward"]
@@ -331,7 +455,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         }
     }
 
-    // 6. Trusted Main prompt stays aligned with exposed tools.
+    // 9. Trusted Main prompt stays aligned with exposed tools and chat_list preview cap.
     let trusted = trusted_prefix(&main_turn.system);
     for token in [
         "chat_update",
@@ -340,10 +464,15 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         "putOff",
         "archived",
         "card_forward",
+        "chatId",
+        "delivered_preview",
     ] {
         assert!(trusted.contains(token), "Main prompt missing {token}");
     }
-    let _ = user_text;
+    assert!(
+        !trusted.to_ascii_lowercase().contains("returns up to 20"),
+        "Main prompt must not claim chat_list returns up to 20 tasks"
+    );
 }
 
 #[expect(
@@ -695,7 +824,7 @@ async fn chat_list_keeps_all_matches_and_caps_only_delivered_previews() {
     // Duplicate-name isolation via chat_read on two same-title tasks far apart.
     for &idx in &[0usize, 23usize] {
         let before = results3.lock().unwrap().len();
-        enqueue_turn("chat_read", json!({"task": ids[idx]}));
+        enqueue_turn("chat_read", json!({"chatId": ids[idx]}));
         let input_id = h2.submit(&format!("读取同名任务 {idx}")).unwrap();
         wait_snap(&h2, &notify3, "read turn done", |s| {
             s.messages
@@ -710,6 +839,7 @@ async fn chat_list_keeps_all_matches_and_caps_only_delivered_previews() {
             .expect("chat_read tool result recorded");
         let row: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(row["id"], json!(ids[idx]), "chat_read resolves exact id");
+        assert!(row["status"].is_string(), "chat_read retains status: {row}");
         assert_eq!(row["title"], json!(TITLE));
         let delivered = row["delivered"]["content"].as_str().unwrap_or("");
         assert!(
@@ -718,4 +848,284 @@ async fn chat_list_keeps_all_matches_and_caps_only_delivered_previews() {
         );
     }
     drop(h2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_task_and_message_tool_inputs_are_rejected_without_side_effects()
+{
+    const TITLE: &str = "契约对齐核验";
+
+    let dir = tempfile::tempdir().unwrap();
+    let main_queue = Arc::new(Mutex::new(VecDeque::<Vec<Content>>::new()));
+    let results = Arc::new(Mutex::new(Vec::<(String, bool, String)>::new()));
+    let report_step = Arc::new(AtomicUsize::new(0));
+    let seq = AtomicUsize::new(0);
+    let notify = Arc::new(Notify::new());
+
+    let stream = {
+        let main_queue = main_queue.clone();
+        let results = results.clone();
+        let report_step = report_step.clone();
+        let notify = notify.clone();
+        stream_fn(move |m, ctx, opts| {
+            let session = opts.session_id.clone().expect("session_id");
+            let last = last_tool_result(ctx);
+            let content = if session.starts_with("chat/") {
+                match last {
+                    None => main_queue
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("scripted main call"),
+                    Some((tool, is_error, raw)) => {
+                        results.lock().unwrap().push((
+                            tool.clone(),
+                            is_error,
+                            raw,
+                        ));
+                        if tool == "say" {
+                            vec![Content::text("done")]
+                        } else {
+                            call(
+                                "say",
+                                json!({"text": "已处理。", "kind": "answer"}),
+                            )
+                        }
+                    }
+                }
+            } else if session.starts_with("work/") {
+                match last.as_ref().map(|(n, _, _)| n.as_str()) {
+                    None => call(
+                        "write",
+                        json!({"name": "align.md", "content": "# 对齐\n"}),
+                    ),
+                    Some("write") => call(
+                        "execute_action",
+                        json!({
+                            "action_name": "core:show_file",
+                            "json_args": {"path": "align.md"}
+                        }),
+                    ),
+                    Some("execute_action") => {
+                        vec![Content::text("草稿已准备。")]
+                    }
+                    other => panic!("unexpected work step {other:?}"),
+                }
+            } else if session.starts_with("report/") {
+                let raw = user_text(ctx);
+                let facts: Value = serde_json::from_str(
+                    raw.trim()
+                        .trim_start_matches("<task_events>")
+                        .trim_end_matches("</task_events>")
+                        .trim(),
+                )
+                .unwrap();
+                let tid = facts["task"].as_str().unwrap();
+                match report_step.fetch_add(1, Ordering::SeqCst) {
+                    // Attempt 0: legacy Report chat_send keys must be rejected.
+                    0 => call(
+                        "chat_send",
+                        json!({"task": tid, "message": "旧键返修不得生效"}),
+                    ),
+                    // Attempt 1 (after chat_resume with task): aligned chatId + text succeeds.
+                    1 => call(
+                        "chat_send",
+                        json!({"chatId": tid, "text": "补齐校验说明"}),
+                    ),
+                    // Attempt 2 (rev 2): approve delivery.
+                    2 => call(
+                        "say",
+                        json!({"text": "已交付修订版。", "complete": true}),
+                    ),
+                    // Attempt 3 (task 2): fail with legacy keys so task 2 stays interrupted for chat_stop check.
+                    _ => call(
+                        "chat_send",
+                        json!({"task": tid, "message": "旧键返修二"}),
+                    ),
+                }
+            } else {
+                panic!("unexpected session {session}");
+            };
+            emit_blocks(m, content, &seq, &notify)
+        })
+    };
+
+    let h =
+        Harness::open(dir.path(), "a1-legacy-reject", local_model(), stream)
+            .unwrap();
+
+    // 1. Start task 1: Report step 0 sends legacy {task, message} and must fail without side effects.
+    main_queue.lock().unwrap().push_back(call(
+        "chat_start",
+        json!({"title": TITLE, "brief": "核验工具输入契约"}),
+    ));
+    let start_in = h.submit("开始核验任务").unwrap();
+    let after_legacy_report =
+        wait_snap(&h, &notify, "legacy report chat_send interrupted", |s| {
+            s.messages
+                .iter()
+                .any(|m| m.id == start_in && m.status == "done")
+                && s.tasks.iter().any(|t| t.status == "interrupted")
+        })
+        .await;
+    let tid = after_legacy_report.tasks[0].id.clone();
+    assert_eq!(after_legacy_report.tasks[0].revision, 1);
+    assert!(after_legacy_report.tasks[0].feedback.is_empty());
+    assert!(
+        after_legacy_report
+            .messages
+            .iter()
+            .all(|m| m.assets.is_empty()),
+        "rejected Report chat_send must not deliver"
+    );
+
+    // 2. While task 1 is interrupted, reject every legacy or dual-key Main tool input.
+    let invalid_main_calls = [
+        ("chat_read 旧 task", "chat_read", json!({"task": tid})),
+        (
+            "chat_read 混传双键",
+            "chat_read",
+            json!({"chatId": tid, "task": tid}),
+        ),
+        (
+            "chat_update 旧 task",
+            "chat_update",
+            json!({"task": tid, "name": "不应改名"}),
+        ),
+        (
+            "chat_update 混传双键",
+            "chat_update",
+            json!({"chatId": tid, "task": tid, "name": "不应双轨改名"}),
+        ),
+        (
+            "chat_send 旧 task+message",
+            "chat_send",
+            json!({"task": tid, "message": "旧键修订"}),
+        ),
+        (
+            "chat_send 混传 message",
+            "chat_send",
+            json!({"chatId": tid, "message": "混传旧文本键"}),
+        ),
+        (
+            "chat_send 混传 task",
+            "chat_send",
+            json!({"chatId": tid, "text": "混传旧任务键", "task": tid}),
+        ),
+        ("chat_stop 旧 task", "chat_stop", json!({"task": tid})),
+        (
+            "chat_stop 混传双键",
+            "chat_stop",
+            json!({"chatId": tid, "task": tid}),
+        ),
+        (
+            "chat_resume 误传 chatId",
+            "chat_resume",
+            json!({"chatId": tid}),
+        ),
+    ];
+
+    for (label, tool, args) in invalid_main_calls {
+        main_queue.lock().unwrap().push_back(call(tool, args));
+        let bad_in = h.submit(label).unwrap();
+        let snap = wait_snap(&h, &notify, label, |s| {
+            s.messages.iter().any(|m| {
+                m.id == bad_in
+                    && matches!(m.status.as_str(), "done" | "interrupted")
+            })
+        })
+        .await;
+        let msg = snap.messages.iter().find(|m| m.id == bad_in).unwrap();
+        assert_eq!(
+            msg.status, "interrupted",
+            "{label}: invalid {tool} must be rejected"
+        );
+        assert!(
+            !snap
+                .messages
+                .iter()
+                .any(|m| m.reply_to.as_deref() == Some(bad_in.as_str())),
+            "{label}: rejected {tool} must not publish a reply"
+        );
+        let task = snap.tasks.iter().find(|t| t.id == tid).unwrap();
+        assert_eq!(task.title, TITLE, "{label}: title mutated");
+        assert_eq!(task.status, "interrupted", "{label}: status mutated");
+        assert_eq!(task.revision, 1, "{label}: revision mutated");
+        assert!(task.feedback.is_empty(), "{label}: feedback mutated");
+    }
+
+    // 3. chat_resume still accepts task -> Report step 1 succeeds with chatId + text -> rev 2 done.
+    main_queue
+        .lock()
+        .unwrap()
+        .push_back(call("chat_resume", json!({"task": tid})));
+    let resume_in = h.submit("继续复核").unwrap();
+    let done_snap = wait_snap(&h, &notify, "report chat_send rev2 done", |s| {
+        s.messages
+            .iter()
+            .any(|m| m.id == resume_in && m.status == "done")
+            && s.tasks
+                .iter()
+                .any(|t| t.id == tid && t.revision == 2 && t.status == "done")
+    })
+    .await;
+    let task1 = done_snap.tasks.iter().find(|t| t.id == tid).unwrap();
+    assert_eq!(task1.feedback, vec!["补齐校验说明"]);
+
+    // 4. Valid chat_stop with chatId stops an interrupted task and preserves id/status receipt.
+    main_queue.lock().unwrap().push_back(call(
+        "chat_start",
+        json!({"title": "待叫停任务", "brief": "核验 chat_stop"}),
+    ));
+    let start2 = h.submit("再开一项待叫停任务").unwrap();
+    let snap2 = wait_snap(&h, &notify, "task2 interrupted", |s| {
+        s.messages
+            .iter()
+            .any(|m| m.id == start2 && m.status == "done")
+            && s.tasks
+                .iter()
+                .any(|t| t.title == "待叫停任务" && t.status == "interrupted")
+    })
+    .await;
+    let tid2 = snap2
+        .tasks
+        .iter()
+        .find(|t| t.title == "待叫停任务")
+        .unwrap()
+        .id
+        .clone();
+
+    let before_stop = results.lock().unwrap().len();
+    main_queue
+        .lock()
+        .unwrap()
+        .push_back(call("chat_stop", json!({"chatId": tid2})));
+    let stop_in = h.submit("停止待叫停任务").unwrap();
+    let after_stop = wait_snap(&h, &notify, "task2 stopped", |s| {
+        s.messages
+            .iter()
+            .any(|m| m.id == stop_in && m.status == "done")
+            && s.tasks
+                .iter()
+                .any(|t| t.id == tid2 && t.status == "stopped")
+    })
+    .await;
+    let stop_raw = results.lock().unwrap()[before_stop..]
+        .iter()
+        .find(|(n, err, _)| n == "chat_stop" && !*err)
+        .map(|(_, _, raw)| raw.clone())
+        .expect("chat_stop receipt");
+    let stop_json: Value = serde_json::from_str(&stop_raw).unwrap();
+    assert_eq!(stop_json["id"], json!(tid2));
+    assert_eq!(stop_json["status"], json!("stopped"));
+    assert_eq!(
+        after_stop
+            .tasks
+            .iter()
+            .find(|t| t.id == tid2)
+            .unwrap()
+            .status,
+        "stopped"
+    );
+    drop(h);
 }

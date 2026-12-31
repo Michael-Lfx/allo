@@ -1242,13 +1242,15 @@ fn completed_outcome(
         })
         .collect();
     let send_shape = message.content.iter().find_map(|item| match item {
-    rpi_ai::Content::ToolCall(c) if c.name=="chat_send" => Some(json!({
-        "task_uuid":c.arguments["task"].as_str().is_some_and(|s|uuid::Uuid::parse_str(s).is_ok()),
-        "message":c.arguments["message"].as_str().is_some_and(|m|!m.is_empty()),
-        "keys":c.arguments.as_object().map(serde_json::Map::len)
-    })),
-    _ => None,
-});
+        rpi_ai::Content::ToolCall(c) if c.name == "chat_send" => Some(json!({
+            "task_uuid": c.arguments["chatId"]
+                .as_str()
+                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok()),
+            "message": c.arguments["text"].as_str().is_some_and(|m| !m.is_empty()),
+            "keys": c.arguments.as_object().map(serde_json::Map::len)
+        })),
+        _ => None,
+    });
     let misses: Vec<_> = message
         .content
         .iter()
@@ -1373,6 +1375,50 @@ mod tests {
             completed_outcome(&context, &message, OUTPUT_LIMIT, None)["lane"],
             "work"
         );
+    }
+
+    #[test]
+    fn chat_send_shape_reads_chat_id_and_text_without_echoing_arguments() {
+        let mut context = Context::new(Vec::new());
+        context.tools.push(rpi_ai::Tool {
+            name: "chat_send".into(),
+            description: String::new(),
+            parameters: json!({"type":"object"}).into(),
+            constrained_sampling: None,
+        });
+        let (model, _) = crate::fixture::sample();
+        let mut message =
+            AssistantMessage::empty(model.api, model.provider, model.id, 0);
+        let chat_id = "550e8400-e29b-41d4-a716-446655440000";
+        let secret = "PRIVATE_TEXT";
+        for (args, expected) in [
+            (
+                json!({"chatId": chat_id, "text": secret}),
+                json!({"task_uuid": true, "message": true, "keys": 2}),
+            ),
+            (
+                json!({"task": chat_id, "message": secret}),
+                json!({"task_uuid": false, "message": false, "keys": 2}),
+            ),
+            (
+                json!({"chatId": "PRIVATE_ID", "text": ""}),
+                json!({"task_uuid": false, "message": false, "keys": 2}),
+            ),
+        ] {
+            message.content.clear();
+            message.content.push(rpi_ai::Content::tool_call(
+                "PRIVATE_CALL",
+                "chat_send",
+                args,
+            ));
+            let outcome =
+                completed_outcome(&context, &message, OUTPUT_LIMIT, None);
+            assert_eq!(outcome["send_shape"], expected);
+            let text = outcome.to_string();
+            for needle in [chat_id, secret, "PRIVATE_ID", "PRIVATE_CALL"] {
+                assert!(!text.contains(needle));
+            }
+        }
     }
 
     #[test]

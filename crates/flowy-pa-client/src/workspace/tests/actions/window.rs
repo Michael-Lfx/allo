@@ -106,7 +106,7 @@ fn main_stream(trace: Arc<Trace>, mode: Mode) -> rpi_agent::StreamFn {
                 Mode::UnknownTask => Content::tool_call(
                     "not_found",
                     "chat_send",
-                    json!({"task":key(),"message":"需要核实"}),
+                    json!({"chatId":key(),"text":"需要核实"}),
                 ),
                 _ => Content::tool_call("list", "list_actions", json!({})),
             }

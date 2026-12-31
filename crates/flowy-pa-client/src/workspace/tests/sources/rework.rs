@@ -59,7 +59,7 @@ fn script(
                 let action = Content::tool_call(
                     "sendback",
                     "chat_send",
-                    json!({"task": review_task_id(&c.messages), "message": "Verify the public source again"}),
+                    json!({"chatId": review_task_id(&c.messages), "text": "Verify the public source again"}),
                 );
                 return crate::fixture::reply(m, action, Some(gate));
             }
@@ -920,7 +920,7 @@ fn order_stream(
                     && facts["corrections"] == 0
                     && ans.starts_with("rev3 draft")
                 {
-                    let args = json!({"task": tid, "message": "Verify pulsarh2 source again"});
+                    let args = json!({"chatId": tid, "text": "Verify pulsarh2 source again"});
                     return send(
                         "review_3",
                         flags(),
@@ -958,7 +958,7 @@ fn order_stream(
                         &Content::text_only(&r.content, ""),
                     )
                     .unwrap();
-                    let args = json!({"task": ts[0]["id"], "message": "Also check ravenh2 online"});
+                    let args = json!({"chatId": ts[0]["id"], "text": "Also check ravenh2 online"});
                     reply(Content::tool_call("relay", "chat_send", args))
                 }
                 Some(r) if r.tool_name == "chat_send" => send(

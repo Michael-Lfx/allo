@@ -217,7 +217,7 @@ async fn card_forward_refuses_approval_card_and_preserves_original_approval_flow
     main_queue
         .lock()
         .unwrap()
-        .push_back(call("chat_read", json!({"task": tid})));
+        .push_back(call("chat_read", json!({"chatId": tid})));
     let read_input = h.submit("看看邮件任务现在等什么").unwrap();
     wait_snap(&h, &notify, "chat_read approval", |s| {
         s.messages

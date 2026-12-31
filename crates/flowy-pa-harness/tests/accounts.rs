@@ -580,7 +580,7 @@ async fn meal_edits_use_intake_order_without_losing_the_other_day_or_task() {
                     serde_json::from_str(&Content::text_only(&r.content, ""))
                         .unwrap();
                 let b = tasks.iter().find(|t| t["title"] == B).unwrap();
-                tool("chat_send", json!({"task":b["id"],"message":user}))
+                tool("chat_send", json!({"chatId":b["id"],"text":user}))
             }
             Message::User(_) if has("write") => {
                 let mut body = if user == A { A } else { V1 }.to_owned();
@@ -731,7 +731,7 @@ async fn later_main_cannot_reuse_a_previous_messages_real_upload() {
                         Content::tool_call(
                             "edit",
                             "chat_send",
-                            json!({"task":target.get().unwrap(),"message":"改稿","upload_ids":[previous]}),
+                            json!({"chatId":target.get().unwrap(),"text":"改稿","upload_ids":[previous]}),
                         )
                     }
                 }

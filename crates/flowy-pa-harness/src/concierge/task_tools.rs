@@ -46,7 +46,7 @@ pub(super) fn read_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "task": {
+            "chatId": {
                 "type": "string",
                 "description": "Exact id of the selected task from chat_list. Never use a message id, source, title, or list index."
             },
@@ -62,7 +62,7 @@ pub(super) fn read_schema() -> Value {
                 "description": "Non-negative character offset within each returned message text (default 0; each slice is capped at 30000 characters)."
             }
         },
-        "required": ["task"],
+        "required": ["chatId"],
         "additionalProperties": false
     })
 }
@@ -71,7 +71,7 @@ pub(super) fn update_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "task": {
+            "chatId": {
                 "type": "string",
                 "description": "Exact id of the selected task from chat_list. Never use a message id, source, title, or list index."
             },
@@ -96,7 +96,7 @@ pub(super) fn update_schema() -> Value {
                 "description": "Only valid together with putOff=true. Strict ISO-8601 timestamp with explicit timezone (e.g. 2026-12-31T18:00:00+08:00 or Z)."
             }
         },
-        "required": ["task"],
+        "required": ["chatId"],
         "additionalProperties": false
     })
 }
@@ -252,11 +252,11 @@ pub(super) fn read(host: &Arc<Inner>, args: &Value) -> Outcome<String> {
         .as_object()
         .ok_or("chat_read arguments must be an object")?;
     for key in obj.keys() {
-        if !matches!(key.as_str(), "task" | "last" | "from") {
+        if !matches!(key.as_str(), "chatId" | "last" | "from") {
             return Err(format!("unsupported chat_read field: {key}"));
         }
     }
-    let key = param(args, "task")?;
+    let key = param(args, "chatId")?;
     let last = match obj.get("last") {
         None => dialogue::DEFAULT_READ_LAST,
         Some(val) => {
@@ -317,12 +317,12 @@ pub(super) fn update(db: &mut Store, args: &Value) -> Outcome<String> {
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "task" | "name" | "note" | "archived" | "putOff" | "putOffUntil"
+            "chatId" | "name" | "note" | "archived" | "putOff" | "putOffUntil"
         ) {
             return Err(format!("unsupported chat_update field: {key}"));
         }
     }
-    let key = param(args, "task")?;
+    let key = param(args, "chatId")?;
 
     // Validate every supplied field before reading or mutating any state.
     let new_name = match obj.get("name") {

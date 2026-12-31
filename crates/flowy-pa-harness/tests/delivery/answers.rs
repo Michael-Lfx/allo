@@ -765,8 +765,8 @@ fn answer_or_document(
                     "revise",
                     "chat_send",
                     json!({
-                        "task":event["task"],"document_for":update["for_input"],
-                        "message":"按本次要求将比较结果整理成 Markdown 文件。"
+                        "chatId":event["task"],"document_for":update["for_input"],
+                        "text":"按本次要求将比较结果整理成 Markdown 文件。"
                     }),
                 );
             }
