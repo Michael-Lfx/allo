@@ -1,8 +1,17 @@
 # Rome 源文件迁移进度
 
-对应 [逐文件计划](ROME-1TO1-SOURCE-CLONE-PLAN.md) 和 [#881](https://github.com/Michael-Lfx/allo/issues/881)。候选分支 `feat/pa-rome-full-ui`，基线 `cf107d2a2`，上游 `7a2e7456b`。以下为作者自测，非作者复验待安排。
+对应 [逐文件计划](ROME-1TO1-SOURCE-CLONE-PLAN.md) 和 [#881](https://github.com/Michael-Lfx/allo/issues/881)。候选分支 `feat/pa-rome-full-ui`，基线 `cf107d2a2`，上游 `7a2e7456b`。以下为作者自测。
 
-## 当前候选与复验范围
+## 集成候选 6a9a90f1f（#881）
+
+本节更新下方 ff281257b 的历史记录。基线 e101575d0，集成 #885 的 7d0d67591。普通 PR 按贡献规范自签，未做独立复验。
+
+- 桌面入口经 startEntry → mount → Workspace，普通浏览器仍显示锁定页。运行 bun frontend/checks/rome-graph.ts，正式入口值依赖为 188/246，静态引用不代表已显示。登录及外壳受控测试通过。
+- R03 的 Work A/B 原先进入 Transcript，现解码时仅丢弃 Work 错配资产，保留消息、A/A 和主聊/B。BG-042 的转达与回报授权矩阵仍需客户端及契约侧确认。
+- R13 英文环境的标题、生成按钮与读取错误曾显示中文。接入应用语言后，test:brief:en 和 test:brief 双视口通过，test:brief:rust 四个受控场景通过。晨报排程与历史详情子组件的完整翻译不在本次范围。
+- 前端测试 307 通过、2 项运行中 Rust 宿主测试跳过。正式安装、真实账号、云调用与费用未验。合并不等于发布验收。
+
+## 历史候选 ff281257b 与复验范围
 
 工程提交 `2f950b602880bfcfde673b1880bf3a003221169c`，退回版本 `ede58e43295b5518afbfd2a1b3a349eb874a24ae`。仅本地提交。P0 的跨任务权威归属仍待确认。以下结论优先于历史阶段记录。
 
