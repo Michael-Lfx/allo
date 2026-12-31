@@ -1,7 +1,8 @@
 import { type ReactNode, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Folder, Laptop, Plus, X } from "@flowy/design-system";
-type WorkingFolder = {kind:"project";path:string} |
+import type { BackendStubs, WorkingFolderItem } from "../backend-stubs";
+export type WorkingFolder = (WorkingFolderItem & {kind?:undefined}) | {kind:"project";path:string} |
   {kind:"device";deviceId:string;deviceName:string;path:string;platform?:string|null};
 type WorkingFolderInput = {kind:"project";path:string} | {kind:"device";deviceId:string;path:string};
 
@@ -11,7 +12,24 @@ import { Skeleton } from "@flowy/design-system";
 type ChatApiError = {payload?: unknown};
 const deviceFolderName = (path:string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 
+export function removedFolderId(before: WorkingFolder[], next: WorkingFolder[]) {
+  if (next.length !== before.length - 1 || new Set(next).size !== next.length) return null;
+  const removed = before.filter(row => !next.includes(row));
+  if (removed.length !== 1 || removed[0]!.kind) return null;
+  const id = removed[0]!.folderId;
+  return next.some(row => !row.kind && row.folderId === id) ? null : id;
+}
+
+export async function removeWorkingFolder(backend: BackendStubs, before: WorkingFolder[], next: WorkingFolder[], message: string) {
+  const folderId = removedFolderId(before, next);
+  if (!folderId) throw Error(message);
+  const answer = await backend.mutateWorkingFolder({action:"remove", folderId});
+  if (!answer.ok || answer.data.some(row => row.folderId === folderId)) throw Error(message);
+  return [...answer.data];
+}
+
 function sameFolder(a: WorkingFolder, b: WorkingFolder): boolean {
+  if (!a.kind || !b.kind) return !a.kind && !b.kind && a.folderId === b.folderId;
   if (a.kind === "project" || b.kind === "project") {
     return a.kind === b.kind && a.path === b.path;
   }
@@ -19,7 +37,7 @@ function sameFolder(a: WorkingFolder, b: WorkingFolder): boolean {
 }
 
 /** `folder` as the settings API takes it. */
-export function folderInput(folder: WorkingFolder): WorkingFolderInput {
+export function folderInput(folder: Exclude<WorkingFolder,WorkingFolderItem>): WorkingFolderInput {
   return folder.kind === "project"
     ? { kind: "project", path: folder.path }
     : { kind: "device", deviceId: folder.deviceId, path: folder.path };
@@ -60,12 +78,12 @@ export function WorkingFoldersField({
   const [pickerOpen, setPickerOpen] = useState(false);
   const projectLabel = (path: string) => path;
   const pathOf = (row: WorkingFolder) =>
-    row.kind === "project"
+    !row.kind ? row.label : row.kind === "project"
       ? row.path
       : t("chatSettings.pathOnDevice", { path: row.path, device: row.deviceName });
   // A cell names a folder as briefly as a project: its last segment and device.
   const labelOf = (row: WorkingFolder) =>
-    row.kind === "project"
+    !row.kind ? row.label : row.kind === "project"
       ? projectLabel(row.path)
       : t("chatSettings.onDevice", {
           folder: deviceFolderName(row.path),
@@ -89,7 +107,7 @@ export function WorkingFoldersField({
       </div>
       {loading ? (
         <Skeleton className="h-[var(--control-h-md)] w-full" />
-      ) : folders.length === 0 ? (
+      ) : folders.length === 0 ? disabled && onChange ? null : (
         <p className="text-ui text-subtle-foreground">{onChange || folders.length ? t("chatSettings.noFolders") : t("concierge.taskList.follow.unavailable")}</p>
       ) : (
         // A long name ends in an ellipsis, and its title holds the whole path.
@@ -98,7 +116,7 @@ export function WorkingFoldersField({
             const label = labelOf(row);
             return (
               <li
-                key={row.kind === "project" ? `p:${row.path}` : `d:${row.deviceId}:${row.path}`}
+                key={!row.kind ? row.folderId : row.kind === "project" ? `p:${row.path}` : `d:${row.deviceId}:${row.path}`}
                 className="flex min-w-0 items-center gap-2 rounded-8 border border-border py-1 pr-1 pl-3"
               >
                 {row.kind === "device" ? (
@@ -107,7 +125,7 @@ export function WorkingFoldersField({
                   <Folder className="size-4 shrink-0 text-subtle-foreground" aria-hidden />
                 )}
                 <span className="min-w-0 flex-1 truncate text-ui" title={pathOf(row)}>
-                  {label}
+                  {label}{!row.kind && " · " + t("files:memory." + row.mode)}
                 </span>
                 {canEdit ? (
                   <IconButton

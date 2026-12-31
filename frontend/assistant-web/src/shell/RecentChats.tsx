@@ -1,3 +1,4 @@
+import { DraftWorkingFolders } from "../chat/DraftWorkingFolders";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { TaskGlyph } from "../tasks/TaskGlyph";
@@ -109,6 +110,7 @@ export function TopicActionDialog({action, title, close}: {action:Action; title?
         <DialogTitle className="text-section">{t(action)}</DialogTitle>
         {editing ? <Input aria-label={t("name")} defaultValue={title} placeholder={t("name")} />
           : <p className="wrap-anywhere">{title}</p>}
+        {action === "newTopic" && <DraftWorkingFolders folders={[]} disabled />}
         <DialogDescription className="text-muted-foreground">
           {t(action === "delete" ? "deleteUnavailable" : "writeUnavailable")}
         </DialogDescription>

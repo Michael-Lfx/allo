@@ -47,6 +47,7 @@ try {
     const newTopic = page.locator("[data-topic-draft]");
     await newTopic.waitFor({timeout:2000});
     await newTopic.locator("input").fill("local only");
+    assert.ok(await newTopic.locator("[data-draft-working-folders] button").isDisabled({timeout:2000}));
     assert.ok(await newTopic.locator("button[type=submit]").isDisabled());
     await page.keyboard.press("Escape");
     if (hasTouch) await page.getByRole("button",{name:"Chat list",exact:true}).click();

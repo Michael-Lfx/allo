@@ -229,3 +229,23 @@ test("C4 routine summaries preserve the schedule and expose only reported run fa
   expect(reminder.trigger).toEqual({type:"schedule",label:"Monday",recurring:false});
   expect(reminder.lastRun).toBeUndefined();
 });
+
+test("C5 memory drafts preserve Markdown indentation and never synthesize headings", async () => {
+  const {splitMemory, joinMemory} = await import("../src/chat/quick-bar/memory-text");
+  const body = splitMemory("# Notes\r\n\r\n    code\r\n");
+  expect(body).toEqual({title:"# Notes", text:"    code"});
+  expect(joinMemory(body)).toBe("# Notes\n\n    code\n");
+  expect(splitMemory("ordinary").title).toBe("");
+  expect(joinMemory({title:"# Notes",text:"  "})).toBe("");
+});
+
+test("C5 working folders only allow one known removal without replacements", async () => {
+  const {removedFolderId} = await import("../src/chat/ChatSettingsFields");
+  const a = {folderId:"a",label:"same",mode:"read" as const};
+  const b = {...a,folderId:"b"};
+  expect(removedFolderId([a,b], [b])).toBe("a");
+  expect(removedFolderId([a,b], [])).toBeNull();
+  expect(removedFolderId([a,b], [{...a}])).toBeNull();
+  expect(removedFolderId([a,b], [a,b])).toBeNull();
+  expect(removedFolderId([a,a], [a])).toBeNull();
+});

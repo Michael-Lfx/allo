@@ -1491,8 +1491,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/MemoryPage.tsx",
     "target": "frontend/assistant-web/src/memory/MemoryPage.tsx",
-    "changes": "PA memory browser, draft sheet and quick layers for read-only permissions",
-    "tests": "frontend/assistant-web/tests/backend-stubs.test.ts",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -2267,7 +2267,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/ChatSettingsFields.tsx",
     "target": "frontend/assistant-web/src/chat/ChatSettingsFields.tsx",
-    "changes": "PA header actions and working folders display. Device and project selection unavailable without a picker.",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -2588,6 +2588,54 @@
     "source": "packages/web/src/lib/action-args.ts",
     "target": "frontend/assistant-web/src/routines/action-args.ts",
     "changes": "Bind the original list and detail to BG-010A summaries. Use local controlled fields, Intl formatting and explicit unavailable actions. Remove remote catalog access, writes and inferred history.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/MemoryFileSheet.tsx",
+    "target": "frontend/assistant-web/src/memory/MemoryFileSheet.tsx",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/ChatMemoryLayer.tsx",
+    "target": "frontend/assistant-web/src/chat/quick-bar/ChatMemoryLayer.tsx",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/WorkingFoldersLayer.tsx",
+    "target": "frontend/assistant-web/src/chat/quick-bar/WorkingFoldersLayer.tsx",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/memory-text.ts",
+    "target": "frontend/assistant-web/src/chat/quick-bar/memory-text.ts",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/use-working-folders.ts",
+    "target": "frontend/assistant-web/src/chat/quick-bar/use-working-folders.ts",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/DraftWorkingFolders.tsx",
+    "target": "frontend/assistant-web/src/chat/DraftWorkingFolders.tsx",
+    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   }

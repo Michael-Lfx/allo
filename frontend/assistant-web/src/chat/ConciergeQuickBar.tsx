@@ -1,6 +1,13 @@
 import type { Transcript } from "../assistant-api/transcript";
 import { QuickOutputList } from "../files/outputs/QuickOutputList";
-import { MemoryLayer } from "../memory/MemoryPage";
+import { useEffect } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { BrainCircuit, FolderOpen, Button, Input } from "@flowy/design-system";
+import { useBackendStubs, type MemoryItem, type StubResult } from "../backend-stubs";
+import { MemoryFileSheet } from "../memory/MemoryFileSheet";
+import { ChatMemoryLayer } from "./quick-bar/ChatMemoryLayer";
+import { useWorkingFolders } from "./quick-bar/use-working-folders";
+import { WorkingFoldersLayer } from "./quick-bar/WorkingFoldersLayer";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -147,5 +154,93 @@ export function ConciergeQuickBar({ app, chat, onOpenTask, onOpenTasks }: Concie
         </div>
       </div>
     </div>
+  );
+}
+
+function useRows<T>(read: () => Promise<StubResult<readonly T[]>>) {
+  const [result, setResult] = useState<{read: typeof read; rows: readonly T[] | null}>();
+  useEffect(() => {
+    let active = true;
+    void read().then(response => {
+      if (active) setResult({read, rows: response.ok ? response.data : null});
+    }).catch(() => { if (active) setResult({read, rows: null}); });
+    return () => { active = false; };
+  }, [read]);
+  return result?.read === read ? result.rows : undefined;
+}
+
+function folder(item: MemoryItem) {
+  return item.path.split(/[/\\]/).slice(0, -1).join("/");
+}
+
+export function Memories({compact = false}: {compact?: boolean}) {
+  const {t} = useTranslation("files", {keyPrefix: "memory"});
+  const rows = useRows(useBackendStubs().listMemories);
+  const [params] = useSearchParams();
+  const [editing, setEditing] = useState<string | null | undefined>(compact ? undefined : params.get("id") ?? undefined);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<string>();
+  const current = rows?.find(row => row.memoryId === editing);
+  const filtered = rows?.filter(row => (category === undefined || folder(row) === category)
+    && [row.title, row.content, row.path].some(v => v.toLowerCase().includes(query.trim().toLowerCase())));
+  return (
+    <section className="space-y-3 text-ui">
+      <div className="flex items-center justify-between">
+        <h2 className="flex items-center gap-2 font-medium"><BrainCircuit className="size-4" />{t("title")}</h2>
+        {!compact && <Button variant="outline" onClick={() => setEditing(null)}>{t("new")}</Button>}
+      </div>
+      {rows && rows.length > 0 && <>
+        <Input type="search" aria-label={t("search")} placeholder={t("search")} value={query}
+          onChange={e => setQuery(e.target.value)} />
+        <div className="flex flex-wrap gap-1">
+          {[undefined, ...new Set(rows.map(folder))].map(value => (
+            <Button key={JSON.stringify([value])} variant={value === category ? "secondary" : "ghost"}
+              className="max-w-full" aria-pressed={value === category} onClick={() => setCategory(value)}>
+              <span className="truncate">{value === undefined ? t("all") : value || t("root")}</span>
+            </Button>
+          ))}
+        </div>
+      </>}
+      {!filtered?.length && <p role="status" data-memory-unavailable={rows === null || undefined}
+        className="text-muted-foreground">{t(rows === null ? "unavailable" : rows ? "empty" : "loading")}</p>}
+      {filtered?.map(row => (
+        <button key={row.memoryId} type="button" onClick={() => setEditing(row.memoryId)}
+          className="block w-full rounded-8 p-2 text-left hover:bg-surface-hover">
+          <strong className="block truncate">{row.title}</strong>
+          <span className="line-clamp-2 wrap-anywhere text-muted-foreground">{row.content}</span>
+        </button>
+      ))}
+      {compact && current && <ChatMemoryLayer key={current.memoryId} item={current} onLeave={() => setEditing(undefined)} />}
+      {!compact && (editing === null || current) && <MemoryFileSheet item={current ?? null}
+        href={current ? "/memory?id=" + encodeURIComponent(current.memoryId) : "/memory"}
+        onClose={() => setEditing(undefined)} />}
+    </section>
+  );
+}
+
+export function Folders() {
+  const folders = useWorkingFolders({chatId:"workspace", open:true});
+  return <WorkingFoldersLayer {...folders} />;
+}
+
+export function MemoryLayer({kind, chip}: {kind: "memory" | "folders"; chip: string}) {
+  const {t} = useTranslation("files", {keyPrefix: "memory"});
+  const memory = kind === "memory";
+  const label = t(memory ? "title" : "folders");
+  const Icon = memory ? BrainCircuit : FolderOpen;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" className={chip} aria-label={label} title={label}
+          data-quick-memory={memory || undefined} data-quick-folders={!memory || undefined}>
+          <Icon aria-hidden /><span className="hidden @xl:inline">{label}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" collisionPadding={12} aria-label={label}
+        className="max-h-[var(--radix-popover-content-available-height)] w-88 max-w-[calc(100vw-1.5rem)] overflow-auto p-4">
+        {memory ? <Memories compact /> : <Folders />}
+        <Link to="/memory" className="mt-3 block border-t border-border pt-3 text-ui">{t("manage")}</Link>
+      </PopoverContent>
+    </Popover>
   );
 }

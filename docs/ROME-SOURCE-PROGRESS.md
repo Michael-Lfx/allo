@@ -178,3 +178,19 @@ C4 routines/RoutinesPage.tsx 1992/2278 match=88.1% length=87.4%
 C4 routines/RoutineDetailPage.tsx 300/322 match=86.0% length=93.2%
 Through C4 121 mappings, 0 failures
 ```
+
+## C5a · 记忆与工作目录
+
+- 候选基于 `5d0037259`。C5 首次比对 57 项失败，记忆文本模块、单目录移除检查和话题草稿目录入口先后复现缺失。原始记录在 `.scratch/c5/{red,memory-red,remove-red,draft-red}.log`。
+- 已接入记忆分类、筛选、快捷阅读和本地草稿，工作目录显示公开名称和权限。未授权时禁止目录变更。以目录 ID 验证单项移除，不凭同名判断。未启用记忆覆盖写入、备份、设备或授权选择器。文件树与同步面板另在 C5d/e 接入。
+- 本节 7 个映射达标。全量 246 项仍有 118 项未通过，含 C5 余下 50 项。前端 257 通过、2 跳过，类型、来源、离线构建、工作区预览、桌面和触屏路由与聊天、#893 模拟宿主和受控 Rust 回归通过。
+
+```text
+C5 memory/MemoryPage.tsx 96/99 match=80.2% length=97.0%
+C5 memory/MemoryFileSheet.tsx 70/78 match=70.0% length=89.7%
+C5 chat/quick-bar/ChatMemoryLayer.tsx 234/275 match=88.0% length=85.1%
+C5 chat/quick-bar/WorkingFoldersLayer.tsx 42/42 match=92.9% length=100.0%
+C5 chat/quick-bar/memory-text.ts 10/10 match=100.0% length=100.0%
+C5 chat/quick-bar/use-working-folders.ts 82/106 match=67.1% length=77.4%
+C5 chat/DraftWorkingFolders.tsx 78/152 match=85.9% length=51.3%
+```
