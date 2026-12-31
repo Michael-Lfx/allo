@@ -1,7 +1,7 @@
 //! Task metadata, private Main note, strict ISO-8601 timezone parsing,
 //! status bucketing, and safe UTF-8 truncation helpers.
 
-use super::{Outcome, Task};
+use super::{Outcome, Task, Waiting};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,6 +40,32 @@ pub(crate) struct PutOff {
     pub(crate) wait_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) until: Option<String>,
+}
+
+impl Task {
+    fn is_put_off_at(&self, now_utc_ms: i64) -> bool {
+        let Some(put_off) = self.active_put_off() else {
+            return false;
+        };
+        let Some(raw) = put_off.until.as_deref() else {
+            return true;
+        };
+        !parse_iso8601_tz_ms(raw).is_ok_and(|until_ms| now_utc_ms >= until_ms)
+    }
+
+    /// Return this task's currently active, non-deferred, safe public
+    /// information question eligible for summaries at `now_utc_ms`.
+    ///
+    /// Approval waits, pending private actions, non-information waits,
+    /// archived/application/foreign-chat tasks, blank identifiers/prompts,
+    /// and active deferrals are excluded without exposing private state.
+    pub fn brief_question_at(&self, now_utc_ms: i64) -> Option<&Waiting> {
+        if self.is_application() || self.is_put_off_at(now_utc_ms) {
+            return None;
+        }
+        self.forwardable_wait()
+            .filter(|wait| !wait.wait_id.trim().is_empty())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,5 +346,159 @@ mod tests {
             parse_iso8601_tz_ms("2000-02-29T12:00:00.123456789-05:30").unwrap(),
             parse_iso8601_tz_ms("2000-02-29T17:30:00.123Z").unwrap()
         );
+    }
+
+    #[test]
+    fn brief_question_at_enforces_put_off_timezone_wait_binding_and_approval_isolation()
+     {
+        let due_ms = parse_iso8601_tz_ms("2026-12-31T10:00:00Z").unwrap();
+        let make_waiting = |wait_id: &str, kind: &str, prompt: &str| {
+            let mut task = Task::first("main-msg", "核对任务", "整理事项");
+            task.status = "waiting".into();
+            task.waiting = Some(Waiting {
+                wait_id: wait_id.into(),
+                kind: kind.into(),
+                prompt: prompt.into(),
+            });
+            task
+        };
+
+        // 1. Active safe information question is eligible.
+        let mut info = make_waiting("w1", "information", "请确认会议室？");
+        assert_eq!(
+            info.brief_question_at(due_ms).map(|w| w.wait_id.as_str()),
+            Some("w1")
+        );
+
+        // 2. Indefinite putOff hides current wait even at far future timestamps.
+        info.put_off = Some(PutOff {
+            wait_id: "w1".into(),
+            until: None,
+        });
+        assert!(info.brief_question_at(due_ms).is_none());
+        assert!(
+            info.brief_question_at(
+                parse_iso8601_tz_ms("2099-01-01T00:00:00Z").unwrap()
+            )
+            .is_none()
+        );
+
+        // 3. Explicit timezone putOffUntil stays hidden until exact UTC instant, then reappears.
+        for until in [
+            "2026-12-31T18:00:00+08:00",
+            "2026-12-31T05:00:00-05:00",
+            "2026-12-31T10:00:00Z",
+        ] {
+            info.put_off = Some(PutOff {
+                wait_id: "w1".into(),
+                until: Some(until.into()),
+            });
+            assert!(info.brief_question_at(due_ms - 1).is_none());
+            assert_eq!(
+                info.brief_question_at(due_ms).map(|w| w.wait_id.as_str()),
+                Some("w1")
+            );
+            assert_eq!(
+                info.brief_question_at(due_ms + 1)
+                    .map(|w| w.wait_id.as_str()),
+                Some("w1")
+            );
+        }
+
+        // 4. Malformed or timezone-less putOffUntil fails closed (never resurfaces).
+        for bad in ["2026-12-31", "2026-12-31T10:00:00", "invalid"] {
+            info.put_off = Some(PutOff {
+                wait_id: "w1".into(),
+                until: Some(bad.into()),
+            });
+            assert!(info.brief_question_at(due_ms + 1_000_000).is_none());
+        }
+
+        // 5. New wait_id never inherits old putOff (indefinite or future).
+        info.put_off = Some(PutOff {
+            wait_id: "w1".into(),
+            until: None,
+        });
+        info.waiting = Some(Waiting {
+            wait_id: "w2".into(),
+            kind: "information".into(),
+            prompt: "新问题：请确认城市？".into(),
+        });
+        assert_eq!(
+            info.brief_question_at(due_ms - 1)
+                .map(|w| w.wait_id.as_str()),
+            Some("w2")
+        );
+
+        // 6. Resolved/non-waiting, archived, foreign-chat, application, blank, and non-info waits are excluded.
+        for status in
+            ["done", "paused", "stopped", "queued", "running", "unknown"]
+        {
+            let mut t = make_waiting("w1", "information", "问题？");
+            t.status = status.into();
+            assert!(t.brief_question_at(due_ms).is_none());
+        }
+        let mut archived = make_waiting("w1", "information", "问题？");
+        archived.archived = true;
+        assert!(archived.brief_question_at(due_ms).is_none());
+
+        let mut foreign = make_waiting("w1", "information", "问题？");
+        foreign.origin_chat = Some("other-chat".into());
+        assert!(foreign.brief_question_at(due_ms).is_none());
+
+        let mut app = Task::first("app/brief/1", "晨报", "brief");
+        app.status = "waiting".into();
+        app.waiting = Some(Waiting {
+            wait_id: "w-app".into(),
+            kind: "information".into(),
+            prompt: "应用内部问题？".into(),
+        });
+        assert!(app.brief_question_at(due_ms).is_none());
+
+        assert!(
+            make_waiting("w1", "connection", "连接服务")
+                .brief_question_at(due_ms)
+                .is_none()
+        );
+        assert!(
+            make_waiting("w1", "information", "   ")
+                .brief_question_at(due_ms)
+                .is_none()
+        );
+        assert!(
+            make_waiting("   ", "information", "问题？")
+                .brief_question_at(due_ms)
+                .is_none()
+        );
+
+        // 7. Approval waits and any task with private_action are always excluded, even after expired putOffUntil.
+        let mut approval = make_waiting("w-appv", "approval", "redacted");
+        let pending: crate::grants::Pending = serde_json::from_value(json!({
+            "name": "mail:send",
+            "scope": "mail",
+            "request": {
+                "task_id": approval.id,
+                "revision": 1,
+                "wait_id": "w-appv",
+                "target": "placeholder-target",
+                "content": "placeholder-body",
+                "fee": "placeholder-fee",
+            }
+        }))
+        .unwrap();
+        approval.private_action = Some(pending.clone());
+        approval.put_off = Some(PutOff {
+            wait_id: "w-appv".into(),
+            until: Some("2026-12-31T10:00:00Z".into()),
+        });
+        assert!(approval.brief_question_at(due_ms + 10_000).is_none());
+
+        let mut approval_kind_only =
+            make_waiting("w-appv2", "approval", "redacted");
+        assert!(approval_kind_only.brief_question_at(due_ms).is_none());
+        approval_kind_only.waiting.as_mut().unwrap().kind =
+            "information".into();
+        approval_kind_only.private_action = Some(pending);
+        assert!(approval_kind_only.brief_question_at(due_ms).is_none());
     }
 }

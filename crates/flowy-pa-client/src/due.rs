@@ -15,6 +15,10 @@ pub trait BriefWork: Send + Sync {
     fn reminder_revoked(&self) -> bool {
         false
     }
+    /// Current clock for source eligibility checks when not supplied by the caller.
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
     /// Finish any blocking route checks before revalidating the operation.
     fn prepare(&self) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
@@ -141,18 +145,25 @@ pub fn history(
     Ok(page)
 }
 
+#[cfg(test)]
 fn sources(h: &Harness) -> Result<Vec<Source>, String> {
+    sources_at(h, Timestamp::now())
+}
+
+fn sources_at(h: &Harness, now: Timestamp) -> Result<Vec<Source>, String> {
+    let now_ms = now.as_millisecond();
     Ok(h.snapshot()?
         .tasks
         .into_iter()
-        .filter(|task| task.status == "waiting")
         .filter_map(|task| {
-            let waiting = task.waiting?;
+            let waiting = task.brief_question_at(now_ms)?;
+            let wait_id = waiting.wait_id.clone();
+            let prompt = waiting.prompt.clone();
             Some(Source {
                 task_id: task.id,
                 revision: task.revision,
-                wait_id: waiting.wait_id,
-                prompt: waiting.prompt,
+                wait_id,
+                prompt,
             })
         })
         .collect())
@@ -178,7 +189,7 @@ pub async fn manual(
     if !enabled(h)? {
         return Err("application disabled".into());
     }
-    execute(h, work, &grant, &op, || Ok(true)).await
+    execute_at(h, work, &grant, &op, || now, || Ok(true)).await
 }
 
 fn reconcile_notice(
@@ -206,6 +217,17 @@ pub(crate) async fn execute(
     op: &Operation,
     scheduled: impl Fn() -> Result<bool, String>,
 ) -> Result<State, String> {
+    execute_at(h, work, grant, op, || work.now(), scheduled).await
+}
+
+async fn execute_at(
+    h: &Harness,
+    work: &impl BriefWork,
+    grant: &Grant,
+    op: &Operation,
+    now: impl Fn() -> Timestamp,
+    scheduled: impl Fn() -> Result<bool, String>,
+) -> Result<State, String> {
     let active = || {
         Ok::<_, String>(
             work.current().as_ref() == Some(grant)
@@ -220,7 +242,7 @@ pub(crate) async fn execute(
         return Ok(if active()? { saved } else { State::Pending });
     }
     let store = h.app_store("morning-brief")?;
-    let mut visible = sources(h)?;
+    let mut visible = sources_at(h, now())?;
     let prepare =
         store.transaction(|tx| run::needs_work(&Rows(tx), op, &visible))?;
     let allowed = if prepare {
@@ -228,7 +250,7 @@ pub(crate) async fn execute(
         if !active()? {
             return Ok(State::Pending);
         }
-        visible = sources(h)?;
+        visible = sources_at(h, now())?;
         allowed
     } else {
         false
@@ -246,7 +268,7 @@ pub(crate) async fn execute(
         if !active()? {
             return Ok(State::Pending);
         }
-        let current = sources(h)?;
+        let current = sources_at(h, now())?;
         store.transaction(|tx| {
             run::finish(&Rows(tx), op, grant, &current, result)
         })
@@ -268,7 +290,7 @@ pub(crate) async fn execute(
         &op.key()?,
         &draft.text,
         || {
-            let current = sources(h)?;
+            let current = sources_at(h, now())?;
             checked = store.transaction(|tx| {
                 run::before_publish(&Rows(tx), op, grant, &current)
             })?;
