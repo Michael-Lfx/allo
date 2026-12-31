@@ -3086,5 +3086,69 @@
     "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
     "tests": "frontend/assistant-web/tests/file-browser.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/sync/ChangedFilesDialog.tsx",
+    "target": "frontend/assistant-web/src/library/sync/ChangedFilesDialog.tsx",
+    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/sync/NewFolderSyncSection.tsx",
+    "target": "frontend/assistant-web/src/library/sync/NewFolderSyncSection.tsx",
+    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/sync/source-icon.tsx",
+    "target": "frontend/assistant-web/src/library/sync/source-icon.tsx",
+    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/sync/SourceConnect.tsx",
+    "target": "frontend/assistant-web/src/library/sync/SourceConnect.tsx",
+    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/sync/SyncStatusPanel.tsx",
+    "target": "frontend/assistant-web/src/library/sync/SyncStatusPanel.tsx",
+    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/sync/UnifiedDiffViewer.tsx",
+    "target": "frontend/assistant-web/src/library/sync/UnifiedDiffViewer.tsx",
+    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/sync-api.ts",
+    "target": "frontend/assistant-web/src/lib/sync-api.ts",
+    "changes": "保留同步数据契约与状态映射，剥离 fetch 并在无同步后端时显式失败关闭（501）。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-remembered-height.ts",
+    "target": "frontend/assistant-web/src/hooks/use-remembered-height.ts",
+    "changes": "保留元素高度记忆 Hook 原件，改用内存 Map 避免写入未授权 localStorage 键。",
+    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "license": "MIT"
   }
 ]

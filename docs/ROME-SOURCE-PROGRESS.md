@@ -265,3 +265,18 @@ C5 library/file-browser/hooks/useResolvedSelection.ts 49/50 match=95.9% length=9
 C5 library/file-browser/hooks/useSelectionChangeBroadcast.ts 21/21 match=100.0% length=100.0%
 C5 library/file-browser/hooks/useUrlSelectionSync.ts 97/96 match=94.8% length=101.0%
 ```
+
+## C5e · 工作区变更与同步（#881）
+
+- 候选基于 `1781a8215`。本批按原文件迁入 C5e 全部 6 个同步与差异查看原件（`ChangedFilesDialog`、`NewFolderSyncSection`、`source-icon`、`SourceConnect`、`SyncStatusPanel`、`UnifiedDiffViewer`），并补齐离线只读 `lib/sync-api.ts`（所有远端同步写操作以 `SyncApiError(501)` 失败关闭、零 `fetch`/`.credentials`、屏蔽 `window.location.href` 外跳）与内存版 `hooks/use-remembered-height.ts`（零未授权 `localStorage` 键）。
+- 新增单测 `tests/sync-panel.test.ts`，验证 `SyncApiError(501)` 失败关闭与所有状态呈现；登记全部 W09 来源。
+- 复验 `bun scripts/check-source-fidelity.ts C5`（Through C5 178 mappings, 0 failures；C5 全量 57/57 达标）与 `bun run check:frontend`（265 通过、2 跳过、B1 边界 27/27、类型、来源、离线生产构建全部通过）。全量累计 **178/246（72.4%）**，剩余 C6 (38) + C7 (19) + C8 (11) = 68 项。
+
+```text
+C5 library/sync/ChangedFilesDialog.tsx 401/401 match=98.0% length=100.0%
+C5 library/sync/NewFolderSyncSection.tsx 122/122 match=96.7% length=100.0%
+C5 library/sync/source-icon.tsx 13/13 match=76.9% length=100.0%
+C5 library/sync/SourceConnect.tsx 389/389 match=96.9% length=100.0%
+C5 library/sync/SyncStatusPanel.tsx 266/266 match=96.6% length=100.0%
+C5 library/sync/UnifiedDiffViewer.tsx 138/138 match=97.8% length=100.0%
+```

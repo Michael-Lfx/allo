@@ -390,3 +390,11 @@
 | packages/web/src/lib/reload-holds.ts | frontend/assistant-web/src/lib/reload-holds.ts | 原样迁入文件浏览器纯辅助逻辑与拖放交互原件。 | frontend/assistant-web/tests/file-browser.test.ts | MIT |
 | packages/web/src/lib/useContainerBelowWidth.ts | frontend/assistant-web/src/lib/useContainerBelowWidth.ts | 原样迁入文件浏览器纯辅助逻辑与拖放交互原件。 | frontend/assistant-web/tests/file-browser.test.ts | MIT |
 | packages/web/src/hooks/use-file-drop-area.ts | frontend/assistant-web/src/hooks/use-file-drop-area.ts | 原样迁入文件浏览器纯辅助逻辑与拖放交互原件。 | frontend/assistant-web/tests/file-browser.test.ts | MIT |
+| packages/web/src/components/sync/ChangedFilesDialog.tsx | frontend/assistant-web/src/library/sync/ChangedFilesDialog.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/components/sync/NewFolderSyncSection.tsx | frontend/assistant-web/src/library/sync/NewFolderSyncSection.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/components/sync/source-icon.tsx | frontend/assistant-web/src/library/sync/source-icon.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/components/sync/SourceConnect.tsx | frontend/assistant-web/src/library/sync/SourceConnect.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/components/sync/SyncStatusPanel.tsx | frontend/assistant-web/src/library/sync/SyncStatusPanel.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/components/sync/UnifiedDiffViewer.tsx | frontend/assistant-web/src/library/sync/UnifiedDiffViewer.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/lib/sync-api.ts | frontend/assistant-web/src/lib/sync-api.ts | 保留同步数据契约与状态映射，剥离 fetch 并在无同步后端时显式失败关闭（501）。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/hooks/use-remembered-height.ts | frontend/assistant-web/src/hooks/use-remembered-height.ts | 保留元素高度记忆 Hook 原件，改用内存 Map 避免写入未授权 localStorage 键。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
