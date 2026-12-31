@@ -96,13 +96,14 @@ export function webAssets(root) {
   return { assets, entry };
 }
 
+const workspace = ["--workspace", "--locked", "--all-targets"];
+export const workspaceTest = ["test", ...workspace, "--", "--test-threads=3"];
+
 function verifyWorkspace() {
   run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
   run("cargo", "fmt", "--all", "--", "--check");
-  const workspace = ["--workspace", "--locked", "--all-targets"];
   run("cargo", "check", ...workspace);
-  // Each case drives its own concurrent runtimes. Keep unrelated cases off its clock.
-  run("cargo", "test", ...workspace, "--", "--test-threads=1");
+  run("cargo", ...workspaceTest);
   run("cargo", "clippy", ...workspace, "--", "-D", "warnings");
 }
 

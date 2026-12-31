@@ -184,3 +184,7 @@ test("the desktop package must belong to the root workspace at its own manifest"
   expect(backend.hasDesktop({ ...workspace, workspace_members: [] })).toBe(false);
   expect(backend.hasDesktop({ ...workspace, packages: [{ ...host, manifest_path: "/pa/crates/ui/Cargo.toml" }] })).toBe(false);
 });
+
+test("CI test concurrency leaves the entire locked workspace selected", () => {
+  expect(backend.workspaceTest).toEqual(["test", "--workspace", "--locked", "--all-targets", "--", "--test-threads=3"]);
+});
