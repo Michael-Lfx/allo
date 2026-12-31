@@ -39,6 +39,11 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-production",
     "flowy-media-jobs",
     "flowy-media-compose",
+    "flowy-vimax",
+    "flowy-vimax-flowy",
+    "flowy-clip-jobs",
+    "flowy-tv",
+    "flowy-video-player",
     "flowy-mcp",
     "flowy-local-engine",
     "flowy-agent-core",
@@ -77,6 +82,11 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-production",
     "flowy-media-jobs",
     "flowy-media-compose",
+    "flowy-vimax",
+    "flowy-vimax-flowy",
+    "flowy-clip-jobs",
+    "flowy-tv",
+    "flowy-video-player",
     "flowy-studio-ports",
     "flowy-agent-core",
     "flowy-mcp",
@@ -99,6 +109,11 @@ export const JOB_PARTITIONS = Object.freeze({
     "flowy-production",
     "flowy-media-jobs",
     "flowy-media-compose",
+    "flowy-vimax",
+    "flowy-vimax-flowy",
+    "flowy-clip-jobs",
+    "flowy-tv",
+    "flowy-video-player",
     "flowy-studio-ports",
     "flowy-agent-core",
     "flowy-mcp",
@@ -502,7 +517,7 @@ export function selfTest(manifestPath) {
   };
 
   // 1. Live workspace sanity: exact crate count and aligned partitions
-  const workspaceSize = 34;
+  const workspaceSize = 39;
   check(() => assert.equal(dag.crates.length, workspaceSize, "unexpected workspace crate count"));
   check(() => assert.equal(dag.manifestPaths.size, workspaceSize, "unexpected member manifest count"));
   check(() => assert.ok(dag.workspaceRoot && dag.manifestPaths.get("flowy-core")?.endsWith("Cargo.toml")));

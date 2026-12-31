@@ -28,6 +28,11 @@ pub fn blocking_client() -> Result<Client, reqwest::Error> {
     configure(Client::builder()).build()
 }
 
+/// Build a blocking client that ignores process and OS proxies.
+pub fn blocking_client_direct() -> Result<Client, reqwest::Error> {
+    Client::builder().no_proxy().build()
+}
+
 /// Apply system proxy detection to an async reqwest builder.
 pub fn configure_async(
     builder: reqwest::ClientBuilder,
@@ -97,6 +102,11 @@ mod tests {
     #[test]
     fn blocking_client_builds() {
         assert!(blocking_client().is_ok());
+    }
+
+    #[test]
+    fn blocking_client_direct_builds() {
+        assert!(blocking_client_direct().is_ok());
     }
 
     #[test]

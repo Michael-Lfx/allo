@@ -1,0 +1,22 @@
+[package]
+name = "flowy-vimax-flowy"
+description = "Flowy cloud backends for the ViMax short-drama engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+base64 = { workspace = true }
+flowy-auth = { workspace = true }
+flowy-core = { workspace = true }
+flowy-media-gateway = { workspace = true }
+flowy-media-jobs = { workspace = true }
+flowy-net = { workspace = true }
+flowy-vimax = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

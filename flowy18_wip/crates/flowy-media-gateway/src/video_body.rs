@@ -45,25 +45,25 @@ pub fn video_caps(model: &str) -> VideoCaps {
         VideoCaps {
             duration_min: 4,
             duration_max: 15,
-            max_images: 1,
-            max_audios: 0,
-            max_videos: 0,
+            max_images: 4,
+            max_audios: 3,
+            max_videos: 1,
             first_last_excludes_reference: true,
         }
     } else if is_wan3(model) {
         VideoCaps {
             duration_min: 2,
             duration_max: 30,
-            max_images: 2,
+            max_images: 4,
             max_audios: 3,
             max_videos: 1,
             first_last_excludes_reference: true,
         }
     } else {
         VideoCaps {
-            duration_min: 2,
-            duration_max: 12,
-            max_images: 4,
+            duration_min: 5,
+            duration_max: 15,
+            max_images: 9,
             max_audios: 3,
             max_videos: 1,
             first_last_excludes_reference: true,
@@ -349,7 +349,8 @@ mod tests {
         assert_eq!(fit_duration("minimax-h3", 1), 4);
         assert_eq!(fit_duration("minimax-h3", 20), 15);
         assert_eq!(fit_duration("wan-3-0", 1), 2);
-        assert_eq!(fit_duration("seedance", 20), 12);
+        assert_eq!(fit_duration("seedance", 20), 15);
+        assert_eq!(fit_duration("seedance", 2), 5);
         assert_eq!(fit_resolution("wan-3-0", "1080p"), "1080P");
         assert_eq!(fit_resolution("seedance", "4k"), "1080p");
         assert_eq!(fit_resolution("minimax-h3", "720p"), "768P");

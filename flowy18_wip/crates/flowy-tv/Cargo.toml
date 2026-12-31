@@ -1,0 +1,25 @@
+[package]
+name = "flowy-tv"
+description = "TV plaza, campaigns, short-drama publish, and remix client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+flowy-auth = { workspace = true }
+flowy-core = { workspace = true }
+flowy-media-gateway = { workspace = true }
+flowy-media-jobs = { workspace = true }
+flowy-vimax = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

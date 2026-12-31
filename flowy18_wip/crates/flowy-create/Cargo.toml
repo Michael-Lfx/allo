@@ -1,6 +1,6 @@
 [package]
 name = "flowy-create"
-description = "Creation studio surface: shelf, project home, and the four episode steps"
+description = "Video generation surface: home, clip result, short-drama desk, shot canvas, TV"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,6 @@ publish = false
 
 [dependencies]
 flowy-core = { workspace = true }
-flowy-manuscript = { workspace = true }
 flowy-ui = { workspace = true }
 gpui = { workspace = true }
 gpui-kit = { workspace = true }

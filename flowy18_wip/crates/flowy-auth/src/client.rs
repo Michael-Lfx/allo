@@ -201,13 +201,13 @@ impl AuthClient {
         self.available_models_category(access_token, 1)
     }
 
-    /// `category` 1 is chat, 4 is video, 6 is image. Other values are refused.
+    /// `category` 1 is chat, 4 is video, 6 is image, 8 is speech. Other values are refused.
     pub fn available_models_category(
         &self,
         access_token: &str,
         category: u8,
     ) -> Result<AvailableModels, AuthError> {
-        if !matches!(category, 1 | 4 | 6) {
+        if !matches!(category, 1 | 4 | 6 | 8) {
             return Err(AuthError::Server("unsupported model category".into()));
         }
         let mut query = reqwest::Url::parse("https://catalog.invalid/")
@@ -424,6 +424,26 @@ impl AuthClient {
         body: Option<&[u8]>,
         timeout_secs: u64,
     ) -> Result<AuthorizedBody, AuthError> {
+        self.authorized_send_with_headers(
+            method,
+            path,
+            access_token,
+            body,
+            timeout_secs,
+            &[],
+        )
+    }
+
+    /// Same as [`Self::authorized_send_with_timeout`], plus caller billing headers.
+    pub fn authorized_send_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        access_token: &str,
+        body: Option<&[u8]>,
+        timeout_secs: u64,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<AuthorizedBody, AuthError> {
         let token = access_token.trim();
         if token.is_empty() {
             return Err(AuthError::AuthRequired);
@@ -433,72 +453,63 @@ impl AuthClient {
                 "authorized requests stay on the signed-in API host".into(),
             ));
         }
-        let client = http_client()?;
         let url = self.url(path);
-        let safe_url = flowy_net::sanitize_url_for_log(&url);
         let method_name = method.trim().to_ascii_uppercase();
-        let mut request = match method_name.as_str() {
-            "GET" if body.is_none() => client.get(&url),
-            "POST" => client.post(&url),
-            "DELETE" if body.is_none() => client.delete(&url),
-            _ => {
-                return Err(AuthError::Server(
-                    "authorized requests are GET, POST, or DELETE".into(),
-                ));
-            }
-        };
-        request = request
-            .timeout(Duration::from_secs(timeout_secs))
-            .header("User-Agent", user_agent())
-            .header("Authorization", format!("Bearer {token}"))
-            .header("token", token);
-        if let Some(body) = body {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(body.to_vec());
+        if method_name != "GET"
+            && method_name != "POST"
+            && method_name != "DELETE"
+        {
+            return Err(AuthError::Server(
+                "authorized requests are GET, POST, or DELETE".into(),
+            ));
         }
-        let started = std::time::Instant::now();
-        let response = match request.send() {
-            Ok(response) => response,
-            Err(error) => {
-                tracing::warn!(
-                    target: "flowy.auth",
-                    method = %method_name,
-                    url = %safe_url,
-                    duration_ms = elapsed_ms(started),
-                    is_timeout = error.is_timeout(),
-                    error = %error,
-                    "authorized HTTP request failed"
-                );
-                return Err(AuthError::Transport);
-            }
-        };
-        let status = response.status().as_u16();
-        let bytes = match response.bytes() {
-            Ok(bytes) => bytes.to_vec(),
-            Err(error) => {
-                tracing::warn!(
-                    target: "flowy.auth",
-                    method = %method_name,
-                    url = %safe_url,
-                    status,
-                    duration_ms = elapsed_ms(started),
-                    error = %error,
-                    "authorized HTTP body failed"
-                );
-                return Err(AuthError::Transport);
-            }
-        };
-        tracing::debug!(
-            target: "flowy.auth",
-            method = %method_name,
-            url = %safe_url,
-            status,
-            bytes = bytes.len(),
-            duration_ms = elapsed_ms(started),
-            "authorized HTTP request completed"
-        );
-        Ok(AuthorizedBody { status, bytes })
+        if (method_name == "GET" && body.is_some())
+            || (method_name == "DELETE" && body.is_some())
+        {
+            return Err(AuthError::Server(
+                "authorized requests are GET, POST, or DELETE".into(),
+            ));
+        }
+        let headers = extra_headers
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect::<Vec<_>>();
+        let body = body.map(ToOwned::to_owned);
+        let token = token.to_string();
+        if method_name == "GET" {
+            return get_with_proxy_fallback(|client| {
+                send_authorized(
+                    client,
+                    &method_name,
+                    &url,
+                    &token,
+                    body.as_deref(),
+                    timeout_secs,
+                    &headers,
+                )
+            });
+        }
+        let client = http_client()?;
+        send_authorized(
+            &client,
+            &method_name,
+            &url,
+            &token,
+            body.as_deref(),
+            timeout_secs,
+            &headers,
+        )
+    }
+
+    /// Unauthenticated GET for public TV and campaign pages.
+    pub fn public_get(&self, path: &str) -> Result<AuthorizedBody, AuthError> {
+        if path.contains("://") || path.trim().starts_with("//") {
+            return Err(AuthError::Server(
+                "public requests stay on the signed-in API host".into(),
+            ));
+        }
+        let url = self.url(path);
+        get_with_proxy_fallback(|client| send_public(client, &url))
     }
 
     fn url(&self, path: &str) -> String {
@@ -617,6 +628,165 @@ fn elapsed_ms(started: std::time::Instant) -> u64 {
 
 fn http_client() -> Result<reqwest::blocking::Client, AuthError> {
     flowy_net::blocking_client().map_err(|_| AuthError::Transport)
+}
+
+fn http_client_direct() -> Result<reqwest::blocking::Client, AuthError> {
+    flowy_net::blocking_client_direct().map_err(|_| AuthError::Transport)
+}
+
+fn proxy_in_use() -> bool {
+    flowy_net::effective_proxy_fingerprint() != "direct"
+}
+
+fn get_with_proxy_fallback<F>(op: F) -> Result<AuthorizedBody, AuthError>
+where
+    F: Fn(&reqwest::blocking::Client) -> Result<AuthorizedBody, AuthError>,
+{
+    if !proxy_in_use() {
+        return op(&http_client()?);
+    }
+    // OS proxy on this machine has hung 30s GETs even when a direct request
+    // succeeds. Try the direct client first so plaza browse is not blocked by
+    // a stalled proxy hop; fall back to the proxied client if direct fails.
+    match op(&http_client_direct()?) {
+        Ok(body) => Ok(body),
+        Err(direct_error) => match op(&http_client()?) {
+            Ok(body) => Ok(body),
+            Err(_) => Err(direct_error),
+        },
+    }
+}
+
+fn send_authorized(
+    client: &reqwest::blocking::Client,
+    method_name: &str,
+    url: &str,
+    token: &str,
+    body: Option<&[u8]>,
+    timeout_secs: u64,
+    extra_headers: &[(String, String)],
+) -> Result<AuthorizedBody, AuthError> {
+    let safe_url = flowy_net::sanitize_url_for_log(url);
+    let mut request = match method_name {
+        "GET" if body.is_none() => client.get(url),
+        "POST" => client.post(url),
+        "DELETE" if body.is_none() => client.delete(url),
+        _ => {
+            return Err(AuthError::Server(
+                "authorized requests are GET, POST, or DELETE".into(),
+            ));
+        }
+    };
+    request = request
+        .timeout(Duration::from_secs(timeout_secs))
+        .header("User-Agent", user_agent())
+        .header("Authorization", format!("Bearer {token}"))
+        .header("token", token);
+    for (name, value) in extra_headers {
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("authorization")
+            || name.eq_ignore_ascii_case("token")
+        {
+            continue;
+        }
+        request = request.header(name, value);
+    }
+    if let Some(body) = body {
+        request = request
+            .header("Content-Type", "application/json")
+            .body(body.to_vec());
+    }
+    let started = std::time::Instant::now();
+    let response = match request.send() {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.auth",
+                method = %method_name,
+                url = %safe_url,
+                duration_ms = elapsed_ms(started),
+                is_timeout = error.is_timeout(),
+                error = %error,
+                "authorized HTTP request failed"
+            );
+            return Err(AuthError::Transport);
+        }
+    };
+    let status = response.status().as_u16();
+    let bytes = match response.bytes() {
+        Ok(bytes) => bytes.to_vec(),
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.auth",
+                method = %method_name,
+                url = %safe_url,
+                status,
+                duration_ms = elapsed_ms(started),
+                error = %error,
+                "authorized HTTP body failed"
+            );
+            return Err(AuthError::Transport);
+        }
+    };
+    tracing::debug!(
+        target: "flowy.auth",
+        method = %method_name,
+        url = %safe_url,
+        status,
+        bytes = bytes.len(),
+        duration_ms = elapsed_ms(started),
+        "authorized HTTP request completed"
+    );
+    Ok(AuthorizedBody { status, bytes })
+}
+
+fn send_public(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<AuthorizedBody, AuthError> {
+    let safe_url = flowy_net::sanitize_url_for_log(url);
+    let started = std::time::Instant::now();
+    let response = match client
+        .get(url)
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .header("User-Agent", user_agent())
+        .send()
+    {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.auth",
+                method = "GET",
+                url = %safe_url,
+                duration_ms = elapsed_ms(started),
+                is_timeout = error.is_timeout(),
+                error = %error,
+                "public HTTP request failed"
+            );
+            return Err(AuthError::Transport);
+        }
+    };
+    let status = response.status().as_u16();
+    let bytes = match response.bytes() {
+        Ok(bytes) => bytes.to_vec(),
+        Err(error) => {
+            tracing::warn!(
+                target: "flowy.auth",
+                method = "GET",
+                url = %safe_url,
+                status,
+                duration_ms = elapsed_ms(started),
+                error = %error,
+                "public HTTP body failed"
+            );
+            return Err(AuthError::Transport);
+        }
+    };
+    Ok(AuthorizedBody { status, bytes })
 }
 
 fn user_agent() -> String {
