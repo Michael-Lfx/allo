@@ -1013,7 +1013,7 @@ impl Gateway {
                 &inference,
             )?;
             if let Some((access, (run_id, _))) = origin {
-                let saved = (access.record)(AttemptRef {
+                let _ = (access.record)(AttemptRef {
                     owner: binding.owner.clone(),
                     session: run_id.clone(),
                     turn_id: turn.clone(),
@@ -1025,12 +1025,10 @@ impl Gateway {
                         .and_then(|time| u64::try_from(time.as_millis()).ok())
                         .unwrap_or_default(),
                 });
-                // A failed attribution alone cannot justify a replay. Distinguish
-                // a storage failure from a revision lost during reservation.
-                if saved.is_err() {
-                    (access.current)(run_id)
-                        .map_err(|_| "input no longer active")?;
-                }
+                // Saving the attempt can block. Revalidate even on success:
+                // a recorded reservation does not authorize transport.
+                (access.current)(run_id)
+                    .map_err(|_| "input no longer active")?;
             }
             if self.is_revoked()
                 || signal.is_cancelled()

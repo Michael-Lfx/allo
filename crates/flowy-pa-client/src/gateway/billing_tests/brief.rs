@@ -233,6 +233,7 @@ async fn queued_app_work_loses_authority_before_first_inference() {
     }))
     .unwrap();
     let input = WorkInput {
+        schedule_revision: None,
         operation: "manual/guard".into(),
         grant: w.current().unwrap(),
         sources: vec![flowy_morning_brief::Source {

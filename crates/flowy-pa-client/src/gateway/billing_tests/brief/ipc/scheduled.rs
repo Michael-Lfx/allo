@@ -304,3 +304,56 @@ async fn completed_inference_without_publication_is_a_terminal_failure() {
     assert_eq!(gateway.requests(), 1);
     assert!(alerts.0.lock().unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_newly_active_plan_cannot_pay_for_the_previous_due_time() {
+    use crate::due::{BriefWork, Grant, WorkInput, WorkResult};
+    struct Move<'a> {
+        work: &'a WorkspaceWork,
+        h: &'a flowy_pa_harness::Harness,
+        plan: schedule::Schedule,
+    }
+    impl BriefWork for Move<'_> {
+        fn current(&self) -> Option<Grant> {
+            self.work.current()
+        }
+        async fn start(&self, input: WorkInput) -> WorkResult {
+            let mut moved = self.plan.plan.clone();
+            moved.start_date = "2100-03-02".into();
+            schedule::save(self.h, moved, self.plan.revision).unwrap();
+            self.work.start(input).await
+        }
+        async fn lookup(&self, input: WorkInput) -> WorkResult {
+            self.work.lookup(input).await
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    waiting_task(root).await;
+    let id = uuid::Uuid::now_v7().to_string();
+    create_plan(root, &id).await;
+    let (gateway, listener, _) = payer(root).await;
+    let h = open_account_harness(&gateway, root, &Handle::current()).unwrap();
+    let work = WorkspaceWork::bind(&h, gateway.clone()).unwrap();
+    let plan = schedule::load(&h, &id).unwrap();
+    let now = DUE.parse().unwrap();
+    let alerts = LostReceipt::default();
+    let moving = Move {
+        h: &h,
+        work: &work,
+        plan: plan.clone(),
+    };
+    let _ = schedule::check(&h, &moving, &alerts, &plan, now, now)
+        .await
+        .unwrap();
+    assert_eq!(schedule::load(&h, &id).unwrap().revision, plan.revision + 1);
+    listener.set_nonblocking(true).unwrap();
+    for _ in 0..50 {
+        if gateway.requests() > 0 {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    no_request(&listener);
+    assert_eq!(gateway.requests(), 0);
+}

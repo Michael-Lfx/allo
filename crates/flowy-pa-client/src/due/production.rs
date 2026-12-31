@@ -165,7 +165,8 @@ impl WorkspaceWork {
                 else {
                     return WorkResult::Failed;
                 };
-                if saved.plan.id != id
+                if Some(saved.revision) != input.schedule_revision
+                    || saved.plan.id != id
                     || saved.plan.mode != super::schedule::Mode::Active
                     || saved.plan.purpose
                         != super::schedule::Purpose::DailyBrief

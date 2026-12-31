@@ -258,6 +258,14 @@ async fn execute_at(
     if !active()? {
         return Ok(State::Pending);
     }
+    // Capture the revision before the final check against the scheduler's
+    // exact snapshot. A subsequent edit cannot lend its grant to this period.
+    let revision = match op {
+        Operation::Daily { schedule_id, .. } if allowed => {
+            Some(schedule::load(h, schedule_id)?.revision)
+        }
+        _ => None,
+    };
     let next =
         store.transaction(|tx| run::begin(&Rows(tx), op, grant, &visible))?;
     if !active()? {
@@ -275,7 +283,10 @@ async fn execute_at(
     };
     let state = match next {
         Step::Known(state) => state,
-        Step::Start(input) if allowed => finish(work.start(input).await)?,
+        Step::Start(mut input) if allowed => {
+            input.schedule_revision = revision;
+            finish(work.start(input).await)?
+        }
         Step::Start(_) => finish(WorkResult::Failed)?,
         Step::Lookup(input) => finish(work.lookup(input).await)?,
     };

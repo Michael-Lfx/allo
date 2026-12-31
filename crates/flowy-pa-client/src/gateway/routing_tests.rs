@@ -1484,3 +1484,58 @@ async fn exact_work_blocks_unsupported_vision_wrong_session_and_stale_generation
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[tokio::test]
+async fn losing_authority_in_the_attempt_recorder_never_starts_transport() {
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let session = format!("work/{id}/1");
+    let (m, stream) = gateway
+        .resolve_work(&id, 1, flowy_pa_harness::Depth::Standard, Some(IDS[1]))
+        .unwrap();
+    let valid = Arc::new(AtomicBool::new(true));
+    let guard = valid.clone();
+    let sink = valid.clone();
+    assert!(
+        gateway
+            .0
+            .attempts
+            .set(WorkspaceAttempts {
+                current: Arc::new(move |_| if guard.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    Err("revoked".into())
+                }),
+                record: Arc::new(move |_| {
+                    sink.store(false, Ordering::Release);
+                    Ok(())
+                }),
+                lookup: Arc::new(|_, _| Ok(Vec::new())),
+            })
+            .is_ok()
+    );
+    let events = stream(
+        &m,
+        &Context::new(vec![rpi_ai::Message::User(rpi_ai::UserMessage::new(
+            "work".to_owned(),
+            0,
+        ))]),
+        &SimpleStreamOptions {
+            session_id: Some(session),
+            ..Default::default()
+        },
+    );
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        finish_exact_work_stream(events),
+    )
+    .await;
+    assert!(!valid.load(Ordering::Acquire));
+    assert!(
+        listener.accept().is_err(),
+        "transport started after registration lost authority"
+    );
+    assert!(matches!(result, Ok(Err(_))));
+}

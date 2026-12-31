@@ -45,6 +45,8 @@ impl Operation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkInput {
+    /// Authority for a single start. The durable operation key and lookups do not change.
+    pub schedule_revision: Option<u64>,
     pub operation: String,
     pub grant: Grant,
     pub sources: Vec<Source>,
@@ -117,6 +119,7 @@ impl Run {
 
     fn input(&self, key: String) -> WorkInput {
         WorkInput {
+            schedule_revision: None,
             operation: key,
             grant: self.grant.clone(),
             sources: self.sources.clone(),

@@ -135,6 +135,7 @@ async fn retained_work(root: &Path, original: &Value) {
     let row: Value =
         serde_json::from_str(original["row"].as_str().unwrap()).unwrap();
     let input = WorkInput {
+        schedule_revision: None,
         operation: format!("manual/{INPUT}"),
         grant: serde_json::from_value(row["grant"].clone()).unwrap(),
         sources: serde_json::from_value(row["sources"].clone()).unwrap(),
