@@ -572,7 +572,7 @@ async fn meal_edits_use_intake_order_without_losing_the_other_day_or_task() {
         let content = match context.messages.last().unwrap() {
             Message::User(_) if has("chat_start") => match user {
                 A | B => tool("chat_start", json!({"title":user,"brief":user})),
-                EARLY => tool("chat_list", json!({})),
+                EARLY => tool("chat_list", json!({"includeEnded": true})),
                 _ => panic!("sidebar must not reach Main"),
             },
             Message::ToolResult(r) if r.tool_name == "chat_list" => {

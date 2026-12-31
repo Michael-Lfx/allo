@@ -154,8 +154,9 @@ fn open(root: &Path, cut: Option<Cut>, probe: &Arc<Probe>) -> Harness {
                 assert!(cut.is_some(), "original message replayed");
                 call("chat_start", json!({"title":"星岚通知","brief":input}))
             }
-            "" if input == RESEND || input == QUERY => {
-                call("chat_list", json!({}))
+            "" if input == RESEND => call("chat_list", json!({})),
+            "" if input == QUERY => {
+                call("chat_list", json!({"includeEnded":true}))
             }
             "chat_list" => {
                 let tasks: Vec<Value> = serde_json::from_str(&receipt).unwrap();

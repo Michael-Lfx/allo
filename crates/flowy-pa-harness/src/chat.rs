@@ -8,9 +8,10 @@ use std::{cell::Cell, collections::HashMap, path::Path};
 use tokio_util::sync::CancellationToken;
 
 pub(super) mod application;
-mod dialogue;
+pub(super) mod dialogue;
 pub(super) mod reply;
 mod task_attempts;
+pub(super) mod task_meta;
 pub(super) mod turn;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,6 +147,28 @@ pub struct Task {
     // Private evidence for an in-flight edit, never a published attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revision_base: Option<Asset>,
+    #[serde(default, skip_serializing)]
+    pub(super) private_note: Option<task_meta::PrivateNote>,
+    #[serde(default, skip_serializing)]
+    pub(super) archived: bool,
+    #[serde(default, skip_serializing)]
+    pub(super) put_off: Option<task_meta::PutOff>,
+    #[serde(default, skip_serializing)]
+    pub(super) ended_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(super) updated_at: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(super) origin_chat: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(super) initial_title: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub(super) title_version: u64,
+    #[serde(default, skip_serializing)]
+    pub(super) note_version: u64,
+    #[serde(default, skip_serializing)]
+    pub(super) archived_version: u64,
+    #[serde(default, skip_serializing)]
+    pub(super) put_off_version: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -189,8 +212,41 @@ impl Task {
             chat_reply: None,
             staged: vec![],
             revision_base: None,
+            private_note: None,
+            archived: false,
+            put_off: None,
+            ended_at: None,
+            updated_at: None,
+            origin_chat: (!parent.starts_with("app/"))
+                .then(|| task_meta::MAIN_ORIGIN_CHAT.to_owned()),
+            initial_title: None,
+            title_version: 0,
+            note_version: 0,
+            archived_version: 0,
+            put_off_version: 0,
         }
     }
+    pub(super) fn initial_title(&self) -> &str {
+        self.initial_title.as_deref().unwrap_or(&self.title)
+    }
+
+    pub(super) fn active_put_off(&self) -> Option<&task_meta::PutOff> {
+        if self.status != "waiting" {
+            return None;
+        }
+        let wait = self.waiting.as_ref()?;
+        self.put_off
+            .as_ref()
+            .filter(|po| po.wait_id == wait.wait_id)
+    }
+
+    pub(super) fn is_origin_here(&self) -> bool {
+        self.origin_chat
+            .as_deref()
+            .unwrap_or(task_meta::MAIN_ORIGIN_CHAT)
+            == task_meta::MAIN_ORIGIN_CHAT
+    }
+
     pub(super) fn amend(
         &mut self,
         parent: &str,
@@ -201,6 +257,7 @@ impl Task {
             self.waiting = None;
             self.status = "paused".into();
         }
+        self.put_off = None;
         self.advance_revision();
         self.requests.push(Request {
             parent: parent.into(),
@@ -222,6 +279,7 @@ impl Task {
         self.waiting = None;
         self.private_action = None;
         self.progress = None;
+        self.put_off = None;
     }
     pub(super) fn advance_revision(&mut self) {
         match self.staged.as_slice() {
@@ -538,12 +596,116 @@ impl Store {
             [],
         )
     }
+
+    pub(super) fn tasks_with_rowid(&self) -> Outcome<Vec<(i64, Task)>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT rowid, body FROM task_chat WHERE source NOT GLOB 'app/*' ORDER BY rowid",
+            )
+            .map_err(err)?;
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(err)?
+        .map(|entry| {
+            let (rowid, raw) = entry.map_err(err)?;
+            let task: Task = serde_json::from_str(&raw).map_err(err)?;
+            Ok((rowid, task))
+        })
+        .collect()
+    }
+
+    pub(super) fn is_main_owned(&self, task: &Task) -> Outcome<bool> {
+        if task.is_application()
+            || task
+                .origin_chat
+                .as_deref()
+                .is_some_and(|origin| origin.starts_with("app/"))
+        {
+            return Ok(false);
+        }
+        if let Some(source) = self.message(&task.source)?
+            && (!source.is_input() || source.task_id.is_some())
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn task_ended_at_ms(&self, task: &Task) -> Outcome<Option<i64>> {
+        if let Some(ts) = task.ended_at.as_deref() {
+            return Ok(task_meta::parse_iso8601_tz_ms(ts).ok());
+        }
+        let parents: Vec<&str> =
+            task.requests.iter().map(|r| r.parent.as_str()).collect();
+        let parents_json = serde_json::to_string(&parents).map_err(err)?;
+        let ts: Option<String> = self
+            .db
+            .query_row(
+                "SELECT max(json_extract(body,'$.created_at')) FROM chat_message
+                 WHERE json_extract(body,'$.task_id')=?1
+                    OR parent IN (SELECT value FROM json_each(?2))
+                    OR id=?3",
+                params![task.id, parents_json, task.source],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .flatten();
+        Ok(ts.and_then(|s| task_meta::parse_iso8601_tz_ms(&s).ok()))
+    }
+
+    /// Return the first 200 Unicode characters of a genuinely published
+    /// delivery for this task. Never reads unreviewed `task.report` or staged drafts.
+    pub(super) fn delivered_preview(
+        &self,
+        task: &Task,
+    ) -> Outcome<Option<String>> {
+        let parents: Vec<&str> =
+            task.requests.iter().map(|r| r.parent.as_str()).collect();
+        let parents_json = serde_json::to_string(&parents).map_err(err)?;
+        let candidates: Vec<Message> = rows(
+            &self.db,
+            "SELECT body FROM chat_message
+             WHERE (json_extract(body,'$.origin')='work'
+                    AND json_extract(body,'$.task_id')=?1
+                    AND json_extract(body,'$.turn_id') IS NOT NULL
+                    AND json_extract(body,'$.wait_id') IS NULL)
+                OR (json_extract(body,'$.origin')='report'
+                    AND parent IN (SELECT value FROM json_each(?2)))
+             ORDER BY rowid DESC",
+            params![task.id, parents_json],
+        )?;
+        for msg in candidates {
+            let genuine_chat = msg.origin == "work"
+                && msg.task_id.as_deref() == Some(task.id.as_str())
+                && msg.turn_id.is_some()
+                && msg.wait_id.is_none()
+                && !msg.text.trim().is_empty();
+            let genuine_file = msg.origin == "report"
+                && msg
+                    .assets
+                    .iter()
+                    .any(|a| a.task == task.id && a.revision <= task.revision)
+                && !msg.text.trim().is_empty();
+            if genuine_chat || genuine_file {
+                return Ok(Some(task_meta::truncate_chars(
+                    &msg.text,
+                    task_meta::DELIVERED_PREVIEW_CHARS,
+                )));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn task(&self, key: &str) -> Outcome<Task> {
         one(&self.db, "SELECT body FROM task_chat WHERE id=?", [key])
     }
     pub(super) fn ready(&self) -> Outcome<Vec<String>> {
         let mut statement=self.db.prepare(
             "SELECT id FROM task_chat WHERE json_extract(body,'$.status')='queued'
+             AND coalesce(json_extract(body,'$.archived'),0)=0
              ORDER BY json_extract(body,'$.queue_position'),rowid"
         ).map_err(err)?;
         statement
@@ -755,12 +917,125 @@ fn insert(db: &Connection, m: &Message) -> Outcome<()> {
     Ok(())
 }
 fn persist(db: &Connection, t: &Task) -> Outcome<()> {
+    let existing: Option<Task> = db
+        .query_row("SELECT body FROM task_chat WHERE id=?", [&t.id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(err)?
+        .map(|raw| serde_json::from_str(&raw).map_err(err))
+        .transpose()?;
+
+    let mut title = t.title.clone();
+    let mut initial_title = t.initial_title.clone();
+    let mut title_version = t.title_version;
+    let mut private_note = t.private_note.clone();
+    let mut note_version = t.note_version;
+    let archived = t.archived;
+    let archived_version = t.archived_version;
+    let mut put_off = t.put_off.clone();
+    let mut put_off_version = t.put_off_version;
+    let mut origin_chat = t.origin_chat.clone();
+    let mut ended_at = t.ended_at.clone();
+
+    if let Some(prev) = &existing {
+        // Reject stale saves from before an archive transition so late Work,
+        // Report, or approval callbacks cannot resurrect or overwrite the task.
+        if archived_version < prev.archived_version {
+            return Err("task superseded by archive state".into());
+        }
+        // Preserve newer concurrent Main metadata edits against stale saves.
+        if title_version < prev.title_version {
+            title = prev.title.clone();
+            initial_title = prev.initial_title.clone();
+            title_version = prev.title_version;
+        } else if let Some(initial) = &prev.initial_title {
+            initial_title = Some(initial.clone());
+        } else if initial_title.is_none() && title != prev.title {
+            initial_title = Some(prev.title.clone());
+        }
+        if note_version < prev.note_version {
+            private_note = prev.private_note.clone();
+            note_version = prev.note_version;
+        }
+        if put_off_version < prev.put_off_version {
+            put_off = prev.put_off.clone();
+            put_off_version = prev.put_off_version;
+        }
+        if origin_chat.is_none() {
+            origin_chat = prev.origin_chat.clone();
+        }
+        if task_meta::is_ended_status(&t.status) {
+            if ended_at.is_none() {
+                ended_at = prev.ended_at.clone();
+            }
+        } else {
+            ended_at = None;
+        }
+    } else if !task_meta::is_ended_status(&t.status) {
+        ended_at = None;
+    }
+
+    if archived
+        && matches!(
+            t.status.as_str(),
+            "queued" | "running" | "pending_report" | "waiting"
+        )
+    {
+        return Err("cannot activate archived task".into());
+    }
+
+    // Bind putOff strictly to the active wait_id; any other status or new wait clears it.
+    if t.status != "waiting"
+        || t.waiting.as_ref().map(|w| w.wait_id.as_str())
+            != put_off.as_ref().map(|p| p.wait_id.as_str())
+    {
+        put_off = None;
+    }
+
+    let now_iso = task_meta::now_rfc3339_utc()?;
+    if task_meta::is_ended_status(&t.status) && ended_at.is_none() {
+        ended_at = Some(now_iso.clone());
+    }
+
     let mut body = serde_json::to_value(t).map_err(err)?;
+    body["title"] = serde_json::Value::String(title);
+    if let Some(initial) = &initial_title {
+        body["initial_title"] = serde_json::Value::String(initial.clone());
+    }
     if let Some(op) = &t.private_action {
         body["private_action"] = serde_json::to_value(op).map_err(err)?;
     }
     if let Some(source) = &t.location {
         body["location"] = serde_json::to_value(source).map_err(err)?;
+    }
+    if let Some(note) = &private_note {
+        body["private_note"] = serde_json::to_value(note).map_err(err)?;
+    }
+    if archived {
+        body["archived"] = serde_json::Value::Bool(true);
+    }
+    if let Some(po) = &put_off {
+        body["put_off"] = serde_json::to_value(po).map_err(err)?;
+    }
+    if let Some(ts) = &ended_at {
+        body["ended_at"] = serde_json::Value::String(ts.clone());
+    }
+    body["updated_at"] = serde_json::Value::String(now_iso);
+    if let Some(origin) = &origin_chat {
+        body["origin_chat"] = serde_json::Value::String(origin.clone());
+    }
+    if title_version > 0 {
+        body["title_version"] = serde_json::Value::from(title_version);
+    }
+    if note_version > 0 {
+        body["note_version"] = serde_json::Value::from(note_version);
+    }
+    if archived_version > 0 {
+        body["archived_version"] = serde_json::Value::from(archived_version);
+    }
+    if put_off_version > 0 {
+        body["put_off_version"] = serde_json::Value::from(put_off_version);
     }
     if t.status == "queued" {
         // A revision to a queued task keeps its place. Resuming older work

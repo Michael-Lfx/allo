@@ -1822,7 +1822,11 @@ async fn stopped_guide_keeps_amendment_until_explicit_resume() {
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx);
         let content = match last.map(|tool| tool.tool_name.as_str()) {
-            None => Content::tool_call("list", "chat_list", json!({})),
+            None => Content::tool_call(
+                "list",
+                "chat_list",
+                json!({"includeEnded": true}),
+            ),
             Some("chat_list") => {
                 let rows: Vec<Value> = serde_json::from_str(
                     &Content::text_only(&last.unwrap().content, ""),

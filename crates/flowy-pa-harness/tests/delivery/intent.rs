@@ -671,7 +671,11 @@ async fn cross_input_quotes_and_neutral_edits_cannot_borrow_or_widen_scope() {
                     }
                 }
                 ("把咖啡那项再精简一句。", None) => {
-                    Content::tool_call("find-b", "chat_list", json!({}))
+                    Content::tool_call(
+                        "find-b",
+                        "chat_list",
+                        json!({"includeEnded": true}),
+                    )
                 }
                 ("把咖啡那项再精简一句。", Some("chat_list")) => {
                     let raw = Content::text_only(
@@ -1071,7 +1075,7 @@ async fn omitted_deliver_as_file_refused_and_corrected_without_duplicate_or_chat
                         None => Content::tool_call(
                             "list-pdf",
                             "chat_list",
-                            json!({}),
+                            json!({"includeEnded": true}),
                         ),
                         Some("list-pdf") => {
                             let tid = list_ids(ctx);

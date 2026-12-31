@@ -88,7 +88,7 @@ async fn open(root: &Path, access: Access) -> Window {
             c.tools.iter().find(|t| t.name == "chat_start")
         {
             match last {
-                None if user.starts_with("核对计划请")=>Content::tool_call("discover","chat_list",json!({})),
+                None if user.starts_with("核对计划请")=>Content::tool_call("discover","chat_list",json!({"includeEnded":true})),
                 Some("chat_list")=>{
                     let Some(Message::ToolResult(list))=c.messages.last() else {unreachable!()};
                     let tasks:Value=serde_json::from_str(&Content::text_only(&list.content,"")).unwrap();

@@ -266,10 +266,13 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
             }
             "" if matches!(
                 input.as_str(),
-                RESEND | REVISE | PAUSE | NOTE | CONTINUE | PROGRESS
+                RESEND | REVISE | PAUSE | PROGRESS
             ) =>
             {
                 call("chat_list", json!({}))
+            }
+            "" if matches!(input.as_str(), NOTE | CONTINUE) => {
+                call("chat_list", json!({"includeEnded":true}))
             }
             "chat_list" => {
                 let tasks: Vec<Value> = serde_json::from_str(&raw).unwrap();
