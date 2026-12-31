@@ -280,3 +280,14 @@ C5 library/sync/SourceConnect.tsx 389/389 match=96.9% length=100.0%
 C5 library/sync/SyncStatusPanel.tsx 266/266 match=96.6% length=100.0%
 C5 library/sync/UnifiedDiffViewer.tsx 138/138 match=97.8% length=100.0%
 ```
+
+## C6a · 完整侧栏与最近应用轨（#881）
+
+- 候选基于 `09203b220`。本批按原文件 1:1 迁入 `shell/RecentChats.tsx`（1,095 有效行，95.9% 命中）与 `shell/RecentAppsRail.tsx`（163 有效行，95.7% 命中），并将既有 PA 任务/频道交互与 `TopicActionDialog` 抽至 `shell/RecentChatsPaBridge.tsx` 挂载于 `RecentChats`，保持既有工作区行为和全部 `data-*` 钩子零退化。
+- 同步建立离线只读 `lib/fetch-json.ts`（`ApiError(501)` 失败关闭、零网络请求）、内存态 `stored-preference.ts` JSON 读写（不触碰未授权 localStorage 键）、`lib/{builtin-app-icons,recent-apps,device-folder,chat-session,chat-list-mode,chat-api}`、`hooks/{use-rename-in-place,use-chat-sidebar}`，并新增单测 `tests/sidebar-recent.test.ts`。
+- 复验 `bun run check:frontend`（268 通过、2 跳过、B1 边界、W09 来源、类型、离线构建全绿）与 Playwright `workspace-routes.mjs`（桌面端与触屏端双通）。全量累计 **180/246（73.2%）**，C6 进度 2/38。
+
+```text
+C6 shell/RecentChats.tsx 1095/1084 match=95.9% length=101.0%
+C6 shell/RecentAppsRail.tsx 163/161 match=95.7% length=101.2%
+```

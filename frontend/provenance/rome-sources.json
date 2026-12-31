@@ -3150,5 +3150,109 @@
     "changes": "保留元素高度记忆 Hook 原件，改用内存 Map 避免写入未授权 localStorage 键。",
     "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RecentAppsRail.tsx",
+    "target": "frontend/assistant-web/src/shell/RecentAppsRail.tsx",
+    "changes": "C6a 1:1 source port using design-system exports",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/RecentChats.tsx",
+    "target": "frontend/assistant-web/src/shell/RecentChatsPaBridge.tsx",
+    "changes": "PA task/channel bridge extracted from RecentChats to keep Rome source intact",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/AgentOnlyPrompt.tsx",
+    "target": "frontend/assistant-web/src/shell/AgentOnlyPrompt.tsx",
+    "changes": "Offline inert stub for C6a RecentChats",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/ConciergeEntry.tsx",
+    "target": "frontend/assistant-web/src/shell/ConciergeEntry.tsx",
+    "changes": "Offline inert stub for C6a RecentChats",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/fetch-json.ts",
+    "target": "frontend/assistant-web/src/lib/fetch-json.ts",
+    "changes": "Offline fail-closed ApiError(501) transport",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/builtin-app-icons.tsx",
+    "target": "frontend/assistant-web/src/lib/builtin-app-icons.tsx",
+    "changes": "C6a builtin app icon mapping via design-system",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/recent-apps.ts",
+    "target": "frontend/assistant-web/src/lib/recent-apps.ts",
+    "changes": "C6a recent apps selection logic without api-types import",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/device-folder.ts",
+    "target": "frontend/assistant-web/src/lib/device-folder.ts",
+    "changes": "C6a device folder path helpers without zod",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/chat-session.ts",
+    "target": "frontend/assistant-web/src/lib/chat-session.ts",
+    "changes": "C6a chat session route and activity helpers",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/chat-list-mode.ts",
+    "target": "frontend/assistant-web/src/lib/chat-list-mode.ts",
+    "changes": "C6a chat list mode helpers using ephemeral stored-preference",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/chat-api.ts",
+    "target": "frontend/assistant-web/src/lib/chat-api.ts",
+    "changes": "Offline fail-closed chat session mutations",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-rename-in-place.ts",
+    "target": "frontend/assistant-web/src/hooks/use-rename-in-place.ts",
+    "changes": "C6a in-place rename hook using design-system IME helper",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-chat-sessions.ts",
+    "target": "frontend/assistant-web/src/hooks/use-chat-sidebar.ts",
+    "changes": "Consolidated offline read-only hooks for C6a sidebar",
+    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "license": "MIT"
   }
 ]

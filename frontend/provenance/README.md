@@ -398,3 +398,16 @@
 | packages/web/src/components/sync/UnifiedDiffViewer.tsx | frontend/assistant-web/src/library/sync/UnifiedDiffViewer.tsx | 原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
 | packages/web/src/lib/sync-api.ts | frontend/assistant-web/src/lib/sync-api.ts | 保留同步数据契约与状态映射，剥离 fetch 并在无同步后端时显式失败关闭（501）。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
 | packages/web/src/hooks/use-remembered-height.ts | frontend/assistant-web/src/hooks/use-remembered-height.ts | 保留元素高度记忆 Hook 原件，改用内存 Map 避免写入未授权 localStorage 键。 | frontend/assistant-web/tests/sync-panel.test.ts | MIT |
+| packages/web/src/shell/RecentAppsRail.tsx | frontend/assistant-web/src/shell/RecentAppsRail.tsx | C6a 1:1 source port using design-system exports | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/shell/RecentChats.tsx | frontend/assistant-web/src/shell/RecentChatsPaBridge.tsx | PA task/channel bridge extracted from RecentChats to keep Rome source intact | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/shell/AgentOnlyPrompt.tsx | frontend/assistant-web/src/shell/AgentOnlyPrompt.tsx | Offline inert stub for C6a RecentChats | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/shell/ConciergeEntry.tsx | frontend/assistant-web/src/shell/ConciergeEntry.tsx | Offline inert stub for C6a RecentChats | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/fetch-json.ts | frontend/assistant-web/src/lib/fetch-json.ts | Offline fail-closed ApiError(501) transport | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/builtin-app-icons.tsx | frontend/assistant-web/src/lib/builtin-app-icons.tsx | C6a builtin app icon mapping via design-system | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/recent-apps.ts | frontend/assistant-web/src/lib/recent-apps.ts | C6a recent apps selection logic without api-types import | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/device-folder.ts | frontend/assistant-web/src/lib/device-folder.ts | C6a device folder path helpers without zod | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/chat-session.ts | frontend/assistant-web/src/lib/chat-session.ts | C6a chat session route and activity helpers | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/chat-list-mode.ts | frontend/assistant-web/src/lib/chat-list-mode.ts | C6a chat list mode helpers using ephemeral stored-preference | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/lib/chat-api.ts | frontend/assistant-web/src/lib/chat-api.ts | Offline fail-closed chat session mutations | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/hooks/use-rename-in-place.ts | frontend/assistant-web/src/hooks/use-rename-in-place.ts | C6a in-place rename hook using design-system IME helper | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |
+| packages/web/src/hooks/use-chat-sessions.ts | frontend/assistant-web/src/hooks/use-chat-sidebar.ts | Consolidated offline read-only hooks for C6a sidebar | frontend/assistant-web/tests/sidebar-recent.test.ts | MIT |

@@ -1,4 +1,14 @@
 import { createContext } from "react";
+import { isChatPath, MAIN_CHAT_PATH } from "../lib/chat-session";
+
+export function isEntryActive(pathname: string, href: string): boolean {
+  if (href === "/apps") {
+    return pathname === href;
+  }
+  if (href === MAIN_CHAT_PATH) return isChatPath(pathname);
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
 export const LINK_CLASS =
   "rome-sidebar-link group flex h-[var(--row-h)] w-full min-h-[var(--control-min-h)] items-center gap-[var(--row-icon-gap)] rounded-12 border border-transparent px-[var(--row-link-px)] text-left text-ui font-normal text-foreground transition outline-none outline-1 outline-offset-0 outline-transparent focus-visible:outline-solid focus-visible:outline-ring/50";
 
