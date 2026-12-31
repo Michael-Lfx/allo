@@ -715,8 +715,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/TaskList.tsx",
     "target": "frontend/assistant-web/src/tasks/TaskList.tsx",
-    "changes": "Select by public taskId and show confirmed projection only",
-    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "changes": "Render PA snapshot groups in the original list, preserve quick access and search. Bind available controls to the revision-checked PA input queue and disable unsupported schedule writes.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
@@ -1459,16 +1459,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/TaskListPane.tsx",
     "target": "frontend/assistant-web/src/tasks/TaskListPane.tsx",
-    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "changes": "Render PA snapshot groups in the original list, preserve quick access and search. Bind available controls to the revision-checked PA input queue and disable unsupported schedule writes.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/RoutinesPage.tsx",
     "target": "frontend/assistant-web/src/routines/RoutinesPage.tsx",
-    "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
-    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "changes": "Bind the original list and detail to BG-010A summaries. Use local controlled fields, Intl formatting and explicit unavailable actions. Remove remote catalog access, writes and inferred history.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -2540,6 +2540,54 @@
     "source": "packages/web/src/components/chat/entries/RoutineDraftCard.tsx",
     "target": "frontend/assistant-web/src/chat/entries/RoutineDraftCard.tsx",
     "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/task-list-words.ts",
+    "target": "frontend/assistant-web/src/tasks/task-list-words.ts",
+    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/tasks.ts",
+    "target": "frontend/assistant-web/src/tasks/tasks.ts",
+    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TopicChatArchiveDialog.tsx",
+    "target": "frontend/assistant-web/src/shell/TopicChatArchiveDialog.tsx",
+    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/TopicChatDeleteDialog.tsx",
+    "target": "frontend/assistant-web/src/shell/TopicChatDeleteDialog.tsx",
+    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/RoutineDetailPage.tsx",
+    "target": "frontend/assistant-web/src/routines/RoutineDetailPage.tsx",
+    "changes": "Bind the original list and detail to BG-010A summaries. Use local controlled fields, Intl formatting and explicit unavailable actions. Remove remote catalog access, writes and inferred history.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/action-args.ts",
+    "target": "frontend/assistant-web/src/routines/action-args.ts",
+    "changes": "Bind the original list and detail to BG-010A summaries. Use local controlled fields, Intl formatting and explicit unavailable actions. Remove remote catalog access, writes and inferred history.",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   }

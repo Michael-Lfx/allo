@@ -1,70 +1,43 @@
-import { PageShell, PageBody, PageHeader } from "../shell/PageShell";
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { X } from "@flowy/design-system";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, Ellipsis, Input, Popover, PopoverContent, PopoverTrigger } from "@flowy/design-system";
+import { IconButton } from "@flowy/design-system";
+import { Sheet, SheetTitle } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
-import { groupTasksForList } from "./tool-tasks";
-import { TaskGlyph } from "./TaskGlyph";
+import { TaskList } from "./TaskList";
 
-const states = ["queued", "running", "waiting", "paused", "stopped", "failed", "finished", "unknown"];
+/**
+ * Opens a Concierge chat's task list: in the side pane's tab, or in a
+ * full-height sheet where the pane would take the whole width. Render `sheet`
+ * once, outside any menu, so it outlives what opened it.
+ */
+export function useTaskList(chatId: string | null, app: SessionController,
+  pane?: { compact: boolean; show: (id: string) => void; hide: () => void }) {
+  const { t } = useTranslation("chat");
+  const [sheetOpen, setSheetOpen] = useState(false);
 
-export function TaskListPane({ app }: { app: SessionController }) {
-  const { t } = useTranslation();
-  const navigate = useNavigate();
-  const [search, setSearch] = useState("");
-  const [state, setState] = useState("");
-  const tasks = app.view.snapshot?.tasks;
-  const query = search.trim().toLowerCase();
-  const results = tasks?.filter(task => (!state || task.state === state) &&
-    [task.title, task.progress].some(value => value?.toLowerCase().includes(query)));
-  return (
-    <PageShell><PageBody><section data-task-center className="space-y-5">
-      <PageHeader title={t("tasks")} />
-      <div className="flex items-center gap-2">
-        <Input type="search" className="min-w-0 flex-1" aria-label={t("routines:searchTasks")}
-          placeholder={t("routines:searchTasks")} value={search} onChange={e => setSearch(e.target.value)} />
-        <select className="max-w-[45%] rounded-8 border border-border bg-surface p-2 text-ui"
-          value={state} aria-label={t("routines:allStates")} onChange={e => setState(e.target.value)}>
-          <option value="">{t("routines:allStates")}</option>
-          {states.map(key => <option key={key} value={key}>{t("states." + key)}</option>)}
-        </select>
+  // The tab belongs to this chat: it goes when the chat does.
+  const hide = pane?.hide;
+  useEffect(() => () => hide?.(), [hide]);
+
+  const open = () => {
+    if (!chatId) return;
+    if (!pane || pane.compact) setSheetOpen(true);
+    else pane.show(chatId);
+  };
+  const close = () => setSheetOpen(false);
+  const title = t("concierge.taskList.title");
+  const sheet = chatId ? (
+    <Sheet open={sheetOpen} onClose={close} ariaLabel={title} widthClassName="w-full max-w-none">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 pt-safe">
+        <SheetTitle className="flex-1 truncate text-title text-foreground">{title}</SheetTitle>
+        <IconButton size="sm" label={t("concierge.taskList.close")} icon={<X />} onClick={close} />
       </div>
-      {!results?.length && <p role="status">{t(tasks ? "empty" : "unconfirmed")}</p>}
-      {groupTasksForList(results ?? []).map(group => (
-        <details open key={group.key}>
-          <summary className="cursor-pointer pb-2 text-aux text-muted-foreground">
-            {t("taskGroups." + group.key)} · {group.tasks.length}
-          </summary>
-          {group.tasks.map(task => (
-            <div key={task.taskId} data-task-list-row={task.taskId}
-              className="flex items-center gap-2 rounded-12 px-2 hover:bg-surface-hover">
-              <button type="button" className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left"
-                onClick={() => { app.selectTask(task.taskId); navigate("/"); }}>
-                <TaskGlyph state={task.state} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-ui font-medium">{task.title}</span>
-                  <span className="block truncate text-aux text-muted-foreground">
-                    {t("states." + task.state)} · v{task.revision}
-                    {BigInt(task.received) < BigInt(task.revision) && " · " + t("awaitReceipt")}
-                    {task.progress && " · " + task.progress}
-                  </span>
-                </span>
-              </button>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button variant="ghost" size="icon-sm" aria-label={t("routines:actions")}><Ellipsis /></Button>
-                </PopoverTrigger>
-                <PopoverContent className="grid w-52 gap-1 p-2">
-                  <Button disabled variant="ghost">{t("routines:rename")}</Button>
-                  <Button disabled variant="ghost">{t("routines:archive")}</Button>
-                  <p className="px-2 text-aux text-muted-foreground">{t("routines:actionsUnavailable")}</p>
-                </PopoverContent>
-              </Popover>
-            </div>
-          ))}
-        </details>
-      ))}
-    </section></PageBody></PageShell>
-  );
+      <div className="min-h-0 flex-1 overflow-y-auto pb-safe">
+        <TaskList variant="panel" tasks={app.view.snapshot?.tasks} queue={app.inputs}
+          selected={app.targetTask ?? null} open={id => { app.selectTask(id); close(); }} />
+      </div>
+    </Sheet>
+  ) : null;
+  return { open, sheet, sheetOpen };
 }

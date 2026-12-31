@@ -72,3 +72,4 @@ export {
 } from "@radix-ui/react-icons";
 
 export { default as Zoom, Controlled as ControlledZoom, type ControlledProps } from "react-medium-image-zoom";
+export { Tile } from "./components/tile";

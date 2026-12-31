@@ -2,9 +2,10 @@ import { SessionsPage } from "../sessions/SessionsPage";
 import { OnboardPage } from "../onboard/OnboardPage";
 import { AssistantsPage } from "../assistants/AssistantsPage";
 import { AppsPage } from "../apps/AppsPage";
-import { TaskListPane } from "../tasks/TaskListPane";
+import { TaskList } from "../tasks/TaskList";
 import { MemoryPage } from "../memory/MemoryPage";
-import { RoutinesPage } from "../routines/RoutinesPage";
+import RoutineDetailPage from "../routines/RoutineDetailPage";
+import RoutinesPage from "../routines/RoutinesPage";
 import { lazy, Suspense, useRef, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
@@ -96,9 +97,16 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           {workspace && <Route path="/assistants" element={<AssistantsPage/>}/>}
           {workspace && <Route path="/onboard" element={<OnboardPage/>}/>}
           {workspace && <Route path="/sessions" element={<SessionsPage/>}/>}
-          {workspace && <Route path="/tasks" element={<TaskListPane app={app}/>}/>}
+          {workspace && <Route path="/tasks" element={<PageShell><PageBody>
+            <section data-task-center className="space-y-5">
+              <PageHeader title={t("tasks")} />
+              <TaskList variant="center" tasks={app.view.snapshot?.tasks} queue={app.inputs}
+                selected={app.targetTask ?? null} open={id => { app.selectTask(id); navigate("/"); }} />
+            </section>
+          </PageBody></PageShell>}/>}
           {workspace && <Route path="/memory" element={<MemoryPage/>}/>}
-          {workspace && <Route path="/routines/:id?" element={<RoutinesPage/>}/>}
+          {workspace && <Route path="/routines" element={<RoutinesPage/>}/>}
+          {workspace && <Route path="/routines/:id" element={<RoutineDetailPage/>}/>}
           {workspace && <Route path="/library" element={<Library app={app}/>}/>}
           <Route path="/login" element={<Navigate to="/" replace/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>

@@ -159,3 +159,22 @@ C3 chat/LiveTurnActivity.tsx 67/80 match=79.1% length=83.8%
 C3 chat/TraceTrigger.tsx 30/26 match=70.0% length=115.4%
 Through C3 113 mappings, 0 failures
 ```
+
+## C4 · 任务列表与例行任务
+
+- 候选基于 `c3276ba7e`。初次比对 8 项失败，缺少任务时间文案、归档对话框和例行任务动作输入。首败保留在 `.scratch/c4/{red,list-red,dialog-red,routine-red}.log`。路由复验还发现已关闭的轨迹抽屉拦截快捷键，已单独提交 `4976304ba`。
+- 任务中心读取 PA 快照，支持状态筛选与搜索。任务输入沿用原队列及版本检查。例行任务列表和详情分开路由，按公开摘要展示。Cron、提醒和动作参数为本地表单，未接入的写入和运行历史不可用。任务抽屉钩子和话题归档、删除对话框已迁入，尚未接入快捷栏及最近聊天。
+- 前端检查 255 通过、2 跳过，含类型、来源、构建。工作区预览构建、task-cards、chat-workspace、split-pane、workspace-routes 与 #893 模拟宿主、受控 Rust 测试通过。未使用真实账号，未做非作者签收。
+- 全量仍有 125 项未通过，属于 C5–C8。以下是 `bun scripts/check-source-fidelity.ts C4` 本批明细。
+
+```text
+C4 tasks/TaskList.tsx 601/963 match=79.7% length=62.4%
+C4 tasks/TaskListPane.tsx 34/33 match=76.5% length=103.0%
+C4 tasks/task-list-words.ts 84/73 match=84.5% length=115.1%
+C4 tasks/tasks.ts 17/17 match=100.0% length=100.0%
+C4 shell/TopicChatArchiveDialog.tsx 154/166 match=88.3% length=92.8%
+C4 shell/TopicChatDeleteDialog.tsx 166/158 match=91.0% length=105.1%
+C4 routines/RoutinesPage.tsx 1992/2278 match=88.1% length=87.4%
+C4 routines/RoutineDetailPage.tsx 300/322 match=86.0% length=93.2%
+Through C4 121 mappings, 0 failures
+```

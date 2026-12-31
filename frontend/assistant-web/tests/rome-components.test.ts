@@ -184,3 +184,48 @@ test("C3 inline cards never authorize a connection, credit use or routine write"
   expect(html).not.toContain("example.invalid");
   expect(html).not.toContain("<button");
 });
+
+test("C4 task time uses local weekdays and labels only fixed foreign zones", async () => {
+  const {formatTaskTime} = await import("../src/tasks/tasks");
+  const {describeRoutineTrigger} = await import("../src/tasks/task-list-words");
+  expect(formatTaskTime(300000,0,"en")).toBe("in 5 min");
+  const schedule = {type:"schedule" as const, localTime:"09:00", rrule:"FREQ=WEEKLY;BYDAY=WE,MO", date:null,
+    tzid: Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo" ? "Europe/Paris" : "Asia/Tokyo"};
+  const words = (tzMode:"floating"|"fixed") => describeRoutineTrigger({...schedule,tzMode},
+    (_, options) => String(options?.days) + " " + options?.time,"en");
+  expect(words("fixed")).toMatch(/Mon.*Wed/);
+  expect(words("fixed")).toContain(schedule.tzid);
+  expect(words("floating")).not.toContain(schedule.tzid);
+});
+
+test("C4 archive has no implicit write without a matching work snapshot", async () => {
+  const {useTopicChatArchive} = await import("../src/shell/TopicChatArchiveDialog");
+  const {createElement} = await import("react");
+  const {renderToStaticMarkup} = await import("react-dom/server");
+  let writes=0;
+  let controls!: ReturnType<typeof useTopicChatArchive>;
+  function Probe() {
+    controls = useTopicChatArchive({chatId:"a", name:"A", topic:true,
+      onArchive:()=>{writes++}, onUnarchive:()=>{writes++}});
+    return null;
+  }
+  renderToStaticMarkup(createElement(Probe));
+  await controls.archive();
+  await controls.unarchive();
+  expect(writes).toBe(0);
+});
+
+test("C4 routine summaries preserve the schedule and expose only reported run facts", async () => {
+  const { projectRoutine } = await import("../src/routines/RoutinesPage");
+  const row = {routineId:"r", title:"Check", scheduleLabel:"Monday", enabled:false,
+    cronExpression:"0 9 * * 1", nextRunAt:null};
+  const recurring = projectRoutine({...row, kind:"recurring", lastRunStatus:"failed"});
+  expect(recurring.trigger).toEqual({type:"schedule",label:"Monday",recurring:true});
+  expect(recurring.lastRun).toEqual({status:"error"});
+  expect(recurring.lastFiredAt).toBeUndefined();
+  expect(recurring.nextRunAt).toBeNull();
+  expect(recurring.enabled).toBe(false);
+  const reminder = projectRoutine({...row, kind:"reminder", lastRunStatus:"idle", cronExpression:null});
+  expect(reminder.trigger).toEqual({type:"schedule",label:"Monday",recurring:false});
+  expect(reminder.lastRun).toBeUndefined();
+});

@@ -408,3 +408,19 @@ test("C3 no PIN entry or secret grant, and no active controls on historical requ
   expect(missing.match(/<button[^>]*disabled/g)?.length).toBe(2);
   expect(missing).not.toContain("data-chat-pending-card");
 });
+
+test("C4 task panel scopes its action menu to PA controls across all eight states", async () => {
+  const {TaskList} = await import("../src/tasks/TaskList");
+  const queue = new InputQueue(idlePort, "epoch", () => {});
+  for (const state of ["queued","running","waiting","paused","failed","stopped","finished","unknown"] as const) {
+    const task = {...d2Tasks[0], state, waiting: state === "waiting" ? h1Task.waiting : null};
+    const html = renderToStaticMarkup(createElement(TaskList, {
+      tasks:[task], variant:"panel", selected:null, open:()=>{}, queue,
+    }));
+    expect(html).toContain('data-task-list-row="'+task.taskId+'"');
+    expect(html.includes('aria-haspopup="menu"')).toBe(
+      ["queued","running","paused"].includes(state) ||
+      (state === "waiting" && task.waiting?.kind === "information")
+    );
+  }
+});
