@@ -594,7 +594,8 @@ async fn new_question_does_not_inherit_old_put_off_and_resolved_or_archived_task
 
     // Answering tz_neg_id to completion removes it from future summaries.
     answer_wait(&h, &tz_neg_id, 1, &tz_wait, "FINISH_AFTER_ANSWER");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let deadline = flowy_platform::test_wait_timeout(Duration::from_secs(5));
+    tokio::time::timeout(deadline, async {
         loop {
             if h.snapshot()
                 .unwrap()
@@ -608,7 +609,7 @@ async fn new_question_does_not_inherit_old_put_off_and_resolved_or_archived_task
         }
     })
     .await
-    .unwrap();
+    .expect("answered task did not reach done before the test deadline");
     assert_eq!(
         manual(&h, &w, "m-after-done", t_due, "UTC").await.unwrap(),
         State::Silent(Silence::NoNewSources)

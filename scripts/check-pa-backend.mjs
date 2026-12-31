@@ -24,7 +24,6 @@ export function changeSet(base, head) {
     base + "^{commit}"]).status !== 0) {
     return { paths: [], reason: "baseline unavailable, check all" };
   }
-  // Disable rename detection so both the removed and added paths reach the planner.
   const paths = git("diff", "--no-renames", "--name-only", "-z", base, head, "--")
     .split("\0").filter(Boolean);
   return { paths, reason: paths.length ? "changed paths: " + paths.length : "unchanged tree, check all" };
@@ -41,23 +40,48 @@ export function checkProduction(tree) {
   if (forbidden) throw new Error("Forbidden production dependency: " + forbidden[0]);
 }
 
-export function assertComplete(required, sha, checks, upload) {
-  if (checks?.outcome !== "success" || checks.outputs.sha !== sha) {
-    throw new Error("Backend checks missing, unsuccessful or from another revision");
+export function webDigest({ assets }) {
+  return Bun.SHA256.hash(JSON.stringify(Object.keys(assets).sort().map(name => [name, assets[name]])), "hex");
+}
+
+export function requireWeb(web, expected) {
+  if (webDigest(web) !== expected) throw new Error("Web assets differ from the verified build");
+}
+
+function requireUpload(upload) {
+  if (upload?.outcome !== "success" || !upload.outputs?.["artifact-id"]) {
+    throw new Error("Missing required artifact upload");
   }
-  if (required.includes("frontend") && checks.outputs.frontend !== sha) {
-    throw new Error("Frontend checks missing or from another revision");
+}
+
+export function assertComplete(required, sha, checks, upload, lane = "local", expected) {
+  if (checks?.outcome !== "success" || checks.outputs?.sha !== sha ||
+    (lane !== "local" && checks.outputs.lane !== lane)) {
+    throw new Error("Missing checks, failed checks or wrong revision or lane");
   }
-  if (required.includes(desktop) && (!checks.outputs.exe ||
-    upload?.outcome !== "success" || !upload.outputs["artifact-id"])) {
-    throw new Error("Required Windows executable was not built and uploaded");
+  if (lane === "workspace" && required.includes("workspace") && checks.outputs.workspace !== sha) {
+    throw new Error("Workspace checks missing or from another revision");
+  }
+  if (required.includes("frontend")) {
+    if (lane === "package" && checks.outputs.ipc !== sha) throw new Error("Missing or stale IPC check");
+    if (checks.outputs.frontend !== sha) throw new Error("Missing or stale frontend check");
+    const { digest } = checks.outputs;
+    if (lane !== "local" && (!/^[a-f0-9]{64}$/.test(digest) || (lane !== "web" && digest !== expected))) {
+      throw new Error("Missing or stale verified web digest");
+    }
+    if (lane === "web") requireUpload(upload);
+  }
+  if (required.includes(desktop) && (lane === "local" || lane === "package")) {
+    if (!checks.outputs.exe) throw new Error("Required Windows executable was not built");
+    requireUpload(upload);
   }
 }
 
 function run(cmd, ...args) {
+  const started = Date.now();
   console.log("+", cmd, ...args);
   const result = spawnSync(cmd, args, { stdio: "inherit" });
-  console.log(cmd, args[0], "exit", result.status, result.signal ?? "");
+  console.log(cmd, args[0], "exit", result.status, result.signal ?? "", Date.now() - started, "ms");
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error("Failed: " + cmd + " " + args[0]);
 }
@@ -96,18 +120,17 @@ export function webAssets(root) {
   return { assets, entry };
 }
 
+const workspace = ["--workspace", "--locked", "--all-targets"];
+export const workspaceTest = ["test", ...workspace, "--", "--test-threads=3"];
+
 function verifyWorkspace() {
   run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
   run("cargo", "fmt", "--all", "--", "--check");
-  const workspace = ["--workspace", "--locked", "--all-targets"];
   run("cargo", "check", ...workspace);
-  // Each case drives its own concurrent runtimes. Keep unrelated cases off its clock.
-  run("cargo", "test", ...workspace, "--", "--test-threads=1");
+  run("cargo", ...workspaceTest);
   run("cargo", "clippy", ...workspace, "--", "-D", "warnings");
 }
 
-// Tauri parses the HTML and inserts CSP nonces. Compare the other attributes,
-// text and tag order, including the script and stylesheet references.
 function entryStructure(html) {
   const nodes = [];
   new HTMLRewriter().on("*", {
@@ -151,43 +174,75 @@ function buildDesktop(web) {
   return artifact.executable;
 }
 
+function checkCandidate(required, lane) {
+  if (git("status", "--porcelain", "--untracked-files=normal")) {
+    throw new Error("Backend checks require a clean candidate");
+  }
+  if (git("ls-files", "--", "Cargo.lock", "*/Cargo.lock") !== "Cargo.lock") {
+    throw new Error("Expected a single tracked root Cargo.lock");
+  }
+  if (lane === "web") return;
+  const metadata = JSON.parse(capture("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"));
+  console.log("Workspace:", metadata.packages.map(pkg => pkg.name));
+  if (required.includes(desktop) && !hasDesktop(metadata)) {
+    throw new Error("Required desktop/Cargo.toml is missing from the root workspace");
+  }
+}
+
+function verify(required, lane, expected, sha) {
+  if (!required.length) {
+    console.log("PA backend: documentation only");
+    return {};
+  }
+  checkCandidate(required, lane);
+  let web;
+  if (required.includes("frontend")) {
+    if (lane === "local" || lane === "web") web = verifyFrontend();
+    else {
+      web = webAssets(dist);
+      requireWeb(web, expected);
+    }
+  }
+  const receipts = [];
+  if (lane === "local" || lane === "workspace") {
+    verifyWorkspace();
+    receipts.push("workspace=" + sha);
+  }
+  let exe;
+  if (lane === "local" || lane === "package") {
+    if (web) {
+      run(process.execPath, "run", "check:ipc");
+      receipts.push("ipc=" + sha);
+    }
+    if (required.includes(desktop)) exe = buildDesktop(web);
+  }
+  return { web, exe, receipts };
+}
+
 if (import.meta.main) {
-  const [base, head, mode] = process.argv.slice(2);
-  if (!head || git("rev-parse", "HEAD") !== git("rev-parse", "--verify", head + "^{commit}")) {
+  const [base, head, lane = "local", mode] = process.argv.slice(2);
+  if (!["local", "web", "workspace", "package"].includes(lane) || (mode && mode !== "--summary")) {
+    throw new Error("Unknown check lane or mode");
+  }
+  const sha = git("rev-parse", "HEAD");
+  if (!head || sha !== git("rev-parse", "--verify", head + "^{commit}")) {
     throw new Error("Check out the candidate before verifying its backend");
   }
   const { paths, reason } = changeSet(base, head);
   const required = plan(paths, existsSync("desktop/Cargo.toml"),
     ["frontend", "package.json", "bun.lock"].some(path => existsSync(path)));
-  console.log("PA backend", head, reason, "required:", required);
+  console.log("PA backend", lane, sha, reason, "required:", required);
   if (mode === "--summary") {
-    assertComplete(required, head, JSON.parse(process.env.CHECKS), JSON.parse(process.env.UPLOAD));
+    assertComplete(required, sha, JSON.parse(process.env.CHECKS), JSON.parse(process.env.UPLOAD),
+      lane, process.env.WEB_DIGEST);
   } else {
-    let exe;
-    if (!required.length) {
-      console.log("PA backend: documentation only");
-    } else {
-      if (git("status", "--porcelain", "--untracked-files=normal")) {
-        throw new Error("Backend checks require a clean candidate");
-      }
-      if (git("ls-files", "--", "Cargo.lock", "*/Cargo.lock") !== "Cargo.lock") {
-        throw new Error("Expected a single tracked root Cargo.lock");
-      }
-      const workspace = JSON.parse(capture("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"));
-      console.log("Workspace:", workspace.packages.map(pkg => pkg.name));
-      if (required.includes(desktop) && !hasDesktop(workspace)) {
-        throw new Error("Required desktop/Cargo.toml is missing from the root workspace");
-      }
-      const web = required.includes("frontend") ? verifyFrontend() : null;
-      verifyWorkspace();
-      if (web) run(process.execPath, "run", "check:ipc");
-      if (required.includes(desktop)) exe = buildDesktop(web);
-      else console.log("Desktop unavailable: backend libraries only");
-    }
-    const sha = git("rev-parse", "HEAD");
+    const { web, exe, receipts = [] } = verify(required, lane, process.env.WEB_DIGEST, sha);
+    if (git("rev-parse", "HEAD") !== sha) throw new Error("Candidate changed during verification");
     if (process.env.GITHUB_OUTPUT) {
-      const web = required.includes("frontend") ? "frontend=" + sha + "\n" : "";
-      appendFileSync(process.env.GITHUB_OUTPUT, "sha=" + sha + "\n" + web + (exe ? "exe=" + exe + "\n" : ""));
+      const lines = ["sha=" + sha, "lane=" + lane, ...receipts];
+      if (web) lines.push("frontend=" + sha, "digest=" + webDigest(web));
+      if (exe) lines.push("exe=" + exe);
+      appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
     }
     console.log("PA backend checks completed for", sha);
   }

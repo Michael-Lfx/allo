@@ -184,3 +184,70 @@ test("the desktop package must belong to the root workspace at its own manifest"
   expect(backend.hasDesktop({ ...workspace, workspace_members: [] })).toBe(false);
   expect(backend.hasDesktop({ ...workspace, packages: [{ ...host, manifest_path: "/pa/crates/ui/Cargo.toml" }] })).toBe(false);
 });
+
+test("CI test concurrency leaves the entire locked workspace selected", () => {
+  expect(backend.workspaceTest).toEqual(["test", "--workspace", "--locked", "--all-targets", "--", "--test-threads=3"]);
+});
+
+test("CI web digest binds file names and contents, not directory enumeration order", () => {
+  const assets = { "index.html": "a", "assets/main.js": "b" };
+  const digest = backend.webDigest({ assets });
+  expect(digest).toMatch(/^[a-f0-9]{64}$/);
+  expect(backend.webDigest({ assets: { "assets/main.js": "b", "index.html": "a" } })).toBe(digest);
+  for (const other of [{ "index.html": "a" }, { ...assets, extra: "b" },
+    { "index.html": "a", "old.js": "b" }, { ...assets, "assets/main.js": "c" }]) {
+    expect(() => backend.requireWeb({ assets: other }, digest)).toThrow();
+  }
+  expect(() => backend.requireWeb({ assets }, undefined)).toThrow();
+  backend.requireWeb({ assets }, digest);
+});
+
+test("CI lane requires its own successful receipt for this revision and planned work", () => {
+  const sha = "a".repeat(40);
+  const digest = "9".repeat(64);
+  const required = ["frontend", "workspace", "flowy-pa-desktop"];
+  const uploaded = { outcome: "success", outputs: { "artifact-id": "42" } };
+  for (const lane of ["web", "workspace", "package"]) {
+    const outputs = { sha, lane, frontend: sha, digest, workspace: sha, ipc: sha, exe: "host.exe" };
+    const verify = (o, upload, outcome = "success") =>
+      backend.assertComplete(required, sha, { outcome, outputs: o }, upload, lane, digest);
+    verify(outputs, uploaded);
+    for (const outcome of ["failure", "cancelled", "skipped"]) {
+      expect(() => verify(outputs, uploaded, outcome)).toThrow();
+    }
+    for (const change of [{ sha: "b".repeat(40) }, { lane: "local" }, { digest: "" }]) {
+      expect(() => verify({ ...outputs, ...change }, uploaded)).toThrow();
+    }
+    if (lane !== "web") expect(() => verify({ ...outputs, digest: "e".repeat(64) }, uploaded)).toThrow();
+    if (lane !== "workspace") {
+      expect(() => verify(outputs)).toThrow();
+      expect(() => verify(outputs, { ...uploaded, outcome: "skipped" })).toThrow();
+      expect(() => verify(outputs, { outcome: "success", outputs: {} })).toThrow();
+    }
+    if (lane === "workspace") expect(() => verify({ ...outputs, workspace: "" }, uploaded)).toThrow();
+    if (lane === "package") {
+      expect(() => verify({ ...outputs, exe: "" }, uploaded)).toThrow();
+      expect(() => verify({ ...outputs, ipc: "" }, uploaded)).toThrow();
+    }
+    backend.assertComplete([], sha, { outcome: "success", outputs: { sha, lane } }, undefined, lane);
+  }
+});
+
+test("CI workflow requires both workers and a matching verified web build", () => {
+  const { jobs } = Bun.YAML.parse(readFileSync(".github/workflows/pa-backend.yml", "utf8"));
+  expect(jobs.workers.needs).toBe("web");
+  expect(jobs.workers.env.WEB_DIGEST).toContain("needs.web.outputs.digest");
+  const download = jobs.workers.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));
+  expect(download.with["artifact-ids"]).toContain("needs.web.outputs.artifact");
+  expect(jobs.workers.strategy.matrix.lane).toEqual(["workspace", "package"]);
+  expect(jobs.backend.needs).toEqual(["web", "workers"]);
+  expect(jobs.backend.if).toBe("always()");
+  expect(jobs.backend.steps[0].run).toContain("needs.workers.result");
+  expect(jobs.backend.steps[0].run).toContain("needs.web.result");
+  for (const job of [jobs.web, jobs.workers]) {
+    const summary = job.steps.at(-1);
+    expect(summary.if).toBe("always()");
+    expect(summary.run).toContain("--summary");
+    expect(summary.env.CHECKS).toContain("steps.verify");
+  }
+});
