@@ -249,9 +249,10 @@ impl Event {
             });
             match found {
                 Some(Value::String(s)) => s == &c.equals,
-                Some(x @ (Value::Bool(_) | Value::Number(_))) => {
-                    x.to_string() == c.equals
+                Some(Value::Bool(flag)) => {
+                    c.equals == if *flag { "true" } else { "false" }
                 }
+                Some(Value::Number(n)) => n.to_string() == c.equals,
                 _ => false,
             }
         })
@@ -333,8 +334,9 @@ mod tests {
 
 use crate::{Harness, Inner, live};
 use std::sync::{Arc, Weak};
+type ConfirmWake = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 pub(crate) struct Host {
-    confirm: Box<dyn Fn(&str, &str) -> bool + Send + Sync>,
+    confirm: ConfirmWake,
     pub(crate) current: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 impl Harness {

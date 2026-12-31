@@ -4,13 +4,14 @@ use rpi_agent::AgentTool;
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 
+type CreateRoutine = Box<dyn FnOnce(&str) -> Outcome<String> + Send>;
 pub enum Proposal {
     Refuse,
     Draft,
     /// The host has verified a current explicit request, both permissions,
     /// the bound accounts and action arguments. The callback must recheck
     /// current authority and idempotently create by the supplied key.
-    Authorized(Box<dyn FnOnce(&str) -> Outcome<String> + Send>),
+    Authorized(CreateRoutine),
 }
 pub type ProposalGate =
     Arc<dyn Fn(&str, u64, &Value) -> Proposal + Send + Sync>;

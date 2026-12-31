@@ -23,6 +23,7 @@ pub struct Presentation {
     pub tool_use_id: String,
     pub content: Value,
 }
+type Display = Arc<dyn Fn(&Presentation) -> Outcome<String> + Send + Sync>;
 pub struct ChatSurface {
     pub active: Arc<dyn Fn() -> bool + Send + Sync>,
     pub reactions: bool,
@@ -30,8 +31,7 @@ pub struct ChatSurface {
         Option<Arc<dyn Fn() -> Outcome<Vec<Connector>> + Send + Sync>>,
     /// The live renderer returns the displayed message id. A dispatch,
     /// a closed window, and an unknown result are never a display receipt.
-    pub present:
-        Option<Arc<dyn Fn(&Presentation) -> Outcome<String> + Send + Sync>>,
+    pub present: Option<Display>,
 }
 impl crate::Harness {
     pub fn register_chat_surface(&self, port: ChatSurface) -> Outcome<()> {

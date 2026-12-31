@@ -1554,8 +1554,8 @@ fn dispatch(
                 None => None,
             };
             let project = super::projects::ProjectTarget::parse(args)?;
-            if let Some(target) = &project {
-                if host.projects.get().is_none()
+            if let Some(target) = &project
+                && (host.projects.get().is_none()
                     || args.get("working_file").is_some()
                     || schedule_input.is_some()
                     || !target.mentioned(brief)
@@ -1563,12 +1563,9 @@ fn dispatch(
                         m.is_input()
                             && m.task_id.is_none()
                             && target.mentioned(&m.text)
-                    })
-                {
-                    return Err(
-                        "project access unavailable for this task".into()
-                    );
-                }
+                    }))
+            {
+                return Err("project access unavailable for this task".into());
             }
             let started = db.starts(parent)?;
             let was_scheduled = |t: &Task| {

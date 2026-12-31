@@ -7,9 +7,10 @@ use std::{
     process::{Command, Stdio},
 };
 
+type ApproveCommand = Box<dyn Fn(&str, &str, &str) -> bool + Send + Sync>;
 pub(super) struct Interpreter {
     path: PathBuf,
-    approve: Box<dyn Fn(&str, &str, &str) -> bool + Send + Sync>,
+    approve: ApproveCommand,
 }
 fn valid(path: &Path) -> bool {
     path.is_absolute()

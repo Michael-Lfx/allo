@@ -496,7 +496,7 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
         let delegate = |id: &str, role: &str| {
             Content::tool_call(
                 id,
-                &format!("sa_{:.16}", format!("{:x}", Sha256::digest(role))),
+                format!("sa_{:.16}", format!("{:x}", Sha256::digest(role))),
                 json!({"prompt":"prepare the app spec"}),
             )
         };
