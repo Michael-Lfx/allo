@@ -1,6 +1,7 @@
-import {useState, useRef, useId} from "react";
+import {ConnectionsSection} from "../connections/ConnectionsSection";
+import {useRef, useId} from "react";
 import {useTranslation} from "react-i18next";
-import {useNavigate} from "react-router-dom";
+import {useLocation, useNavigate} from "react-router-dom";
 import {SUPPORTED_LANGUAGES, LANGUAGE_LABELS, selectAppLanguage, type SupportedLanguage} from "../i18n";
 import {SettingsGroup} from "../components/settings-group";
 import "./settings-flat.css";
@@ -17,8 +18,13 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
   const navigate=useNavigate();
   const profile=app.view.session?.profile;
   const section = useRef<HTMLDivElement>(null);
-  const [account, setAccount] = useState(false);
-  const tabs = [t("appearance.title"), t("common:profile.menuLabel")];
+  const {pathname} = useLocation();
+  const tabs = [
+    {title:t("appearance.title"), path:"/settings"},
+    {title:t("common:profile.menuLabel"), path:"/settings/account"},
+    ...(app.phase === "p1" ? [{title:t("apps:connections"),path:"/settings/connections"}] : []),
+  ];
+  const current = tabs.slice(1).find(tab => pathname === tab.path || pathname.startsWith(tab.path + "/")) ?? tabs[0];
   return (
     <Dialog open onClose={close} size="lg" data-settings-flat="" data-fills-viewport initialFocusRef={section}
       aria-describedby={undefined}
@@ -30,11 +36,11 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
         </DialogTitle>
         <nav aria-label={t("title")} className="overflow-x-auto">
           <ul className="flex gap-1 sm:flex-col">
-            {tabs.map((tab, index) => {
-              const active = account === (index === 1);
+            {tabs.map((tab) => {
+              const active = tab === current;
               return (
-                <li key={tab}>
-                  <button type="button" onClick={() => setAccount(index === 1)}
+                <li key={tab.path}>
+                  <button type="button" onClick={() => navigate(tab.path, {replace:true})}
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex h-8 w-full items-center rounded-8 px-2 text-ui whitespace-nowrap transition-colors duration-150",
@@ -43,7 +49,7 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
                         : "text-muted-foreground hover:bg-accent hover:text-foreground",
                     )}
                   >
-                    {tab}
+                    {tab.title}
                   </button>
                 </li>
               );
@@ -53,14 +59,14 @@ export function SettingsDialog({app, close}:{app:SessionController; close:()=>vo
       </div>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-app-canvas">
         <div className="flex h-12 shrink-0 items-center px-4 max-sm:hidden sm:h-14 sm:px-6 sm:pr-12 lg:pl-8">
-          <h2 className="truncate text-title text-foreground">{tabs[account ? 1 : 0]}</h2>
+          <h2 className="truncate text-title text-foreground">{current.title}</h2>
         </div>
         <ScrollArea className="min-h-0 flex-1" viewportRef={section} viewportProps={{ tabIndex: -1 }}
           viewportClassName="sm:[&>div>[data-slot=page]]:pt-0">
           <Page>
             <Measure>
               <Section className="gap-8">
-                {account ? (
+                {current.path === "/settings/connections" ? <ConnectionsSection/> : current.path === "/settings/account" ? (
                   <SettingsGroup title={profile?.displayName} className="wrap-anywhere">
                     <p>{profile?.plan ?? "—"}</p>
                   </SettingsGroup>

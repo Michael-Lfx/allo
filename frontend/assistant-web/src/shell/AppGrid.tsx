@@ -57,7 +57,7 @@ export function AppGrid({
       { ...APP_NAV.memory, href: "/memory" },
       { ...APP_NAV.library, href: "/library" },
     ] : []),
-    ...(app.briefPort ? [{ ...APP_NAV.brief, href: "/apps/morning-brief" }] : []),
+    ...(app.briefPort ? [{ ...APP_NAV.apps, href: "/apps" }] : []),
     { ...APP_NAV.usage, href: "/usage" },
   ];
   return (

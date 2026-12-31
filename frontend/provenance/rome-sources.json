@@ -1518,5 +1518,53 @@
     "changes": "PA library groups and revision comparison using controlled text reads, sync status via stub",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppsIndexPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppsPage.tsx",
+    "changes": "Local app catalog and registered morning brief, unavailable dynamic app management",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/zh-CN/apps.json",
+    "target": "frontend/assistant-web/src/locales/zh-CN/apps.json",
+    "changes": "Local app catalog and registered morning brief, unavailable dynamic app management",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/i18n/locales/en/apps.json",
+    "target": "frontend/assistant-web/src/locales/en/apps.json",
+    "changes": "Local app catalog and registered morning brief, unavailable dynamic app management",
+    "tests": "frontend/checks/i18n.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/github-icon.tsx",
+    "target": "frontend/assistant-web/src/connections/brand-icons/github-icon.tsx",
+    "changes": "Static local SVG",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/brand-icons/slack-icon.tsx",
+    "target": "frontend/assistant-web/src/connections/brand-icons/slack-icon.tsx",
+    "changes": "Static local SVG",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ConnectionsSection.tsx",
+    "target": "frontend/assistant-web/src/connections/ConnectionsSection.tsx",
+    "changes": "PA settings route, service directory and unavailable authorization states",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
   }
 ]

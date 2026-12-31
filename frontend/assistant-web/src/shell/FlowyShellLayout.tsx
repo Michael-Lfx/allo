@@ -1,3 +1,4 @@
+import { AppsPage } from "../apps/AppsPage";
 import { TaskListPane } from "../tasks/TaskListPane";
 import { MemoryPage } from "../memory/MemoryPage";
 import { RoutinesPage } from "../routines/RoutinesPage";
@@ -83,6 +84,11 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
             </PageBody>
           </PageShell>}/>
           {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
+          {app.briefPort && <Route path="/full/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
+          {app.briefPort && ["/apps", "/apps/:appId/*", "/app-details/:appId", "/full/apps/:appId/*",
+            "/install-app/:handle/:slug?", "/remix-app"].map(path =>
+            <Route key={path} path={path} element={<AppsPage/>}/>)}
+          {workspace && <Route path="/connect-account" element={<Navigate to="/settings/connections" replace/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
           {workspace && <Route path="/tasks" element={<TaskListPane app={app}/>}/>}
           {workspace && <Route path="/memory" element={<MemoryPage/>}/>}

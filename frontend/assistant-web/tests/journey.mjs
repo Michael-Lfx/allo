@@ -160,7 +160,12 @@ try {
     const openRail=async()=>{
       if(width<768)await page.locator("[data-mobile-header] button").last().click();
     };
-    const open=()=>openRail().then(()=>page.click('nav a[href="#/apps/morning-brief"]'));
+    const open=async()=>{
+      await openRail();
+      assert.equal(await page.locator('nav a[href="#/apps/morning-brief"]').count(),0);
+      await page.click('nav a[href="#/apps"]');
+      await page.click('[data-apps-index] a[href="#/apps/morning-brief"]');
+    };
     const back=()=>openRail().then(()=>page.click('nav a[href="#/"]'));
     for(let i=0;i<2;i++) {
       await open();

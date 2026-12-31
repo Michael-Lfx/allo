@@ -111,6 +111,7 @@ try {
     await page.getByRole("listbox").waitFor({state:"hidden"});
     assert.ok(await dialog.isVisible());
     await tabs.nth(1).click();
+    await theme.waitFor({state:"detached"});
     assert.equal(await theme.count(), 0);
     await dialog.locator("footer button").nth(1).waitFor();
     await tabs.first().click();

@@ -1,4 +1,4 @@
-import { BrainCircuit, BookOpen, Clock, ListChecks, ChartColumn, MessageSquare, Sun } from "@flowy/design-system";
+import { BrainCircuit, BookOpen, Clock, ListChecks, ChartColumn, MessageSquare, LayoutGrid } from "@flowy/design-system";
 import type { ComponentType } from "react";
 
 export interface BuiltinNavEntry {
@@ -16,6 +16,6 @@ export const APP_NAV = {
   routines: { id: "routines", labelKey: "routines:title", Icon: Clock },
   memory: { id: "memory", labelKey: "files:memory.title", Icon: BrainCircuit },
   library: { id: "library", labelKey: "library", Icon: BookOpen },
-  brief: { id: "brief", labelKey: "brief", Icon: Sun },
+  apps: { id: "apps", labelKey: "apps:title", Icon: LayoutGrid },
   usage: { id: "usage", labelKey: "usage", Icon: ChartColumn },
 } satisfies Record<string, Omit<BuiltinNavEntry, "href">>;
