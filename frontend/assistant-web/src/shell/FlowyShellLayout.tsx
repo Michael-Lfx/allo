@@ -6,7 +6,9 @@ import { TaskList } from "../tasks/TaskList";
 import { MemoryPage } from "../memory/MemoryPage";
 import RoutineDetailPage from "../routines/RoutineDetailPage";
 import RoutinesPage from "../routines/RoutinesPage";
-import { lazy, Suspense, useRef, useEffect, useSyncExternalStore } from "react";
+import { ViewedChats } from "./ChatSearchDialog";
+import type { Transcript } from "../assistant-api/transcript";
+import { useMemo, lazy, Suspense, useRef, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { TimestampProvider } from "@flowy/design-system";
@@ -60,6 +62,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
     return ()=>window.removeEventListener("keydown",shortcut);
   },[navigate]);
   const files=app.files;
+  const viewed=useMemo(()=>new Set<Transcript>(),[files]);
   const workspace=app.phase==="p1";
   useEffect(()=>{
     if (!files) return;
@@ -73,6 +76,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
   },[app,files]);
   if (!session?.profile) return null;
   return <TimestampProvider locale={i18n.resolvedLanguage}>
+    <ViewedChats.Provider value={viewed}>
     <RomeShellLayout key={session.epoch} app={app}>
       <div className="pa-route min-w-0 flex-1 overflow-auto">
         <FileContext.Provider value={app}>
@@ -115,5 +119,6 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
         </FileContext.Provider>
       </div>
     </RomeShellLayout>
+    </ViewedChats.Provider>
   </TimestampProvider>;
 }

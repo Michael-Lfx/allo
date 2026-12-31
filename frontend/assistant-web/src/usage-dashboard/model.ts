@@ -20,22 +20,27 @@ export const DetailContext=createContext<{epoch:string;periods:Partial<Record<Pe
 export const full=(m?:Usage["spent"])=>m?.state==="complete"?m.value:null;
 
 // The session exposes an epoch-bound port that permits pa_usage_get.
-export function useUsageDetail(app:SessionController,period:Period,detail:"tasks"|"trend",enabled:boolean) {
+export function useUsageDetail(app:SessionController,period:Period,detail:"tasks"|"trend",enabled:boolean,refresh=0) {
   const port=enabled && app.phase==="p1"?app.briefPort:undefined;
   const epoch=app.view.session?.epoch;
-  const [result,setResult]=useState<{port:typeof port;epoch:string;value:Usage}>();
+  const [result,setResult]=useState<{port:typeof port;epoch:string;period:Period;refresh:number;value:Usage|null}>();
   useEffect(()=>{
     setResult(undefined);
     if(!port || !epoch)return;
     let live=true;
+    const finish=(value:Usage|null)=>{
+      if(live && app.briefPort===port && app.view.session?.epoch===epoch)
+        setResult({port,epoch,period,refresh,value});
+    };
     const request={v:1 as const,requestId:crypto.randomUUID(),epoch,body:{period,detail}};
     void port.send("pa_usage_get",request).then(raw=>{
       if(!live || app.briefPort!==port)return;
       const reply=currentReply("pa_usage_get",raw,request,app.view.session?.epoch??null,request.requestId);
-      if(reply?.ok && "period" in reply.data)setResult({port,epoch,value:reply.data});
+      if(reply?.ok && "period" in reply.data && reply.data.period===period)finish(reply.data);
       else if(reply && !reply.ok && ["AUTH_REQUIRED","STALE_EPOCH"].includes(reply.error.code))void app.start();
-    }).catch(()=>{/* Leave this section unavailable without dropping the other projection. */});
+      else finish(null);
+    }).catch(()=>finish(null));
     return ()=>{live=false;};
-  },[app,epoch,port,period,detail]);
-  return result && result.port===port && result.epoch===epoch && result.value.period===period?result.value:undefined;
+  },[app,epoch,port,period,detail,refresh]);
+  return result && result.port===port && result.epoch===epoch && result.period===period && result.refresh===refresh?result.value:undefined;
 }

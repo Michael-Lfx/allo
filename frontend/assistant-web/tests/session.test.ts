@@ -1,4 +1,5 @@
-import {openVisibleChat,loadedMessages} from "../src/assistant-api/workspace-reads";
+import {loadedMessages} from "../src/shell/ChatSearchDialog";
+import type {Transcript as ViewedTranscript} from "../src/assistant-api/transcript";
 import { expect, test } from "bun:test";
 import { request, type Command, type Port } from "../../desktop-bridge/src/protocol";
 import { checkSource } from "../../checks/boundaries";
@@ -616,13 +617,14 @@ test("W5 loaded message search never opens chats or retains results across sign-
     text:"Local",uploadIds:[],assets:[],createdAt:"2026-12-22T01:00:00Z"};
   replies.pa_messages_get=()=>({items:[message],nextCursor:"older"});
   await app.start();
-  expect(loadedMessages(app)).toEqual([]);
-  openVisibleChat(app,null);
+  const viewed=new Set<ViewedTranscript>();
+  expect(loadedMessages(app,viewed)).toEqual([]);
+  viewed.add(app.openChat(null)!);
   await tick();
   const count=calls.length;
-  expect(loadedMessages(app)).toEqual([message]);
+  expect(loadedMessages(app,viewed)).toEqual([message]);
   expect(calls.length).toBe(count);
   await app.logout();
-  expect(loadedMessages(app)).toEqual([]);
+  expect(loadedMessages(app,viewed)).toEqual([]);
   app.stop();
 });

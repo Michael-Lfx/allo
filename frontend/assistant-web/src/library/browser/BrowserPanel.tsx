@@ -1,4 +1,5 @@
-import {compareRevisions} from "../../assistant-api/workspace-reads";
+import { AssetPreview, type PreviewAsset } from "../../files/OutputsPanel";
+import { useContext, useRef } from "react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, IconButton, Sheet, SheetDescription, SheetTitle, X } from "@flowy/design-system";
@@ -50,6 +51,13 @@ function UnifiedDiffViewer({pair}: {pair: [string,string]}) {
   );
 }
 
+export async function compareRevisions(preview:PreviewAsset, a:Asset, b:Asset):Promise<[string,string]|undefined> {
+  if (a.taskId!==b.taskId || a.name!==b.name || BigInt(a.revision)>=BigInt(b.revision))
+    throw Error("ASSET_CHANGED");
+  const [left,right]=await Promise.all([preview(a),preview(b)]);
+  if (left && right) return [left.text,right.text];
+}
+
 function HistoryPanel({asset, items, files, close}: {
   asset: Asset; items: LibraryItem[]; files: FileStore; close: () => void;
 }) {
@@ -60,11 +68,16 @@ function HistoryPanel({asset, items, files, close}: {
     .sort((a,b) => Number(BigInt(a.revision) - BigInt(b.revision)));
   const [before, setBefore] = useState(0);
   const [after, setAfter] = useState(versions.length - 1);
+  const preview=useContext(AssetPreview);
+  const sequence=useRef(0);
+  useEffect(()=>()=>{sequence.current++},[files,before,after]);
   async function compare() {
+    const id=++sequence.current;
     setDiff("comparing");
     try {
-      setDiff(await compareRevisions(files,versions[before],versions[after]) ?? "failedCompare");
-    } catch { setDiff("failedCompare"); }
+      const result=preview && await compareRevisions(preview,versions[before],versions[after]);
+      if (id===sequence.current) setDiff(result ?? "failedCompare");
+    } catch { if (id===sequence.current) setDiff("failedCompare"); }
   }
   return (
     <div data-file-history className="space-y-3">

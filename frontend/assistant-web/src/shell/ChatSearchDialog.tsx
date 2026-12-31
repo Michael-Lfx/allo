@@ -1,4 +1,15 @@
-import {loadedMessages} from "../assistant-api/workspace-reads";
+import {createContext,useContext} from "react";
+import type {Transcript} from "../assistant-api/transcript";
+
+export const ViewedChats=createContext<Set<Transcript>|undefined>(undefined);
+export function loadedMessages(app:SessionController, viewed?:Set<Transcript>) {
+  const tasks=app.view.snapshot?.tasks;
+  if (!tasks || !app.briefPort || !viewed) return [];
+  const ids=new Set(tasks.map(task=>task.taskId));
+  return Array.from(viewed).flatMap(chat=>
+    !chat.view.unavailable && (chat.taskId===null || ids.has(chat.taskId))
+      ? chat.view.messages.filter(message=>message.taskId===chat.taskId) : []);
+}
 import { formatMessageTimestamp } from "../chat/message-timestamp";
 import type { BuiltinNavEntry } from "./builtin-nav";
 import { TileIcon } from "./app-tile-icon";
@@ -112,6 +123,7 @@ export function ChatSearchDialog({
   const { t } = useTranslation("common");
   const navigate = useNavigate();
   const location = useLocation();
+  const viewed = useContext(ViewedChats);
   const pendingMessage = useRef<ReturnType<typeof loadedMessages>[number] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -127,7 +139,7 @@ export function ChatSearchDialog({
     setTab("all");
     const message = pendingMessage.current;
     pendingMessage.current = null;
-    if (message && loadedMessages(app).includes(message)) {
+    if (message && loadedMessages(app,viewed).includes(message)) {
       app.selectTask(message.taskId ?? undefined);
       app.anchor = {taskId:message.taskId,messageId:message.messageId};
       navigate("/");
@@ -193,7 +205,7 @@ export function ChatSearchDialog({
   const pageItems = matchingPageEntries.filter(({ page }) => page.taskId === undefined).map(renderItem);
   const taskItems = matchingPageEntries.filter(({ page }) => page.taskId !== undefined).map(renderItem);
   const needle = queryTerms[0];
-  const hits = open && needle && app.phase === "p1" ? loadedMessages(app)
+  const hits = open && needle && app.phase === "p1" ? loadedMessages(app,viewed)
     .filter(message => normalizeSearchText(message.text).includes(needle))
     .sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)) : [];
   const messageItems = hits.map(message => {

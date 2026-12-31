@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { outputReader } from "../../assistant-api/workspace-reads";
+import { AssetPreview } from "../OutputsPanel";
 import { type Reading } from "../../assistant-api/files";
 import {
   AppWindow,
@@ -595,22 +595,19 @@ function OutputPreview({
   const editing = editingPath !== null;
   const editablePath = useEditablePath(output, textual && !editing);
   const [text, setText] = useState<{reading?: Reading; isPending?: boolean; isError?: boolean}>({isPending:true});
-  const app = source?.app;
+  const preview = useContext(AssetPreview);
   useEffect(() => {
-    const reader = app && outputReader(app);
-    if (!reader) {
+    if (!preview) {
       setText({isError:true});
       return;
     }
     let active = true;
-    void reader.open(output.asset).then(() => {
-      if (active) setText({reading:reader.view.reading, isError:!reader.view.reading});
-    });
-    return () => {
-      active = false;
-      reader.close();
-    };
-  }, [app, output.id]);
+    setText({isPending:true});
+    void preview(output.asset).then(reading => {
+      if (active) setText({reading, isError:!reading});
+    }).catch(()=>{if(active)setText({isError:true})});
+    return () => { active = false; };
+  }, [preview, output.asset]);
 
   // A page draws here with nothing in it running; its own tab runs it, but
   // not while the file is being edited.

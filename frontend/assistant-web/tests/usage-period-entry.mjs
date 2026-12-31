@@ -10,8 +10,10 @@ const pending=new Map();
 const app={
   briefPort:{send:(_,request)=>new Promise(resolve=>{
     const {epoch,body:{period,detail}}=request;
-    if(!detail){
-      pending.set(epoch+period,data=>resolve(data?{...request,ok:true,data}:null));
+    if(!detail) throw Error("Unexpected extra usage request");
+    if(period==="month" && detail==="trend"){
+      pending.set(epoch+period,data=>resolve(data?{...request,ok:true,data:{
+        ...data,trend:{from:null,days:[]}}}:null));
       return;
     }
     pending.set(epoch+period+detail,data=>resolve({...request,ok:true,data:{

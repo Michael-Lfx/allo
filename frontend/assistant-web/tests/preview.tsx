@@ -1,4 +1,6 @@
-import {workspaceSession} from "../src/assistant-api/workspace-reads";
+import {assetPreview} from "../src/mount";
+import {AssetPreview} from "../src/files/OutputsPanel";
+import {SessionController} from "../src/assistant-api/session";
 import { createRoot } from "react-dom/client";
 import type { Port } from "@flowy/desktop-bridge";
 import "@flowy/design-system/styles.css";
@@ -77,7 +79,8 @@ function period(monthly:boolean):Details {
     tokens:points([10,20,0,20,70,-1,50,0,20,50,20,50,80,60]),
     sources:[{...totals,source:"cloud"}],tasks:[{taskId:"task-b",spent:"20"}]};
 }
+const app=new SessionController(port);
 createRoot(document.getElementById("root")!).render(
   <DetailContext.Provider value={{epoch:"e1",periods:{month:period(false),days14:period(false),all:period(true)}}}>
-    <Workspace app={workspaceSession(port)}/>
+    <AssetPreview.Provider value={assetPreview(app,port)}><Workspace app={app}/></AssetPreview.Provider>
   </DetailContext.Provider>);

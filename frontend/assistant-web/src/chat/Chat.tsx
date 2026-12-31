@@ -3,7 +3,8 @@ import { WorkingFoldersField } from "./ChatSettingsFields";
 import { ModelSelectorMenu } from "./composer/ModelSelectorMenu";
 import { ReasoningEffortMenu } from "./composer/ReasoningEffortMenu";
 import { Dialog, DialogTitle, DialogDescription, Settings } from "@flowy/design-system";
-import {openVisibleChat} from "../assistant-api/workspace-reads";
+import {ViewedChats} from "../shell/ChatSearchDialog";
+import {useContext} from "react";
 import { cn } from "@flowy/design-system";
 import { ConciergeHeaderStatus } from "./ConciergeHeaderStatus";
 import { DraftGreeting } from "./ChatEmptyState";
@@ -28,7 +29,12 @@ export function Chat({app,taskId=null}:{app:SessionController;taskId?:string|nul
   const tasks = app.view.snapshot?.tasks;
   const task = tasks?.find(item=>item.taskId===taskId);
   const confirmed = !taskId || !!task;
-  useEffect(()=>{setChat(openVisibleChat(app,taskId));},[app,taskId,confirmed,app.inputs]);
+  const viewed=useContext(ViewedChats);
+  useEffect(()=>{
+    const current=app.openChat(taskId);
+    setChat(current);
+    if (current) viewed?.add(current);
+  },[app,taskId,confirmed,app.inputs,viewed]);
   if (!chat || chat.taskId!==taskId || !app.inputs || !confirmed) return <p role="status" className="px-3 py-2 text-ui text-muted-foreground">{t("unconfirmed")}</p>;
   return <ChatBody key={JSON.stringify(taskId)} app={app} chat={chat}/>;
 }

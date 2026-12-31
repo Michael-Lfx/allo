@@ -5,6 +5,12 @@ import type {Message} from "../assistant-api/decode";
 import { TaskLink } from "../tasks/TaskLink";
 import { FileChip } from "./FileChip";
 
+import type { Reading } from "../assistant-api/files";
+import type { Asset } from "../assistant-api/decode";
+
+// Sheets consume a single exact preview, never the desktop port or shared reader state.
+export type PreviewAsset = (asset:Asset)=>Promise<Reading | undefined>;
+export const AssetPreview = createContext<PreviewAsset | undefined>(undefined);
 export const FileContext=createContext<SessionController|undefined>(undefined);
 export function OutputsPanel({message}:{message:Message}) {
   const app=useContext(FileContext);

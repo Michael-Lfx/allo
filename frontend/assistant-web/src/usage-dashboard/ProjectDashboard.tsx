@@ -1,4 +1,3 @@
-import {readMonthlyUsage} from "../assistant-api/workspace-reads";
 import {useBackendStubs} from "../backend-stubs";
 import {useContext,useEffect,useId,useState} from "react";
 import {useNavigate} from "react-router-dom";
@@ -84,12 +83,15 @@ export function ProjectDashboard({app}:{app:SessionController}) {
   const [balance,setBalance]=useState<{epoch:string;value:Usage}>();
   const [monthly,setMonthly]=useState<{epoch:string;value:Usage}>();
   useEffect(()=>{setBalance(undefined);setMonthly(undefined);},[app,epoch]);
+  // IPC U: the existing trend response includes the authoritative period totals.
+  const dailyProjection=useUsageDetail(app,period,"trend",!data,refresh);
+  const monthResult=period==="month"?dailyProjection:undefined;
   const remote=app.phase==="p1" && (period!=="month" || refresh>0 || !usage) && !data && !!epoch;
   useEffect(()=>{
     setResult(undefined);
-    if(!remote || !epoch)return;
+    if(!remote || !epoch || (period==="month" && monthResult===undefined))return;
     let live=true;
-    void (period==="month"?readMonthlyUsage(app):app.readUsagePeriod(period)).then(value=>{
+    void (period==="month"?Promise.resolve(monthResult??undefined):app.readUsagePeriod(period)).then(value=>{
       if(!live || app.view.session?.epoch!==epoch)return;
       setResult({epoch,period,refresh,value});
       if(period==="month" && value) setMonthly(previous=>({
@@ -101,13 +103,13 @@ export function ProjectDashboard({app}:{app:SessionController}) {
       });
     });
     return ()=>{live=false;};
-  },[app,epoch,period,remote,refresh]);
+  },[app,epoch,period,remote,refresh,monthResult]);
   const selected=remote && result?.epoch===epoch && result?.period===period && result.refresh===refresh?result:undefined;
   const totals=period==="month"?latestBalance(usage,monthly && monthly.epoch===epoch?monthly.value:undefined):data?.totals??selected?.value;
   const current=latestBalance(usage,balance && balance.epoch===epoch?balance.value:undefined)??selected?.value;
   const detailKey=JSON.stringify([epoch,period,refresh]);
   const expandable=app.phase==="p1" && !!epoch && !data;
-  return <UsageDetails key={detailKey} app={app} period={period} enabled={!data}>
+  return <UsageDetails daily={dailyProjection??undefined} key={detailKey} app={app} period={period} enabled={!data}>
     {(daily,tasks)=>{
 
   const days=daily?.trend?.days??[];
@@ -257,11 +259,11 @@ export function ProjectDashboard({app}:{app:SessionController}) {
   </UsageDetails>;
 }
 
-function UsageDetails({app,period,enabled,children}:{
+function UsageDetails({app,period,enabled,children,daily}:{
+  daily?:Usage;
   app:SessionController; period:Period; enabled:boolean;
   children:(daily:Usage|undefined,tasks:Usage["taskUsage"])=>React.ReactNode;
 }) {
-  const daily=useUsageDetail(app,period,"trend",enabled);
   const tasks=useUsageDetail(app,period,"tasks",enabled);
   return children(daily,tasks?.taskUsage);
 }

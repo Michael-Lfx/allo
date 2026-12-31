@@ -1,4 +1,6 @@
-import {revisionReader} from "../src/assistant-api/workspace-reads";
+import {assetPreview} from "../src/mount";
+import {compareRevisions} from "../src/library/browser/BrowserPanel";
+import type {SessionController} from "../src/assistant-api/session";
 import {expect,test} from "bun:test";
 import {readFileSync} from "node:fs";
 import {decode} from "../src/assistant-api/decode";
@@ -191,7 +193,8 @@ test("LIB01 repeated cursor stops paging without duplicating earlier versions",a
 test("W4 comparing two revisions checks both identities and never replaces the active reader", async () => {
   const {files,replies,port}=setup();
   let active=true;
-  const compare=revisionReader(port,"e1",()=>active,()=>{});
+  const app={get files(){return active?files:undefined},briefPort:{},view:{session:{epoch:"e1"}}} as SessionController;
+  const compare=compareRevisions.bind(null,assetPreview(app,port));
   const a=sample("D4").response.data, b=sample("D3").response.data;
   replies.pa_asset_open=body=>body.assetId===a.ref.assetId?a:b;
   await files.open(b.ref);
