@@ -115,6 +115,12 @@ try {
     assert.equal(await form.locator("[data-reply-banner] p").first().innerText(), "Local");
     await form.getByRole("button", { name: "Cancel reply" }).click();
 
+    await reply.locator("[data-trace-trigger]").click({timeout: 2000});
+    const trace = page.getByRole("dialog", { name: "Execution trace" });
+    await trace.locator("[data-trace-unavailable]").waitFor({timeout: 2000});
+    await page.keyboard.press("Escape");
+    await trace.waitFor({state: "hidden"});
+
     // Security redline: user Markdown/HTML is rendered verbatim, never executed, and copied isolated.
     const unsafeUserText = '<script>window.__xss=1</script><img src="https://example.invalid/x" onerror="window.__xss=2">\n**verbatim**';
     await form.locator("textarea").fill(unsafeUserText);

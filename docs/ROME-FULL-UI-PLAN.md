@@ -111,7 +111,7 @@
 | `components/chat/pin/{PinMessageButton,PinnedMessageTab,MessageLocateIcon}.tsx` | `assistant-web/src/chat/pin/*` | 消息置顶按钮、顶部置顶栏与定位锚点（`BG-019`） |
 | `components/chat/{TurnActions,TurnFeedbackButtons,TurnBranchButton,ConciergeUnreadDivider,ConciergeUnreadPill,ChatTimelineRail,ChatImage,ChatPictureSet,PictureWindow}.tsx`、`link-preview/LinkPreview.tsx`、`concierge/ChatHeaderActions.tsx` | `assistant-web/src/chat/*` | 气泡悬浮工具条、未读分隔线与回底药丸、聊天顶部操作区、安全图片集与链接摘要卡（不外联抓图） |
 
-### M3 · 结构化提问、完整审批流与执行轨迹 / 子代理（对齐 H3 + H4）· 状态：⏳ 待开始（W2）
+### M3 · 结构化提问、完整审批流与执行轨迹 / 子代理（对齐 H3 + H4）· 状态：进行中（W2）
 | Rome 源文件 | PA 目标路径 | 改造要点 |
 |---|---|---|
 | `components/chat/approval/{ApprovalCard,ApprovalPreviewBody,SecretAccessCard,derive-card-status,use-approval-card}.tsx` | `assistant-web/src/chat/approval/*` | 完整审批预览体、敏感权限说明与状态派生，严格保留 PA `waitId`/修订版本与旧卡只读安全边界（`BG-020`） |
@@ -173,7 +173,7 @@
 |---|---|---|---|
 | **W0 · 同步、底座与即刻联验** | ✅ **完成 6/6** | M1 + `#895` 联验要点 | ✅ W0.1 快进 `cf107d2a2` 与装包<br>✅ W0.2 `src/backend-stubs/` + `docs/BACKEND-GAPS.md` + `backend-stubs.test.ts`（3/3 通过，323 断言）<br>✅ W0.3 `pending-image-preview.css` 落盘与 `workspace.css`/`rome-sources.json`/`rome-kit.test.ts` 接入<br>✅ **已完成**：W0.4 修 `InertLink` 来源网址可见+一键复制 → W0.5 解封离线 Mermaid → W0.6 刷新 `provenance/README.md` + 全量 `typecheck/build/provenance/test:frontend` 全绿并提交 W0 |
 | **W1 · 主聊全功能与输入体系** | 进行中 | M2 · 对齐 H3/H4 | 统一主聊/任务输入框；回复引用、划词问 Flowy、`/` 斜杠、`@` 提及、置顶消息、语音与模型菜单 UI；保留 IME/幂等/上传/滚锚测试零回归 |
-| **W2 · 提问、审批与轨迹/子代理** | ⏳ 待开始 | M3 · 对齐 H3/H4 | 完整审批预览体、多题 `QuestionCard`、思考/工具/子代理卡片与 `TraceDrawer`；保留旧 `waitId` 只读与 8 态卡测试零回归 |
+| **W2 · 提问、审批与轨迹/子代理** | 进行中 | M3 · 对齐 H3/H4 | 完整审批预览体、多题 `QuestionCard`、思考/工具/子代理卡片与 `TraceDrawer`；保留旧 `waitId` 只读与 8 态卡测试零回归 |
 | **W3 · 独立任务页与周期任务/提醒** | ⏳ 待开始 | M4 · 对齐 H3/H5 | 新增 `/tasks` 与 `/routines`、`/routines/:id`、`RoutineDraftCard` + `routines.json`；保留 PA 全部 8 态与真控命令 |
 | **W4 · 记忆、工作文件夹与完整文件/成果/同步** | ⏳ 待开始 | M5 + M6 · 对齐 H4 | `/memory` + 快捷栏记忆/工作目录层；`FilePreview`（Shiki 高亮/源码切换）、`FileChip` 分类型图标、`QuickOutputList`/全聊成果、`file-browser` 树/历史/菜单、`sync` diff、DOCX/XLSX 预览；保持 `files.test.ts` 与单消息 `OutputsPanel` 零回退 |
 | **W5 · 侧栏多话题、频道与搜索** | ⏳ 待开始 | M7 · 对齐 H5 | `RecentChats` 新话题、频道折叠、任务 `TaskGlyph`、右键/更多菜单（置顶/重命名/归档/删除确认弹窗）；`ChatSearchDialog` 全分类与时间戳 |
@@ -185,6 +185,8 @@ W0 复验（基线 cf107d2a2）首次浏览器断言为 0 个网址复制按钮�
 ---
 
 W0 工作区预览 DOM 矩阵 224/224 通过。W1 首批统一输入框，支持已加载任务及文件名称补全、引用摘录和定位、选择文字、未读提示。引用写、模型、技能、助手、语音、置顶仍不可用。未验真实账号、跨页定位和非作者签收。首次任务内边距 16px 与主聊 8px 不一致，触屏取消引用出现失焦移位，未读分隔缺失。复跑 composer、composer-routing、chat-workspace、chat-geometry、scroll 和 check:frontend 通过。原始日志见本机 .scratch/w1/。
+
+W2 首批沿用现有审批与单题接口，补审批范围及修订提示，增加按 turnId 打开的轨迹抽屉。首次卡片、抽屉缺失和触屏失焦见 .scratch/w2/。复跑 10 项卡片测试、桌面及触屏聊天和 check:frontend 通过。步骤只用受控样本验证，未接真实轨迹和多题数据，未独立签收。
 
 ## 六、34 项后端缺口总索引
 

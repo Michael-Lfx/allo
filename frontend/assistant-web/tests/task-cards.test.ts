@@ -180,6 +180,7 @@ test("V06 QuestionCard, ApprovalCard and SettledCard match Rome card framing and
     }),
   );
   expect(questionHtml).toContain("data-question-card");
+  expect(questionHtml).toContain("data-structured-unavailable");
   expect(questionHtml).toContain("rounded-12");
   expect(questionHtml).toContain("More information needed");
   expect(questionHtml).toContain("&lt;script&gt;alert(1)&lt;/script&gt;Prefer seafood?");
@@ -198,6 +199,7 @@ test("V06 QuestionCard, ApprovalCard and SettledCard match Rome card framing and
   expect(approvalHtml).toContain("bg-warning-bg");
   expect(approvalHtml).toContain("Review this request");
   expect(approvalHtml).toContain("Send email to recipient?");
+  expect(approvalHtml).toContain("data-approval-preview");
   expect(approvalHtml).toContain("Approve");
   expect(approvalHtml).toContain("Decline");
 
@@ -372,4 +374,20 @@ test("P4 structured failure cards use Rome status icons and keep PA codes", () =
     expect(html).toContain("lucide-" + icon);
     expect(html).not.toContain("<button");
   }
+});
+
+import { TraceBody } from "../src/chat/trace/TraceDrawer";
+
+test("W2 public trace steps remain inert and do not expose internal identifiers", () => {
+  const html = renderToStaticMarkup(createElement(TraceBody, { run: {
+    turnId: "hidden-turn", traceId: "hidden-trace", status: "running", summary: "Public summary",
+    steps: (["thinking", "tool", "subagent"] as const).map(kind => ({
+      stepId: "hidden-" + kind, kind, title: kind, status: "done" as const, detail: "<img src=x>",
+    })),
+  }}));
+  expect(html.match(/<details/g)).toHaveLength(3);
+  expect(html).toContain("&lt;img src=x&gt;");
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain("hidden-turn");
+  expect(html).not.toContain("hidden-trace");
 });

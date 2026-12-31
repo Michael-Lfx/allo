@@ -27,5 +27,26 @@
   "unread": {
     "divider": "新消息",
     "countLabel": "{{total}} 条新消息"
+  },
+  "trace": {
+    "title": "执行轨迹",
+    "close": "关闭",
+    "description": "本回合可查看的执行摘要",
+    "loading": "正在读取轨迹…",
+    "unavailable": "执行轨迹暂不可用",
+    "running": "执行中",
+    "completed": "已完成",
+    "failed": "失败",
+    "thinking": "思考摘要",
+    "tool": "工具",
+    "subagent": "子代理",
+    "done": "已完成",
+    "error": "出错",
+    "redacted": "暂无可公开的详情"
+  },
+  "review": {
+    "scope": "核对权限范围",
+    "limits": "请核对请求中的操作和授权范围。暂不支持逐项授权，范围不明确时可拒绝。",
+    "single": "请在任务输入框中回复。暂不支持多题分项作答。"
   }
 }

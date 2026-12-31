@@ -27,5 +27,26 @@
   "unread": {
     "divider": "New messages",
     "countLabel": "{{total}} new"
+  },
+  "trace": {
+    "title": "Execution trace",
+    "close": "Close",
+    "description": "Public summaries for this turn",
+    "loading": "Loading trace…",
+    "unavailable": "Execution trace unavailable",
+    "running": "In progress",
+    "completed": "Completed",
+    "failed": "Failed",
+    "thinking": "Reasoning summary",
+    "tool": "Tool",
+    "subagent": "Subagent",
+    "done": "Done",
+    "error": "Error",
+    "redacted": "No public details"
+  },
+  "review": {
+    "scope": "Review permissions",
+    "limits": "Check the requested action and its scope. Individual permission controls are unavailable. Decline if the scope is unclear.",
+    "single": "Reply in the task composer. Separate answers for multiple questions are unavailable."
   }
 }

@@ -298,6 +298,7 @@ export function TaskChatCard({
             <ApprovalCard
               prompt={waiting.prompt}
               waitId={waiting.waitId}
+              revision={task.revision}
               disabled={blocked}
               showBadge={false}
               answer={act}

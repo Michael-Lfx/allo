@@ -1,3 +1,4 @@
+import { TraceDrawer } from "./trace/TraceDrawer";
 import { memo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@flowy/design-system";
@@ -67,6 +68,7 @@ export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, s
           <AgentEntry arrival={arrival} text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
         ))}
         {ask}
+        {!sent && message.turnId && <TraceDrawer key={message.turnId} turnId={message.turnId} />}
         <OutputsPanel message={message}/>
       </div>
     </div>

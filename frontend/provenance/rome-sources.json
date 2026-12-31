@@ -1454,5 +1454,13 @@
     "changes": "Omit external react-medium-image-zoom CSS import; keep all Rome pending image and document thumbnail preview rules verbatim.",
     "tests": "frontend/checks/rome-kit.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/TraceDrawer.tsx",
+    "target": "frontend/assistant-web/src/chat/trace/TraceDrawer.tsx",
+    "changes": "PA turn-scoped read-only sheet with public step summaries and unavailable state",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
   }
 ]

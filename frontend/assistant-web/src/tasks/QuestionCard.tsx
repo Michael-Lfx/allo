@@ -45,6 +45,9 @@ export function QuestionCard({
       </div>
       <div className="px-4 py-3 text-ui text-foreground">
         <p className="whitespace-pre-wrap wrap-anywhere">{prompt}</p>
+        {!settled && <p data-structured-unavailable className="mt-2 text-aux text-muted-foreground">
+          {t("chat:review.single")}
+        </p>}
       </div>
     </div>
   );

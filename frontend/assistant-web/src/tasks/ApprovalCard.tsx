@@ -7,6 +7,7 @@ export interface ApprovalCardProps {
   disabled: boolean;
   answer: (choice: "approve" | "decline") => void;
   waitId?: string;
+  revision?: string;
   header?: ReactNode;
   readOnly?: boolean;
   showBadge?: boolean;
@@ -23,6 +24,7 @@ export function ApprovalCard({
   disabled,
   answer,
   waitId,
+  revision,
   header,
   readOnly = false,
   showBadge = true,
@@ -68,8 +70,16 @@ export function ApprovalCard({
           </Badge>
         ) : null}
       </div>
-      <div className="space-y-2 px-4 py-3 text-ui text-foreground">
+      <div data-approval-preview className="space-y-2 px-4 py-3 text-ui text-foreground">
         <p className="whitespace-pre-wrap wrap-anywhere">{prompt}</p>
+        {!readOnly && (
+          <details key={waitId} className="text-aux text-muted-foreground">
+            <summary className="cursor-pointer">
+              {t("chat:review.scope")}{revision && " · v" + revision}
+            </summary>
+            <p className="mt-1">{t("chat:review.limits")}</p>
+          </details>
+        )}
       </div>
       {!readOnly ? (
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-warning-border bg-surface/60 px-4 py-2">
