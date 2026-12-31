@@ -1,6 +1,6 @@
 # Flowy PA · 团队开工入口
 
-> **#881 前端复刻**　按[原文件计划](docs/ROME-REBUILD.md)和[逐文件清单](docs/ROME-REBUILD.tsv)执行。仅复刻展示与本地交互，PA 业务缺口只登记。
+> **#881 前端复刻**　按[目录迁移计划](docs/ROME-REBUILD.md)和[逐文件清单](docs/ROME-REBUILD.tsv)执行。包依赖一次性迁移，源码按目录批量复制，逐文件修改，按功能验收。仅复刻展示与本地交互，PA 业务缺口只登记。
 
 `main-latest` 的仓库根就是产品根。当前只包含协作资料、接口样本、许可证和 Git 工程规范，尚未移植产品代码。目录与命令均从仓库根计算。旧产品保留在 [main 基线](https://github.com/Michael-Lfx/allo/tree/1ba408ef24eece039cd5552c64713558aa78b231)，旧版文档可按[清理前提交](https://github.com/Michael-Lfx/allo/tree/6f0f5d759a30112bb6dd06375dbff6706003d161/flowy-pa)查阅。
 

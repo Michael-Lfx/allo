@@ -1,0 +1,97 @@
+包名	Rome根	Rome web	Rome ui	PA根	PA assistant-web	PA design-system	核对项	本轮决定	消费者与理由
+@a2ui/react	—	dependencies ^0.15.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@a2ui/web_core	—	dependencies ^0.15.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@biomejs/biome	devDependencies 2.3.6	—	—	—	—	—	未直接声明，核对用途	待审	待查
+@inquirer/prompts	devDependencies ^8.4.2	—	—	—	—	—	未直接声明，核对用途	待审	待查
+@mdx-js/loader	—	devDependencies ^3.1.1	—	—	—	—	未直接声明，核对用途	待审	待查
+@monaco-editor/react	—	dependencies ^4.7.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@novnc/novnc	—	dependencies 1.7.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@playwright/test	—	devDependencies 1.62.1	—	—	—	—	未直接声明，核对用途	待审	待查
+@radix-ui/react-avatar	—	—	dependencies ^1.1.12	—	—	dependencies ^1.1.12	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-checkbox	—	—	dependencies ^1.3.11	—	—	dependencies ^1.3.11	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-context-menu	—	—	dependencies 2.2.16	—	—	dependencies 2.2.16	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-dialog	—	dependencies 1.1.15	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-dropdown-menu	—	—	dependencies 2.1.16	—	—	dependencies 2.1.16	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-hover-card	—	—	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-icons	—	dependencies ^1.3.2	—	—	—	—	未直接声明，核对用途	待审	待查
+@radix-ui/react-popover	—	—	dependencies 1.1.15	—	—	dependencies 1.1.15	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-radio-group	—	—	dependencies ^1.4.0	—	—	dependencies ^1.4.0	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-scroll-area	—	—	dependencies 1.2.10	—	—	dependencies 1.2.10	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-select	—	—	dependencies 2.2.6	—	—	dependencies 2.2.6	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-slot	—	—	dependencies ^1.2.4	—	—	dependencies ^1.2.4	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-switch	—	—	dependencies ^1.2.6	—	—	dependencies ^1.2.6	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-tabs	—	—	dependencies ^1.1.13	—	—	dependencies ^1.1.13	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-toolbar	—	—	dependencies ^1.1.19	—	—	dependencies ^1.1.19	已有声明，核对范围与归属	待审	待查
+@radix-ui/react-tooltip	—	—	dependencies 1.2.8	—	—	dependencies 1.2.8	已有声明，核对范围与归属	待审	待查
+@rome-os/node-ui	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
+@rome-os/rome-web-components	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
+@rome-os/ui	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
+@rome/api-types	—	dependencies workspace:*	—	—	—	—	内部包映射	待审	待查
+@rsbuild/core	—	devDependencies 2.2.3	—	—	—	—	未直接声明，核对用途	待审	待查
+@rsbuild/plugin-react	—	devDependencies ^2.0.0	devDependencies ^2.0.1	—	—	—	未直接声明，核对用途	待审	待查
+@rsbuild/plugin-svgr	—	devDependencies ^2.0.2	—	—	—	—	未直接声明，核对用途	待审	待查
+@rstest/core	devDependencies ^0.11.11	devDependencies ^0.11.11	devDependencies ^0.11.11	—	—	—	未直接声明，核对用途	待审	待查
+@rstest/coverage-v8	devDependencies ^0.11.11	—	—	—	—	—	未直接声明，核对用途	待审	待查
+@storybook/addon-mcp	—	devDependencies 10.6.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@streamdown/cjk	—	—	dependencies ^1.0.4	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
+@streamdown/code	—	dependencies ^1.1.1	peerDependencies ^1.1.1 | devDependencies ^1.1.1	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
+@streamdown/math	—	dependencies ^1.0.2	peerDependencies ^1.0.2 | devDependencies ^1.0.2	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
+@tailwindcss/postcss	—	devDependencies ^4.1.0	—	devDependencies ^4.1.0	—	—	已有声明，核对范围与归属	待审	待查
+@tailwindcss/typography	—	dependencies ^0.5.19	—	devDependencies ^0.5.19	—	—	已有声明，核对范围与归属	待审	待查
+@tanstack/react-form	—	dependencies ^1.33.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@tanstack/react-query	—	dependencies ^5.62.0	—	—	dependencies 5	—	已有声明，核对范围与归属	待审	待查
+@testing-library/react	—	devDependencies ^16.3.2	devDependencies ^16.3.2	—	—	—	未直接声明，核对用途	待审	待查
+@testing-library/user-event	—	devDependencies ^14.6.1	devDependencies ^14.6.1	—	—	—	未直接声明，核对用途	待审	待查
+@types/better-sqlite3	devDependencies ^7.6.13	—	—	—	—	—	未直接声明，核对用途	待审	待查
+@types/mdx	—	devDependencies ^2.0.14	—	—	—	—	未直接声明，核对用途	待审	待查
+@types/node	devDependencies ^25.2.3	devDependencies ^25.2.3	—	devDependencies 22.19.7	—	—	已有声明，核对范围与归属	待审	待查
+@types/novnc__novnc	—	devDependencies 1.6.0	—	—	—	—	未直接声明，核对用途	待审	待查
+@types/qrcode	devDependencies ^1.5.6	—	—	—	—	—	未直接声明，核对用途	待审	待查
+@types/react	—	devDependencies ^19.1.0	devDependencies ^19.1.0	devDependencies 19.2.18	—	—	已有声明，核对范围与归属	待审	待查
+@types/react-dom	—	devDependencies ^19.1.0	devDependencies ^19.1.0	devDependencies 19.2.5	—	—	已有声明，核对范围与归属	待审	待查
+@types/semver	devDependencies ^7.7.1	—	—	—	—	—	未直接声明，核对用途	待审	待查
+@types/ws	devDependencies ^8.18.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
+ajv	—	dependencies ^8.18.0	—	—	—	—	未直接声明，核对用途	待审	待查
+better-sqlite3	devDependencies ^13.0.3	—	—	—	—	—	未直接声明，核对用途	待审	待查
+class-variance-authority	—	—	dependencies ^0.7.1	—	—	dependencies ^0.7.1	已有声明，核对范围与归属	待审	待查
+clsx	—	—	dependencies ^2.1.1	—	—	dependencies ^2.1.1	已有声明，核对范围与归属	待审	待查
+cmdk	—	dependencies ^1.1.1	peerDependencies ^1.1.1 | devDependencies ^1.1.1	—	—	dependencies ^1.1.1	已有声明，核对范围与归属	待审	待查
+date-fns	—	dependencies ^4.4.0	—	—	—	—	未直接声明，核对用途	待审	待查
+docx-preview	—	dependencies ^0.3.7	—	—	—	—	未直接声明，核对用途	待审	待查
+drizzle-kit	devDependencies ^0.31.9	—	—	—	—	—	未直接声明，核对用途	待审	待查
+fake-indexeddb	—	devDependencies ^6.2.8	—	—	—	—	未直接声明，核对用途	待审	待查
+husky	devDependencies ^9.1.7	—	—	—	—	—	未直接声明，核对用途	待审	待查
+i18next	—	dependencies ^26.0.10	—	—	dependencies 26.7.2	—	已有声明，核对范围与归属	待审	待查
+i18next-browser-languagedetector	—	dependencies ^8.2.1	—	—	dependencies 8.3.2	—	已有声明，核对范围与归属	待审	待查
+input-otp	—	dependencies ^1.4.2	peerDependencies ^1.4.2 | devDependencies ^1.4.2	—	—	dependencies ^1.4.2	已有声明，核对范围与归属	待审	待查
+jsdom	—	devDependencies ^29.1.1	devDependencies ^29.1.1	—	—	—	未直接声明，核对用途	待审	待查
+katex	—	dependencies ^0.16.27	peerDependencies ^0.16.27 | devDependencies ^0.16.27	—	—	dependencies 0.16	已有声明，核对范围与归属	待审	待查
+knip	devDependencies 6.34.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
+lint-staged	devDependencies ^17.0.8	—	—	—	—	—	未直接声明，核对用途	待审	待查
+lucide-react	—	dependencies ^0.468.0	peerDependencies >=0.468.0 | devDependencies ^0.468.0	—	—	dependencies 0.468.0	已有声明，核对范围与归属	待审	待查
+monaco-editor	—	dependencies ^0.55.1	—	—	—	—	未直接声明，核对用途	待审	待查
+motion	—	dependencies ^12.38.0	—	—	—	—	未直接声明，核对用途	待审	待查
+msw	—	devDependencies ^2.15.0	—	—	—	—	未直接声明，核对用途	待审	待查
+opencc-js	—	devDependencies ^1.4.2	—	—	—	—	未直接声明，核对用途	待审	待查
+pele	—	dependencies ^1.8.0	peerDependencies ^1.8.0 | devDependencies ^1.8.0	—	—	dependencies 1	已有声明，核对范围与归属	待审	待查
+postcss-value-parser	devDependencies ^4.2.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
+react	—	dependencies ^19.1.0	peerDependencies >=19 | devDependencies ^19.1.0	—	dependencies 19.2.8	peerDependencies ^19.0.0	已有声明，核对范围与归属	待审	待查
+react-day-picker	—	dependencies ^9.14.0	peerDependencies ^9.14.0 | devDependencies ^9.14.0	—	—	dependencies 9.14.0	已有声明，核对范围与归属	待审	待查
+react-dom	—	dependencies ^19.1.0	peerDependencies >=19 | devDependencies ^19.1.0	—	dependencies 19.2.8	peerDependencies ^19.0.0	已有声明，核对范围与归属	待审	待查
+react-i18next	—	dependencies ^17.0.7	—	—	dependencies 17.1.13	—	已有声明，核对范围与归属	待审	待查
+react-medium-image-zoom	—	dependencies ^5.4.5	—	—	—	—	未直接声明，核对用途	待审	待查
+react-router-dom	—	dependencies ^7.1.0	—	—	dependencies 7	—	已有声明，核对范围与归属	待审	待查
+recharts	—	dependencies ^3.9.2	—	—	dependencies 3	—	已有声明，核对范围与归属	待审	待查
+remark-gfm	—	devDependencies ^4.0.1	—	—	—	—	未直接声明，核对用途	待审	待查
+sonner	—	dependencies ^2.0.7	peerDependencies ^2.0.7 | devDependencies ^2.0.7	—	—	dependencies ^2.0.7	已有声明，核对范围与归属	待审	待查
+storybook	—	devDependencies 10.6.0	—	—	—	—	未直接声明，核对用途	待审	待查
+storybook-react-rsbuild	—	devDependencies 3.4.2	—	—	—	—	未直接声明，核对用途	待审	待查
+streamdown	—	dependencies ^2.6.0	peerDependencies ^2.6.0 | devDependencies ^2.6.0	—	—	dependencies 2	已有声明，核对范围与归属	待审	待查
+tailwind-merge	—	—	dependencies ^3.6.0	—	—	dependencies ^3.6.0	已有声明，核对范围与归属	待审	待查
+tailwindcss	—	devDependencies ^4.1.0	devDependencies ^4.1.0	devDependencies ^4.1.0	—	—	已有声明，核对范围与归属	待审	待查
+tsx	devDependencies ^4.21.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
+typescript	devDependencies ^5.9.3	devDependencies ^5.9.3	devDependencies ^5.9.3	devDependencies 5.9.3	—	—	已有声明，核对范围与归属	待审	待查
+wrangler	devDependencies 4.130.0	—	—	—	—	—	未直接声明，核对用途	待审	待查
+xlsx	—	dependencies https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz	—	—	—	—	外部下载地址	待审	待查
+zod	—	dependencies ^4.3.6	—	—	dependencies 4.6.7	—	已有声明，核对范围与归属	待审	待查
+zustand	—	dependencies ^5.0.2	—	—	—	—	未直接声明，核对用途	待审	待查

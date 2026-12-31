@@ -1,6 +1,6 @@
 # Flowy PA 前端 · 00 / 00A / 03
 
-> **#881 前端复刻**　按[原文件计划](../docs/ROME-REBUILD.md)和[逐文件清单](../docs/ROME-REBUILD.tsv)执行。仅复刻展示与本地交互，PA 业务缺口只登记。 下文旧批次、业务接线和进度供追溯，不作为本轮写入授权或验收结果。
+> **#881 前端复刻**　按[目录迁移计划](../docs/ROME-REBUILD.md)和[逐文件清单](../docs/ROME-REBUILD.tsv)执行。包依赖一次性迁移，源码按目录批量复制，逐文件修改，按功能验收。仅复刻展示与本地交互，PA 业务缺口只登记。 下文旧批次、业务接线和进度供追溯，不作为本轮写入授权或验收结果。
 
 > [全量迁入与验收](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-VISUAL.md) · [文件清单](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-SOURCE-FILES.tsv) · [#877](https://github.com/Michael-Lfx/allo/issues/877)。第 0 批全量迁入 Rome `7a2e7456b` 前端文件，直接沿用 React UI/UX，再替换业务数据和后端调用，补齐 PA 独有状态。T 编号用于接线和业务验收。按模块批量迁移，在 [#881](https://github.com/Michael-Lfx/allo/issues/881) 记录代码验证与独立复验。
 
