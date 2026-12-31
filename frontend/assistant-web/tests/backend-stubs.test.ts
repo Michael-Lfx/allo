@@ -81,3 +81,9 @@ test("W0 backend stubs support isolated test overrides for expected and failure 
     message: "Original message missing",
   });
 });
+
+test("W4 memory and folder reads cannot imply an empty or authorized workspace", async () => {
+  const stubs = createBackendStubs();
+  expect(await stubs.listMemories()).toMatchObject({ok: false, status: "unavailable", gapId: "BG-022"});
+  expect(await stubs.listWorkingFolders()).toMatchObject({ok: false, status: "unavailable", gapId: "BG-023"});
+});

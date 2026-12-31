@@ -1,6 +1,7 @@
 {
   "view": {
-    "noRowsToPreview": "没有可预览的行。"
+    "noRowsToPreview": "没有可预览的行。",
+    "copy": "复制源码"
   },
   "pane": {
     "viewLabel": "文件布局",
@@ -8,5 +9,41 @@
     "gridView": "网格",
     "file": "文件",
     "source": "来源"
+  },
+  "memory": {
+    "title": "记忆",
+    "folders": "工作文件夹",
+    "search": "搜索记忆",
+    "all": "全部文件夹",
+    "root": "根目录",
+    "unavailable": "暂时无法读取记忆，保存和删除功能尚未开放。",
+    "folderUnavailable": "暂时无法读取文件夹权限，当前无法更改授权。",
+    "read": "只读",
+    "read_write": "可读写",
+    "add": "添加文件夹",
+    "remove": "移除",
+    "new": "新建记忆",
+    "save": "保存",
+    "delete": "删除",
+    "close": "关闭",
+    "name": "标题",
+    "content": "内容",
+    "empty": "没有匹配的记忆",
+    "noFolders": "暂无工作文件夹",
+    "loading": "加载中…",
+    "manage": "管理记忆和工作文件夹",
+    "draft": "仅供预览，关闭后将丢弃修改。"
+  },
+  "outputs": {
+    "title": "产出",
+    "all": "全部聊天成果",
+    "partial": "仅显示已加载消息和任务最新成果，暂时无法获取完整历史。",
+    "search": "按文件名搜索",
+    "types": "全部类型",
+    "empty": "没有匹配的成果",
+    "close": "关闭",
+    "export": "另存为",
+    "open": "系统打开",
+    "unavailable": "暂不支持导出或使用系统应用打开。"
   }
 }

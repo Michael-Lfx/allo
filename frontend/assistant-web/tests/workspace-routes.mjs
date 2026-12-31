@@ -31,6 +31,30 @@ try {
     await page.click("button[type=submit]");
     await page.getByRole("heading", { name: "What should we get done?" }).waitFor();
     const go = path => page.evaluate(path => { location.hash = path; }, path);
+    for (const kind of ["memory", "folders"]) {
+      await page.locator("[data-quick-" + kind + "]").click();
+      await page.locator("[data-" + kind + "-unavailable]").waitFor({timeout: 2500});
+      await page.keyboard.press("Escape");
+    }
+    const composer = page.locator(".chat-page .composer");
+    await composer.locator("textarea").fill("[files]");
+    await composer.locator("button[type=submit]").click();
+    await page.locator(".output-files .file-chip").first().waitFor();
+    if (hasTouch) await composer.locator("textarea").blur();
+    const bar = page.locator("[data-concierge-quick-bar]");
+    assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await page.locator("[data-quick-outputs]").click({timeout: 2500});
+    await page.locator("[data-outputs-unavailable]").waitFor({timeout: 2500});
+    await page.locator("[data-all-outputs]").click();
+    const outputs = page.locator("[data-outputs-pane]");
+    await outputs.locator(".file-chip").first().waitFor({timeout: 2500});
+    await outputs.getByRole("searchbox").fill("zz-nonexistent");
+    assert.equal(await outputs.locator(".file-chip").count(), 0);
+    await outputs.getByRole("searchbox").clear();
+    await outputs.locator(".file-chip").first().click();
+    await page.locator("[data-outputs-pane]").waitFor({state:"hidden"});
+    await page.locator(".file-view .file-body").waitFor({timeout: 2500});
+    await page.keyboard.press("Escape");
     await go("/tasks");
     const tasks = page.locator("[data-task-center]");
     await tasks.waitFor({timeout: 2500});
@@ -57,8 +81,18 @@ try {
     await page.keyboard.press("Escape");
     await go("/routines/missing");
     await page.locator("[data-routine-detail]").waitFor({timeout: 2500});
+    await go("/memory");
+    await page.locator("[data-memory-unavailable]").waitFor({timeout: 2500});
+    await page.locator("[data-folders-unavailable]").waitFor({timeout: 2500});
+    await page.getByRole("button", {name:"New memory"}).click();
+    const memory = page.getByRole("dialog");
+    await memory.getByLabel("Content").fill("draft");
+    assert.ok(await memory.getByRole("button", {name:"Save"}).isDisabled());
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", {name:"New memory"}).click();
+    assert.equal(await memory.getByLabel("Content").inputValue(), "");
     assert.deepEqual(errors, []);
-    console.log("Task and routine routes passed", {hasTouch});
+    console.log("Task, routine, memory and output routes passed", {hasTouch});
     await page.close();
   }
 } finally {

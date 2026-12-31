@@ -54,6 +54,7 @@ export function AppGrid({
     ...(app.phase === "p1" ? [
       { ...APP_NAV.tasks, href: "/tasks" },
       { ...APP_NAV.routines, href: "/routines" },
+      { ...APP_NAV.memory, href: "/memory" },
       { ...APP_NAV.library, href: "/library" },
     ] : []),
     ...(app.briefPort ? [{ ...APP_NAV.brief, href: "/apps/morning-brief" }] : []),

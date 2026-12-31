@@ -1,6 +1,7 @@
 {
   "view": {
-    "noRowsToPreview": "No rows to preview."
+    "noRowsToPreview": "No rows to preview.",
+    "copy": "Copy source"
   },
   "pane": {
     "viewLabel": "File layout",
@@ -8,5 +9,41 @@
     "gridView": "Grid",
     "file": "File",
     "source": "Source"
+  },
+  "memory": {
+    "title": "Memory",
+    "folders": "Working folders",
+    "search": "Search memories",
+    "all": "All folders",
+    "root": "Top level",
+    "unavailable": "Memory is unavailable. Saving and deleting are disabled.",
+    "folderUnavailable": "Folder permissions are unavailable. Access cannot be changed here.",
+    "read": "Read only",
+    "read_write": "Read and write",
+    "add": "Add folder",
+    "remove": "Remove",
+    "new": "New memory",
+    "save": "Save",
+    "delete": "Delete",
+    "close": "Close",
+    "name": "Title",
+    "content": "Content",
+    "empty": "No matching memories",
+    "noFolders": "No working folders",
+    "loading": "Loading…",
+    "manage": "Manage memory and folders",
+    "draft": "Draft only. Closing discards your changes."
+  },
+  "outputs": {
+    "title": "Outputs",
+    "all": "All chat outputs",
+    "partial": "Only loaded messages and current task outputs are shown. Full history is unavailable.",
+    "search": "Search by file name",
+    "types": "All types",
+    "empty": "No matching outputs",
+    "close": "Close",
+    "export": "Save as",
+    "open": "Open in system",
+    "unavailable": "Export and system open are unavailable."
   }
 }

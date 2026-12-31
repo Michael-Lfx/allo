@@ -1494,5 +1494,21 @@
     "changes": "PA task snapshot and local schedule draft UI with unavailable writes",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/MemoryPage.tsx",
+    "target": "frontend/assistant-web/src/memory/MemoryPage.tsx",
+    "changes": "PA memory browser, draft sheet and quick layers for read-only permissions",
+    "tests": "frontend/assistant-web/tests/backend-stubs.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/QuickOutputList.tsx",
+    "target": "frontend/assistant-web/src/files/outputs/QuickOutputList.tsx",
+    "changes": "Exact PA asset references from loaded messages and current task outputs",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
   }
 ]

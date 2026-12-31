@@ -146,6 +146,16 @@ try {
       await view.locator("[data-copy-url]").first().click();
       assert.deepEqual(await page.evaluate(() => window.copies.splice(0)), ["https://example.invalid/a?x=1&b=2#c"]);
     }
+    const reader = page.locator('[data-view="file"]');
+    await reader.locator("[data-toggle-source]").click({timeout: 2000});
+    await reader.locator("pre code").first().waitFor();
+    assert.equal(await reader.locator("a, img, iframe, svg text").count(), 0);
+    await reader.locator("[data-copy-source]").click();
+    const [source] = await page.evaluate(() => window.copies.splice(0));
+    assert.ok(source.startsWith("**Local**"));
+    assert.ok(source.includes("graph LR"));
+    await reader.locator("[data-toggle-source]").click();
+    await reader.locator("svg text").first().waitFor();
     assert.deepEqual(errors, []);
     console.log("V03/V04 empty chat, Shiki highlight, inert Markdown and copy isolation passed", {hasTouch});
     await page.close();

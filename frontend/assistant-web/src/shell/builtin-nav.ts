@@ -1,4 +1,4 @@
-import { BookOpen, Clock, ListChecks, ChartColumn, MessageSquare, Sun } from "@flowy/design-system";
+import { BrainCircuit, BookOpen, Clock, ListChecks, ChartColumn, MessageSquare, Sun } from "@flowy/design-system";
 import type { ComponentType } from "react";
 
 export interface BuiltinNavEntry {
@@ -14,6 +14,7 @@ export const APP_NAV = {
   chat: { id: "chat", labelKey: "chat", Icon: MessageSquare, sidebarIconMotion: "tilt" },
   tasks: { id: "tasks", labelKey: "tasks", Icon: ListChecks },
   routines: { id: "routines", labelKey: "routines:title", Icon: Clock },
+  memory: { id: "memory", labelKey: "files:memory.title", Icon: BrainCircuit },
   library: { id: "library", labelKey: "library", Icon: BookOpen },
   brief: { id: "brief", labelKey: "brief", Icon: Sun },
   usage: { id: "usage", labelKey: "usage", Icon: ChartColumn },

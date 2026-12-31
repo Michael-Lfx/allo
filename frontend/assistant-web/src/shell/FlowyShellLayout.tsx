@@ -1,4 +1,5 @@
 import { TaskListPane } from "../tasks/TaskListPane";
+import { MemoryPage } from "../memory/MemoryPage";
 import { RoutinesPage } from "../routines/RoutinesPage";
 import { lazy, Suspense, useRef, useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -84,6 +85,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
           {workspace && <Route path="/tasks" element={<TaskListPane app={app}/>}/>}
+          {workspace && <Route path="/memory" element={<MemoryPage/>}/>}
           {workspace && <Route path="/routines/:id?" element={<RoutinesPage/>}/>}
           {workspace && <Route path="/library" element={<Library app={app}/>}/>}
           <Route path="/login" element={<Navigate to="/" replace/>}/>

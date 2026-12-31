@@ -1,3 +1,6 @@
+import type { Transcript } from "../assistant-api/transcript";
+import { QuickOutputList } from "../files/outputs/QuickOutputList";
+import { MemoryLayer } from "../memory/MemoryPage";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -13,6 +16,7 @@ import { LayerFooter } from "../tasks/QuickListParts";
 import { TaskList } from "../tasks/TaskList";
 
 export type ConciergeQuickBarProps = {
+  chat: Transcript;
   app: SessionController;
   onOpenTask?: (taskId: string) => void;
   onOpenTasks?: () => void;
@@ -22,7 +26,7 @@ const chip =
   "touch-target inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-8 px-2 text-aux text-muted-foreground outline-none outline-1 outline-transparent transition-colors select-none hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-ring/50 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0";
 
 // The desktop contract exposes text availability, not a switchable model.
-export function ConciergeQuickBar({ app, onOpenTask, onOpenTasks }: ConciergeQuickBarProps) {
+export function ConciergeQuickBar({ app, chat, onOpenTask, onOpenTasks }: ConciergeQuickBarProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const text = app.features(null)?.text.state;
@@ -74,7 +78,10 @@ export function ConciergeQuickBar({ app, onOpenTask, onOpenTasks }: ConciergeQui
           <Folder aria-hidden />
           <span className="hidden @md:inline">{t("library")}</span>
         </a>
+        <MemoryLayer kind="memory" chip={chip} />
+        <MemoryLayer kind="folders" chip={chip} />
         <div className="ml-auto flex shrink-0 items-center gap-1">
+          {app.files && <QuickOutputList app={app} chat={chat} chip={chip} />}
           <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
               <button
