@@ -24,7 +24,7 @@ export function OnboardPage() {
         </div>
         <p className="mb-7 text-center text-ui text-muted-foreground">{t("intro")}</p>
         <div className="rounded-12 border border-border bg-surface p-6 shadow-1 sm:p-8">
-          <progress className="h-1.5 w-full overflow-hidden rounded-full accent-primary" max={steps.length} value={step+1} aria-label={t("title")} />
+          <progress className="h-1.5 w-full overflow-hidden rounded-full appearance-none bg-muted [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary" max={steps.length} value={step+1} aria-label={t("title")} />
           <h2 className="my-4 text-section" aria-live="polite">{t(steps[step])}</h2>
           {step===0 ? <>
             <p className="mb-3 text-ui text-muted-foreground">{t("accountUnavailable")}</p>

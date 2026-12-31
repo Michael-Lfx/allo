@@ -48,6 +48,10 @@ try {
       await page.waitForFunction(path=>location.hash==="#"+path,route);
       try {await page.locator(selector).first().waitFor({timeout:1800});}
       catch {failed.push([hasTouch,route,selector]);}
+      if(route==="/onboard"){
+        const progress=page.getByRole("progressbar");
+        assert.equal(await progress.evaluate(el=>getComputedStyle(el).appearance),"none","onboarding progress must override native painting");
+      }
       if(route==="/settings"){
         await page.locator(selector).first().click();
         const devices=page.getByRole("dialog");
