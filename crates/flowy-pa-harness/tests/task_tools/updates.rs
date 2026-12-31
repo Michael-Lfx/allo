@@ -177,9 +177,10 @@ impl MainRig {
                             panic!("unexpected ask session {session}");
                         };
                         let content = match last {
-                            None => {
-                                call("request_input", json!({"prompt": prompt}))
-                            }
+                            None => call(
+                                "ask_question",
+                                json!({"questions":[{"id":"q1","type":"text","question":prompt}]}),
+                            ),
                             Some(_) => vec![Content::text("等待用户答复。")],
                         };
                         return emit_blocks(m, content, &seq, &notify);
