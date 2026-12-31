@@ -16,7 +16,9 @@ const server=await preview({configFile:false,root:resolve(".scratch"),build:{out
 const url=server.resolvedUrls.local[0];
 try {
  for (const width of [1280,360]) {
-  const ctx=await browser.newContext({locale:"zh-CN",viewport:{width,height:840}});
+  const englishBrief=process.argv.includes("--brief-en");
+  let historyFailure=false;
+  const ctx=await browser.newContext({locale:englishBrief?"en":"zh-CN",viewport:{width,height:840}});
   const page=await ctx.newPage();
   const errors=[],writes=[],lookups=[],opened=[],messages=[],tasks=[],receipts=new Map();
   const [a,b]=fixture("D2").data.tasks;
@@ -53,7 +55,9 @@ try {
     switch(name) {
       case "pa_brief_settings_get":data={enabled:true,revision:"1"};break;
       case "pa_schedules_get":data={items:[],nextCursor:null};break;
-      case "pa_brief_history":data={items:briefs,nextCursor:null};break;
+      case "pa_brief_history":
+        if(historyFailure)throw Error("synthetic unavailable history");
+        data={items:briefs,nextCursor:null};break;
       case "pa_brief_generate":
         generations.push(body.inputId);
         publishBrief("page-brief","页面晨报");
@@ -166,6 +170,22 @@ try {
       await page.click('nav a[href="#/apps"]');
       await page.click('[data-apps-index] a[href="#/apps/morning-brief"]');
     };
+    if(englishBrief){
+      await open();
+      await page.locator(".mb-empty").waitFor();
+      const app=page.locator(".mb-app");
+      assert.equal(await page.evaluate(()=>navigator.language),"en");
+      const heading=await app.locator("h1").innerText();
+      const action=await app.locator(".mb-primary").innerText();
+      historyFailure=true;
+      await app.locator("header button").click();
+      const failure=await app.getByRole("alert").innerText();
+      console.log("R13", {width,heading,action,failure});
+      await page.screenshot({path:".scratch/brief-en-"+width+".png"});
+      assert.doesNotMatch([heading,action,failure].join(" "),/\p{Script=Han}/u);
+      await ctx.close();
+      continue;
+    }
     const back=()=>openRail().then(()=>page.click('nav a[href="#/"]'));
     for(let i=0;i<2;i++) {
       await open();
