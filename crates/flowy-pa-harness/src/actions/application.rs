@@ -46,7 +46,7 @@ impl Harness {
 }
 
 impl ApplicationAction {
-    fn summary(&self) -> Value {
+    pub(super) fn summary(&self) -> Value {
         json!({"name":self.name,"description":self.description,
             "sideEffects":if self.writes {"write"} else {"read"},
             "requiresApproval":false, "arguments":self.optional_strings.iter().map(|name|

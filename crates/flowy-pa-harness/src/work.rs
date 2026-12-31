@@ -651,7 +651,7 @@ fn tools(
         .as_ref()
         .and_then(|h| h.action.get())
         .map(|a| a.name.as_str());
-    specs
+    let mut installed = specs
         .into_iter()
         .chain(actions::tools(action))
         .filter(|(name, _, _)| {
@@ -733,7 +733,9 @@ fn tools(
                 }),
             )
         })
-        .collect()
+        .collect();
+    actions::work::bind(weak, task, &mut installed);
+    installed
 }
 
 pub(super) fn current_work(db: &Store, key: &str, rev: u64) -> Outcome<Task> {
@@ -1521,6 +1523,76 @@ mod tests {
         host.store().unwrap().active[&a.id].cancel();
         assert!(call(&a, &mut first, "Glob", glob).is_err());
         assert!(call(&b, &mut second, "Grep", query).is_ok());
+    }
+
+    #[tokio::test]
+    async fn task_reads_recheck_settings_revision_and_cancellation_before_returning()
+     {
+        let root = tempfile::tempdir().unwrap();
+        let h = isolated(root.path());
+        let host = &h.inner;
+        let mut t = Task::first("parent", "history", "read history");
+        t.status = "running".into();
+        t.received = 1;
+        host.store().unwrap().save(&t).unwrap();
+        host.store()
+            .unwrap()
+            .active
+            .insert(t.id.clone(), CancellationToken::new());
+        let valid = Arc::new(AtomicBool::new(true));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let flag = valid.clone();
+        let count = calls.clone();
+        h.register_applications(Arc::new(move |_| {
+            let live = flag.clone();
+            let revoke = flag.clone();
+            let count = count.clone();
+            Some(crate::Applications {
+                actions: vec![crate::ApplicationAction {
+                    name: "brief:read",
+                    description: "read",
+                    writes: false,
+                    optional_strings: &[],
+                }],
+                current: Arc::new(move || live.load(Ordering::Acquire)),
+                execute: Arc::new(move |_, _, _| {
+                    count.fetch_add(1, Ordering::AcqRel);
+                    revoke.store(false, Ordering::Release);
+                    Box::pin(async { Ok(json!({"private":true})) })
+                }),
+            })
+        }))
+        .unwrap();
+        let all = tools(&Arc::downgrade(host), &t, false, None);
+        let tool = all
+            .iter()
+            .find(|t| t.schema().name == "execute_action")
+            .unwrap();
+        assert_eq!(
+            tool.schema().parameters.as_value()["properties"]["action_name"]["enum"],
+            json!(["core:show_file", "brief:read"])
+        );
+        let run = |s| {
+            tool.execute(
+                "call",
+                json!({"action_name":"brief:read","json_args":{}}),
+                s,
+                Arc::new(|_| {}),
+            )
+        };
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(run(cancelled).await.is_err());
+        assert_eq!(calls.load(Ordering::Acquire), 0);
+        assert!(run(CancellationToken::new()).await.is_err());
+        assert!(run(CancellationToken::new()).await.is_err());
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        valid.store(true, Ordering::Release);
+        t.advance_revision();
+        t.received = t.revision;
+        host.store().unwrap().save(&t).unwrap();
+        assert!(run(CancellationToken::new()).await.is_err());
+        assert_eq!(calls.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]

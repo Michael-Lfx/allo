@@ -60,31 +60,14 @@ const ROLES: [Role; 3] = [
         description: "General-purpose assistant for quick tasks.",
         skills: SkillRole::Assistant,
         instructions: "You are a general-purpose assistant agent. Handle quick tasks efficiently, including web searches, scheduling drafts, information lookup and simple file operations. Return routine proposals to the parent without activating them.",
-        allowed: &[
-            "read",
-            "write",
-            "Glob",
-            "Grep",
-            "WebSearch",
-            "WebFetch",
-            "list_actions",
-            "read_action",
-            "search_actions",
-        ],
+        allowed: &["read", "write", "Glob", "Grep", "WebSearch", "WebFetch"],
     },
     Role {
         name: "assistant:explore",
         description: "Read-only exploration of files and memory.",
         skills: SkillRole::Explore,
         instructions: "You are a read-only exploration agent. Search and read files to answer questions. Report findings clearly and concisely, including useful actions or skills. Return context for the orchestrator. Do not perform the task or prescribe a solution.",
-        allowed: &[
-            "read",
-            "Glob",
-            "Grep",
-            "list_actions",
-            "read_action",
-            "search_actions",
-        ],
+        allowed: &["read", "Glob", "Grep"],
     },
     Role {
         name: "coding:coding",
@@ -99,9 +82,6 @@ const ROLES: [Role; 3] = [
             "Grep",
             "WebSearch",
             "WebFetch",
-            "list_actions",
-            "read_action",
-            "search_actions",
         ],
     },
 ];
@@ -336,11 +316,16 @@ pub(super) fn install(
         return;
     }
     let parent_tools = tools.clone();
+    // A child can discover and run application reads. The parent's file
+    // publication and external approval callbacks must stay on the root.
+    let mut reads = Vec::new();
+    crate::actions::work::bind(owner, task, &mut reads);
     for role in &ROLES {
         let mut subset = parent_tools
             .iter()
             .filter(|t| role.allowed.contains(&t.schema().name.as_str()))
             .cloned()
+            .chain(reads.iter().cloned())
             .collect();
         crate::skills::install(
             owner,

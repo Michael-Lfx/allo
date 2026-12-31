@@ -1,5 +1,6 @@
 //! Discovery and schemas for task actions and per-input application actions.
 pub(super) mod application;
+pub(super) mod work;
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 

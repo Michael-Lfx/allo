@@ -78,13 +78,45 @@ async fn first_main_request_explains_only_current_application_actions() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
+    check_action_chain(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn work_reads_granted_history_alongside_local_actions_without_generation()
+{
+    check_action_chain(true).await;
+}
+async fn check_action_chain(work: bool) {
     let (root, _stub, gateway, _) = local_gateway();
     let path = root.path().join("main");
     let account = TcpListener::bind("127.0.0.1:0").unwrap();
     let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
     let (model, _) = crate::fixture::sample();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let stream = stream_fn(move |m, c, _| {
+    let stream = stream_fn(move |m, c, opts| {
+        if work
+            && !opts
+                .session_id
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("work/")
+        {
+            let reply = if opts
+                .session_id
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("chat/")
+                && !matches!(c.messages.last(), Some(Message::ToolResult(_)))
+            {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"history","brief":"Read past briefs."}),
+                )
+            } else {
+                Content::text("done")
+            };
+            return crate::fixture::reply(m, reply, None);
+        }
         let call = match c.messages.last() {
             Some(Message::ToolResult(r)) => {
                 let value = serde_json::from_str::<Value>(&Content::text_only(
@@ -121,6 +153,7 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
                         "execute_action",
                         json!({"action_name":READ,"json_args":{}}),
                     ),
+                    "execute_action" if work => Content::text("done"),
                     "execute_action" => Content::tool_call(
                         "say",
                         "say",
@@ -198,8 +231,12 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&READ) && names.contains(&GENERATE));
-    assert!(!names.contains(&"core:show_file"));
+    assert!(
+        names.contains(&READ),
+        "history missing from action list: {names:?}"
+    );
+    assert_eq!(names.contains(&GENERATE), !work);
+    assert_eq!(names.contains(&"core:show_file"), work);
     let (_, found) = next(&mut rx).await;
     assert_eq!(found.as_array().unwrap().len(), 1);
     assert_eq!(found[0]["name"], READ);
@@ -252,7 +289,7 @@ async fn work_delegates_to_a_read_only_explorer_and_resumes_only_by_id() {
             let seen = serde_json::to_string(&c.messages)
                 .unwrap()
                 .contains("FIRST FINDING");
-            tx.send(json!({"type":"child","session":session,"names":names,"seen":seen})).unwrap();
+            tx.send(json!({"actions":c.tools.iter().find(|t|t.name=="execute_action").map(|t|t.parameters.as_value()["properties"]["action_name"]["enum"].clone()),"type":"child","session":session,"names":names,"seen":seen})).unwrap();
             Content::text(if seen {
                 "SECOND FINDING"
             } else {
@@ -317,6 +354,7 @@ async fn work_delegates_to_a_read_only_explorer_and_resumes_only_by_id() {
     );
     let child = next(&mut rx).await;
     assert_eq!(child["type"], "child");
+    assert_eq!(child["actions"], json!([READ]));
     let names = child["names"].as_array().unwrap();
     assert!(
         names.contains(&json!("list_skills")),
@@ -325,13 +363,7 @@ async fn work_delegates_to_a_read_only_explorer_and_resumes_only_by_id() {
     assert!(names.contains(&json!("read")) && names.contains(&json!("Grep")));
     assert!(!names.iter().any(|n| matches!(
         n.as_str(),
-        Some(
-            "edit"
-                | "write"
-                | "TodoWrite"
-                | "progress_report"
-                | "execute_action"
-        )
+        Some("edit" | "write" | "TodoWrite" | "progress_report")
     ) || n.as_str().unwrap().starts_with("sa_")));
     let receipt = next(&mut rx).await;
     assert_eq!(receipt["data"]["output"], "FIRST FINDING");
@@ -489,7 +521,7 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
                     json!({"name":"spec.md","content":"# start"}),
                 ),
                 _ => {
-                    tx.send(json!({"type":id,"receipt":raw,"tools":names,"session":session})).unwrap();
+                    tx.send(json!({"actions":c.tools.iter().find(|t|t.name=="execute_action").map(|t|t.parameters.as_value()["properties"]["action_name"]["enum"].clone()),"type":id,"receipt":raw,"tools":names,"session":session})).unwrap();
                     Content::text("prepared")
                 }
             }
@@ -548,12 +580,7 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
                 .unwrap()["path"],
             "spec.md"
         );
-        assert!(
-            !event["tools"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("execute_action"))
-        );
+        assert_eq!(event["actions"], json!([READ]));
     }
     let last = next(&mut rx).await;
     assert_eq!(last["type"], "verify");

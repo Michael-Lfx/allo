@@ -124,7 +124,7 @@ fn tool_and_depth_section(
             .into_iter()
             .filter(|name| has(tools, name))
             .collect();
-    if task.chat_reply.is_none() && (can_exec || !discovery.is_empty()) {
+    if can_exec || !discovery.is_empty() {
         out.push_str("\n\n## Actions");
         if !discovery.is_empty() {
             let names = discovery
@@ -136,23 +136,25 @@ fn tool_and_depth_section(
         }
         if can_exec {
             out.push_str("\n\nInvoke a known action directly with `execute_action` using `action_name` and object `json_args` matching its schema; its action_name enum lists every action you may call.");
-            let protected = tools
+            let execute = tools
                 .iter()
                 .find(|t| t.schema().name == "execute_action")
-                .and_then(|t| {
-                    let schema = t.schema().parameters.as_value().clone();
-                    Some(
-                        schema["properties"]["action_name"]["enum"]
-                            .as_array()?
-                            .len()
-                            > 1,
-                    )
+                .unwrap()
+                .schema();
+            let params = execute.parameters.as_value();
+            if params["properties"]["action_name"]["enum"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|n| n == crate::actions::SHOW))
+            {
+                out.push_str(" Use core:show_file for staging files.");
+            }
+            if params["properties"]["json_args"]["oneOf"]
+                .as_array()
+                .is_some_and(|branches| {
+                    branches.iter().any(|b| b["properties"]["fee"].is_object())
                 })
-                .unwrap_or(false);
-            if protected {
-                out.push_str(" Besides core:show_file for staging files, a protected action may appear in the enum. Proposing a protected action only asks the user for explicit approval through the host: never claim it was approved, sent or executed until the host reports real execution, and never replay an uncertain result.");
-            } else {
-                out.push_str(" Only core:show_file is available to stage a file; never invent other action names.");
+            {
+                out.push_str(" Proposing a protected action only asks the user for explicit approval through the host: never claim it was approved, sent or executed until the host reports real execution, and never replay an uncertain result.");
             }
             out.push_str(" A result with status error has not completed the action. Never claim a file was shared just because you created it.");
         }
