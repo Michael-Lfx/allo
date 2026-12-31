@@ -3,6 +3,7 @@
 use crate::{Harness, Inner, Outcome, live, pi};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +24,117 @@ pub struct Skill {
     pub owner_id: &'static str,
     pub content: &'static str,
 }
+impl Skill {
+    fn fingerprint(&self) -> String {
+        let source = json!([
+            self.owner_type,
+            self.owner_id,
+            self.name,
+            self.description,
+            self.tools,
+            self.content
+        ]);
+        format!("{:x}", Sha256::digest(source.to_string().as_bytes()))
+    }
+}
+
+type ReadSet = Vec<(String, String)>;
+
+// A stopped turn never commits its reads. The catalog supplies the body
+// only while the originating skill and its owner are still available.
+#[derive(Clone)]
+pub(crate) struct SkillReads {
+    role: SkillRole,
+    reads: Arc<std::sync::Mutex<ReadSet>>,
+}
+
+fn current<'a>(
+    catalog: &'a [Skill],
+    read: &(String, String),
+) -> Option<&'a Skill> {
+    let mut matches = catalog.iter().filter(|s| s.name == read.0);
+    let skill = matches.next()?;
+    (matches.next().is_none() && skill.fingerprint() == read.1).then_some(skill)
+}
+
+impl SkillReads {
+    pub(crate) fn new(role: SkillRole) -> Self {
+        Self {
+            role,
+            reads: Default::default(),
+        }
+    }
+    fn remember(&self, read: (String, String)) -> Outcome<()> {
+        let mut reads =
+            self.reads.lock().map_err(|_| "skill reads unavailable")?;
+        if !reads.contains(&read) {
+            reads.retain(|(name, _)| name != &read.0);
+            reads.push(read);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore(
+        &self,
+        host: &Inner,
+        task: &crate::Task,
+    ) -> Outcome<Option<String>> {
+        if task.skill_reads.is_empty() {
+            return Ok(None);
+        }
+        let Some(catalog) =
+            host.skills.get().and_then(|resolve| resolve(self.role))
+        else {
+            return Ok(None);
+        };
+        let mut reads = Vec::new();
+        for read in &task.skill_reads {
+            if let Some(skill) = current(&catalog, read) {
+                self.remember(read.clone())?;
+                reads.push(json!({"name":skill.name,"content":skill.content}));
+            }
+        }
+        Ok((!reads.is_empty())
+            .then(|| json!({"prior_skill_reads":reads}).to_string()))
+    }
+
+    pub(crate) fn snapshot(&self) -> Outcome<ReadSet> {
+        self.reads
+            .lock()
+            .map(|r| r.clone())
+            .map_err(|_| "skill reads unavailable".into())
+    }
+
+    fn authorized(&self, owner: &Weak<Inner>) -> bool {
+        let Ok(reads) = self.snapshot() else {
+            return false;
+        };
+        reads.is_empty()
+            || owner
+                .upgrade()
+                .and_then(|h| h.skills.get()?(self.role))
+                .is_some_and(|catalog| {
+                    reads.iter().all(|read| current(&catalog, read).is_some())
+                })
+    }
+
+    pub(crate) fn guard(
+        &self,
+        owner: &Weak<Inner>,
+        stream: rpi_agent::StreamFn,
+    ) -> rpi_agent::StreamFn {
+        let owner = owner.clone();
+        let reads = self.clone();
+        Arc::new(move |model, context, options| {
+            if !reads.authorized(&owner) {
+                options.signal.cancel();
+                return rpi_ai::event_stream::create_assistant_message_event_stream().1;
+            }
+            stream(model, context, options)
+        })
+    }
+}
+
 pub type SkillResolver =
     Arc<dyn Fn(SkillRole) -> Option<Vec<Skill>> + Send + Sync>;
 impl Harness {
@@ -187,7 +299,7 @@ fn lookup(mut skills: Vec<Skill>, tool: &str, args: &Value) -> Outcome<Value> {
 
 pub(crate) fn install(
     owner: &Weak<Inner>,
-    role: SkillRole,
+    reads: &SkillReads,
     task: Option<(&str, u64)>,
     tools: &mut Vec<Arc<dyn rpi_agent::AgentTool>>,
 ) {
@@ -195,6 +307,7 @@ pub(crate) fn install(
     else {
         return;
     };
+    let role = reads.role;
     let Some(initial) = resolve(role) else {
         return;
     };
@@ -221,6 +334,7 @@ pub(crate) fn install(
     for (name, description, schema) in specs {
         let resolve = resolve.clone();
         let initial = initial.clone();
+        let reads = reads.clone();
         let owner = owner.clone();
         let bound = task.map(|(id, rev)| (id.to_owned(), rev));
         tools.push(pi::tool(
@@ -240,17 +354,19 @@ pub(crate) fn install(
                 };
                 let current = check()?;
                 let result = lookup(current.clone(), name, &args)?;
-                if name == "read_skill" {
-                    let id = result["name"].as_str().ok_or("missing skill")?;
-                    if let Some(previous) =
-                        initial.iter().find(|s| s.name == id)
-                        && !current.contains(previous)
-                    {
-                        return Err("skill changed during turn".into());
-                    }
-                }
                 if check()? != current {
                     return Err("skill catalog changed".into());
+                }
+                if name == "read_skill" {
+                    let id = result["name"].as_str().ok_or("missing skill")?;
+                    let skill = current
+                        .iter()
+                        .find(|s| s.name == id)
+                        .ok_or("missing skill")?;
+                    if !initial.contains(skill) {
+                        return Err("skill changed during turn".into());
+                    }
+                    reads.remember((id.to_owned(), skill.fingerprint()))?;
                 }
                 Ok(result.to_string())
             }),

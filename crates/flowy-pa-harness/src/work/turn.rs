@@ -7,6 +7,7 @@ use std::sync::Mutex;
 pub(super) struct WorkTurn {
     pub id: String,
     accepted: Mutex<Prefix>,
+    pub skills: crate::skills::SkillReads,
 }
 
 struct Prefix {
@@ -50,6 +51,7 @@ impl WorkTurn {
         Arc::new(Self {
             id: crate::id(),
             accepted: Mutex::new(Prefix::new(task)),
+            skills: crate::skills::SkillReads::new(crate::SkillRole::Work),
         })
     }
     pub fn revision(&self) -> u64 {
@@ -103,10 +105,10 @@ impl WorkTurn {
         };
         let turn = self.clone();
         let owner = inner.clone();
-        let mut next_tools = tools(inner, &next, false, None);
+        let mut next_tools = tools(inner, &next, false, None, &self.skills);
         crate::skills::install(
             inner,
-            crate::SkillRole::Work,
+            &self.skills,
             Some((key, next.revision)),
             &mut next_tools,
         );
@@ -132,7 +134,7 @@ impl WorkTurn {
         );
         Some(pi::Update {
             text: next.requests.last()?.brief.clone(),
-            stream,
+            stream: self.skills.guard(inner, stream),
             session: format!("work/{key}/{}", next.revision),
             tools: next_tools,
             take: Box::new(move || {

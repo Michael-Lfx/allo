@@ -2,6 +2,9 @@
 //! `Harness` + Pi-Rust boundary. Only the model stream and web/action grants are
 //! synthetic; intake, task store, prompt assembly and Pi tool exposure are real.
 
+#[path = "work_role/skill_history.rs"]
+mod skill_history;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -654,10 +657,16 @@ async fn check_answered_review(
     } else {
         "详细风格，面向管理层。"
     };
-    let mut work = vec![call(
-        "ask_question",
-        json!({"questions":[{"id":"q1","question":question,"type":"text"}]}),
-    )];
+    let mut work = vec![
+        call(
+            "read_skill",
+            json!({"skill_name":skill_history::FORMAT.name}),
+        ),
+        call(
+            "ask_question",
+            json!({"questions":[{"id":"q1","question":question,"type":"text"}]}),
+        ),
+    ];
     if quote.is_none() {
         work.extend([
             call(
@@ -678,6 +687,11 @@ async fn check_answered_review(
         work,
         vec![],
     );
+    h.register_skills(Arc::new(|role| {
+        (role == flowy_pa_harness::SkillRole::Work)
+            .then(|| vec![skill_history::FORMAT.clone()])
+    }))
+    .unwrap();
     h.submit(goal).unwrap();
     let s = wait_snap(&h, "waiting question", |s| {
         s.tasks.first().is_some_and(|t| t.status == "waiting")
@@ -712,6 +726,10 @@ async fn check_answered_review(
                 && t.all_non_system_text.contains(answer)
         })
         .expect("answer delivered to resumed Work turn");
+    assert!(
+        resumed.user_text.contains(skill_history::FORMAT.content),
+        "answer lost the skill read before asking"
+    );
     let review = turns
         .iter()
         .find(|t| t.session.starts_with(&format!("report/{}/", task.id)))
@@ -864,6 +882,9 @@ async fn revision_keeps_shared_rules_and_two_tasks_never_share_private_data() {
             delegate("方案比较", &brief_b, Some(CHAT_QUOTE), "standard"),
         ],
         vec![
+            call("read_skill", json!({"skill_name":"format"})),
+            call("read_skill", json!({"skill_name":"app:retired"})),
+            call("read_skill", json!({"skill_name":"app:edited"})),
             call(
                 "write",
                 json!({"name":name,"content":"# 值班\n地点：北门\n"}),
@@ -880,12 +901,59 @@ async fn revision_keeps_shared_rules_and_two_tasks_never_share_private_data() {
         ],
         vec![],
     );
+    let changed = Arc::new(AtomicBool::new(false));
+    let newer = changed.clone();
+    h.register_skills(Arc::new(move |role| {
+        if role != flowy_pa_harness::SkillRole::Work {
+            return None;
+        }
+        let format = flowy_pa_harness::Skill {
+            name: "app:format",
+            owner_type: "app",
+            owner_id: "app",
+            description: "layout",
+            tools: &[],
+            content: "FORMAT_ONLY_1403",
+        };
+        let mut catalog = vec![format.clone()];
+        if newer.load(Ordering::SeqCst) {
+            catalog.push(flowy_pa_harness::Skill {
+                name: "app:edited",
+                content: "REPLACEMENT_1403",
+                ..format.clone()
+            });
+            catalog.push(flowy_pa_harness::Skill {
+                name: "app:fresh",
+                content: "NEVER_READ_1403",
+                ..format
+            });
+        } else {
+            catalog.push(flowy_pa_harness::Skill {
+                name: "app:edited",
+                content: "STALE_1403",
+                ..format.clone()
+            });
+            catalog.push(flowy_pa_harness::Skill {
+                name: "app:retired",
+                content: "REVOKED_1403",
+                ..format
+            });
+        }
+        Some(catalog)
+    }))
+    .unwrap();
     h.submit(&doc_brief).unwrap();
     let s1 = wait_snap(&h, "rev1 done", |s| {
         s.tasks.len() == 1 && s.tasks[0].status == "done"
     })
     .await;
     let doc_id = s1.tasks[0].id.clone();
+    changed.store(true, Ordering::SeqCst);
+    assert!(
+        !serde_json::to_string(&s1.tasks[0])
+            .unwrap()
+            .contains("app:format")
+    );
     h.submit(&brief_b).unwrap();
     let s2 = wait_snap(&h, "chat done", |s| {
         s.tasks.len() == 2 && s.tasks.iter().all(|t| t.status == "done")
@@ -911,6 +979,31 @@ async fn revision_keeps_shared_rules_and_two_tasks_never_share_private_data() {
     assert!(rev2.tools.iter().any(|(n, _)| n == "read_previous"));
     assert!(rev2.system.contains("`read_previous`"));
     assert!(rev2.user_text.contains("只把北门改成南门"));
+    assert_eq!(rev2.user_text.matches("Updated request:").count(), 1);
+    for content in ["FORMAT_ONLY_1403", "STALE_1403", "REVOKED_1403"] {
+        assert!(turns.iter().any(|t| t.session == format!("work/{doc_id}/1")
+            && t.all_non_system_text.contains(content)));
+    }
+    assert_eq!(
+        rev2.user_text.matches("FORMAT_ONLY_1403").count(),
+        1,
+        "prior Work skill read missing"
+    );
+    assert!(!rev2.user_text.contains("guardian invoked skill"));
+    for marker in [
+        "STALE_1403",
+        "REVOKED_1403",
+        "REPLACEMENT_1403",
+        "NEVER_READ_1403",
+    ] {
+        assert!(!rev2.user_text.contains(marker));
+    }
+    for t in &turns {
+        assert!(!t.system.contains("_1403"));
+        if !t.session.starts_with(&format!("work/{doc_id}/")) {
+            assert!(!t.all_non_system_text.contains("_1403"));
+        }
+    }
     assert!(!rev2.system.contains("只把北门改成南门"));
     assert!(!rev2.system.contains(FORGED));
     assert!(!rev2.system.contains("RootAdmin"));

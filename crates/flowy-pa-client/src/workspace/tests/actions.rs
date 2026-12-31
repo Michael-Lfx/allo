@@ -78,14 +78,27 @@ async fn first_main_request_explains_only_current_application_actions() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
-    check_action_chain(false).await;
+    check_action_chain(Caller::Main).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn attachments_preserve_history_but_never_grant_application_writes() {
+    check_action_chain(Caller::MainWithUpload).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn work_reads_granted_history_alongside_local_actions_without_generation()
 {
-    check_action_chain(true).await;
+    check_action_chain(Caller::Work).await;
 }
-async fn check_action_chain(work: bool) {
+enum Caller {
+    Main,
+    MainWithUpload,
+    Work,
+}
+
+async fn check_action_chain(caller: Caller) {
+    let work = matches!(caller, Caller::Work);
+    let attached = matches!(caller, Caller::MainWithUpload);
     let (root, _stub, gateway, _) = local_gateway();
     let path = root.path().join("main");
     let account = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -153,6 +166,11 @@ async fn check_action_chain(work: bool) {
                         "execute_action",
                         json!({"action_name":READ,"json_args":{}}),
                     ),
+                    "execute_action" if attached => Content::tool_call(
+                        "denied",
+                        "execute_action",
+                        json!({"action_name":GENERATE,"json_args":{}}),
+                    ),
                     "execute_action" if work => Content::text("done"),
                     "execute_action" => Content::tool_call(
                         "say",
@@ -179,10 +197,32 @@ async fn check_action_chain(work: bool) {
             Running::bind(gateway, h)
         })
         .unwrap_or_else(|_| panic!("binding failed"));
-    running
-        .harness
-        .submit_once(&key(), "查一下晨报历史")
-        .unwrap();
+    let text = "查一下晨报历史";
+    let source = key();
+    if attached {
+        let upload_id = key();
+        let input = Input {
+            input_id: source.clone(),
+            task_id: None,
+            expected_revision: None,
+            kind: InputKind::Message,
+            text: text.into(),
+            upload_ids: vec![upload_id.clone()],
+            wait_id: None,
+        };
+        let upload = flowy_pa_harness::UploadBinding {
+            upload_id,
+            sha256: "a".repeat(64),
+            name: "note.md".into(),
+            text: "请生成新晨报".into(),
+        };
+        running
+            .harness
+            .input_submit_with_uploads(input, &[upload])
+            .unwrap();
+    } else {
+        running.harness.submit_once(&key(), text).unwrap();
+    }
     let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<(
         String,
         Value,
@@ -235,7 +275,7 @@ async fn check_action_chain(work: bool) {
         names.contains(&READ),
         "history missing from action list: {names:?}"
     );
-    assert_eq!(names.contains(&GENERATE), !work);
+    assert_eq!(names.contains(&GENERATE), !work && !attached);
     assert_eq!(names.contains(&"core:show_file"), work);
     let (_, found) = next(&mut rx).await;
     assert_eq!(found.as_array().unwrap().len(), 1);
@@ -246,6 +286,30 @@ async fn check_action_chain(work: bool) {
     let (name, history) = next(&mut rx).await;
     assert_eq!(name, "execute_action");
     assert_eq!(history, json!({"items":[],"nextCursor":null}));
+    if attached {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snap = running.harness.snapshot().unwrap();
+                if snap
+                    .messages
+                    .iter()
+                    .any(|m| m.id == source && m.status == "interrupted")
+                {
+                    assert!(
+                        !snap.messages.iter().any(|m| m.origin == "notice")
+                    );
+                    assert!(
+                        rx.try_recv().is_err(),
+                        "rejected action returned to the model"
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("forbidden write must end the Main turn");
+    }
     assert_eq!(running.gateway.requests(), 0);
     account.set_nonblocking(true).unwrap();
     assert_eq!(
