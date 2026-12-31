@@ -291,3 +291,29 @@ C5 library/sync/UnifiedDiffViewer.tsx 138/138 match=97.8% length=100.0%
 C6 shell/RecentChats.tsx 1095/1084 match=95.9% length=101.0%
 C6 shell/RecentAppsRail.tsx 163/161 match=95.7% length=101.2%
 ```
+
+## C6b · 应用中心全量页面与组件（#881）
+
+- 候选基于 `476c19b88`。本批按原文件 1:1 迁入 C6b 全部 16 个应用中心页面及组件（`AppsIndexPage`、`AppDetailPage`、`AppFullPage`、`AppEmbeddedPage`、`AppInstallConfirmPage`、`AppRemixConfirmPage`、`AppInstallConfirm`、`AppStoreRemixConfirm`、`AppStoreSheet`、`app-access-panel`、`app-action-menu`、`app-actions-fab`、`app-ask-rome`、`app-chat-button`、`app-keys-section`、`app-remix-dialog`），并提前 1:1 迁入被 `app-keys-section` 消费的 C7 原件 `shell/settings/vault-pin-input.tsx`（97.4% / 100%）。
+- 新增离线适配层 `apps/lib/apps-offline.ts`（保留完整 listing-id 语法、remix 意图解析与 `.env` app-keys 解析纯函数，所有远端商店/安装/密钥/Vault 写入以 501/VaultError 失败关闭、零 `fetch`/外部 iframe）、完整 `apps/components/app-tile-icon.tsx` 与安全占位 `apps/components/app-host-stubs.tsx`。保留既有 `apps/AppsPage.tsx` 及晨报路由 `/apps/morning-brief` 零退化。
+- 新增单测 `tests/apps-center.test.ts`，登记 20 条 W09 来源。复验 `bun run check:frontend`（271 通过、2 跳过、B1 边界 27/27、类型、来源、离线构建全绿）。全量累计 **197/246（80.1%）**（C6 进度 18/38，C7 提前完成 1/19）。
+
+```text
+C6 apps/AppsIndexPage.tsx 573/573 match=95.1% length=100.0%
+C6 apps/AppDetailPage.tsx 559/559 match=95.9% length=100.0%
+C6 apps/AppFullPage.tsx 197/197 match=92.4% length=100.0%
+C6 apps/AppEmbeddedPage.tsx 152/152 match=90.1% length=100.0%
+C6 apps/AppInstallConfirmPage.tsx 39/39 match=92.3% length=100.0%
+C6 apps/AppRemixConfirmPage.tsx 43/43 match=90.7% length=100.0%
+C6 apps/components/AppInstallConfirm.tsx 320/320 match=98.1% length=100.0%
+C6 apps/components/AppStoreRemixConfirm.tsx 103/103 match=94.2% length=100.0%
+C6 apps/components/AppStoreSheet.tsx 149/149 match=93.3% length=100.0%
+C6 apps/components/app-access-panel.tsx 59/59 match=93.2% length=100.0%
+C6 apps/components/app-action-menu.tsx 350/350 match=96.9% length=100.0%
+C6 apps/components/app-actions-fab.tsx 93/93 match=90.3% length=100.0%
+C6 apps/components/app-ask-rome.tsx 109/109 match=96.3% length=100.0%
+C6 apps/components/app-chat-button.tsx 39/39 match=92.3% length=100.0%
+C6 apps/components/app-keys-section.tsx 839/839 match=97.0% length=100.0%
+C6 apps/components/app-remix-dialog.tsx 81/81 match=92.6% length=100.0%
+C7 shell/settings/vault-pin-input.tsx 76/76 match=97.4% length=100.0%
+```

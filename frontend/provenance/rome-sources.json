@@ -3254,5 +3254,165 @@
     "changes": "Consolidated offline read-only hooks for C6a sidebar",
     "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppsIndexPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppsIndexPage.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppDetailPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppDetailPage.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppFullPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppFullPage.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppEmbeddedPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppEmbeddedPage.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppInstallConfirmPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppInstallConfirmPage.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AppRemixConfirmPage.tsx",
+    "target": "frontend/assistant-web/src/apps/AppRemixConfirmPage.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/AppInstallConfirm.tsx",
+    "target": "frontend/assistant-web/src/apps/components/AppInstallConfirm.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/AppStoreRemixConfirm.tsx",
+    "target": "frontend/assistant-web/src/apps/components/AppStoreRemixConfirm.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/AppStoreSheet.tsx",
+    "target": "frontend/assistant-web/src/apps/components/AppStoreSheet.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-access-panel.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-access-panel.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-action-menu.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-action-menu.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-actions-fab.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-actions-fab.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-ask-rome.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-ask-rome.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-chat-button.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-chat-button.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-keys-section.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-keys-section.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-remix-dialog.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-remix-dialog.tsx",
+    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/vault-pin-input.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/vault-pin-input.tsx",
+    "changes": "C7 1:1 source port for app-keys-section and settings",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-tile-icon.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-tile-icon.tsx",
+    "changes": "C6b full TileIcon and getStatusDot",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/rome-app-host.tsx",
+    "target": "frontend/assistant-web/src/apps/components/app-host-stubs.tsx",
+    "changes": "Offline inert host/visitor stubs without external iframes",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-apps.ts",
+    "target": "frontend/assistant-web/src/apps/lib/apps-offline.ts",
+    "changes": "Consolidated offline app store, lifecycle, keys and vault adapters",
+    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "license": "MIT"
   }
 ]
