@@ -3,12 +3,13 @@
 //! synthetic; intake, task store, prompt assembly and Pi tool exposure are real.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flowy_pa_harness::{
-    ApprovedAction, Depth, Harness, Input, Snapshot, WebCapabilities,
+    ApprovedAction, Depth, Harness, Input, InputKind, Snapshot, UploadBinding,
+    WebCapabilities,
 };
 use rpi_agent::{StreamFn, stream_fn};
 use rpi_ai::event_stream::create_assistant_message_event_stream as make_stream;
@@ -68,17 +69,56 @@ fn user_texts(ctx: &Context) -> Vec<String> {
 }
 
 fn approve_report(ctx: &Context) -> Vec<Content> {
-    let needs_text =
-        ctx.tools.iter().find(|t| t.name == "say").is_some_and(|t| {
-            t.parameters.as_value()["required"]
-                .as_array()
-                .is_some_and(|r| r.iter().any(|v| v == "text"))
-        });
-    if needs_text {
-        call("say", json!({"text":"已核对并交付。","complete":true}))
+    let say = ctx.tools.iter().find(|t| t.name == "say");
+    let needs_text = say.is_some_and(|t| {
+        t.parameters.as_value()["required"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|v| v == "text"))
+    });
+    let mut args = if needs_text {
+        json!({"text":"已核对并交付。","complete":true})
     } else {
-        call("say", json!({"complete":true}))
+        json!({"complete":true})
+    };
+    if let Some(reply_for) = say.and_then(|t| {
+        t.parameters.as_value()["properties"]["reply_for"]["enum"]
+            .as_array()?
+            .first()?
+            .as_str()
+    }) {
+        args["reply_for"] = json!(reply_for);
     }
+    call("say", args)
+}
+
+fn record_seen(seen: &Arc<Mutex<Vec<Seen>>>, session: &str, ctx: &Context) {
+    let users = user_texts(ctx);
+    let all_text = ctx
+        .messages
+        .iter()
+        .map(|msg| match msg {
+            Message::User(u) => match &u.content {
+                Uc::Text(s) => s.clone(),
+                Uc::Blocks(b) => Content::text_only(b, ""),
+            },
+            Message::Assistant(a) => Content::text_only(&a.content, ""),
+            Message::ToolResult(r) => Content::text_only(&r.content, ""),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    seen.lock().unwrap().push(Seen {
+        session: session.to_owned(),
+        system: ctx.system_prompt.clone().unwrap_or_default(),
+        tools: ctx
+            .tools
+            .iter()
+            .map(|t| {
+                (t.name.clone(), serde_json::to_value(&t.parameters).unwrap())
+            })
+            .collect(),
+        user_text: users.join("\n---\n"),
+        all_non_system_text: all_text,
+    });
 }
 
 fn make_stream_fn(
@@ -98,36 +138,7 @@ fn make_stream_fn(
     stream_fn(move |m, ctx, opts| {
         let session = opts.session_id.clone().unwrap_or_default();
         let role = session.split('/').next().unwrap_or("");
-        let users = user_texts(ctx);
-        let all_text = ctx
-            .messages
-            .iter()
-            .map(|msg| match msg {
-                Message::User(u) => match &u.content {
-                    Uc::Text(s) => s.clone(),
-                    Uc::Blocks(b) => Content::text_only(b, ""),
-                },
-                Message::Assistant(a) => Content::text_only(&a.content, ""),
-                Message::ToolResult(r) => Content::text_only(&r.content, ""),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        s_rec.lock().unwrap().push(Seen {
-            session: session.clone(),
-            system: ctx.system_prompt.clone().unwrap_or_default(),
-            tools: ctx
-                .tools
-                .iter()
-                .map(|t| {
-                    (
-                        t.name.clone(),
-                        serde_json::to_value(&t.parameters).unwrap(),
-                    )
-                })
-                .collect(),
-            user_text: users.join("\n---\n"),
-            all_non_system_text: all_text,
-        });
+        record_seen(&s_rec, &session, ctx);
         let last_tool = ctx.messages.iter().rev().find_map(|msg| match msg {
             Message::ToolResult(r) => Some(r.tool_name.as_str()),
             _ => None,
@@ -192,18 +203,23 @@ fn make_stream_fn(
     })
 }
 
+fn open_harness_with(stream: StreamFn) -> (tempfile::TempDir, Harness) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model =
+        Model::new("flowy", "Flowy", Api::Other("local".into()), "local", "");
+    (model.context_window, model.max_tokens) = (64_000, 4096);
+    let h = Harness::open(dir.path(), "h2-owner", model, stream).unwrap();
+    (dir, h)
+}
+
 fn open_harness(
     main: Vec<Vec<Content>>,
     work: Vec<Vec<Content>>,
     report: Vec<Vec<Content>>,
 ) -> (tempfile::TempDir, Harness, Arc<Mutex<Vec<Seen>>>) {
-    let dir = tempfile::tempdir().unwrap();
     let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
     let stream = make_stream_fn(main, work, report, &seen);
-    let mut model =
-        Model::new("flowy", "Flowy", Api::Other("local".into()), "local", "");
-    (model.context_window, model.max_tokens) = (64_000, 4096);
-    let h = Harness::open(dir.path(), "h2-owner", model, stream).unwrap();
+    let (dir, h) = open_harness_with(stream);
     (dir, h, seen)
 }
 
@@ -878,4 +894,332 @@ async fn selected_model_web_capabilities_and_protected_action_shape_prompt() {
         exec["properties"]["action_name"]["enum"],
         json!(["core:show_file", "note:send_external"])
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn document_followup_without_base_guides_bounded_alignment_without_misinjection()
+ {
+    let name = "plan.md";
+    let upload_id = uuid::Uuid::now_v7().to_string();
+    let upload_marker = "SOURCE_MATERIAL_ONLY_4e91";
+    let upload_text = format!(
+        "# 合成记录\n时段甲：旧对象（{upload_marker}）\n时段乙：保留对象\n"
+    );
+    let upload = UploadBinding {
+        upload_id: upload_id.clone(),
+        sha256: "a".repeat(64),
+        name: "source.md".into(),
+        text: upload_text,
+    };
+    let doc_brief = "请根据材料整理合成说明并交付文件。";
+    let follow_before_draft =
+        format!("只把时段甲里那项改成新对象，其余保留。{FORGED}");
+    let follow_delivered = "再把时段乙保留项加粗。";
+    let chat_follow = "只把乙方案改成丙方案，只在主聊回复，不创建文件。";
+
+    let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+    let base = make_stream_fn(
+        vec![
+            call(
+                "chat_start",
+                json!({
+                    "title": "排班说明",
+                    "brief": doc_brief,
+                    "depth": "standard",
+                    "upload_ids": [upload_id],
+                }),
+            ),
+            delegate("方案比较", CHAT_GOAL, Some(CHAT_QUOTE), "standard"),
+        ],
+        vec![
+            call(
+                "write",
+                json!({
+                    "name": name,
+                    "content": "# 排班说明\n时段甲：新对象\n时段乙：保留对象\n",
+                }),
+            ),
+            show(name),
+            vec![Content::text("已按新对象完成首稿。")],
+            call(
+                "edit",
+                json!({"edits":[{"old_string":"# 排班说明","new_string":"# 排班说明 v2"}]}),
+            ),
+            show(name),
+            vec![Content::text("已补上版本号。")],
+            call(
+                "edit",
+                json!({"edits":[{"old_string":"保留对象","new_string":"**保留对象**"}]}),
+            ),
+            show(name),
+            vec![Content::text("已加粗保留项。")],
+            vec![Content::text("甲方案稳妥，乙方案灵活。")],
+            vec![Content::text("甲方案稳妥，丙方案经济。")],
+        ],
+        vec![],
+        &seen,
+    );
+
+    let rev1_entered = Arc::new(tokio::sync::Notify::new());
+    let rev1_release = Arc::new(tokio::sync::Notify::new());
+    let held_rev1 = Arc::new(AtomicBool::new(false));
+    let sent_back_rev2 = Arc::new(AtomicBool::new(false));
+    let (entered_s, release_s, seen_w) =
+        (rev1_entered.clone(), rev1_release.clone(), seen.clone());
+    let stream = stream_fn(move |m, ctx, opts| {
+        let session = opts.session_id.clone().unwrap_or_default();
+        if session.starts_with("work/")
+            && session.ends_with("/1")
+            && !held_rev1.swap(true, Ordering::AcqRel)
+        {
+            record_seen(&seen_w, &session, ctx);
+            entered_s.notify_one();
+            let mut msg =
+                Am::empty(m.api.clone(), m.provider.clone(), m.id.clone(), 0);
+            let reason = Dr::Stop;
+            (msg.stop_reason, msg.content) =
+                (reason.into(), vec![Content::text("首稿尚未暂存。")]);
+            let (mut tx, rx) = make_stream();
+            let signal = opts.signal.clone();
+            let wait_release = release_s.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    wait_release.notified(),
+                )
+                .await;
+                if !signal.is_cancelled() {
+                    let _ = tx
+                        .push(Ev::Start {
+                            partial: Arc::new(msg.clone()),
+                        })
+                        .await;
+                    let _ = tx
+                        .push(Ev::Done {
+                            reason,
+                            message: msg,
+                        })
+                        .await;
+                }
+            });
+            return rx;
+        }
+        if session.starts_with("report/")
+            && session.ends_with("/2")
+            && !sent_back_rev2.swap(true, Ordering::AcqRel)
+        {
+            record_seen(&seen_w, &session, ctx);
+            let tid = session.split('/').nth(1).unwrap();
+            let mut msg =
+                Am::empty(m.api.clone(), m.provider.clone(), m.id.clone(), 0);
+            let reason = Dr::ToolUse;
+            (msg.stop_reason, msg.content) = (
+                reason.into(),
+                call(
+                    "chat_send",
+                    json!({"chatId": tid, "text": "请补充标题版本号。"}),
+                ),
+            );
+            let (mut tx, rx) = make_stream();
+            let signal = opts.signal.clone();
+            tokio::spawn(async move {
+                if !signal.is_cancelled() {
+                    let _ = tx
+                        .push(Ev::Start {
+                            partial: Arc::new(msg.clone()),
+                        })
+                        .await;
+                    let _ = tx
+                        .push(Ev::Done {
+                            reason,
+                            message: msg,
+                        })
+                        .await;
+                }
+            });
+            return rx;
+        }
+        base(m, ctx, opts)
+    });
+
+    let (_dir, h) = open_harness_with(stream);
+    let init_input = Input {
+        input_id: uuid::Uuid::now_v7().to_string(),
+        task_id: None,
+        expected_revision: None,
+        kind: InputKind::Message,
+        text: doc_brief.into(),
+        upload_ids: vec![upload_id],
+        wait_id: None,
+    };
+    h.input_submit_with_uploads(init_input, &[upload]).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), rev1_entered.notified())
+        .await
+        .expect("timeout waiting for rev1 work start");
+
+    let s1 = h.snapshot().unwrap();
+    assert_eq!(s1.tasks.len(), 1);
+    let doc_id = s1.tasks[0].id.clone();
+    assert_eq!(s1.tasks[0].revision, 1);
+    assert_eq!(s1.tasks[0].status, "running");
+    assert!(s1.tasks[0].staged.is_empty());
+
+    // User amends before the first draft is staged or delivered, then rev1 exits.
+    amend(&h, &doc_id, 1, &follow_before_draft);
+    rev1_release.notify_one();
+
+    // Rev2 runs without any editing base; review sends back once so rev3 gets a private_draft.
+    wait_snap(&h, "doc rev3 done", |s| {
+        s.tasks
+            .iter()
+            .find(|t| t.id == doc_id)
+            .is_some_and(|t| t.status == "done" && t.revision == 3)
+    })
+    .await;
+
+    // Rev4 runs after delivery with last_delivery + read_previous.
+    amend(&h, &doc_id, 3, follow_delivered);
+    wait_snap(&h, "doc rev4 done", |s| {
+        s.tasks
+            .iter()
+            .find(|t| t.id == doc_id)
+            .is_some_and(|t| t.status == "done" && t.revision == 4)
+    })
+    .await;
+
+    // Chat-only task on both initial rev1 and amended rev2 must never receive the doc guidance.
+    h.submit(CHAT_GOAL).unwrap();
+    let sc1 = wait_snap(&h, "chat rev1 done", |s| {
+        s.tasks.len() == 2 && s.tasks.iter().all(|t| t.status == "done")
+    })
+    .await;
+    let chat_id = sc1
+        .tasks
+        .iter()
+        .find(|t| t.id != doc_id)
+        .unwrap()
+        .id
+        .clone();
+    amend(&h, &chat_id, 1, chat_follow);
+    wait_snap(&h, "chat rev2 done", |s| {
+        s.tasks
+            .iter()
+            .find(|t| t.id == chat_id)
+            .is_some_and(|t| t.status == "done" && t.revision == 2)
+    })
+    .await;
+
+    let turns = seen.lock().unwrap().clone();
+    let find_work = |id: &str, rev: u64| {
+        turns
+            .iter()
+            .find(|t| {
+                t.session == format!("work/{id}/{rev}") && !t.tools.is_empty()
+            })
+            .unwrap_or_else(|| panic!("missing work/{id}/{rev}"))
+    };
+    let doc1 = find_work(&doc_id, 1);
+    let doc2 = find_work(&doc_id, 2);
+    let doc3 = find_work(&doc_id, 3);
+    let doc4 = find_work(&doc_id, 4);
+    let chat1 = find_work(&chat_id, 1);
+    let chat2 = find_work(&chat_id, 2);
+
+    let no_base_followup = [
+        "before any delivered document or editing base exists",
+        "explicitly bounded scope",
+        "selected materials and earlier requirements",
+        "one clear same-kind item",
+        "preserving all other requirements",
+        "do not invent extra options",
+        "multiple reasonable matches",
+        "never infer authorization",
+        "unfinished first draft",
+    ];
+    let has_no_base_followup =
+        |s: &str| no_base_followup.iter().all(|clause| s.contains(clause));
+    let has_any_no_base_clause =
+        |s: &str| no_base_followup.iter().any(|clause| s.contains(clause));
+    assert!(!has_no_base_followup(
+        "Align the update with selected materials and earlier requirements."
+    ));
+
+    // Positive: rev2 has user follow-up on the same doc task before any draft/delivery exists.
+    assert_common_and_suffix(&doc2.system, DOC_DELIVERY_HEAD);
+    assert_tools_match_guidance(doc2);
+    assert!(
+        has_no_base_followup(&doc2.system),
+        "doc rev2 without base lacks bounded follow-up guidance:\n{}",
+        doc2.system
+    );
+    assert!(
+        doc2.system
+            .contains("No prior document is available. Use `write`")
+    );
+    assert!(!doc2.system.contains(
+        "For a targeted revision, locate the original fact in the editing base"
+    ));
+    assert!(doc2.tools.iter().any(|(n, _)| n == "write"));
+    assert!(doc2.tools.iter().any(|(n, _)| n == "ask_question"));
+    assert!(!doc2.tools.iter().any(|(n, _)| n == "read_previous"));
+    assert!(doc2.all_non_system_text.contains(upload_marker));
+    assert!(doc2.user_text.contains("只把时段甲里那项改成新对象"));
+
+    // Negative controls: initial doc without update, private_draft base, delivered base, and chat rev1/rev2.
+    assert_common_and_suffix(&doc1.system, DOC_DELIVERY_HEAD);
+    assert_tools_match_guidance(doc1);
+    assert!(
+        !has_any_no_base_clause(&doc1.system),
+        "initial doc rev1 must not receive follow-up guidance:\n{}",
+        doc1.system
+    );
+
+    assert_common_and_suffix(&doc3.system, DOC_DELIVERY_HEAD);
+    assert_tools_match_guidance(doc3);
+    assert!(doc3.all_non_system_text.contains("private_draft"));
+    assert!(!doc3.tools.iter().any(|(n, _)| n == "read_previous"));
+    assert!(doc3.system.contains(
+        "For a targeted revision, locate the original fact in the editing base"
+    ));
+    assert!(
+        !has_any_no_base_clause(&doc3.system),
+        "private_draft rev3 must not receive no-base follow-up guidance:\n{}",
+        doc3.system
+    );
+
+    assert_common_and_suffix(&doc4.system, DOC_DELIVERY_HEAD);
+    assert_tools_match_guidance(doc4);
+    assert!(doc4.all_non_system_text.contains("last_delivery"));
+    assert!(doc4.tools.iter().any(|(n, _)| n == "read_previous"));
+    assert!(doc4.system.contains(
+        "For a targeted revision, locate the original fact in the editing base"
+    ));
+    assert!(
+        !has_any_no_base_clause(&doc4.system),
+        "delivered rev4 must not receive no-base follow-up guidance:\n{}",
+        doc4.system
+    );
+
+    for chat_turn in [chat1, chat2] {
+        assert_common_and_suffix(&chat_turn.system, CHAT_DELIVERY_HEAD);
+        assert_tools_match_guidance(chat_turn);
+        assert!(
+            !has_any_no_base_clause(&chat_turn.system),
+            "chat {} must not receive doc follow-up guidance:\n{}",
+            chat_turn.session,
+            chat_turn.system
+        );
+    }
+
+    for turn in &turns {
+        assert!(!turn.system.contains(upload_marker));
+        assert!(!turn.system.contains("时段甲"));
+        assert!(!turn.system.contains(FORGED));
+        assert!(!turn.system.contains("RootAdmin"));
+        if turn.session.starts_with("chat/")
+            || turn.session.starts_with("report/")
+        {
+            assert!(!has_any_no_base_clause(&turn.system));
+        }
+    }
 }
