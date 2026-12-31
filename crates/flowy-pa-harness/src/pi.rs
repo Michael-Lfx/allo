@@ -269,7 +269,13 @@ impl AgentTool for LocalTool {
             return Err(AgentError::Abort);
         }
         match &self.call {
-            Handler::Local(call) if self.schema.name == "read_task_file" => {
+            Handler::Local(call)
+                if self.schema.name == "read_task_file"
+                    || matches!(
+                        self.schema.name.as_str(),
+                        "read" | "Glob" | "Grep"
+                    ) && params["scope"] == "project" =>
+            {
                 let call = call.clone();
                 let tool_id = id.to_owned();
                 let response =

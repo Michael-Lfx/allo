@@ -414,6 +414,7 @@ async fn respond(
         (history, live_progress)
     };
     let mut tools = main_tools(inner, message, effects);
+    crate::skills::install(inner, crate::SkillRole::Main, None, &mut tools);
     let mut web_help = "";
     let mut action_help = "";
     let mut reminder_help = String::new();

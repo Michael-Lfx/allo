@@ -12,6 +12,8 @@ mod projects;
 pub use projects::{ProjectOpener, ProjectTarget, ProjectView};
 mod pi;
 mod schedules;
+mod skills;
+pub use skills::{Skill, SkillResolver, SkillRole};
 mod work;
 
 pub use actions::application::{
@@ -76,6 +78,7 @@ struct Inner {
     projects: std::sync::OnceLock<ProjectOpener>,
     task_files: std::sync::OnceLock<TaskFileReader>,
     applications: std::sync::OnceLock<ApplicationResolver>,
+    skills: std::sync::OnceLock<SkillResolver>,
     reminders: std::sync::OnceLock<ReminderResolver>,
     schedules: std::sync::OnceLock<ScheduleAuthorizer>,
     resolve_work: std::sync::OnceLock<WorkRouting>,
@@ -190,6 +193,7 @@ impl Harness {
             projects: Default::default(),
             task_files: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
+            skills: Default::default(),
             reminders: std::sync::OnceLock::new(),
             schedules: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),

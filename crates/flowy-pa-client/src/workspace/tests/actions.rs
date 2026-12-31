@@ -93,6 +93,19 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
                 .unwrap_or(Value::Null);
                 tx.send((r.tool_name.clone(), value)).unwrap();
                 match r.tool_name.as_str() {
+                    "list_skills" => Content::tool_call(
+                        "skill-find",
+                        "search_skills",
+                        json!({"query":"morning-brief"}),
+                    ),
+                    "search_skills" => Content::tool_call(
+                        "skill-read",
+                        "read_skill",
+                        json!({"skill_name":"morning-brief:brief"}),
+                    ),
+                    "read_skill" => {
+                        Content::tool_call("list", "list_actions", json!({}))
+                    }
                     "list_actions" => Content::tool_call(
                         "find",
                         "search_actions",
@@ -120,7 +133,7 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
                 let names =
                     c.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>();
                 tx.send(("tools".into(), json!(names))).unwrap();
-                Content::tool_call("list", "list_actions", json!({}))
+                Content::tool_call("skills", "list_skills", json!({}))
             }
         };
         crate::fixture::reply(m, call, None)
@@ -148,6 +161,9 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
     };
     let (_, tools) = next(&mut rx).await;
     for tool in [
+        "list_skills",
+        "search_skills",
+        "read_skill",
         "list_actions",
         "search_actions",
         "read_action",
@@ -158,6 +174,22 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
             "missing {tool} on Main: {tools}"
         );
     }
+    let (name, listed) = next(&mut rx).await;
+    assert_eq!(name, "list_skills");
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == &json!({"name":"morning-brief:brief"}))
+    );
+    let (name, hits) = next(&mut rx).await;
+    assert_eq!(name, "search_skills");
+    assert_eq!(hits[0]["ownerId"], "morning-brief");
+    assert!(hits[0].get("content").is_none());
+    let (name, body) = next(&mut rx).await;
+    assert_eq!(name, "read_skill");
+    assert!(body["content"].as_str().unwrap().contains(READ));
     let (name, actions) = next(&mut rx).await;
     assert_eq!(name, "list_actions");
     let names: Vec<_> = actions

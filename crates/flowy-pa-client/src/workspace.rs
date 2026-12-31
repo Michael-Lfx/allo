@@ -24,6 +24,7 @@ mod calendar;
 mod locations;
 mod plans;
 mod projects;
+mod skills;
 mod sources;
 mod usage;
 

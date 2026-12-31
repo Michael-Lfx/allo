@@ -347,6 +347,12 @@ async fn run(
             .then(|| Arc::new(AtomicBool::new(false)));
         let has_location = source.is_some();
         let mut tools = tools(weak, &task, has_previous, source.as_ref());
+        crate::skills::install(
+            weak,
+            crate::SkillRole::Work,
+            Some((key, task.revision)),
+            &mut tools,
+        );
         if let Some(read) = source.as_ref().and_then(|proof| {
             super::locations::tool(weak, &task, proof.clone())
         }) {
