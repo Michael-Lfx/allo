@@ -7,6 +7,8 @@ use rpi_agent::stream_fn;
 use rpi_ai::{Content, Message, UserContent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod isolation;
+mod rework;
 mod roles;
 
 pub(super) fn test_pa(root: &Path) -> (PaIpc, TcpListener) {

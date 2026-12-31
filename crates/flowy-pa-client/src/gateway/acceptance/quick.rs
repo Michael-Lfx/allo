@@ -22,7 +22,7 @@ const AI_EN: &str = "ai|agi|aigc|llm|llms|artificial intelligence|machine learni
 const GENERIC_ASCII_NEWS: &str = "about after before under between through during where which while today month latest recent report article story update updates model models system systems company companies artificial intelligence speech recognition source https";
 const GENERIC_CJK_NEWS: &str = "大语言模型 人工智能 语言模型 机器学习 深度学习 神经网络 大模型 多模态 生成式 智能体 语音识别 科技新闻 最新消息 最新动态 原文链接 查看原文 为您整理 为你整理";
 const NON_TEMP_DU_PREFIX: &str = "湿度 能见度 角度 速度 进度 长度 宽度 高度 深度 浓度 密度 亮度 强度 满意度 舒适度 百度";
-const PROMISE_PHRASES: &str = "创建任务 创建了独立任务 新建了任务 交由独立任务 稍后发给 稍后回复 稍后告知 完成后通知 正在为你查询 正在为您查询 正在帮你查询 正在帮您查询 稍等，我正在 稍候，我正在";
+pub(super) const PROMISE_PHRASES: &str = "创建任务 创建了独立任务 新建了任务 交由独立任务 稍后发给 稍后回复 稍后告知 完成后通知 正在为你查询 正在为您查询 正在帮你查询 正在帮您查询 稍等，我正在 稍候，我正在";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RoundKind {
@@ -42,24 +42,39 @@ impl RoundKind {
 }
 
 #[derive(Clone, Debug)]
-struct FetchedPage {
-    original_url: String,
-    final_url: String,
+pub(super) struct FetchedPage {
+    pub(super) original_url: String,
+    pub(super) final_url: String,
     fetched_date: Date,
-    body_digest: [u8; 32],
-    text: String,
+    pub(super) body_digest: [u8; 32],
+    pub(super) text: String,
+}
+
+#[derive(Clone)]
+pub(super) struct SearchEvent {
+    pub(super) query_id: [u8; 32],
+    pub(super) query: String,
+    pub(super) urls: Vec<String>,
+}
+
+impl std::fmt::Debug for SearchEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchEvent")
+            .field("hits", &self.urls.len())
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
-enum WebEvent {
-    Search(Vec<String>),
+pub(super) enum WebEvent {
+    Search(SearchEvent),
     Fetch(FetchedPage),
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
-struct TurnWebEvidence {
+pub(super) struct TurnWebEvidence {
     #[serde(skip)]
-    events: Vec<WebEvent>,
+    pub(super) events: Vec<WebEvent>,
     search_ok: bool,
     search_hits: usize,
     fetch_ok: bool,
@@ -80,10 +95,10 @@ fn is_false(value: &bool) -> bool {
 
 type CollectorMap = BTreeMap<String, TurnWebEvidence>;
 static COLLECTOR: Mutex<Option<Arc<Mutex<CollectorMap>>>> = Mutex::new(None);
-struct SessionCollector(Arc<Mutex<CollectorMap>>);
+pub(crate) struct SessionCollector(Arc<Mutex<CollectorMap>>);
 
 impl SessionCollector {
-    fn install() -> Check<Self> {
+    pub(super) fn install() -> Check<Self> {
         let entries = Arc::new(Mutex::new(BTreeMap::new()));
         let mut slot = COLLECTOR.lock().map_err(|_| "observer unavailable")?;
         if slot.is_some() {
@@ -93,7 +108,10 @@ impl SessionCollector {
         Ok(Self(entries))
     }
 
-    fn take_for_turns(&self, ids: &[String]) -> Check<Vec<TurnWebEvidence>> {
+    pub(super) fn take_for_turns(
+        &self,
+        ids: &[String],
+    ) -> Check<Vec<TurnWebEvidence>> {
         let mut map = self.0.lock().map_err(|_| "observer unavailable")?;
         Ok(ids.iter().filter_map(|id| map.remove(id)).collect())
     }
@@ -120,7 +138,14 @@ pub(super) fn observe(turn: &str, context: &Context) -> Option<Value> {
     Some(summary)
 }
 
-fn observe_context(context: &Context) -> Option<TurnWebEvidence> {
+fn norm_query(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub(super) fn observe_context(context: &Context) -> Option<TurnWebEvidence> {
     let tail = context
         .messages
         .iter()
@@ -175,10 +200,12 @@ fn observe_context(context: &Context) -> Option<TurnWebEvidence> {
             continue;
         }
         if res.tool_name == "WebSearch" {
+            let call_q = call.arguments["query"].as_str().map(norm_query);
+            let body_q = body["query"].as_str().map(norm_query);
             let ok = body["read"] == false
-                && call.arguments["query"]
-                    .as_str()
-                    .is_some_and(|q| !q.trim().is_empty());
+                && call_q.as_deref().is_some_and(|q| !q.is_empty())
+                && call_q.is_some()
+                && call_q == body_q;
             let Some(items) = body["results"].as_array().filter(|_| ok) else {
                 continue;
             };
@@ -188,10 +215,16 @@ fn observe_context(context: &Context) -> Option<TurnWebEvidence> {
                 .filter_map(|it| it["url"].as_str().and_then(parse_url))
                 .filter(|u| seen.insert(u.clone()))
                 .collect();
-            if !urls.is_empty() {
+            if let Some(query) = call_q.filter(|_| !urls.is_empty()) {
+                let query_id: [u8; 32] =
+                    Sha256::digest(query.as_bytes()).into();
                 ev.search_ok = true;
                 ev.search_hits += urls.len();
-                ev.events.push(WebEvent::Search(urls));
+                ev.events.push(WebEvent::Search(SearchEvent {
+                    query_id,
+                    query,
+                    urls,
+                }));
             }
         } else {
             let src = &body["source"];
@@ -239,7 +272,7 @@ fn canonical_url(mut url: Url) -> Option<String> {
     Some(out)
 }
 
-fn parse_url(raw: &str) -> Option<String> {
+pub(super) fn parse_url(raw: &str) -> Option<String> {
     let text = raw.trim();
     if !crate::web_tools::is_only_url_like(text)
         || text.chars().any(|c| "()[]{}'".contains(c))
@@ -251,7 +284,7 @@ fn parse_url(raw: &str) -> Option<String> {
     urls.next().is_none().then(|| canonical_url(url)).flatten()
 }
 
-fn extract_reply_urls(reply: &str) -> Vec<String> {
+pub(super) fn extract_reply_urls(reply: &str) -> Vec<String> {
     let parts: Vec<&str> = reply
         .split(|c: char| {
             let hidden = matches!(
@@ -280,7 +313,7 @@ fn extract_reply_urls(reply: &str) -> Vec<String> {
         .collect()
 }
 
-fn strip_urls(text: &str) -> String {
+pub(super) fn strip_urls(text: &str) -> String {
     let (mut out, mut rest) = (String::with_capacity(text.len()), text);
     while let Some(ch) = rest.chars().next() {
         let pref = ["https://", "http://"].into_iter().find(|p| {
@@ -368,7 +401,7 @@ fn parse_ymd_token(token: &str) -> Option<Date> {
     )
 }
 
-fn extract_dates(text: &str, reference: Date) -> Vec<Date> {
+pub(super) fn extract_dates(text: &str, reference: Date) -> Vec<Date> {
     let mut out = Vec::new();
     for (idx, _) in text.match_indices('月') {
         let after = text[idx + '月'.len_utf8()..].trim_start();
@@ -758,9 +791,14 @@ struct RoundReport {
     not_reused: bool,
     page_facts: bool,
     page_fresh: bool,
+    page_city: bool,
+    page_weather: bool,
+    page_temp: bool,
     reply: bool,
     reply_count: usize,
+    reply_checked: bool,
     reply_link: bool,
+    observed_link_match: bool,
     reply_grounded: bool,
     reply_fresh: bool,
     reply_together: bool,
@@ -796,10 +834,10 @@ fn evaluate_round(
     let (mut discovered, mut fresh_pages) = (HashSet::new(), Vec::new());
     for event in obs.turn_evidence.iter().flat_map(|t| &t.events) {
         match event {
-            WebEvent::Search(urls) => {
+            WebEvent::Search(s) => {
                 r.search = true;
-                r.search_hits += urls.len();
-                discovered.extend(urls.iter().cloned());
+                r.search_hits += s.urls.len();
+                discovered.extend(s.urls.iter().cloned());
             }
             WebEvent::Fetch(page) => {
                 r.fetch = true;
@@ -817,14 +855,36 @@ fn evaluate_round(
         }
     }
     r.not_reused = !fresh_pages.is_empty();
+    let mut best_weather: Option<u8> = None;
     for page in &fresh_pages {
+        for reply in &main_replies {
+            let urls = extract_reply_urls(reply);
+            if urls.iter().any(|u| u == &page.final_url)
+                && !urls.iter().any(|u| seen.urls.contains(u))
+            {
+                r.observed_link_match = true;
+            }
+        }
         let (facts, fresh) = check_page(obs.kind, page);
         r.page_facts |= facts;
         r.page_fresh |= fresh;
+        if let Some((zh, en)) = obs.kind.weather_city() {
+            let city = has_any_term(&page.text, zh, en);
+            let word = has_any_term(&page.text, WEATHER_ZH, WEATHER_EN);
+            let temp = !extract_temperatures(&page.text).is_empty();
+            let score = u8::from(city) + u8::from(word) + u8::from(temp);
+            if best_weather.is_none_or(|best| score > best) {
+                best_weather = Some(score);
+                r.page_city = city;
+                r.page_weather = word;
+                r.page_temp = temp;
+            }
+        }
         if !(facts && fresh) {
             continue;
         }
         for reply in &main_replies {
+            r.reply_checked = true;
             let rc = check_reply_against_page(obs.kind, page, reply, seen);
             r.reply_link |= rc.link;
             r.reply_grounded |= rc.grounded;
@@ -1467,5 +1527,146 @@ mod tests {
             extract_dates("May 15, 2025 release", ref_date),
             vec![Date::new(2025, 5, 15).unwrap()]
         );
+    }
+
+    fn assert_diag(r: &RoundReport, key: &str, want: bool) -> Value {
+        let v = serde_json::to_value(r).unwrap();
+        assert_eq!(v[key], json!(want), "{key} in {v}");
+        v
+    }
+
+    #[test]
+    fn diagnoses_unqualified_page_link_match_and_weather_terms() {
+        let init = initial_checks();
+        for key in [
+            "r1_reply_checked",
+            "r1_observed_link_match",
+            "r1_page_city",
+            "r1_page_weather",
+            "r1_page_temp",
+        ] {
+            assert_eq!(init[key], json!(false), "{key}");
+        }
+        let ev =
+            web("深圳天气", SZ_URL, "深圳天气 2026-12-30 多云 东北风 3 级");
+        let reply = format!("深圳今天（2026-12-30）多云。来源：{SZ_URL}");
+        let r = eval(ShenzhenWeather, &ev, &reply);
+        assert!(!r.ok && !r.page_facts && r.page_fresh && !r.reply_link);
+        let v = assert_diag(&r, "reply_checked", false);
+        assert_eq!(v["observed_link_match"], json!(true));
+        assert_eq!(v["page_city"], json!(true));
+        assert_eq!(v["page_weather"], json!(true));
+        assert_eq!(v["page_temp"], json!(false));
+        let raw = serde_json::to_string(&r).unwrap();
+        for secret in ["http", "weather.example.org", "深圳", "多云"] {
+            assert!(!raw.contains(secret), "{secret}");
+        }
+
+        let wrong = eval(
+            ShenzhenWeather,
+            &ev,
+            &format!("深圳今天（2026-12-30）多云。来源：{WH_URL}"),
+        );
+        assert!(!wrong.ok && !wrong.reply_link);
+        let v = assert_diag(&wrong, "reply_checked", false);
+        assert_eq!(v["observed_link_match"], json!(false));
+    }
+
+    #[test]
+    fn compares_checked_wrong_link_full_pass_and_no_page_stitching() {
+        let ev = web("深圳天气", SZ_URL, SZ_PAGE);
+        let wrong = eval(
+            ShenzhenWeather,
+            &ev,
+            &format!(
+                "深圳今天（2026-12-30）多云，气温 17℃~24℃。来源：{WH_URL}"
+            ),
+        );
+        assert!(!wrong.ok && !wrong.reply_link);
+        let v = assert_diag(&wrong, "reply_checked", true);
+        assert_eq!(v["observed_link_match"], json!(false));
+        assert_eq!(v["page_city"], json!(true));
+        assert_eq!(v["page_weather"], json!(true));
+        assert_eq!(v["page_temp"], json!(true));
+
+        let good = eval(
+            ShenzhenWeather,
+            &ev,
+            &format!(
+                "深圳今天（2026-12-30）多云，气温 17℃~24℃。来源：{SZ_URL}"
+            ),
+        );
+        assert!(good.ok);
+        let v = assert_diag(&good, "reply_checked", true);
+        assert_eq!(v["observed_link_match"], json!(true));
+        assert_eq!(v["page_city"], json!(true));
+        assert_eq!(v["page_weather"], json!(true));
+        assert_eq!(v["page_temp"], json!(true));
+
+        let news = eval(
+            AiNews,
+            &web("AI新闻", AI_URL, &format!("2026年12月29日，{AI_BODY}")),
+            &format!("2026年12月29日，{AI_BODY}来源：{AI_URL}"),
+        );
+        assert!(news.ok);
+        let v = assert_diag(&news, "reply_checked", true);
+        assert_eq!(v["observed_link_match"], json!(true));
+        assert_eq!(v["page_city"], json!(false));
+        assert_eq!(v["page_weather"], json!(false));
+        assert_eq!(v["page_temp"], json!(false));
+
+        let split_terms = vec![
+            search_turn("深圳天气", &[SZ_URL, WH_URL]),
+            fetch_turn(SZ_URL, "深圳天气 2026-12-30 多云"),
+            fetch_turn(WH_URL, "2026-12-30 17℃~24℃"),
+        ];
+        let r = eval(
+            ShenzhenWeather,
+            &split_terms,
+            &format!("深圳今天（2026-12-30）气温 17℃~24℃。来源：{SZ_URL}"),
+        );
+        assert!(!r.ok && !r.page_facts && !r.reply_link);
+        let v = assert_diag(&r, "reply_checked", false);
+        assert_eq!(v["observed_link_match"], json!(true));
+        assert_eq!(v["page_city"], json!(true));
+        assert_eq!(v["page_weather"], json!(true));
+        assert_eq!(v["page_temp"], json!(false));
+
+        let split_link = vec![
+            search_turn("深圳天气", &[SZ_URL, WH_URL]),
+            fetch_turn(SZ_URL, SZ_PAGE),
+            fetch_turn(WH_URL, "武汉天气 2026-12-30 多云"),
+        ];
+        let r = eval(
+            ShenzhenWeather,
+            &split_link,
+            &format!(
+                "深圳今天（2026-12-30）多云，气温 17℃~24℃。来源：{WH_URL}"
+            ),
+        );
+        assert!(!r.ok && r.page_facts && !r.reply_link && !r.reply_together);
+        assert!(r.reply_grounded);
+        let v = assert_diag(&r, "reply_checked", true);
+        assert_eq!(v["observed_link_match"], json!(true));
+    }
+
+    #[test]
+    fn static_html_inline_temperatures_match_without_crossing_boundaries() {
+        let inline = crate::client::static_html(
+            "<body><p>深圳 多云 <span>21</span><small>℃</small> \
+             <span>17</span>~<span>24</span><sup>°</sup><span>C</span></p>\
+             </body>",
+        )
+        .unwrap();
+        let got = extract_temperatures(&inline);
+        assert!([21, 17, 24].iter().all(|t| got.contains(t)));
+        let separated = crate::client::static_html(
+            "<body><p>21</p><p>℃</p><table><tr><td>18</td><td>℃</td></tr>\
+             </table><p><span>19</span><br><small>℃</small></p>\
+             <p><span>20</span><span hidden>x</span><small>℃</small></p>\
+             <p><span>2</span><span>5</span><small>℃</small></p></body>",
+        )
+        .unwrap();
+        assert_eq!(extract_temperatures(&separated), HashSet::from([5]));
     }
 }

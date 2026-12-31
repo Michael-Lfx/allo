@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "intent.rs"]
+mod intent;
+
 const GOAL: &str =
     "请独立比较高铁、飞机和自驾三个方案，只在主聊回复，不创建文件。";
 const QUOTE: &str = "只在主聊回复，不创建文件";
