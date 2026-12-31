@@ -191,3 +191,14 @@ test("V05 FreeGrid, ToolWorkspace and TaskList uphold B↔C contract, B1-FE-03 a
   expect(taskList).toContain("onOpenAll");
   expect(taskList).toContain("TaskGlyph");
 });
+
+test("BP01 quick rows retain the PA projection without Rome queries, filters or caps", () => {
+  const list = appFile("tasks/QuickTaskList.tsx");
+  const parts = appFile("tasks/QuickListParts.tsx");
+  expect(appFile("tasks/TaskList.tsx")).toContain("<QuickTaskList");
+  expect(list).toContain("open(task.taskId)");
+  expect(list).toContain("task.received");
+  expect(list + parts).not.toMatch(/\.(slice|filter)\(|useChatTaskList|TASKS_SHOWN|@rome\//);
+  expect(parts).toContain('role="status"');
+  expect(parts).toContain("data-quick-tasks-all");
+});

@@ -27,7 +27,7 @@
 .free-grid { display:grid; grid-template-columns:minmax(0,1fr); height:100%; }
 .free-grid[data-open=true] { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 .free-grid > * { min-height:0; min-width:0; }
-.task-list { display:flex; flex-direction:column; width:100%; max-height:min(20rem,45vh); gap:.5rem; overflow:auto; }
+div.task-list { display:flex; flex-direction:column; width:100%; max-height:min(20rem,45vh); gap:.5rem; overflow:auto; }
 .task-workspace { display:flex; flex-direction:column; border-left:1px solid var(--border); background:var(--surface); }
 /* Rome use-free-cells COMPACT_WIDTH. Measure usable width after the rail. */
 .pa-route { container: pa-content / inline-size; }

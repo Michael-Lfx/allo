@@ -171,3 +171,5 @@
 | packages/web/src/i18n/locales/en/files.json | frontend/assistant-web/src/locales/en/files.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/chat.json | frontend/assistant-web/src/locales/zh-CN/chat.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/i18n/locales/zh-CN/files.json | frontend/assistant-web/src/locales/zh-CN/files.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
+| packages/web/src/components/concierge/quick-bar/QuickTaskList.tsx | frontend/assistant-web/src/tasks/QuickTaskList.tsx | Keep snapshot order, all states, revision and receipt with public taskId callbacks | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/components/concierge/quick-bar/QuickListParts.tsx | frontend/assistant-web/src/tasks/QuickListParts.tsx | Reuse status notes and optional footer without assuming a pending request | frontend/assistant-web/tests/split-pane.test.ts | MIT |

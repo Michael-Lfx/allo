@@ -1334,5 +1334,21 @@
     "changes": "Only the PA-consumed presentation key.",
     "tests": "frontend/checks/i18n.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/QuickTaskList.tsx",
+    "target": "frontend/assistant-web/src/tasks/QuickTaskList.tsx",
+    "changes": "Keep snapshot order, all states, revision and receipt with public taskId callbacks",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/concierge/quick-bar/QuickListParts.tsx",
+    "target": "frontend/assistant-web/src/tasks/QuickListParts.tsx",
+    "changes": "Reuse status notes and optional footer without assuming a pending request",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
   }
 ]

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Task } from "../assistant-api/task";
 import { useTranslation } from "react-i18next";
+import { QuickTaskList } from "./QuickTaskList";
 import { TaskGlyph } from "./TaskGlyph";
 import { groupTasksForList } from "./tool-tasks";
 
@@ -15,6 +16,11 @@ interface TaskListProps {
 export function TaskList({tasks,selected,open,variant="quick",onOpenAll}:TaskListProps) {
   const {t}=useTranslation();
   const [expanded,setExpanded]=useState(true);
+  if (variant==="quick") return <>
+    <QuickTaskList tasks={tasks} selected={selected} open={open}/>
+    {!!tasks?.length && onOpenAll && <button type="button" data-task-list-open-all className="w-full py-2 text-ui"
+      onClick={onOpenAll}>{t("tasks")}</button>}
+  </>;
   if (!tasks?.length) return (
     <p role="status" className="px-3 py-2 text-ui text-muted-foreground">
       {tasks ? t("empty") : t("unconfirmed")}
@@ -31,9 +37,9 @@ export function TaskList({tasks,selected,open,variant="quick",onOpenAll}:TaskLis
       </span>
     </button>
   </div>;
-  return <>
+  return (
     <div className="task-list" aria-label={t("tasks")}>
-      {variant==="quick" ? tasks.map(row) : groupTasksForList(tasks).map(group=>
+      {groupTasksForList(tasks).map(group=>
         <section className="shrink-0" key={group.key} data-task-list-group={group.key}>
           {group.key==="ended" ? <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}
             className="px-3 py-1 text-aux text-muted-foreground">{t("taskGroups.ended")} ({group.tasks.length})</button>
@@ -41,7 +47,5 @@ export function TaskList({tasks,selected,open,variant="quick",onOpenAll}:TaskLis
           {(group.key!=="ended" || expanded) && group.tasks.map(row)}
         </section>)}
     </div>
-    {variant==="quick" && onOpenAll && <button type="button" data-task-list-open-all className="w-full py-2 text-ui"
-      onClick={onOpenAll}>{t("tasks")}</button>}
-  </>;
+  );
 }

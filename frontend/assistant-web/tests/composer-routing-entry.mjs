@@ -71,7 +71,7 @@ const queue = {
 };
 
 function render() {
-  app.view = { snapshot: { tasks } };
+  app.view = { snapshot: tasks ? { tasks } : undefined };
   // Fixture setters model completed host updates before the next browser action.
   flushSync(() => root.render(
     createElement(ChatComposer, {
@@ -118,7 +118,7 @@ window.setTasks = (next) => {
   render();
 };
 window.mountQuickBar = (extra = {}) => {
-  app.view = { snapshot: { tasks } };
+  app.view = { snapshot: tasks ? { tasks } : undefined };
   quickRoot.render(createElement(ConciergeQuickBar, { app, ...extra }));
 };
 window.unmountQuickBar = () => {

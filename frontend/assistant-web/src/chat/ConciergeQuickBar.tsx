@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  ArrowRight,
   Cpu,
   Folder,
   ListChecks,
@@ -10,6 +9,7 @@ import {
   PopoverTrigger,
 } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
+import { LayerFooter } from "../tasks/QuickListParts";
 import { TaskList } from "../tasks/TaskList";
 
 export type ConciergeQuickBarProps = {
@@ -20,9 +20,6 @@ export type ConciergeQuickBarProps = {
 
 const chip =
   "touch-target inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-8 px-2 text-aux text-muted-foreground outline-none outline-1 outline-transparent transition-colors select-none hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-ring/50 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0";
-
-const footerRow =
-  "touch-row flex h-10 w-full shrink-0 cursor-pointer items-center justify-between border-t border-border-subtle px-3 text-ui text-muted-foreground outline-none outline-1 -outline-offset-1 outline-transparent transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-solid focus-visible:outline-ring/50";
 
 // The desktop contract exposes text availability, not a switchable model.
 export function ConciergeQuickBar({ app, onOpenTask, onOpenTasks }: ConciergeQuickBarProps) {
@@ -71,6 +68,7 @@ export function ConciergeQuickBar({ app, onOpenTask, onOpenTasks }: ConciergeQui
                 type="button"
                 aria-label={t("tasks")}
                 title={t("tasks")}
+                aria-description={tasksNeedYou ? t("states.waiting") : undefined}
                 data-quick-tasks
                 className={chip}
               >
@@ -93,32 +91,36 @@ export function ConciergeQuickBar({ app, onOpenTask, onOpenTasks }: ConciergeQui
               sideOffset={8}
               collisionPadding={12}
               aria-label={t("tasks")}
+              data-quick-layer
+              // Focus goes to the layer, not into its first field, so a phone's
+              // keyboard stays down.
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
                 (event.currentTarget as HTMLElement).focus();
               }}
+              // Focus moved to another entry's layer stays there: brought back here,
+              // it would close that one.
+              onCloseAutoFocus={(event) => {
+                if (document.querySelector("[data-concierge-quick-bar] [data-state=open]")) {
+                  event.preventDefault();
+                }
+              }}
               className="max-h-[min(32rem,var(--radix-popover-content-available-height))] w-88 max-w-[calc(100vw-1.5rem)] gap-0 overflow-hidden rounded-12 p-0 shadow-10"
             >
-              <div className="p-1">
-                <TaskList
-                  tasks={app.view.snapshot?.tasks}
-                  selected={app.targetTask ?? null}
-                  open={openTask}
-                />
-              </div>
+              <TaskList
+                tasks={app.view.snapshot?.tasks}
+                selected={app.targetTask ?? null}
+                open={openTask}
+              />
               {onOpenTasks && (
-                <button
-                  type="button"
-                  data-quick-tasks-all
+                <LayerFooter
                   onClick={() => {
                     setOpen(false);
                     onOpenTasks();
                   }}
-                  className={footerRow}
                 >
                   <span>{t("tasks")}</span>
-                  <ArrowRight aria-hidden className="size-3.5" />
-                </button>
+                </LayerFooter>
               )}
             </PopoverContent>
           </Popover>

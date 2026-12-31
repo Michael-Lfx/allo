@@ -8,6 +8,7 @@
 |---|---|---|
 | P0 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | v3 主计划、基线、源码和依赖清单、扫描工具与任务数量回归 |
 | P1 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | 公共组件、依赖、双主题、双语与 Markdown 配色 |
+| P2 | `feat(frontend): align Rome quick task popover and preserve all PA tasks (#881)` | 快捷任务弹窗、八态图标、全部任务保序与 BP01 回归 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -146,3 +147,22 @@ P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证�
 | 完整回归 | bun run test:migration | migration.log 批次 0–6 和 224 项 DOM 检查通过。此后对正式登录页窄窗修复另跑 check:frontend 和 rome-kit.mjs。保留预览大块提示，不放宽阈值 |
 
 evidence.mjs 在 1440×900、1024×768、360×800 下采集登录、用量、任务、草稿、中断、文件与设置，覆盖双主题、明暗和中英。对照 P0 的 PA-before.png，168 张 PA-after.png 中 166 张逐像素相同。pixels.json 记录初次结果。Slate 浅色 1024 下，中断中文页 14 个像素不同，复拍一致。用量英文页复拍仍有 21 个像素不同，RGB 单通道最大差值 1，保留 PA-repeat.png 供 P6 复核。此处只比较 PA 前后，Rome 与 PA 场景输入不同，未作整页像素一致签收。未验证 WebView2、真实账号或云端调用。
+
+## P2 快捷任务弹窗
+
+基线为 #881 的 9e042e6a4。按 [执行清单](ROME-REBUILD.tsv) 处理 D4 六个源文件和一条 REF。原件在 .scratch/rome-staging/P2/，日志和取证脚本在 .scratch/rome-p2/。非作者复核暂缓，正式入口未验。
+
+| 维度 | 预览证据和差异 |
+|---|---|
+| 源码 | QuickTaskList 和 QuickListParts 新增两条 W09 映射，合计 169 条。TaskGlyph 保留原旋转环，暂停用 CirclePause，未知值回退 Circle。quick-tasks.ts 仅作反例。plain-click.ts 仅核对链接语义 |
+| 结构 | ChatComposer → ConciergeQuickBar → TaskList → QuickTaskList。弹层直接容纳滚动列表，保留 ul/li 和标题、状态两行。PA 使用按钮按 taskId 选择，保留 aria-pressed。分组 CSS 只作用于原面板。空和未确认使用带 status 的 Note，无加载事实时不引入骨架。LayerFooter 仅有回调才渲染 |
+| 视觉 | 对照 P0/quick-tasks 的 Rome.png 和 P2 同场景 PA-before、PA-after。抽查 Ember 浅色英文 360，左右各 12 px，行内间距 12 px，行圆角 8 px，Funnel Sans。原版六行加页脚，PA 八行且无全量页脚，保留版本与待回执，等待色和运行环沿用原版。没有逐像素等同结论 |
+| 交互 | composer-routing.mjs 验八态保序、第七项停止及第八项结束分别只回传原 ID、关闭留稿、红点、焦点、Escape、空和未确认。keyboard.log 另验 Tab 逐行定位、Enter 与空格选中。分组与折叠由 split-pane.mjs 测试入口覆盖。无产品独立面板，G002 保留 |
+| 适配 | .scratch/rome-evidence/P2/ 下 quick-tasks 与 quick-empty 各 24 组，三尺寸、双主题、明暗、中英。after.log 检查八行、无横溢、层焦点和末行命中。empty.log 比对双语空态并确认无页脚。quick-long 在 360×800 八组各 16 行，滚轮前后用 elementFromPoint 检查末行并验 Escape 焦点，见 long-final.log |
+| 业务 | 沿用 PA 快照顺序和全部任务，保留能力与资料库。未引入 Rome 查询、写入、时间估算、分组过滤或六条上限。未修改契约、会话、依赖和锁 |
+
+red.log 记录旧界面没有语义列表及八态行标记的首败，旧 PA 原本就保留八条。green.log 暴露分组 JSX 重复，green2.log 的无快照样本误造了缺 tasks 的快照，修正夹具后 green3.log 通过。W09 登记改用 split-pane.test.ts，保留浏览器实测。migration.log 的 TS7053 暴露状态类型为开放字符串，改用 Map 和中性回退。scan-final.log 为 10 项扫描测试。
+
+P2 复核 #885 仍为 OPEN，头 858a6a521。该候选在桌面分支以 mount(target, ipc) 接入，浏览器保留锁定入口。当前分支只验证受控预览，未移入该 PR。G001 待合入后核实启动主题、会话切换、订阅与正式路由。未测 WebView2、真实登录或云端调用。
+
+完整复跑 bun run test:migration 见 full.log。批次 0–6、224 项 DOM 检查、类型、来源、正式和预览构建通过。单测 222 通过、0 失败，2 项 Rust 联调跳过。保留预览包体及 zod 注释警告。P2 未作正式签收。
