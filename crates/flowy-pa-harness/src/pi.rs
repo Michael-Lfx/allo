@@ -72,7 +72,21 @@ pub(super) fn async_tool(
         call: Handler::Async(call),
     })
 }
+// Keep the provider's original id in the conversation. Only the local
+// execution receives an id scoped to its independent Pi invocation.
+type TurnGuard =
+    Arc<dyn Fn(&str, &str) -> crate::Outcome<String> + Send + Sync>;
+
+pub(super) fn bind_turn(tools: &mut [Arc<dyn AgentTool>], guard: TurnGuard) {
+    for tool in tools {
+        *tool = Arc::new(LocalTool {
+            schema: tool.schema().clone(),
+            call: Handler::Turn(guard.clone(), tool.clone()),
+        });
+    }
+}
 enum Handler {
+    Turn(TurnGuard, Arc<dyn AgentTool>),
     Async(AsyncCall),
     Local(IdentifiedCall),
     Application(Arc<super::Applications>, Arc<super::concierge::Effects>),
@@ -198,6 +212,9 @@ impl AgentTool for LocalTool {
     }
 
     fn prepare_arguments(&self, mut args: Value) -> Result<Value, AgentError> {
+        if let Handler::Turn(_, inner) = &self.call {
+            return inner.prepare_arguments(args);
+        }
         if self.schema.name == "chat_start"
             && let Some(value) = args.get("model")
             && !value
@@ -339,6 +356,11 @@ impl AgentTool for LocalTool {
             return Err(AgentError::Abort);
         }
         match &self.call {
+            Handler::Turn(guard, inner) => {
+                let scoped =
+                    guard(&self.schema.name, id).map_err(AgentError::Tool)?;
+                return inner.execute(&scoped, params, signal, _update).await;
+            }
             Handler::Local(call)
                 if self.schema.name == "read_task_file"
                     || matches!(

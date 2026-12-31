@@ -12,6 +12,7 @@ pub(super) struct TurnDrafts {
     owner: Option<(String, u64)>,
     pub(super) project: crate::projects::Access,
     files: BTreeMap<String, WorkingFile>,
+    rejected_bases: BTreeMap<String, [u8; 32]>,
     attempts: std::collections::HashSet<String>,
     // None is a started copy with no verified receipt. A successful
     // binding allows reads of that same immutable copy, never a re-copy.
@@ -28,7 +29,7 @@ struct WorkingFile {
 enum State {
     Written,
     Inspected,
-    OverwriteRefused,
+    NeedsInspection,
 }
 
 fn check(host: &Inner, t: &Task) -> Outcome<()> {
@@ -139,10 +140,18 @@ impl TurnDrafts {
 
     pub fn remember(&mut self, t: &Task, name: &str, text: &str) {
         self.owner.get_or_insert_with(|| (t.id.clone(), t.revision));
+        let digest = Sha256::digest(text.as_bytes()).into();
+        if self
+            .rejected_bases
+            .get(name)
+            .is_some_and(|old| *old != digest)
+        {
+            self.rejected_bases.remove(name);
+        }
         self.files.insert(
             name.into(),
             WorkingFile {
-                digest: Sha256::digest(text.as_bytes()).into(),
+                digest,
                 state: State::Written,
             },
         );
@@ -194,7 +203,7 @@ impl TurnDrafts {
                 self.files
                     .get_mut(name)
                     .ok_or("missing working file")?
-                    .state = State::OverwriteRefused;
+                    .state = State::NeedsInspection;
                 Self::invalidate(host, t, name)?;
                 return Ok(false);
             }
@@ -236,13 +245,16 @@ impl TurnDrafts {
         t: &Task,
         name: &str,
     ) -> Outcome<String> {
+        if self.rejected_bases.contains_key(name) {
+            return Err("a rejected edit has not been corrected".into());
+        }
         if self
             .files
             .get(name)
-            .is_some_and(|f| f.state == State::OverwriteRefused)
+            .is_some_and(|f| f.state == State::NeedsInspection)
         {
             return Err(
-                "inspect the working file after a refused overwrite".into()
+                "inspect the working file after a rejected change".into()
             );
         }
         self.read(host, t, name)
@@ -301,8 +313,26 @@ impl TurnDrafts {
         if let Some(map) = batch.as_object_mut() {
             map.remove("name");
         }
+        let digest = self.files.get(&name).map_or_else(
+            || Sha256::digest(base.as_bytes()).into(),
+            |file| file.digest,
+        );
         let changed = replace_within_typed(base, &batch, assets::MAX_BYTES);
         check(host, t)?;
+        if let Err(EditError::Recoverable(mismatch)) = &changed {
+            if let Some(file) = self.files.get_mut(&name) {
+                file.state = State::NeedsInspection;
+            }
+            let redundant =
+                matches!(mismatch, super::EditMismatch::NoChange { .. })
+                    && batch["edits"].as_array().is_some_and(|edits| {
+                        edits.iter().all(|e| e["old_string"] == e["new_string"])
+                    });
+            if !redundant {
+                self.rejected_bases.insert(name.clone(), digest);
+            }
+            Self::invalidate(host, t, &name)?;
+        }
         let text = changed?;
         if !assets::valid_text(&text) {
             return Err("invalid corrected document".into());

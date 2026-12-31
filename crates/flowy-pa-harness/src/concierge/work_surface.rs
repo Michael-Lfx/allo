@@ -316,6 +316,11 @@ mod tests {
         let d = run("draft", &a).unwrap();
         assert!(d.get("active").is_none());
         assert_eq!(created.load(Ordering::SeqCst), 0);
+        let first = json!({"field":"state","equals":"done"});
+        let second = json!({"field":"task.id","equals":"42"});
+        a["kind"] = json!("event");
+        a["eventName"] = json!("task.changed");
+        a["filter"] = json!([second, first]);
         a["activate"] = json!(true);
         assert_eq!(run("save", &a).unwrap()["routineId"], "routine-1");
         assert!(run("save", &a).is_err());
@@ -323,6 +328,10 @@ mod tests {
         assert!(run("fresh-id", &a).is_err());
         assert_eq!(created.load(Ordering::SeqCst), 1);
         assert_eq!(shown.load(Ordering::SeqCst), 2);
+        a["filter"] = json!([first, second, first]);
+        assert!(run("reordered", &a).is_err());
+        assert_eq!(shown.load(Ordering::SeqCst), 2);
+        assert_eq!(created.load(Ordering::SeqCst), 1);
         a["args"] = json!({"folder":"other"});
         for id in ["new", "again"] {
             assert_eq!(run(id, &a), Err(UNKNOWN));
@@ -354,6 +363,7 @@ mod tests {
             host: Arc::downgrade(&h.inner),
             child: false,
         };
+        a["filter"] = json!([second, first]);
         assert!(next.run("propose_routine", "retry", &a).is_err());
         assert_eq!(created.load(Ordering::SeqCst), 2);
         h.inner.store().unwrap().active[&t.id].cancel();

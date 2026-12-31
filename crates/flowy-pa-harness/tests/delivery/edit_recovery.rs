@@ -444,100 +444,59 @@ async fn revision_edit_recovers_from_mismatch_without_writing_until_valid_edit()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn edit_recovery_is_bounded_and_stops_on_third_mismatch() {
-    let (_dir, root, trace) = Trace::new("edit-bound-");
-    let log = Arc::clone(&trace);
-    let edit_calls = Arc::new(AtomicUsize::new(0));
-    let turns_after_limit = Arc::new(AtomicUsize::new(0));
-    let calls = Arc::clone(&edit_calls);
-    let extra = Arc::clone(&turns_after_limit);
+async fn mismatches_leave_the_copy_unchanged_until_a_fresh_edit_succeeds() {
     let draft = format!("{MD}\r\n{SENTINEL}\r\n");
-
-    let stream = stream_fn(move |model, ctx, opts| {
-        let input = prompt(ctx);
-        let content = if input.starts_with("<task_events>") {
-            panic!("interrupted work must never reach review");
-        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
-            match last_tool(ctx).map(|r| r.tool_name.as_str()) {
-                None => Content::tool_call(
-                    "create",
-                    "chat_start",
-                    json!({"title": TITLE, "brief": RESEARCH}),
-                ),
-                Some("chat_start") => Content::tool_call(
-                    "ack",
-                    "say",
-                    json!({"text": "已接收 FTS5 调研。"}),
-                ),
-                Some("say") => Content::text("已受理。"),
-                other => panic!("unexpected main step {other:?}"),
-            }
-        } else {
-            match ctx.messages.last() {
-                Some(Message::User(_)) => make_file(None, "fts5.md", &draft),
-                Some(Message::ToolResult(r)) if r.tool_name == "write" => {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    Content::tool_call(
-                        "bad-1",
-                        "edit",
-                        json!({"edits": [{"old_string": "missing-1", "new_string": "x"}]}),
-                    )
-                }
-                Some(Message::ToolResult(r)) if r.tool_name == "edit" => {
-                    assert!(
-                        !r.is_error,
-                        "fatal error must not reach next turn"
-                    );
-                    let receipt: Value = serde_json::from_str(
-                        &Content::text_only(&r.content, ""),
-                    )
-                    .unwrap();
-                    assert_eq!(receipt["applied"], false);
-                    let n = calls.fetch_add(1, Ordering::SeqCst);
-                    if n >= 3 {
-                        extra.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Content::tool_call(
-                        format!("bad-{}", n + 1),
-                        "edit",
-                        json!({"edits": [{"old_string": format!("missing-{}", n + 1), "new_string": "x"}]}),
-                    )
-                }
-                other => panic!("unexpected work state {other:?}"),
-            }
+    let expected = draft.replace(SENTINEL, "verified replacement");
+    let verified = expected.clone();
+    let miss = |n: usize| {
+        Content::tool_call(
+            format!("miss-{n}"),
+            "edit",
+            json!({"edits":[{"old_string":format!("absent-{n}"),"new_string":"unapplied"}]}),
+        )
+    };
+    exercise_single(&expected, move |ctx| {
+        let Some(tool) = last_tool(ctx) else {
+            return make_file(None,"fts5.md",&draft);
         };
-        respond(model, content, Arc::clone(&log), None, opts.signal.clone())
-    });
-
-    let h = open(&root, stream);
-    trace.submit(&h, RESEARCH);
-    let end = trace
-        .wait(&h, "bounded edit interrupted", |s| {
-            s.tasks.len() == 1
-                && matches!(
-                    s.tasks[0].status.as_str(),
-                    "done" | "interrupted" | "unreported" | "incomplete"
-                )
-        })
-        .await;
-    assert_eq!(end.tasks[0].status, "interrupted");
-    assert_eq!(edit_calls.load(Ordering::SeqCst), 3);
-    assert_eq!(turns_after_limit.load(Ordering::SeqCst), 0);
-    assert!(end.tasks[0].staged.is_empty());
-    assert!(end.messages.iter().all(|m| m.assets.is_empty()));
-    let disk = std::fs::read_to_string(work_file(
-        &root,
-        &end.tasks[0].id,
-        1,
-        "fts5.md",
-    ))
-    .unwrap();
-    assert_eq!(disk, format!("{MD}\r\n{SENTINEL}\r\n"));
+        assert!(!tool.is_error);
+        let raw = Content::text_only(&tool.content,"");
+        match tool.tool_call_id.as_str() {
+            "write" => miss(1),
+            id if id.starts_with("miss-") => {
+                let receipt:Value=serde_json::from_str(&raw).unwrap();
+                assert_eq!(receipt["applied"],false);
+                assert_eq!(receipt["error"],"old_string_not_found");
+                assert!(!raw.contains(SENTINEL));
+                Content::tool_call(id.replace("miss-","check-"),"read",json!({"name":"fts5.md"}))
+            }
+            "check-1"|"check-2"|"check-3" => {
+                assert_eq!(raw,draft);
+                match tool.tool_call_id.as_str() {
+                    "check-1"=>miss(2),
+                    "check-2"=>miss(3),
+                    _=>Content::tool_call("correct","edit",json!({"edits":[{"old_string":SENTINEL,"new_string":"verified replacement"}]})),
+                }
+            }
+            "correct" => {
+                assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["corrected"],true);
+                make_file(Some("write"),"fts5.md",&verified)
+            }
+            "show" => {
+                assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["data"]["document"],verified);
+                Content::text(WORK_REPLY)
+            }
+            other => panic!("unexpected work step {other}"),
+        }
+    }).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unapplied_edit_cannot_stage_in_same_batch_or_deliver_without_show() {
-    for same_batch_show in [true, false] {
+async fn unapplied_edit_cannot_publish_an_unchecked_copy_in_this_or_a_later_batch()
+ {
+    for (same_batch_show, later_show) in
+        [(true, false), (false, false), (false, true)]
+    {
         let (_dir, root, trace) = Trace::new("edit-no-false-success-");
         let log = Arc::clone(&trace);
         let draft = format!("{MD}\r\n{SENTINEL}\r\n");
@@ -582,6 +541,13 @@ async fn unapplied_edit_cannot_stage_in_same_batch_or_deliver_without_show() {
                     )],
                     Some("edit") => {
                         assert!(!same_batch_show);
+                        if later_show {
+                            vec![make_file(Some("write"), "fts5.md", &draft)]
+                        } else {
+                            vec![Content::text(WORK_REPLY)]
+                        }
+                    }
+                    Some("execute_action") if later_show => {
                         vec![Content::text(WORK_REPLY)]
                     }
                     other => panic!("unexpected work step {other:?}"),

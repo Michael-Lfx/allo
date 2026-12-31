@@ -380,8 +380,36 @@ mod tests {
         call("react", "u", json!({"emoji":null})).unwrap();
         assert!(!e.responded());
         assert!(h.message_presentation(&key).unwrap().is_none());
-        let card = json!({"ui":{"components":[{"component":"Stat","id":"root","label":"items","value":3}]},"text":"items 3"});
+        let mut first_task = crate::Task::first(&key, "first", "inspect");
+        let mut second_task = crate::Task::first(&key, "second", "inspect");
+        first_task.status = "done".into();
+        second_task.status = "pending_report".into();
+        {
+            let db = h.inner.store().unwrap();
+            db.save(&first_task).unwrap();
+            db.save(&second_task).unwrap();
+        }
+        assert!(call("react", "pending", json!({"emoji":"🤔"})).is_err());
         let first = h.submit("展示另一张").unwrap();
+        let mut revised = second_task.requests[0].clone();
+        revised.parent = first.clone();
+        second_task.requests.push(revised);
+        {
+            let db = h.inner.store().unwrap();
+            db.save(&second_task).unwrap();
+            db.react(&key, &key, Some("🤔")).unwrap();
+            assert!(db.react(&key, &first, Some("🤔")).is_err());
+            first_task.status = "running".into();
+            db.save(&first_task).unwrap();
+            assert!(db.react(&key, &key, Some("🤔")).is_err());
+            first_task.status = "done".into();
+            db.save(&first_task).unwrap();
+        }
+        second_task.status = "done".into();
+        h.inner.store().unwrap().save(&second_task).unwrap();
+        call("react", "settled", json!({"emoji":"🤔"})).unwrap();
+        call("react", "clear", json!({"emoji":null})).unwrap();
+        let card = json!({"ui":{"components":[{"component":"Stat","id":"root","label":"items","value":3}]},"text":"items 3"});
         let mut m = h.inner.store().unwrap().message(&first).unwrap().unwrap();
         h.inner.store().unwrap().start_main(&mut m).unwrap();
         for id in ["stale", "stale", "different"] {

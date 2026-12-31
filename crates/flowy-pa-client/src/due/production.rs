@@ -22,6 +22,50 @@ pub struct WorkspaceWork {
     generation: String,
 }
 
+// A ranking can select and order existing tasks, never supply new content.
+// Legacy scheduled results retain the original ID-only contract.
+fn source_order(
+    operation: &str,
+    body: &str,
+    sources: &[flowy_morning_brief::Source],
+) -> Option<Vec<String>> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct TaskRef {
+        task_id: String,
+    }
+    let mut remaining: std::collections::HashMap<_, _> =
+        sources.iter().map(|s| (s.task_id.as_str(), s)).collect();
+    let ids = if let Ok(ids) = serde_json::from_str::<Vec<String>>(body) {
+        ids
+    } else if !operation.starts_with("manual/") {
+        return None;
+    } else if let Ok(refs) = serde_json::from_str::<Vec<TaskRef>>(body) {
+        if serde_json::from_str::<serde_json::Value>(body).ok()?
+            != serde_json::to_value(&refs).ok()?
+        {
+            return None;
+        }
+        refs.into_iter().map(|r| r.task_id).collect()
+    } else {
+        let ordered =
+            serde_json::from_str::<Vec<flowy_morning_brief::Source>>(body)
+                .ok()?;
+        if serde_json::from_str::<serde_json::Value>(body).ok()?
+            != serde_json::to_value(&ordered).ok()?
+            || ordered.iter().any(|item| {
+                remaining.get(item.task_id.as_str()).copied() != Some(item)
+            })
+        {
+            return None;
+        }
+        ordered.into_iter().map(|item| item.task_id).collect()
+    };
+    (ids.len() == sources.len()
+        && ids.iter().all(|id| remaining.remove(id.as_str()).is_some()))
+    .then_some(ids)
+}
+
 impl WorkspaceWork {
     pub fn bind(harness: &Harness, gateway: Gateway) -> Result<Self, String> {
         gateway.check_owner()?;
@@ -227,7 +271,8 @@ impl WorkspaceWork {
                 }
             }
             AppWorkState::Complete(body) => {
-                let Ok(order) = serde_json::from_str::<Vec<String>>(&body)
+                let Some(order) =
+                    source_order(&request.operation, &body, &input.sources)
                 else {
                     return WorkResult::Failed;
                 };
@@ -269,5 +314,67 @@ impl BriefWork for WorkspaceWork {
 
     async fn lookup(&self, input: WorkInput) -> WorkResult {
         self.execute(input, false)
+    }
+}
+
+#[test]
+fn record_order_rejects_mutated_mixed_repeated_and_incomplete_sources() {
+    use serde_json::json;
+    let a = json!({"taskId":"a","revision":1,"waitId":"wa","prompt":"one"});
+    let b = json!({"taskId":"b","revision":1,"waitId":"wb","prompt":"two"});
+    let sources: Vec<flowy_morning_brief::Source> =
+        serde_json::from_value(json!([a, b])).unwrap();
+    let order = |rows: serde_json::Value| {
+        source_order("manual/call", &rows.to_string(), &sources)
+    };
+    assert_eq!(
+        source_order("daily/alarm/date", &json!([a, b]).to_string(), &sources),
+        None
+    );
+    assert_eq!(
+        source_order(
+            "daily/alarm/date",
+            &json!(["a", "b"]).to_string(),
+            &sources
+        ),
+        Some(vec!["a".into(), "b".into()])
+    );
+    assert_eq!(order(json!([b, a])), Some(vec!["b".into(), "a".into()]));
+    let ids = json!(["b", "a"]);
+    assert_eq!(order(ids.clone()), order(json!([b, a])));
+    assert_eq!(order(json!([{"taskId":"b"},{"taskId":"a"}])), order(ids));
+    assert_eq!(order(json!([{"taskId":"b"},{"taskId":"b"}])), None);
+    assert_eq!(
+        order(json!([{"taskId":"a","revision":2},{"taskId":"b"}])),
+        None
+    );
+    assert_eq!(
+        order(json!([{"taskId":"a","waitId":null},{"taskId":"b"}])),
+        None
+    );
+    assert_eq!(
+        source_order(
+            "daily/alarm/date",
+            r#"[{"taskId":"b"},{"taskId":"a"}]"#,
+            &sources
+        ),
+        None
+    );
+    assert_eq!(order(json!(["a", "a"])), None);
+    assert_eq!(order(json!(["a", "other"])), None);
+    assert_eq!(order(json!([["b"],{"taskId":"a"}])), None);
+    for bad in [json!([a]), json!([b, b]), json!(["a", b])] {
+        assert_eq!(order(bad), None);
+    }
+    for (field, value) in [
+        ("taskId", json!("unknown")),
+        ("revision", json!(2)),
+        ("waitId", json!("other")),
+        ("prompt", json!("substitute")),
+        ("extra", json!(true)),
+    ] {
+        let mut bad = a.clone();
+        bad[field] = value;
+        assert_eq!(order(json!([bad, b])), None);
     }
 }

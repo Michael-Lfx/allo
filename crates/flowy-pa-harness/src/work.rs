@@ -12,13 +12,13 @@ mod draft;
 pub(crate) mod find;
 mod prompt;
 mod question;
-mod todos;
+pub(super) mod todos;
 mod turn;
 use crate::chat::turn::Landing;
 use draft::TurnDrafts;
 use std::sync::{
     Arc, LazyLock, Mutex, Weak,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use tokio_util::sync::CancellationToken;
 use turn::WorkTurn;
@@ -656,7 +656,6 @@ fn tools(
     } else {
         TurnDrafts::for_revision()
     }));
-    let edit_rejections = Arc::new(AtomicUsize::new(0));
     let specs = [
         (
             "TodoWrite",
@@ -727,7 +726,6 @@ fn tools(
             let key = task.id.clone();
             let rev = task.revision;
             let drafts = drafts.clone();
-            let edit_rejections = edit_rejections.clone();
             let required = source
                 .filter(|_| matches!(name, "write" | "edit" | "execute_action"))
                 .cloned();
@@ -775,12 +773,6 @@ fn tools(
                         Err(EditError::Recoverable(mismatch))
                             if name == "edit" =>
                         {
-                            let used = edit_rejections
-                                .fetch_add(1, Ordering::AcqRel)
-                                + 1;
-                            if used > MAX_EDIT_REJECTIONS {
-                                return Err(mismatch.message().into());
-                            }
                             Ok(mismatch.receipt(first_draft || draft.has_copy(&args), has_previous))
                         }
                         Err(error) => Err(error.into_message()),
@@ -852,7 +844,6 @@ fn report_progress(
 }
 
 const EDIT_LIMIT: usize = 64;
-const MAX_EDIT_REJECTIONS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EditMismatch {
@@ -909,7 +900,7 @@ impl EditMismatch {
         };
         let next = match self {
             Self::OldStringNotFound { edit_number } => format!(
-                "Edit #{edit_number} did not match the editing base. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} with a verbatim old_string copied from that text and retry edit{fallback}. Never claim this edit succeeded."
+                "Edit #{edit_number} did not match the editing base. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} with a verbatim old_string copied from that text and retry edit. Never claim this edit succeeded."
             ),
             Self::OldStringNotUnique { edit_number } => format!(
                 "Edit #{edit_number} matched more than once in the editing base. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} by quoting a longer unique verbatim old_string (or set replace_all to true only when every occurrence refers to the same requested change) and retry edit. Never claim this edit succeeded."
@@ -1313,6 +1304,7 @@ fn execute_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[tokio::test]
     async fn detached_work_can_report_card_unavailability_without_user_actions()
@@ -1418,7 +1410,7 @@ mod tests {
     async fn offline_command_reads_only_its_revision_and_revocation_stops_the_runner()
      {
         use rpi_agent::AgentTool;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::Ordering;
         let root = tempfile::tempdir().unwrap();
         let h = isolated(root.path());
         let host = &h.inner;
@@ -2557,6 +2549,13 @@ mod tests {
         assert_eq!(draft.read(host, &a, name).unwrap(), text);
         assert_eq!(assets::read(&host.root, &a.id, 1, name).unwrap(), text);
 
+        // Reading alone is not evidence that a rejected change took effect.
+        assert_eq!(draft.inspect(host, &a, name).unwrap(), text);
+        assert!(draft.source(host, &a, name).is_err());
+        assert!(draft.write(host, &a, name, text).unwrap());
+        assert!(draft.source(host, &a, name).is_err());
+        assert!(host.store().unwrap().task(&a.id).unwrap().staged.is_empty());
+
         // Fatal parameter violations stay fatal even when paired with a missing old_string.
         for fatal in [
             json!({"edits":[{"old_string":"absent","new_string":"x"},{"old_string":"   ","new_string":"y"}]}),
@@ -2669,6 +2668,27 @@ mod tests {
         ));
         assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
         let mut revision = TurnDrafts::for_revision();
+        assert!(matches!(
+            revision.edit(host, &rev, &missing),
+            Err(EditError::Recoverable(_))
+        ));
+        assert!(revision.write(host, &rev, name, text).unwrap());
+        assert_eq!(revision.inspect(host, &rev, name).unwrap(), text);
+        let old_allowed = revision.source(host, &rev, name).is_ok();
+        let m = begin();
+        let mut mixed = TurnDrafts::default();
+        mixed.write(host, &m, name, text).unwrap();
+        let edits = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"SECRET_BODY"},{"old_string":"absent","new_string":"change"}]});
+        assert!(matches!(
+            mixed.edit(host, &m, &edits),
+            Err(EditError::Recoverable(_))
+        ));
+        mixed.inspect(host, &m, name).unwrap();
+        let mixed_allowed = mixed.source(host, &m, name).is_ok();
+        assert!(
+            !old_allowed && !mixed_allowed,
+            "old revision allowed={old_allowed}, mixed allowed={mixed_allowed}"
+        );
         let valid = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"UPDATED"}]});
         execute_inner(host, &key, 2, "edit", &valid, &mut revision).unwrap();
         assert!(matches!(
