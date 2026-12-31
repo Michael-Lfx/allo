@@ -186,3 +186,16 @@ test("LIB01 repeated cursor stops paging without duplicating earlier versions",a
   expect(files.view.cursor).toBeNull();
   expect(files.view.searchFailed).toBe(true);
 });
+
+test("W4 comparing two revisions checks both identities and never replaces the active reader", async () => {
+  const {files,replies}=setup();
+  const a=sample("D4").response.data, b=sample("D3").response.data;
+  replies.pa_asset_open=body=>body.assetId===a.ref.assetId?a:b;
+  await files.open(b.ref);
+  expect(await files.compare(a.ref,b.ref)).toEqual([a.text,b.text]);
+  replies.pa_asset_open=()=>a;
+  await expect(files.compare(a.ref,b.ref)).rejects.toThrow("ASSET_CHANGED");
+  expect(files.view.reading?.revision).toBe("2");
+  files.close();
+  expect(await files.compare(a.ref,b.ref)).toBeUndefined();
+});

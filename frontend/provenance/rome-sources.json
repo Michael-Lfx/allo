@@ -1510,5 +1510,13 @@
     "changes": "Exact PA asset references from loaded messages and current task outputs",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/HistoryPanel.tsx",
+    "target": "frontend/assistant-web/src/library/browser/BrowserPanel.tsx",
+    "changes": "PA library groups and revision comparison using controlled text reads, sync status via stub",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
   }
 ]

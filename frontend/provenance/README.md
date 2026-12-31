@@ -193,3 +193,4 @@
 | packages/web/src/i18n/locales/zh-CN/routines.json | frontend/assistant-web/src/locales/zh-CN/routines.json | PA task snapshot and local schedule draft UI with unavailable writes | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/pages/MemoryPage.tsx | frontend/assistant-web/src/memory/MemoryPage.tsx | PA memory browser, draft sheet and quick layers for read-only permissions | frontend/assistant-web/tests/backend-stubs.test.ts | MIT |
 | packages/web/src/components/concierge/quick-bar/QuickOutputList.tsx | frontend/assistant-web/src/files/outputs/QuickOutputList.tsx | Exact PA asset references from loaded messages and current task outputs | frontend/assistant-web/tests/files.test.ts | MIT |
+| packages/web/src/components/file-browser/HistoryPanel.tsx | frontend/assistant-web/src/library/browser/BrowserPanel.tsx | PA library groups and revision comparison using controlled text reads, sync status via stub | frontend/assistant-web/tests/files.test.ts | MIT |

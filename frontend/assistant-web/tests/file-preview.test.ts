@@ -50,3 +50,16 @@ test("V07 long tables keep column headings visible and the final row readable",(
   expect(html).toContain("row-799");
   expect(html.includes('<thead class="sticky top-0')).toBe(true);
 });
+
+test("W4 Office text fallback never executes markup, formulas, macros or ZIP content",()=>{
+  for(const name of ["report.docx","table.xlsx"]) {
+    const html=read(name,"<script>bad()</script>\n=1+2");
+    expect(html).toContain("data-document-text");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).toContain("=1+2");
+    expect(html).not.toMatch(/<(script|iframe|a)\b/);
+    expect(read(name,"PK\x03\x04binary")).not.toContain("binary");
+  }
+  expect(read("macro.xlsm","hidden-macro")).not.toContain("hidden-macro");
+  expect(read("macro.docm","hidden-macro")).not.toContain("hidden-macro");
+});

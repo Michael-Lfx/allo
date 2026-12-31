@@ -162,16 +162,31 @@ export class FileStore {
     this.latest.delete("preview");
     this.update({reading:undefined,readError:undefined,loading:false});
   }
+  private readAsset(key:string,ref:Asset) {
+    return this.call(key,"pa_asset_open",{parentId:ref.parentId,assetId:ref.assetId});
+  }
+  private verifyAsset(ref:Asset,item:{ref:Asset}) {
+    if (item.ref.parentId!==ref.parentId || item.ref.assetId!==ref.assetId ||
+        item.ref.taskId!==ref.taskId || item.ref.revision!==ref.revision ||
+        item.ref.sha256!==ref.sha256 || item.ref.name!==ref.name || item.ref.mediaType!==ref.mediaType)
+      throw Error("ASSET_CHANGED");
+  }
+  async compare(before:Asset,after:Asset):Promise<[string,string]|undefined> {
+    if (before.taskId!==after.taskId || before.name!==after.name ||
+        BigInt(before.revision)>=BigInt(after.revision)) throw Error("ASSET_CHANGED");
+    const [a,b]=await Promise.all([this.readAsset("compare-before",before),this.readAsset("compare-after",after)]);
+    if (!this.active || !a || !b) return;
+    this.verifyAsset(before,a);
+    this.verifyAsset(after,b);
+    return [a.text,b.text];
+  }
   async open(ref:Asset|{messageId:string;uploadId:string}) {
     this.update({loading:true,reading:undefined,readError:undefined});
     try {
       if ("assetId" in ref) {
-        const item=await this.call("preview","pa_asset_open",{parentId:ref.parentId,assetId:ref.assetId});
+        const item=await this.readAsset("preview",ref);
         if (!item) return;
-        if (item.ref.parentId!==ref.parentId || item.ref.assetId!==ref.assetId ||
-            item.ref.taskId!==ref.taskId || item.ref.revision!==ref.revision ||
-            item.ref.sha256!==ref.sha256 || item.ref.name!==ref.name || item.ref.mediaType!==ref.mediaType)
-          throw Error("ASSET_CHANGED");
+        this.verifyAsset(ref,item);
         this.update({loading:false,reading:{name:ref.name,type:ref.mediaType,revision:ref.revision,text:item.text}});
       } else {
         const item=await this.call("preview","pa_upload_open",{messageId:ref.messageId,uploadId:ref.uploadId});

@@ -3,6 +3,9 @@ import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Button,Input,Search,Spinner,LayoutGrid,ListIcon,SegmentedControl,cn} from "@flowy/design-system";
 import type {SessionController} from "../assistant-api/session";
+import {BrowserPanel} from "./browser/BrowserPanel";
+import type {LibraryItem} from "../assistant-api/decode";
+import {Ellipsis,FolderOpen} from "@flowy/design-system";
 import {FileRow} from "./FileRow";
 
 export function Library({app}:{app:SessionController}) {
@@ -10,6 +13,7 @@ export function Library({app}:{app:SessionController}) {
   const {t}=useTranslation();
   const navigate=useNavigate();
   const view=useSyncExternalStore(files.subscribe,()=>files.view);
+  const [panel,setPanel]=useState<{items:LibraryItem[]; selected?:LibraryItem}>();
   const [layout,setLayout]=useState<"list"|"grid">("list");
   const [split,setSplit]=useState(60);
   const resize=(value:number)=>setSplit(Math.max(35,Math.min(75,Math.round(value))));
@@ -59,6 +63,8 @@ export function Library({app}:{app:SessionController}) {
   return <div className="library mx-auto flex h-full min-h-0 w-full min-w-0 max-w-5xl flex-col p-3 md:p-6">
     <div data-library-layout className="mb-3 flex shrink-0 items-center justify-between gap-2">
       <h1 className="text-section text-foreground">{t("library")}</h1>
+        <Button variant="ghost" size="icon-sm" data-library-browser aria-label={t("files:browser.title")}
+          title={t("files:browser.title")} onClick={()=>setPanel({items:view.items})}><FolderOpen /></Button>
         <SegmentedControl
           size="sm"
           aria-label={t("files:pane.viewLabel")}
@@ -79,6 +85,8 @@ export function Library({app}:{app:SessionController}) {
           ]}
         />
     </div>
+    {panel && <BrowserPanel files={files} items={panel.items} drafts={view.drafts}
+      selected={panel.selected} close={()=>setPanel(undefined)} />}
     <form
       role="search"
       className="mb-3 flex shrink-0 items-center gap-2"
@@ -132,21 +140,25 @@ export function Library({app}:{app:SessionController}) {
       <div data-file-grid={layout==="grid" || undefined}
         className={cn(layout==="grid" && "grid grid-cols-[repeat(auto-fill,minmax(144px,1fr))] content-start gap-1 px-1 py-1")}>
 
-      {view.items.map(({messageId,ref})=>{
+      {view.items.map(item=>{
+        const {messageId,ref}=item;
         const output="assetId" in ref;
         const task=output?app.view.snapshot?.tasks.find(task=>task.taskId===ref.taskId):undefined;
         const key=output?[messageId,ref.parentId,ref.assetId]:[messageId,ref.uploadId];
         return <FileRow grid={layout==="grid"} split={split} key={JSON.stringify(key)}
-          name={ref.name}
+          onMenu={()=>setPanel({items:view.items,selected:item})} name={ref.name}
           revision={output?ref.revision:undefined}
           unavailable={!output && ref.state==="failed"?t("linkedUnavailable"):undefined}
           onSelect={()=>void files.open(output?ref:{messageId,uploadId:ref.uploadId})}
           description={output?[task?.title,ref.taskId].filter(Boolean).join(" · "):t("files.original")}
-          action={<Button variant="ghost" onClick={()=>{
+          action={<>
+            <Button variant="ghost" size="icon-sm" aria-label={t("files:browser.actions")}
+              onClick={()=>setPanel({items:view.items,selected:item})}><Ellipsis /></Button>
+            <Button variant="ghost" onClick={()=>{
             if (!output) return locate(messageId,ref.uploadId);
             cancel();
             show(null,task?.sourceId??messageId);
-          }}>{t(task?"sourceTask":"sourceMessage")}</Button>}
+          }}>{t(task?"sourceTask":"sourceMessage")}</Button></>}
         />;
       })}
       </div>

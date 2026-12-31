@@ -41,12 +41,13 @@ const ROW_CLASS =
   "flex w-full items-center gap-2 rounded-8 px-2 py-1 text-left text-foreground hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 // PA identifies files by the original message and revision. There are no path actions.
-export function FileRow({ grid = false, split = 60, name, revision, onSelect, action, description, unavailable }: {
+export function FileRow({ grid = false, split = 60, name, revision, onSelect, onMenu, action, description, unavailable }: {
   grid?: boolean;
   split?: number;
   name: string;
   revision?: string;
   onSelect: () => void;
+  onMenu?: () => void;
   action: ReactNode;
   description?: string;
   unavailable?: string;
@@ -55,6 +56,7 @@ export function FileRow({ grid = false, split = 60, name, revision, onSelect, ac
   const label = revision ? name + " · v" + revision : name;
   return (
     <section
+      onContextMenu={onMenu && (event => {event.preventDefault(); onMenu();})}
       className={cn("flex w-full select-none items-stretch rounded-8 min-w-0",
         grid ? "flex-col border border-border" : "@min-[36rem]/library:grid @min-[36rem]/library:grid-cols-[var(--file-width)_minmax(0,1fr)_auto]")}
       style={{ WebkitTouchCallout: "none", "--file-width": split+"%" } as React.CSSProperties}

@@ -12,6 +12,22 @@ export function FilePreview({file}:{file:Reading}) {
   const {text,name,type}=file;
   const kind=format(name,type);
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  // v1 carries bounded text only. Never decode embedded archives or infer
+  // document markup from an Office file name or a conflicting HTML MIME.
+  const macro = /^(docm|xlsm|dotm|xltm|xlsb)$/.test(ext) || /macroenabled/i.test(type);
+  const office = /^(docx|xlsx)$/.test(ext) || /officedocument\.(wordprocessingml|spreadsheetml)/i.test(type);
+  if (macro || office) {
+    const readable = !macro && !!text.trim() && !text.startsWith("PK\x03\x04") &&
+      !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text);
+    return (
+      <div className="h-full overflow-auto bg-surface p-4 md:p-6">
+        <p role="status" className="mb-4 text-ui text-muted-foreground">
+          {t(readable ? "files:view.documentText" : "files:view.documentUnavailable")}
+        </p>
+        {readable && <pre data-document-text className="whitespace-pre-wrap wrap-anywhere">{text}</pre>}
+      </div>
+    );
+  }
   if (kind === "md" || kind === "text" || (kind === "unsupported" && codeExtensions.has(ext))) {
     return <TextReader key={name + ":" + file.revision} text={text} markdown={kind === "md"} extension={ext} />;
   }

@@ -1,7 +1,9 @@
 {
   "view": {
     "noRowsToPreview": "No rows to preview.",
-    "copy": "Copy source"
+    "copy": "Copy source",
+    "documentText": "Read-only text preview. Document layout, worksheets and formatting are unavailable.",
+    "documentUnavailable": "This document cannot be previewed safely."
   },
   "pane": {
     "viewLabel": "File layout",
@@ -45,5 +47,38 @@
     "export": "Save as",
     "open": "Open in system",
     "unavailable": "Export and system open are unavailable."
+  },
+  "browser": {
+    "title": "Browse files",
+    "actions": "File actions",
+    "grouped": "Loaded files by task",
+    "originals": "Originals",
+    "history": "Versions",
+    "scope": "Same name and task in loaded results only.",
+    "compare": "Compare versions",
+    "identical": "No text changes",
+    "failedCompare": "Unable to compare these versions.",
+    "limit": "Too much text to compare here.",
+    "sync": "Sync",
+    "offline": "Sync status and remote changes are unavailable.",
+    "idle": "Idle",
+    "syncing": "Syncing",
+    "conflict": "Conflict",
+    "changes": "Changed files",
+    "mkdir": "New folder",
+    "rename": "Rename",
+    "move": "Move",
+    "unavailable": "Folder changes are unavailable.",
+    "uploads": "Uploads",
+    "receiving": "Receiving",
+    "accepted": "Accepted",
+    "cancelled": "Cancelled",
+    "failed": "Failed",
+    "unknown": "Unknown",
+    "close": "Close",
+    "comparing": "Comparing…",
+    "size": "Size",
+    "modified": "Modified",
+    "type": "Type"
   }
 }

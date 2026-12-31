@@ -1,7 +1,9 @@
 {
   "view": {
     "noRowsToPreview": "没有可预览的行。",
-    "copy": "复制源码"
+    "copy": "复制源码",
+    "documentText": "仅显示只读文本，暂不支持文档排版、工作表和格式。",
+    "documentUnavailable": "无法安全预览此文档。"
   },
   "pane": {
     "viewLabel": "文件布局",
@@ -45,5 +47,38 @@
     "export": "另存为",
     "open": "系统打开",
     "unavailable": "暂不支持导出或使用系统应用打开。"
+  },
+  "browser": {
+    "title": "浏览文件",
+    "actions": "文件操作",
+    "grouped": "按任务查看已加载文件",
+    "originals": "原件",
+    "history": "历史版本",
+    "scope": "仅列出已加载结果中同一任务的同名文件。",
+    "compare": "比较版本",
+    "identical": "文本没有变化",
+    "failedCompare": "无法比较这两个版本。",
+    "limit": "文本过长，无法在此比较。",
+    "sync": "同步",
+    "offline": "暂时无法读取同步状态和远端变更。",
+    "idle": "空闲",
+    "syncing": "同步中",
+    "conflict": "冲突",
+    "changes": "变更文件",
+    "mkdir": "新建文件夹",
+    "rename": "重命名",
+    "move": "移动",
+    "unavailable": "暂不支持修改工作文件夹。",
+    "uploads": "上传进度",
+    "receiving": "接收中",
+    "accepted": "已接收",
+    "cancelled": "已取消",
+    "failed": "失败",
+    "unknown": "未知",
+    "close": "关闭",
+    "comparing": "比较中…",
+    "size": "大小",
+    "modified": "修改时间",
+    "type": "类型"
   }
 }
