@@ -109,6 +109,40 @@ fn tool_name(name: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(name));
     format!("sa_{}", &digest[..16])
 }
+
+pub(crate) fn guidance(tools: &[Arc<dyn AgentTool>]) -> String {
+    let mut out = String::new();
+    for role in &ROLES {
+        let name = tool_name(role.name);
+        if !tools.iter().any(|tool| tool.schema().name == name) {
+            continue;
+        }
+        if out.is_empty() {
+            out.push_str("\n\n## Delegation\n\nYou are the main orchestrator for this task. Decide whether to handle the request yourself or delegate to a subagent. Give it a self-contained prompt. Only the tools granted to that role are available.");
+        }
+        let use_for = match role.skills {
+            SkillRole::Assistant => {
+                "Quick tasks, web searches where available, and routine planning only. Ask for a draft, never creation or approval."
+            }
+            SkillRole::Explore => {
+                "Read-only exploration of files and memory. Prefer asking for an overview of relevant skills and actions when tastes or processes matter. Treat findings as reference. You make the final decision."
+            }
+            SkillRole::Coding => {
+                "Delegate building or changing a Flowy app to this role. Do other coding work yourself. Check that the required capabilities are available before promising a build."
+            }
+            _ => continue,
+        };
+        out.push_str(&format!(
+            "\n- {} via \u{60}{name}\u{60}: {use_for}",
+            role.name
+        ));
+    }
+    if !out.is_empty() {
+        out.push_str("\nFor a follow-up, pass that role's earlier sessionId as resumeSessionId within this authorized task. Do not reuse an unrelated session. Verify the result before reporting it.");
+    }
+    out
+}
+
 struct Parent {
     owner: Weak<Inner>,
     key: String,

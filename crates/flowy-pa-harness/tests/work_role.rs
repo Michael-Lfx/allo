@@ -438,29 +438,28 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
 
     assert_common_and_suffix(&doc0.system, DOC_DELIVERY_HEAD);
     assert_common_and_suffix(&chat0.system, CHAT_DELIVERY_HEAD);
-    let ex = [
-        "runnable examples",
-        "stated initial conditions",
-        "in the order shown",
-        "undeclared parameters",
-        "execution",
-        "static checks",
-    ];
-    let ok = |s: &str| ex.iter().all(|c| s.contains(c));
-    assert!(
-        ok(&doc0.system),
-        "doc Work lacks reproducible-example rules"
-    );
-    assert!(!ok(&chat0.system), "chat Work must not get example rules");
-    assert!(
-        turns
-            .iter()
-            .filter(|t| t.session.starts_with("chat/"))
-            .all(|t| !ok(&t.system))
-    );
-    assert!(!ok(
-        "Static checks verify runnable examples in the order shown."
-    ));
+    for clause in [
+        "Verify the final working file against the brief",
+        "Distinguish inspection from execution",
+        "what remains unverified",
+        "Include the returned Markdown",
+        "If you edit the file again",
+    ] {
+        assert!(doc0.system.contains(clause));
+        assert!(!chat0.system.contains(clause));
+        assert!(
+            turns
+                .iter()
+                .filter(|t| t.session.starts_with("chat/"))
+                .all(|t| !t.system.contains(clause))
+        );
+    }
+    for t in [doc0, chat0] {
+        assert!(!t.system.contains("directly runnable examples"));
+        assert!(!t.system.contains("assistant:explore"));
+        assert!(!t.system.contains("resumeSessionId"));
+        assert!(!t.system.contains("read_skill"));
+    }
     let chat_rules = [
         "accurate and concise",
         "to its own source",
@@ -1265,16 +1264,12 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
     let chat2 = find_work(&chat_id, 2);
 
     let no_base_followup = [
-        "before any delivered document or editing base exists",
-        "explicitly bounded scope",
-        "selected materials and earlier requirements",
-        "one clear same-kind item",
-        "preserving all other requirements",
-        "do not invent extra options",
-        "multiple reasonable matches",
+        "Apply the ordered updates to the brief before creating the first file",
+        "Preserve requirements that have not changed",
+        "Clarify material ambiguity",
         "never infer authorization",
-        "unfinished first draft",
     ];
+    assert!(!doc2.system.contains("one clear same-kind item"));
     let has_no_base_followup =
         |s: &str| no_base_followup.iter().all(|clause| s.contains(clause));
     let has_any_no_base_clause =

@@ -441,3 +441,130 @@ async fn main_writes_reads_and_edits_scoped_memory_without_delivering_a_file() {
     assert!(snapshot.messages.iter().all(|m| m.assets.is_empty()));
     assert_eq!(running.gateway.requests(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_orchestration_explains_and_runs_both_writing_roles() {
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("delegation");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let (model, _) = crate::fixture::sample();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream = stream_fn(move |m, c, opts| {
+        let session = opts.session_id.clone().unwrap_or_default();
+        let names = c.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+
+        let sys = c.system_prompt.as_deref().unwrap_or_default();
+        let (id, raw) = match c.messages.last() {
+            Some(Message::ToolResult(r)) => {
+                (r.tool_call_id.as_str(), Content::text_only(&r.content, ""))
+            }
+            _ => ("begin", String::new()),
+        };
+        let delegate = |id: &str, role: &str| {
+            Content::tool_call(
+                id,
+                &format!("sa_{:.16}", format!("{:x}", Sha256::digest(role))),
+                json!({"prompt":"prepare the app spec"}),
+            )
+        };
+        let call = if session.starts_with("chat/") && id == "begin" {
+            Content::tool_call(
+                "start",
+                "chat_start",
+                json!({"title":"app","brief":"Explore a private working document."}),
+            )
+        } else if session.contains("/child/") {
+            match id {
+                "begin" if names.iter().any(|n| n == "edit") => {
+                    Content::tool_call(
+                        "modify",
+                        "edit",
+                        json!({"name":"spec.md","edits":[{"old_string":"start","new_string":"ready"}]}),
+                    )
+                }
+                "begin" => Content::tool_call(
+                    "create",
+                    "write",
+                    json!({"name":"spec.md","content":"# start"}),
+                ),
+                _ => {
+                    tx.send(json!({"type":id,"receipt":raw,"tools":names,"session":session})).unwrap();
+                    Content::text("prepared")
+                }
+            }
+        } else if session.starts_with("work/") {
+            match id {
+                "begin" => {
+                    tx.send(json!({"type":"orchestration","prompt":sys}))
+                        .unwrap();
+                    delegate("draft", "assistant:assistant")
+                }
+                "draft" => delegate("change", "coding:coding"),
+                "change" => Content::tool_call(
+                    "verify",
+                    "read",
+                    json!({"name":"spec.md"}),
+                ),
+                _ => {
+                    tx.send(json!({"type":id,"text":raw})).unwrap();
+                    Content::text("done")
+                }
+            }
+        } else {
+            Content::text("done")
+        };
+        crate::fixture::reply(m, call, None)
+    });
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || {
+            let h = Harness::open(&path, OWNER, model, stream)
+                .map_err(|_| Failure::Unavailable)?;
+            Running::bind(gateway, h)
+        })
+        .unwrap_or_else(|_| panic!("session binding"));
+    running
+        .harness
+        .submit_once(&key(), "Explore a private working document.")
+        .unwrap();
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(6), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+
+    let first = next(&mut rx).await;
+    let prompt = first["prompt"].as_str().unwrap();
+    let created = next(&mut rx).await;
+    let edited = next(&mut rx).await;
+    assert_eq!(created["type"], "create");
+    assert_eq!(edited["type"], "modify");
+    assert_ne!(created["session"], edited["session"]);
+    for event in [&created, &edited] {
+        assert_eq!(
+            serde_json::from_str::<Value>(event["receipt"].as_str().unwrap())
+                .unwrap()["path"],
+            "spec.md"
+        );
+        assert!(
+            !event["tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("execute_action"))
+        );
+    }
+    let last = next(&mut rx).await;
+    assert_eq!(last["type"], "verify");
+    assert!(last["text"].as_str().unwrap().contains("# ready"));
+    for role in ["assistant:assistant", "assistant:explore", "coding:coding"] {
+        assert!(prompt.contains(role), "no delegation guidance for {role}");
+        assert!(prompt.contains(&format!(
+            "sa_{:.16}",
+            format!("{:x}", Sha256::digest(role))
+        )));
+    }
+    assert!(prompt.contains("resumeSessionId"));
+    assert!(!prompt.contains("directly runnable examples"));
+}
