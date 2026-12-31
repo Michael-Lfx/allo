@@ -161,6 +161,19 @@
   "language": {
     "label": "Language"
   },
+  "recentChats": {
+    "searchNoTabResults": "Nothing of this kind found",
+    "searchNoTabResultsDescription": "Other tabs have results. Pick All to see them.",
+    "searchNavigateHint": "Navigate",
+    "searchOpenHint": "Open",
+    "searchCloseHint": "Close",
+    "searchPagesGroup": "Pages",
+    "searchTasksGroup": "Tasks",
+    "searchTabAll": "All",
+    "searchTabsLabel": "Show results of one kind",
+    "searchResultsCount_one": "{{count}} result",
+    "searchResultsCount_other": "{{count}} results"
+  },
   "sidebar": {
     "hideNames": "Hide names",
     "showNames": "Show names",

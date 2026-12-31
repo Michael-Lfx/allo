@@ -29,3 +29,16 @@ test("V09 original selectors without cloud settings writes", () => {
   ).toBe(true);
   expect(source).not.toMatch(/fetchJson|desktopMacPermissions/);
 });
+
+test("P3 reuses the Rome page frame and highlight renderer with local navigation only", () => {
+  for (const [file, start, end] of [
+    ["shell/PageShell.tsx", "export function PageShell", "export function PageHeader"],
+    ["shell/ChatSearchDialog.tsx", "interface MatchRange", "return <>{parts}</>;"],
+  ] as const) {
+    const section = (value: string) => value.split(start)[1].split(end)[0];
+    expect(section(active(file))).toBe(section(upstream(file)));
+  }
+  const nav = active("shell/builtin-nav.ts") + active("shell/app-tile-icon.tsx");
+  expect(nav).not.toMatch(/iconUrl|<img|InstalledAppCard|fetchJson/);
+  expect(active("shell/AppGrid.tsx")).toContain("app.briefPort");
+});

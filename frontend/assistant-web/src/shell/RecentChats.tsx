@@ -53,31 +53,35 @@ export function RecentChats({
             className="min-h-0 flex-1"
             viewportClassName={`px-2 pb-3 ${compactHeader ? "pt-0" : "pt-2"}`}
           >
-            <button
-              type="button"
-              className={LINK_CLASS + " " + (!app.targetTask ? ACTIVE_CLASS : IDLE_CLASS)}
-              onClick={() => {
-                app.selectTask();
-                dismiss?.();
-              }}
-            >
-              {t("chat")}
-            </button>
-            {tasks?.map((task) => (
+            <div className="flex flex-col gap-[var(--row-gap)]">
               <button
                 type="button"
-                key={task.taskId}
-                className={
-                  LINK_CLASS + " " + (app.targetTask === task.taskId ? ACTIVE_CLASS : IDLE_CLASS)
-                }
+                aria-pressed={!app.targetTask}
+                className={LINK_CLASS + " " + (!app.targetTask ? ACTIVE_CLASS : IDLE_CLASS)}
                 onClick={() => {
-                  app.selectTask(task.taskId);
+                  app.selectTask();
                   dismiss?.();
                 }}
               >
-                <span className="truncate">{task.title}</span>
+                {t("chat")}
               </button>
-            ))}
+              {tasks?.map((task) => (
+                <button
+                  type="button"
+                  key={task.taskId}
+                  aria-pressed={app.targetTask === task.taskId}
+                  className={
+                    LINK_CLASS + " " + (app.targetTask === task.taskId ? ACTIVE_CLASS : IDLE_CLASS)
+                  }
+                  onClick={() => {
+                    app.selectTask(task.taskId);
+                    dismiss?.();
+                  }}
+                >
+                  <span className="truncate">{task.title}</span>
+                </button>
+              ))}
+            </div>
             {!tasks && <p role="status" className="px-[var(--row-px)] py-2 text-ui text-muted-foreground">{t("unconfirmed")}</p>}
           </ScrollArea>
         </div>

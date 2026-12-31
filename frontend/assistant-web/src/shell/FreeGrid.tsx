@@ -19,7 +19,7 @@ export function FreeGrid({app}:{app:SessionController}) {
   const compact=isCompactWorkspace({isDesktop:useDesktop(),containerWidth});
   const split=!!task && !compact;
   const {available,chatWidth,min,max}=computePaneMetrics(containerWidth,ratio);
-  const {separatorProps}=usePaneResize({
+  const {separatorProps,resizing}=usePaneResize({
     size:chatWidth,min,max,onResize:size=>setRatio(size/available),onReset:()=>setRatio(DEFAULT_PANE_RATIO),
   });
 
@@ -43,12 +43,17 @@ export function FreeGrid({app}:{app:SessionController}) {
       trigger.current=null;
     }
     previouslyOpen.current=open;
-    if (!open || !compact) return;
-    const frame=requestAnimationFrame(()=>grid.current?.querySelector<HTMLButtonElement>("aside.task-workspace > button")?.focus({preventScroll:true}));
+    // Library navigation owns focus until its message anchor has been revealed.
+    if (!open || !compact || app.anchor) return;
+    const frame=requestAnimationFrame(()=>{
+      const pane=grid.current?.querySelector("aside.task-workspace");
+      if (pane?.contains(document.activeElement)) return;
+      pane?.querySelector<HTMLButtonElement>(":scope > button")?.focus({preventScroll:true});
+    });
     return ()=>cancelAnimationFrame(frame);
   },[open,compact,app]);
 
-  return <div ref={grid} data-fills-viewport className="free-grid" data-open={open}
+  return <div ref={grid} data-fills-viewport className="free-grid relative" data-open={open}
     style={{gridTemplateColumns:split ? chatWidth+"px 1px minmax(0,1fr)" : "minmax(0,1fr)"}}>
     <div ref={main} className="chat-page [&_[data-chat-scroller]]:[overflow-anchor:none]" style={open && compact ? {display:"none"} : undefined}
       onFocusCapture={event=>{
@@ -59,6 +64,7 @@ export function FreeGrid({app}:{app:SessionController}) {
     </div>
     {split && <div {...separatorProps} data-pane-resizer aria-label={t("paneResize")}
       className="relative z-10 cursor-col-resize touch-none bg-border before:absolute before:inset-y-0 before:-inset-x-1 hover:bg-ring focus-visible:bg-ring data-[resizing]:bg-ring"/>}
+    {split && resizing && <div data-pane-drag-shield aria-hidden className="absolute inset-0 z-10 cursor-col-resize select-none"/>}
     {task && <ToolWorkspace task={task} tasks={tasks} app={app} close={()=>app.selectTask()}/>}
   </div>;
 }

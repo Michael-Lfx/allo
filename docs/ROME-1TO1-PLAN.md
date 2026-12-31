@@ -159,6 +159,10 @@ P2 [快捷任务弹窗](ROME-REBUILD.md#p2-快捷任务弹窗)已通过预览与
 
 P2 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome quick task popover and preserve all PA tasks (#881)`。
 
+P3 [外壳与导航](ROME-REBUILD.md#p3-外壳与导航)已通过预览批次 2、4。搜索范围限于 PA 可用页面和现有任务标题，已验证分类、高亮、焦点、抽屉和分栏。正式入口、真机及非作者复核待验。
+
+P3 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome shell, navigation and task search (#881)`。
+
 ## 六、分层测试策略、六维 1:1 验收与工程红线
 
 ### 6.1 测试分层执行（业务测试每批常绿，绝不拖延）

@@ -399,9 +399,13 @@ try {
     const sepBox = await separator.boundingBox();
     const chatBefore = await main.boundingBox();
     await page.mouse.move(sepBox.x + sepBox.width / 2, sepBox.y + sepBox.height / 2);
+    const shield=grid.locator("[data-pane-drag-shield]");
     await page.mouse.down();
+    await shield.waitFor({timeout:2000});
+    assert.equal(await shield.evaluate(el=>getComputedStyle(el).cursor),"col-resize");
     await page.mouse.move(sepBox.x + sepBox.width / 2 + 120, sepBox.y + sepBox.height / 2, { steps: 6 });
     await page.mouse.up();
+    await shield.waitFor({state:"detached"});
     await settle(page);
 
     const chatAfterDrag = await main.boundingBox();

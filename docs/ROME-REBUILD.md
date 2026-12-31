@@ -9,6 +9,7 @@
 | P0 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | v3 主计划、基线、源码和依赖清单、扫描工具与任务数量回归 |
 | P1 | `feat(frontend): prepare Rome migration and align shared UI, dependencies and themes (#881)` | 公共组件、依赖、双主题、双语与 Markdown 配色 |
 | P2 | `feat(frontend): align Rome quick task popover and preserve all PA tasks (#881)` | 快捷任务弹窗、八态图标、全部任务保序与 BP01 回归 |
+| P3 | `feat(frontend): align Rome shell, navigation and task search (#881)` | 外壳与导航、分类搜索、抽屉、分栏与焦点恢复 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -166,3 +167,24 @@ red.log 记录旧界面没有语义列表及八态行标记的首败，旧 PA �
 P2 复核 #885 仍为 OPEN，头 858a6a521。该候选在桌面分支以 mount(target, ipc) 接入，浏览器保留锁定入口。当前分支只验证受控预览，未移入该 PR。G001 待合入后核实启动主题、会话切换、订阅与正式路由。未测 WebView2、真实登录或云端调用。
 
 完整复跑 bun run test:migration 见 full.log。批次 0–6、224 项 DOM 检查、类型、来源、正式和预览构建通过。单测 222 通过、0 失败，2 项 Rust 联调跳过。保留预览包体及 zod 注释警告。P2 未作正式签收。
+
+## P3 外壳与导航
+
+基线为 #881 的 5bd8769cc，P2 标题已写入提交索引和主计划。P3 按[逐文件表](ROME-REBUILD.tsv)处理 14 个目标和 ChatSearchHost 一条 REF。原件在 .scratch/rome-staging/P3/，脚本和日志在 .scratch/rome-p3/。非作者复核暂缓。
+
+| 维度 | 范围与可复验差异 |
+|---|---|
+| 源码 | W09 新增 PageShell、builtin-nav 和 app-tile-icon，合计 172 条。PageShell 从 FlowyShellLayout 的账号概览消费，复用设计系统 PageTitle。FreePage 仅核对。ChatListEdge 仅相对导入不同，sidebar-shared 从 LINK_CLASS 起一致，use-chat-peek 全文一致，use-swipe-sidebar 保留 PA 的事件路径防护 |
+| 结构 | AppGrid 控制四项现有路由及可见性，内置图标和标题元数据供搜索共用。图标只保留本地组件，搜索尺寸与选中色取 ChatSearchDialog 的 SearchPageIcon。RecentChats 使用主聊和快照任务。账号菜单只展示现有资料、设置和退出。FreeGrid 保持单 main 和原分栏，拖动时按 Rome 子窗口遮罩加透明覆盖层 |
+| 视觉 | 对照 P0 的 main-chat 和 search 参考与 P3 同名场景。抽查 Ember 浅色英文 360 搜索层，左右各 16 px，顶部 80 px，搜索行高 56 px。Rome 的最近会话、项目及时间字段不在 PA 搜索范围，PA 展示有权访问的页面和任务，保留路径或类型。未作整页像素一致签收 |
+| 交互 | Ctrl+K 和 Esc 关窗还焦、清空再次打开的查询、页面与任务分类、标记原文、跨分类空态提示、回车按原 ID 打开。手机搜索先关闭弹窗，再按导航收起抽屉。peek.log 核对桌面悬停及贴边展开、离开收起，正文未横移。drag.log 验拖拽遮罩释放和窄窗返回 |
+| 适配 | .scratch/rome-evidence/P3/ 含 main-chat、search、match、empty、other-tab、profile、drawer、peek、phone-tasks、drag。三尺寸、双主题、明暗、中英均用本地隔离预览。drawer 只在 360 采集。peek、phone-tasks、drag 为专项尺寸，详见各脚本 |
+| 业务 | 保留原 PA 字面匹配和会话授权。高亮只对已命中的标题应用。未接入上游网络、外链图标、动态应用或会话写入。BP10 对比反复开关搜索前后的宿主命令数，旅程另验写入 ID 与订阅数。保留 G001 和 G002，真实会话及独立面板未验 |
+
+### P3 首败与复跑
+
+- before.log 中 24 组关闭后均未回到主聊输入框。red.log 缺页面和任务分组，drag-red.log 缺拖拽遮罩。run.log 提示共享 Dialog 必须与归档一致，撤回类型扩展，改在搜索组件管理还焦，未放宽检查。run2.log 为首轮批次 2、4 通过记录。
+- tabs-red.log 缺分类控件。empty-red.log 中其他分类有结果时仍展示全局空状态。保留 PA 的页面与任务范围，接入分类数量、原版局部空态和桌面按键提示。
+- final.log 中 360 窗口资料库跳转 task-file 的焦点等待超时。FreeGrid 在存在消息定位或任务栏内已有焦点时跳过默认返回按钮聚焦，不改原件选择与加载。verified.log 同输入复验。scan.log 为 10 项扫描测试。
+
+最终执行 bun run test:migration 2 4，verified.log 的两个批次和 224 项 DOM 检查通过。223 项单测通过、0 失败、2 项 Rust 联调跳过。类型、来源、正式构建、预览构建通过，保留预览大块和 zod 注释提示。journey-repeat.log 再验 1280 和 360 原件定位通过。verify.log 的 24 组搜索关闭均恢复输入焦点，检查 12 项初始结果、2 处匹配、无匹配、其他分类命中及外部请求。共 80 张 PA-before 和 155 张 PA-after，含 3 张专项截图。未验真实滑动手势、WebView2、正式登录和云端调用。

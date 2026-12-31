@@ -8,6 +8,7 @@ import { FileView } from "../files/FileView";
 import { ProjectDashboard } from "../usage-dashboard/ProjectDashboard";
 import { Library } from "../library/Library";
 import { RomeShellLayout } from "./RomeShellLayout";
+import { PageShell, PageHeader, PageBody } from "./PageShell";
 import { FreeGrid } from "./FreeGrid";
 import { SettingsDialog } from "./SettingsDialog";
 
@@ -67,12 +68,15 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
         <FileContext.Provider value={app}>
         {files && <FileView files={files}/>}
         <Routes>
-          <Route path="/" element={workspace?<FreeGrid app={app}/>:<article>
-            <h1>{session.profile.displayName}</h1>
-            <p>{t("accountOnly")}</p>
-            <h2>{t("tasks")}</h2>
-            <p>{app.view.snapshot?.tasks.length===0?t("empty"):t("unconfirmed")}</p>
-          </article>}/>
+          <Route path="/" element={workspace?<FreeGrid app={app}/>:<PageShell>
+            <PageBody>
+              <PageHeader title={session.profile.displayName} description={t("accountOnly")}/>
+              <section>
+                <h2>{t("tasks")}</h2>
+                <p className="text-muted-foreground">{app.view.snapshot?.tasks.length===0?t("empty"):t("unconfirmed")}</p>
+              </section>
+            </PageBody>
+          </PageShell>}/>
           {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
           <Route path="/settings/*" element={<SettingsDialog app={app}/>}/>

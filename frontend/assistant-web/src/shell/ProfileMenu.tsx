@@ -51,6 +51,7 @@ export function ProfileMenu({ app, labelled }: { app: SessionController; labelle
       data-profile-trigger
       type="button"
       aria-label={t("profile.menuLabel")}
+      title={title ?? t("profile.menuLabel")}
       className="rounded-full outline-1 outline-offset-0 outline-transparent transition hover:opacity-80 focus-visible:outline-solid focus-visible:outline-ring/50 flex min-h-[var(--control-min-h)] min-w-[var(--control-min-h)] items-center justify-center"
     >
       {avatar}
@@ -61,11 +62,16 @@ export function ProfileMenu({ app, labelled }: { app: SessionController; labelle
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" className="w-56">
-          <DropdownMenuLabel className="flex flex-col gap-1">
-            <span className="truncate text-ui text-foreground">{title}</span>
-            {subtitle ? <span className="truncate text-aux">{subtitle}</span> : null}
-          </DropdownMenuLabel>
-          <DropdownMenuSeparator />
+          {/* The wide trigger already shows the name. */}
+          {(title || subtitle) && (!labelled || subtitle) ? (
+            <>
+              <DropdownMenuLabel className="flex flex-col gap-1">
+                <span className="truncate text-ui text-foreground">{title}</span>
+                {subtitle ? <span className="truncate text-aux">{subtitle}</span> : null}
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           <DropdownMenuItem onSelect={() => navigate("/settings")}>
             <Settings aria-hidden />
             {t("nav.settings")}

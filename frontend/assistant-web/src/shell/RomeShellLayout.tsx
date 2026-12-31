@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, Menu as HamburgerMenuIcon, PanelLeftClose, PanelLeftOpen, ChevronsLeft, ChevronsRight, IconButton, ScrollArea, Separator } from "@flowy/design-system";
+import { ChevronLeft, HamburgerMenuIcon, PanelLeftClose, PanelLeftOpen, ChevronsLeft, ChevronsRight, IconButton, ScrollArea, Separator } from "@flowy/design-system";
 import { MobileBackdrop } from "../components/ui/mobile-backdrop";
 import { RomeLogo } from "../components/logo";
 import { SlotOutlet, SlotProvider } from "../components/slot";
@@ -140,14 +140,9 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     if (drag && !drag.moved) setRailNamesPersisted(!railNames);
   };
 
+  // A search result can select a task without changing the current path.
   useEffect(() => {
     setSidebarOpen(false);
-  }, [location.pathname]);
-
-  // Any navigation closes the phone chat list: picking a chat, New chat, or
-  // New chat in a folder all land somewhere, even New chat on `/chat` itself,
-  // which changes the location's key.
-  useEffect(() => {
     setChatListOpen(false);
   }, [location.key]);
   useEffect(() => {
@@ -164,7 +159,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
         event.preventDefault();
         toggleCollapsed();
       }
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]')) {
         setSidebarOpen(false);
         setChatListOpen(false);
       }
@@ -353,6 +348,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
         {!hideSidebar ? (
           <aside
             ref={sidebarRef}
+            inert={!isDesktop && !sidebarOpen}
             className={`fixed inset-y-0 left-0 z-40 flex shrink-0 bg-background after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-border pb-safe pt-safe transition-[translate] duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:h-[var(--rome-viewport-height)] md:translate-x-0 md:pb-0 md:pt-0 ${
               sidebarOpen ? "translate-x-0" : "-translate-x-full"
             }`}

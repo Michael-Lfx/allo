@@ -1350,5 +1350,29 @@
     "changes": "Reuse status notes and optional footer without assuming a pending request",
     "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/builtin-nav.ts",
+    "target": "frontend/assistant-web/src/shell/builtin-nav.ts",
+    "changes": "PA navigation metadata only, paths and visibility stay in AppGrid",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/app-tile-icon.tsx",
+    "target": "frontend/assistant-web/src/shell/app-tile-icon.tsx",
+    "changes": "Local built-in glyphs with compact SearchPageIcon styling from ChatSearchDialog, no image URLs",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/shell/PageShell.tsx",
+    "target": "frontend/assistant-web/src/shell/PageShell.tsx",
+    "changes": "Shared page frame and header for the account overview",
+    "tests": "frontend/checks/rome-shell.test.ts",
+    "license": "MIT"
   }
 ]

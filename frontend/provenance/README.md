@@ -173,3 +173,6 @@
 | packages/web/src/i18n/locales/zh-CN/files.json | frontend/assistant-web/src/locales/zh-CN/files.json | Only the PA-consumed presentation key. | frontend/checks/i18n.test.ts | MIT |
 | packages/web/src/components/concierge/quick-bar/QuickTaskList.tsx | frontend/assistant-web/src/tasks/QuickTaskList.tsx | Keep snapshot order, all states, revision and receipt with public taskId callbacks | frontend/assistant-web/tests/split-pane.test.ts | MIT |
 | packages/web/src/components/concierge/quick-bar/QuickListParts.tsx | frontend/assistant-web/src/tasks/QuickListParts.tsx | Reuse status notes and optional footer without assuming a pending request | frontend/assistant-web/tests/split-pane.test.ts | MIT |
+| packages/web/src/shell/builtin-nav.ts | frontend/assistant-web/src/shell/builtin-nav.ts | PA navigation metadata only, paths and visibility stay in AppGrid | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/components/app-tile-icon.tsx | frontend/assistant-web/src/shell/app-tile-icon.tsx | Local built-in glyphs with compact SearchPageIcon styling from ChatSearchDialog, no image URLs | frontend/checks/rome-shell.test.ts | MIT |
+| packages/web/src/shell/PageShell.tsx | frontend/assistant-web/src/shell/PageShell.tsx | Shared page frame and header for the account overview | frontend/checks/rome-shell.test.ts | MIT |

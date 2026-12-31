@@ -45,3 +45,4 @@ export {
 export { HamburgerMenuIcon, ChatBubbleIcon, Pencil2Icon, GearIcon } from "@radix-ui/react-icons";
 export { toast } from "sonner";
 export { Toaster } from "./components/sonner";
+export { PageTitle } from "./components/page";
