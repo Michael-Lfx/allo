@@ -1,5 +1,12 @@
 {
   "view": {
     "noRowsToPreview": "没有可预览的行。"
+  },
+  "pane": {
+    "viewLabel": "文件布局",
+    "listView": "列表",
+    "gridView": "网格",
+    "file": "文件",
+    "source": "来源"
   }
 }

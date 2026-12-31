@@ -72,10 +72,16 @@ try {
   await library.getByRole("button",{name:"重新读取消息"}).click();
   const chipFor=ref=>library.getByRole("button",{name:ref.name+" · v"+ref.revision,exact:true});
   await chipFor(versions[1].ref).waitFor();
+  const layout = library.locator("[data-library-layout]");
+  assert.equal(await layout.count(), 1, "library view switch");
+  await layout.getByRole("radio").nth(1).click();
+  assert.equal(await library.locator("[data-file-grid] section").count(), 2);
+  assert.equal(opened.length, 0, "switching layout does not read a file");
   async function read(chip,{ref,text}) {
     await chip.focus();
     await page.keyboard.press("Enter");
     const dialog=page.getByRole("dialog",{name:ref.name,exact:true});
+    assert.equal(await dialog.locator("[data-file-detail]").count(), 1);
     await dialog.getByText(text,{exact:true}).waitFor();
     await dialog.getByText("v"+ref.revision,{exact:true}).waitFor();
     if(ref.revision==="1") await page.keyboard.press("Escape");
@@ -84,6 +90,19 @@ try {
     returned.push(await chip.evaluate(node=>document.activeElement===node));
   }
   for(const version of versions)await read(chipFor(version.ref),version);
+  await layout.getByRole("radio").first().click();
+  const splitter = library.getByRole("separator");
+  const before = Number(await splitter.getAttribute("aria-valuenow"));
+  await splitter.press("ArrowRight");
+  assert.ok(Number(await splitter.getAttribute("aria-valuenow")) > before);
+  const handle = await splitter.boundingBox();
+  const centerX = handle.x + handle.width/2, centerY = handle.y + handle.height/2;
+  await page.mouse.move(centerX,centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX-100,centerY,{steps:5});
+  await page.mouse.up();
+  assert.ok(Number(await splitter.getAttribute("aria-valuenow")) < before);
+  assert.equal(opened.length, versions.length, "resizing must not read files");
   const old=chipFor(versions[1].ref);
   for(const [failure,label] of [["missing","未找到文件"],["offline","暂时无法读取文件"]]){
     failOpen=failure;

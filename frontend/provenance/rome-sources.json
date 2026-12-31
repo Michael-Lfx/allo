@@ -763,7 +763,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/free/ToolWorkspace.tsx",
     "target": "frontend/assistant-web/src/tasks/ToolWorkspace.tsx",
-    "changes": "Responsive workspace by taskId",
+    "changes": "Responsive workspace by taskId Keep open task panels mounted with inactive tabs hidden and inert.",
     "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
   },
@@ -779,7 +779,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/FileView.tsx",
     "target": "frontend/assistant-web/src/files/FileView.tsx",
-    "changes": "Remove path operations and editor. Show exact revision or scoped error.",
+    "changes": "Remove path operations and editor. Show exact revision or scoped error. Use FileDetail inside existing dialog.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -787,7 +787,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/FileChip.tsx",
     "target": "frontend/assistant-web/src/files/FileChip.tsx",
-    "changes": "Open controlled IDs only.",
+    "changes": "Open controlled IDs only. Keep versioned button and remove download fallback.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -803,7 +803,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/outputs/OutputsPanel.tsx",
     "target": "frontend/assistant-web/src/files/OutputsPanel.tsx",
-    "changes": "Bind reports and latest actions to distinct public references.",
+    "changes": "Bind reports and latest actions to distinct public references. Use PA TaskLink on source matches.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -1179,7 +1179,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/files-pane.tsx",
     "target": "frontend/assistant-web/src/library/FileRow.tsx",
-    "changes": "Use PA exact version reference and source jump without path actions",
+    "changes": "Use PA exact version reference and source jump without path actions Grid cards retain PA source actions, revision labels and unavailable state.",
     "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
   },
@@ -1227,7 +1227,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/files-pane.tsx",
     "target": "frontend/assistant-web/src/library/Library.tsx",
-    "changes": "Adapt search, scroll area and empty states to PA library",
+    "changes": "Adapt search, scroll area and empty states to PA library Add segmented list/grid views and a resizable source column.",
     "tests": "frontend/assistant-web/tests/file-preview.test.ts",
     "license": "MIT"
   },
@@ -1413,6 +1413,30 @@
     "target": "frontend/assistant-web/src/chat/ChatNotice.tsx",
     "changes": "Use the PA alert role for a failed history read and retain manual retry.",
     "tests": "frontend/assistant-web/tests/chat-bubbles.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-detail.tsx",
+    "target": "frontend/assistant-web/src/files/file-detail.tsx",
+    "changes": "Use PA title, exact revision and existing close action only.",
+    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/HorizontalScrollRail.tsx",
+    "target": "frontend/assistant-web/src/tasks/HorizontalScrollRail.tsx",
+    "changes": "Keep wheel and fade mask for the tab strip with existing tab semantics.",
+    "tests": "frontend/assistant-web/tests/split-pane.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/task-link/TaskLink.tsx",
+    "target": "frontend/assistant-web/src/tasks/TaskLink.tsx",
+    "changes": "Button for a snapshot source match only, preserve selectTask.",
+    "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   }
 ]

@@ -39,7 +39,7 @@ export { Command, CommandInput, CommandList, CommandItem, CommandEmpty, CommandG
 export {
   AlertCircle, ArrowDown, ArrowLeft, ChevronDown, ChevronRight, Circle, CircleAlert,
   CircleCheck, CircleHelp, CirclePause, CircleSlash, CircleStop, CircleX, Clock,
-  FileCode2, Info, LayoutGrid, ListTodo, Lock, MessageSquare, PanelRightClose,
+  FileCode2, Info, LayoutGrid, List as ListIcon, ListTodo, Lock, MessageSquare, PanelRightClose,
   PanelRightOpen, SearchX, TriangleAlert, type LucideIcon,
 } from "lucide-react";
 export { HamburgerMenuIcon, ChatBubbleIcon, Pencil2Icon, GearIcon } from "@radix-ui/react-icons";

@@ -167,6 +167,10 @@ P4 [主聊与输入体系](ROME-REBUILD.md#p4-主聊与输入体系)完成预览
 
 P4 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome main chat, composer and uploads (#881)`。
 
+P5 [文件、成果、资料库与任务工作区](ROME-REBUILD.md#p5-文件成果资料库与任务工作区)完成预览迁移。保留精确版本、审批绑定与任务保活。G003 仅核对。
+
+P5 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome file views, library and task workspace (#881)`。
+
 ## 六、分层测试策略、六维 1:1 验收与工程红线
 
 ### 6.1 测试分层执行（业务测试每批常绿，绝不拖延）

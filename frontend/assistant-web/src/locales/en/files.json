@@ -1,5 +1,12 @@
 {
   "view": {
     "noRowsToPreview": "No rows to preview."
+  },
+  "pane": {
+    "viewLabel": "File layout",
+    "listView": "List",
+    "gridView": "Grid",
+    "file": "File",
+    "source": "Source"
   }
 }

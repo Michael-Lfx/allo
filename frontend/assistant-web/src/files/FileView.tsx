@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Dialog, DialogTitle, DialogDescription } from "@flowy/design-system";
 import type { FileStore } from "../assistant-api/files";
+import { FileDetail, FileDetailHeader } from "./file-detail";
 import { FilePreview } from "./FilePreview";
 
 export function FileView({files}:{files:FileStore}) {
@@ -22,11 +23,17 @@ export function FileView({files}:{files:FileStore}) {
   const title=reading?.name??t("files.preview");
   const close=()=>files.dismiss();
   return <Dialog open onClose={close} ariaLabel={title} className="preferences-dialog file-view">
-    <DialogTitle>{title}</DialogTitle>
-    <DialogDescription>{reading?.revision?"v"+reading.revision:t("files.preview")}</DialogDescription>
-    {loading && <p role="status">{t("files.loading")}</p>}
-    {readError && <p role="alert">{t("files."+readError)}</p>}
-    {reading && <div className="file-body"><FilePreview file={reading}/></div>}
-    <Button onClick={close}>{t("files.close")}</Button>
+    <FileDetail header={
+      <FileDetailHeader
+        title={<DialogTitle className="truncate">{title}</DialogTitle>}
+        titleHint={title}
+        subtitle={<DialogDescription>{reading?.revision ? "v"+reading.revision : t("files.preview")}</DialogDescription>}
+        controls={<Button onClick={close}>{t("files.close")}</Button>}
+      />
+    }>
+      {loading && <p role="status">{t("files.loading")}</p>}
+      {readError && <p role="alert">{t("files."+readError)}</p>}
+      {reading && <div className="file-body"><FilePreview file={reading}/></div>}
+    </FileDetail>
   </Dialog>;
 }

@@ -11,6 +11,7 @@
 | P2 | `feat(frontend): align Rome quick task popover and preserve all PA tasks (#881)` | 快捷任务弹窗、八态图标、全部任务保序与 BP01 回归 |
 | P3 | `feat(frontend): align Rome shell, navigation and task search (#881)` | 外壳与导航、分类搜索、抽屉、分栏与焦点恢复 |
 | P4 | `feat(frontend): align Rome main chat, composer and uploads (#881)` | 主聊气泡、组字保护、附件进度与滚动锚点 |
+| P5 | `feat(frontend): align Rome file views, library and task workspace (#881)` | 文件详情、资料库分栏与网格、任务关联和标签保活 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -210,3 +211,15 @@ P2 复核 #885 仍为 OPEN，头 858a6a521。该候选在桌面分支以 mount(t
 - #885 查询时仍为 OPEN，目标 main-latest，头部 858a6a521。本分支 main.tsx 仍显示登录入口，隔离预览使用 mount.tsx。未验正式工作区、WebView2、真实输入法、原生拖放和云端调用。非作者复核暂缓。G004 不从 waitId 或 sourceId 推断消息级待处理卡。
 
 final.log 记录 bun run test:migration 0–6 全量通过，224 项单测通过、两项 Rust 联调跳过，DOM 224 项。scan.log 记录 10 项扫描通过。48 张改造前截图和 168 张改造后截图以本地隔离数据生成，复跑见 after-verified.log、messages-final.log 和 remount.log。
+
+## P5 文件、成果、资料库与任务工作区
+
+基线为 P3 提交 77004ba0b，P4–P6 按阶段分别提交。逐文件差异、消费者和用例见 [源码表](ROME-REBUILD.tsv) 的 16 个 P5 起点及 1 条局部引用。
+
+| 子批 | 实际改动和范围 | 验证 |
+|---|---|---|
+| P5.1 文件和预览 | FileChip 保持原件与版本引用。FileDetail 接入现有 FileView 弹窗，头部与正文分开。保留只读静态阅读器和 CSP，未引入编辑、下载或外部导航 | files.test.ts 的 AT02 使用 UTF-8 字节验证 2 MiB 及多一字节拒绝。FS01 验脚本、事件、刷新和外链清理。file-preview.test.ts 验文本、表格和独立按钮 |
+| P5.2 成果和版本 | OutputsPanel 仍按消息绑定原件、历史成果和最新成果。TaskLink 使用匹配 sourceId 的任务及原 selectTask。G003 无聚合接口，排除 QuickOutputList | journey.mjs 验原输入键、读取次数、旧版本与切号。library-preview.mjs 交替打开 v2、v1 并核对内容与回焦 |
+| P5.3 资料库 | 文件与来源两栏支持指针和方向键调整，范围 35%–75%。小于 36rem 的容器隐藏来源说明，保留来源按钮。网格沿用同一组精确打开回调 | library-preview.mjs 验切换不触发读取、网格条目、分隔条、搜索和空态。详情继续使用 PA 弹窗 |
+| P5.4 任务与审批 | 保留 PA 卡片、授权、修订和受理摘要。逐任务绑定等待项，不把受理视为执行成功 | task-cards.test.ts 验八态，task-cards.mjs 验 q1 受理后只读、重挂、q2 新审批与 q3 补充 |
+| P5.5 工作区 | HorizontalScrollRail 包裹标签，继续用 fitTabs。按打开的任务 ID 保活面板，非当前面板隐藏且不可交互，关闭后释放 | split-pane.mjs 验 1280、767、360 下的切换、调整、节点保留、主聊滚动和焦点 |

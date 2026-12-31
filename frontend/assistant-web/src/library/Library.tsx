@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,useSyncExternalStore} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
-import {Button,Input,Search,Spinner} from "@flowy/design-system";
+import {Button,Input,Search,Spinner,LayoutGrid,ListIcon,SegmentedControl,cn} from "@flowy/design-system";
 import type {SessionController} from "../assistant-api/session";
 import {FileRow} from "./FileRow";
 
@@ -10,6 +10,9 @@ export function Library({app}:{app:SessionController}) {
   const {t}=useTranslation();
   const navigate=useNavigate();
   const view=useSyncExternalStore(files.subscribe,()=>files.view);
+  const [layout,setLayout]=useState<"list"|"grid">("list");
+  const [split,setSplit]=useState(60);
+  const resize=(value:number)=>setSplit(Math.max(35,Math.min(75,Math.round(value))));
   const [query,set]=useState(view.query);
   const lookup=useRef<{abort:AbortController;search:ReturnType<SessionController["locateUpload"]>;
     messageId:string;uploadId:string} | undefined>(undefined);
@@ -54,7 +57,28 @@ export function Library({app}:{app:SessionController}) {
     }
   }
   return <div className="library mx-auto flex h-full min-h-0 w-full min-w-0 max-w-5xl flex-col p-3 md:p-6">
-    <h1 className="mb-3 shrink-0 text-section text-foreground">{t("library")}</h1>
+    <div data-library-layout className="mb-3 flex shrink-0 items-center justify-between gap-2">
+      <h1 className="text-section text-foreground">{t("library")}</h1>
+        <SegmentedControl
+          size="sm"
+          aria-label={t("files:pane.viewLabel")}
+          value={layout}
+          onValueChange={(next: string) => setLayout(next as "list" | "grid")}
+          className="shrink-0"
+          options={[
+            {
+              value: "list",
+              icon: <ListIcon strokeWidth={1.6} />,
+              label: <span className="sr-only">{t("files:pane.listView")}</span>,
+            },
+            {
+              value: "grid",
+              icon: <LayoutGrid strokeWidth={1.6} />,
+              label: <span className="sr-only">{t("files:pane.gridView")}</span>,
+            },
+          ]}
+        />
+    </div>
     <form
       role="search"
       className="mb-3 flex shrink-0 items-center gap-2"
@@ -83,12 +107,36 @@ export function Library({app}:{app:SessionController}) {
       {status==="missing" && t("missingSource")}
       {status==="error" && <Button onClick={()=>lookup.current && locate(lookup.current.messageId,lookup.current.uploadId)}>{t("retryRead")}</Button>}
     </div>}
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto" aria-busy={!!view.searching}>
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto @container/library" aria-busy={!!view.searching}>
+      {layout==="list" && view.items.length>0 && (
+        <div className="sticky top-0 z-10 hidden items-center border-b border-border bg-surface text-aux text-muted-foreground @min-[36rem]/library:flex">
+          <span className="px-2" style={{width:split+"%"}}>{t("files:pane.file")}</span>
+          <div role="separator" aria-orientation="vertical" tabIndex={0}
+            aria-label={t("files:pane.file")} aria-valuemin={35} aria-valuemax={75} aria-valuenow={split}
+            className="relative z-10 h-8 w-3 -mx-1.5 cursor-col-resize touch-none bg-linear-to-r from-transparent via-border to-transparent hover:via-ring focus-visible:outline-ring"
+            onPointerDown={event=>event.currentTarget.setPointerCapture(event.pointerId)}
+            onPointerMove={event=>{
+              if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+              const box=event.currentTarget.parentElement!.getBoundingClientRect();
+              resize(100*(event.clientX-box.left)/box.width);
+            }}
+            onKeyDown={event=>{
+              if (event.key!=="ArrowLeft" && event.key!=="ArrowRight") return;
+              event.preventDefault();
+              resize(split+(event.key==="ArrowRight"?5:-5));
+            }}
+          />
+          <span className="px-2">{t("files:pane.source")}</span>
+        </div>
+      )}
+      <div data-file-grid={layout==="grid" || undefined}
+        className={cn(layout==="grid" && "grid grid-cols-[repeat(auto-fill,minmax(144px,1fr))] content-start gap-1 px-1 py-1")}>
+
       {view.items.map(({messageId,ref})=>{
         const output="assetId" in ref;
         const task=output?app.view.snapshot?.tasks.find(task=>task.taskId===ref.taskId):undefined;
         const key=output?[messageId,ref.parentId,ref.assetId]:[messageId,ref.uploadId];
-        return <FileRow key={JSON.stringify(key)}
+        return <FileRow grid={layout==="grid"} split={split} key={JSON.stringify(key)}
           name={ref.name}
           revision={output?ref.revision:undefined}
           unavailable={!output && ref.state==="failed"?t("linkedUnavailable"):undefined}
@@ -101,6 +149,7 @@ export function Library({app}:{app:SessionController}) {
           }}>{t(task?"sourceTask":"sourceMessage")}</Button>}
         />;
       })}
+      </div>
       {view.searching ? (
         <div className="flex items-center justify-center gap-2 py-8 text-ui text-subtle-foreground">
           <Spinner size="sm" label={t("libraryLoading")}/>

@@ -8,6 +8,7 @@ import type { SessionController } from "../assistant-api/session";
 import type { Task } from "../assistant-api/task";
 import { Chat } from "../chat/Chat";
 import { TaskGlyph } from "./TaskGlyph";
+import { HorizontalScrollRail } from "./HorizontalScrollRail";
 import { fitTabs } from "./tool-tab-fit";
 import { closeTaskTab, syncOpenTaskTabs } from "./tool-tasks";
 
@@ -47,6 +48,7 @@ export function ToolWorkspace({app,task,tasks,close}:ToolWorkspaceProps) {
     <Tabs value={task.taskId} onValueChange={id=>app.selectTask(id)} className="h-full min-h-0 min-w-0 gap-0">
       <div className="flex h-12 shrink-0 items-center gap-1 pr-1 pl-12">
         <div ref={strip} className="min-w-0 flex-1 overflow-hidden">
+          <HorizontalScrollRail id="task-tabs">
           <TabsList aria-label={t("tasks")} className="w-full justify-start p-0">
             {fitTabs(openIds,task.taskId,width).map(id=>{
               const item=tasks.find(entry=>entry.taskId===id)!;
@@ -67,6 +69,7 @@ export function ToolWorkspace({app,task,tasks,close}:ToolWorkspaceProps) {
               </div>;
             })}
           </TabsList>
+          </HorizontalScrollRail>
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -79,9 +82,12 @@ export function ToolWorkspace({app,task,tasks,close}:ToolWorkspaceProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <TabsContent key={task.taskId} value={task.taskId} className="min-h-0">
-        <Chat app={app} taskId={task.taskId}/>
-      </TabsContent>
+      {openIds.map(id => (
+        <TabsContent key={id} value={id} forceMount hidden={id !== task.taskId}
+          inert={id !== task.taskId} className="min-h-0 data-[state=inactive]:hidden">
+          <Chat app={app} taskId={id}/>
+        </TabsContent>
+      ))}
     </Tabs>
   </aside>;
 }
