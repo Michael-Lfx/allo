@@ -87,3 +87,16 @@ test("W4 memory and folder reads cannot imply an empty or authorized workspace",
   expect(await stubs.listMemories()).toMatchObject({ok: false, status: "unavailable", gapId: "BG-022"});
   expect(await stubs.listWorkingFolders()).toMatchObject({ok: false, status: "unavailable", gapId: "BG-023"});
 });
+
+test("R15 five-column handoff agrees with every registry entry",()=>{
+  const doc=readFileSync("docs/BACKEND-GAPS.md","utf8");
+  const rows=doc.split(/\r?\n/).filter(line=>line.startsWith("| `BG-"));
+  expect(rows.length).toBe(ALL_BACKEND_GAP_IDS.length);
+  for(const id of ALL_BACKEND_GAP_IDS){
+    const {module,phase,action,expected,failureExample}=BACKEND_GAPS[id];
+    const row=rows.find(line=>line.startsWith("| `"+id+"` "));
+    expect(row?.split("|").slice(1,-1).map(v=>v.trim())).toEqual(["`"+id+"` "+module,phase,action,expected,failureExample]);
+  }
+  for(const feature of ["Vault","Spaces","Favors","设备目录","链接预览","反馈与分支","资产归属"])
+    expect(doc).toContain(feature);
+});
