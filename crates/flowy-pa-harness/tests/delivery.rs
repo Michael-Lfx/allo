@@ -29,6 +29,9 @@ mod capacity;
 #[path = "delivery/edit_recovery.rs"]
 mod edit_recovery;
 
+#[path = "delivery/event_batch.rs"]
+mod event_batch;
+
 const OWNER: &str = "local-test";
 const RESEARCH: &str = "帮我调研 SQLite FTS5 全文检索的使用方式、优缺点和适用场景，整理成一份 Markdown 文档，附官方资料链接，完成后发给我。";
 const MD: &str = "# SQLite FTS5\n\n用 CREATE VIRTUAL TABLE notes USING fts5(body); 创建全文索引，写入笔记后用 MATCH 检索。适合本地笔记的关键词和短语搜索。优点是无需额外服务，代价是索引占用空间且更新需要维护。\n\n[官方资料](https://www.sqlite.org/fts5.html)";
@@ -1624,6 +1627,22 @@ async fn review_gap(scenario: ReviewGap) {
         first_review.release.notify_one();
     }
     if exhaust {
+        let round1 = trace
+            .wait(&h, "first correction sent back", |s| {
+                s.tasks
+                    .first()
+                    .is_some_and(|t| t.revision >= 2 && !t.feedback.is_empty())
+            })
+            .await;
+        assert!(round1.messages.iter().all(|m| m.assets.is_empty()));
+        let round2 = trace
+            .wait(&h, "second correction sent back", |s| {
+                s.tasks
+                    .first()
+                    .is_some_and(|t| t.revision >= 3 && t.feedback.len() >= 2)
+            })
+            .await;
+        assert!(round2.messages.iter().all(|m| m.assets.is_empty()));
         let end = trace
             .wait(&h, "bounded corrections", |s| has_reply(s, &id, "还有要求未满足（“每日行程”），尚未交付。本次没有发起返工。"))
             .await;
@@ -1760,16 +1779,25 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     trace
         .wait(&h, "pending report", |_| barrier.entered())
         .await;
+    let b_review_started = Instant::now();
     let turn = trace.submit(&h, STOP);
     pair.work[0].release.notify_one();
     let before = tokio::time::timeout(
         Duration::from_secs(4),
-        trace.wait(&h, "stop and independent delivery", |s| {
-            has_reply(s, &turn, STOP_ACK) && by_source(s, &a).status == "done"
+        trace.wait(&h, "stop reply and independent work ready", |s| {
+            has_reply(s, &turn, STOP_ACK)
+                && by_source(s, &b).status == "stopped"
+                && by_source(s, &a).status == "pending_report"
+                && by_source(s, &a).staged.len() == 1
         }),
     )
     .await;
     barrier.release.notify_one();
+    let before = before.expect("report stalled the main chat");
+    assert!(
+        before.messages.iter().all(|m| m.assets.is_empty()),
+        "no file may publish while the first review batch is still in flight"
+    );
     trace
         .wait(&h, "late report released", |_| {
             barrier.accepted.lock().unwrap().is_some()
@@ -1785,12 +1813,31 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
     assert_eq!(returned["task"], guide.id);
     assert_eq!(returned["files"], json!(guide.staged));
     let q = trace.submit(&h, QUESTION);
-    let end = trace
+    let after_stop = trace
         .wait(&h, "normal answer", |s| {
             has_reply(s, &q, SHORT)
                 && s.messages.iter().any(|m| m.id == q && m.status == "done")
         })
         .await;
+    assert!(
+        after_stop
+            .messages
+            .iter()
+            .all(|m| m.reply_to.as_ref() != Some(&b) || m.assets.is_empty()),
+        "stale file published"
+    );
+    assert_eq!(by_source(&after_stop, &b).status, "stopped");
+    let next_window = Duration::from_secs(15)
+        .saturating_sub(b_review_started.elapsed())
+        .max(Duration::from_secs(4));
+    let end = tokio::time::timeout(
+        next_window,
+        trace.wait(&h, "independent delivery in next batch window", |s| {
+            by_source(s, &a).status == "done"
+        }),
+    )
+    .await
+    .expect("independent task missed the first available batch window");
     assert!(
         end.messages
             .iter()
@@ -1798,7 +1845,15 @@ async fn report_in_flight_does_not_lock_chat_or_publish_after_stop() {
         "stale file published"
     );
     assert_eq!(by_source(&end, &b).status, "stopped");
-    assert!(before.is_ok(), "report stalled the main chat");
+    assert_eq!(
+        end.messages.iter().map(|m| m.assets.len()).sum::<usize>(),
+        1
+    );
+    assert_eq!(
+        end.messages.iter().filter(|m| m.origin == "report").count(),
+        1
+    );
+    assert!(h.open_asset(&b, &guide.staged[0].id).is_err());
     trace.open(&h, &a, RESEARCH, "fts5.md", MD);
 }
 

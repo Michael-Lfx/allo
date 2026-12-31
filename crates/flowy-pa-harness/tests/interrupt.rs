@@ -597,24 +597,34 @@ async fn late_correction_from_first_review_cannot_hijack_same_version_resend() {
     let h = open(dir.path(), &script);
     let before = interrupted_review(&h, &script).await;
     let old = &before.tasks[0];
-    h.submit(RESEND).unwrap();
-    reached(&script.reviewing).await;
-    let again = h.snapshot().unwrap();
+    let resend = h.submit(RESEND).unwrap();
+    let again = settled(&h, &resend).await;
     assert_eq!(again.tasks[0].status, "pending_report");
     assert_eq!(again.tasks[0].staged, old.staged);
     assert_eq!(again.tasks[0].revision, old.revision);
-    // Only the old reviewer can submit before the next ordinary question.
+    assert_eq!(
+        json!(&again.tasks[0])["review_attempt"].as_u64(),
+        Some(json!(old)["review_attempt"].as_u64().unwrap() + 1)
+    );
+    assert_eq!(script.reviews.load(Ordering::SeqCst), 1);
+    // Release the stale first review after RESEND was accepted into
+    // pending_report; its late chat_send must not hijack the task.
     script.release_review[0].notify_one();
     reached(&script.queued).await;
     let waiting = question(&h).await;
     assert_eq!(json!(waiting.tasks), json!(again.tasks));
     assert!(waiting.messages.iter().all(|m| m.assets.is_empty()));
+    assert_eq!(waiting.tasks[0].feedback, Vec::<String>::new());
+    assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+    reached(&script.reviewing).await;
     script.release_review[1].notify_one();
     reached(&script.queued).await;
     let done = question(&h).await;
     assert_eq!(only_file(&h, &done, &old.source, ORIGINAL), &old.staged[0]);
     assert_eq!(done.tasks[0].id, old.id);
     assert_eq!(done.tasks[0].revision, old.revision);
+    assert_eq!(done.tasks[0].requests.len(), 1);
+    assert_eq!(done.tasks[0].requests[0].parent, old.source);
     assert_eq!(done.tasks[0].feedback, Vec::<String>::new());
     assert_eq!(script.writes.load(Ordering::SeqCst), 1);
     assert_eq!(script.reviews.load(Ordering::SeqCst), 2);
@@ -651,9 +661,13 @@ async fn private_first_answer_while_working_needs_one_public_reply_without_losin
     assert_eq!(script.questions.load(Ordering::SeqCst), 2);
     script.release_review[0].notify_one();
     reached(&script.queued).await;
+    // The progress turn marked the first review stale, so the batcher
+    // schedules a second review after its superseded backoff.
+    reached(&script.queued).await;
     let result = question(&h).await;
     only_file(&h, &result, &origin, ORIGINAL);
     assert_eq!(script.writes.load(Ordering::SeqCst), 1);
+    assert_eq!(script.reviews.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -946,20 +960,58 @@ async fn message_id_is_never_a_task_id_and_only_a_corrected_send_can_start_revis
         ..Script::default()
     });
     let h = open(dir.path(), &script);
-    h.submit(START).unwrap();
+    let origin = h.submit(START).unwrap();
     reached(&script.reviewing).await;
+    let before = h.snapshot().unwrap();
+    let old_asset = before.tasks[0].staged[0].id.clone();
     let turn = h.submit(REVISE).unwrap();
     let s = settled(&h, &turn).await;
     assert_eq!(s.tasks.len(), 1);
     assert_eq!(s.tasks[0].revision, 2);
     assert_eq!(s.tasks[0].requests.len(), 2);
     assert_eq!(s.tasks[0].requests[1].parent, turn);
-    reached(&script.queued).await;
+    let v2_pending = tokio::time::timeout(LIMIT, async {
+        loop {
+            let snap = h.snapshot().unwrap();
+            let task = &snap.tasks[0];
+            if task.revision == 2
+                && task.received == 2
+                && task.status == "pending_report"
+            {
+                return snap;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("revision 2 pending_report");
+    assert_eq!(script.reviews.load(Ordering::SeqCst), 1);
+    assert!(v2_pending.messages.iter().all(|m| m.assets.is_empty()));
     script.release_review[0].notify_one();
     reached(&script.queued).await;
+    let after_old = question(&h).await;
+    assert_eq!(after_old.tasks[0].revision, 2);
+    assert_eq!(after_old.tasks[0].received, 2);
+    assert_eq!(after_old.tasks[0].status, "pending_report");
+    assert!(
+        after_old
+            .messages
+            .iter()
+            .all(|m| m.assets.is_empty() && m.text != "请查看通知。")
+    );
+    assert!(h.open_asset(&origin, &old_asset).is_err());
+    reached(&script.queued).await;
     let state = question(&h).await;
-    only_file(&h, &state, &turn, REVISED);
+    let file = only_file(&h, &state, &turn, REVISED);
+    assert_eq!(file.revision, 2);
+    assert_eq!(state.tasks[0].id, before.tasks[0].id);
+    assert_eq!(state.tasks[0].requests.len(), 2);
+    assert_eq!(state.tasks[0].requests[0].parent, origin);
+    assert_eq!(state.tasks[0].requests[1].parent, turn);
+    assert!(h.open_asset(&origin, &old_asset).is_err());
+    assert!(h.open_asset(&origin, &file.id).is_err());
     assert_eq!(script.writes.load(Ordering::SeqCst), 2);
+    assert_eq!(script.reviews.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

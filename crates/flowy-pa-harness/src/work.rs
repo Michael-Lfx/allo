@@ -568,12 +568,12 @@ pub(super) fn current_work(db: &Store, key: &str, rev: u64) -> Outcome<Task> {
 
 // The work chat supplies its own identity. Re-read the current revision under
 // the same store lock as the update so a late report cannot undo an edit.
-fn report_progress(
+fn save_progress(
     db: &Store,
     key: &str,
     rev: u64,
     args: &Value,
-) -> Outcome<String> {
+) -> Outcome<(String, u64, String)> {
     let kind = param(args, "kind")?;
     let text = param(args, "text")?.trim();
     if !MILESTONES.contains(&kind)
@@ -589,9 +589,24 @@ fn report_progress(
         ));
     }
     let mut task = current_work(db, key, rev)?;
-    task.progress = Some(format!("{kind}: {text}"));
+    let formatted = format!("{kind}: {text}");
+    task.progress = Some(formatted.clone());
     db.save(&task)?;
-    Ok(json!({"reported":kind}).to_string())
+    Ok((
+        json!({"reported":kind}).to_string(),
+        task.review_attempt,
+        formatted,
+    ))
+}
+
+#[cfg(test)]
+fn report_progress(
+    db: &Store,
+    key: &str,
+    rev: u64,
+    args: &Value,
+) -> Outcome<String> {
+    save_progress(db, key, rev, args).map(|(receipt, _, _)| receipt)
 }
 
 const EDIT_LIMIT: usize = 64;
@@ -843,7 +858,14 @@ fn execute_inner(
 ) -> Result<String, EditError> {
     if tool == "progress_report" {
         let db = host.store()?;
-        return Ok(report_progress(&db, key, rev, args)?);
+        let (receipt, attempt, text) = save_progress(&db, key, rev, args)?;
+        let _ = host.incoming.send(super::concierge::Turn::Progress {
+            task: key.to_owned(),
+            revision: rev,
+            attempt,
+            text,
+        });
+        return Ok(receipt);
     }
     if tool == "ask_question" {
         let prompt = question::render(args)?;

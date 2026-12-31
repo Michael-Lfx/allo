@@ -541,34 +541,66 @@ async fn approval_after_side_amendment_cannot_publish_the_old_answer() {
     let h = open(&root, review_stream(trace.clone(), review.clone()));
     let pending = wait_review(&h, &trace, &review).await;
     let side = amend(&h, &pending.tasks[0], REPLACE);
-    let released = trace
-        .wait(&h, "revised answer", |s| {
-            s.tasks[0].revision == 2 && s.tasks[0].status == "done"
+    let revised_pending = trace
+        .wait(&h, "revised answer pending review", |s| {
+            s.tasks[0].revision == 2
+                && s.tasks[0].received == 2
+                && s.tasks[0].status == "pending_report"
+                && s.tasks[0].report.as_deref() == Some(FIXED)
         })
         .await;
-    assert_eq!(released.tasks[0].received, 2);
+    assert_eq!(review.work.load(Ordering::SeqCst), 2);
+    assert_eq!(review.checks.load(Ordering::SeqCst), 1);
+    assert!(
+        revised_pending
+            .messages
+            .iter()
+            .all(|m| m.text != ANSWER && m.text != FIXED)
+    );
     review.first.release.notify_one();
     tokio::time::timeout(STEP, review.queued.notified())
         .await
         .expect("Pi finished first review");
     assert_eq!(*review.first.accepted.lock().unwrap(), Some(true));
     let fence = trace.submit(&h, QUESTION);
-    let done = trace
+    let after_old = trace
         .wait(&h, "after late verdict", |s| {
             s.messages
                 .iter()
                 .any(|m| m.id == fence && m.status == "done")
         })
         .await;
+    assert_eq!(after_old.tasks[0].revision, 2);
+    assert_eq!(after_old.tasks[0].received, 2);
+    assert_eq!(after_old.tasks[0].status, "pending_report");
+    assert!(after_old.messages.iter().all(|m| m.text != ANSWER));
+    assert_eq!(review.checks.load(Ordering::SeqCst), 1);
+    let done = trace
+        .wait(&h, "revised answer delivered", |s| {
+            s.tasks[0].revision == 2
+                && s.tasks[0].received == 2
+                && s.tasks[0].status == "done"
+        })
+        .await;
+    assert_eq!(done.tasks.len(), 1);
+    assert_eq!(done.tasks[0].id, pending.tasks[0].id);
+    assert_eq!(done.tasks[0].source, pending.tasks[0].source);
+    assert_eq!(done.tasks[0].requests.len(), 2);
+    assert_eq!(done.tasks[0].requests[0].parent, pending.tasks[0].source);
+    assert_eq!(done.tasks[0].requests[0].brief, GOAL);
+    assert_eq!(done.tasks[0].requests[1].parent, side);
+    assert_eq!(done.tasks[0].requests[1].brief, REPLACE);
     assert_eq!(review.work.load(Ordering::SeqCst), 2);
     assert_eq!(review.checks.load(Ordering::SeqCst), 2);
     assert!(done.messages.iter().all(|m| m.text != ANSWER));
+    assert!(done.messages.iter().all(|m| m.assets.is_empty()));
     let latest = done
         .messages
         .iter()
         .filter(|m| m.text == FIXED)
         .collect::<Vec<_>>();
     assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].origin, "work");
     assert_eq!(latest[0].reply_to.as_ref(), Some(&side));
     assert_eq!(latest[0].task_id.as_ref(), Some(&pending.tasks[0].id));
 }
