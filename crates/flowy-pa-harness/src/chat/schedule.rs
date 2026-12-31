@@ -51,7 +51,7 @@ impl Weekday {
         }
     }
 
-    pub(crate) fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Mon => "mon",
             Self::Tue => "tue",
@@ -512,6 +512,26 @@ impl ScheduleInput {
         resolved.evaluate_for_task("", 0, now, local_tz)?;
         Ok(resolved)
     }
+
+    pub(crate) fn matches_existing(
+        &self,
+        existing: &TaskSchedule,
+        fallback_brief: &str,
+    ) -> bool {
+        let expected_tzid = match &self.tzid {
+            TzChange::Fixed(iana) => Some(iana.as_str()),
+            TzChange::Keep | TzChange::Floating => None,
+        };
+        let expected_brief = match &self.brief {
+            Some(brief) => brief.as_str(),
+            None => fallback_brief.trim(),
+        };
+        existing.at == self.at
+            && existing.tzid.as_deref() == expected_tzid
+            && existing.days == self.days
+            && existing.report == self.report
+            && existing.brief.as_str() == expected_brief
+    }
 }
 
 impl ScheduleChange {
@@ -658,7 +678,9 @@ impl Task {
             view["tzid"] = serde_json::json!(tzid.as_str());
         }
         if let Some(days) = &sched.days {
-            view["days"] = serde_json::json!(days);
+            view["days"] = Value::Array(
+                days.iter().map(|day| Value::from(day.as_str())).collect(),
+            );
         }
         if with_brief {
             view["brief"] = serde_json::json!(sched.brief.as_str());
@@ -721,7 +743,11 @@ impl Task {
             && self.received == self.revision)
             || (self.status == "queued" && self.received == 0)
             || (self.status == "paused"
-                && self.schedule.as_ref().is_some_and(|s| s.awaiting_schedule));
+                && (self.received == 0
+                    || self
+                        .schedule
+                        .as_ref()
+                        .is_some_and(|s| s.awaiting_schedule)));
         if !can_wait {
             return Err("task cannot enter schedule wait state".into());
         }
@@ -867,44 +893,7 @@ fn claim_due_loaded(
     }))
 }
 
-/// Claim one due recurring occurrence inside a caller-managed SQLite
-/// transaction after verifying authorization and original task ownership.
-pub(crate) fn claim_due_in_tx(
-    db: &Connection,
-    ticket: &ScheduleTicket,
-    now: Timestamp,
-    local_tz: &TimeZone,
-) -> Outcome<ClaimOutcome> {
-    let Some(task) = load_task_optional(db, &ticket.task_id)? else {
-        return Ok(ClaimOutcome::Rejected(ClaimRejection::MissingTask));
-    };
-    claim_due_loaded(db, task, ticket, now, local_tz)
-}
-
 impl Store {
-    pub(crate) fn due_tasks(
-        &self,
-        now: Timestamp,
-        local_tz: &TimeZone,
-    ) -> Outcome<Vec<ScheduleTicket>> {
-        let mut due = Vec::new();
-        for task in self.tasks()? {
-            if task.archived
-                || task.status == "stopped"
-                || task.schedule.is_none()
-                || !self.is_main_owned(&task)?
-            {
-                continue;
-            }
-            if let ScheduleStatus::Due(ticket) =
-                task.evaluate_schedule(now, local_tz)?
-            {
-                due.push(ticket);
-            }
-        }
-        Ok(due)
-    }
-
     pub(crate) fn wakeable_due_tasks(
         &self,
         now: Timestamp,
@@ -928,30 +917,6 @@ impl Store {
             }
         }
         Ok(due)
-    }
-
-    pub(crate) fn claim_scheduled_run(
-        &mut self,
-        ticket: &ScheduleTicket,
-        now: Timestamp,
-        local_tz: &TimeZone,
-        authorize: impl FnOnce(&Task) -> Outcome<bool>,
-    ) -> Outcome<ClaimOutcome> {
-        let tx = self.db.transaction().map_err(err)?;
-        let Some(task) = load_task_optional(&tx, &ticket.task_id)? else {
-            return Ok(ClaimOutcome::Rejected(ClaimRejection::MissingTask));
-        };
-        if !authorize(&task)? {
-            return Ok(ClaimOutcome::Rejected(ClaimRejection::Unauthorized));
-        }
-        if self.active.contains_key(&ticket.task_id) {
-            return Ok(ClaimOutcome::Rejected(ClaimRejection::TaskBusy));
-        }
-        let outcome = claim_due_loaded(&tx, task, ticket, now, local_tz)?;
-        if matches!(outcome, ClaimOutcome::Claimed(_)) {
-            tx.commit().map_err(err)?;
-        }
-        Ok(outcome)
     }
 
     pub(crate) fn claim_authorized_run(
@@ -1152,6 +1117,69 @@ mod tests {
     use super::*;
     use rusqlite::params;
     use serde_json::json;
+
+    fn claim_due_in_tx(
+        db: &Connection,
+        ticket: &ScheduleTicket,
+        now: Timestamp,
+        local_tz: &TimeZone,
+    ) -> Outcome<ClaimOutcome> {
+        let Some(task) = load_task_optional(db, &ticket.task_id)? else {
+            return Ok(ClaimOutcome::Rejected(ClaimRejection::MissingTask));
+        };
+        claim_due_loaded(db, task, ticket, now, local_tz)
+    }
+
+    impl Store {
+        fn due_tasks(
+            &self,
+            now: Timestamp,
+            local_tz: &TimeZone,
+        ) -> Outcome<Vec<ScheduleTicket>> {
+            let mut due = Vec::new();
+            for task in self.tasks()? {
+                if task.archived
+                    || task.status == "stopped"
+                    || task.schedule.is_none()
+                    || !self.is_main_owned(&task)?
+                {
+                    continue;
+                }
+                if let ScheduleStatus::Due(ticket) =
+                    task.evaluate_schedule(now, local_tz)?
+                {
+                    due.push(ticket);
+                }
+            }
+            Ok(due)
+        }
+
+        fn claim_scheduled_run(
+            &mut self,
+            ticket: &ScheduleTicket,
+            now: Timestamp,
+            local_tz: &TimeZone,
+            authorize: impl FnOnce(&Task) -> Outcome<bool>,
+        ) -> Outcome<ClaimOutcome> {
+            let tx = self.db.transaction().map_err(err)?;
+            let Some(task) = load_task_optional(&tx, &ticket.task_id)? else {
+                return Ok(ClaimOutcome::Rejected(ClaimRejection::MissingTask));
+            };
+            if !authorize(&task)? {
+                return Ok(ClaimOutcome::Rejected(
+                    ClaimRejection::Unauthorized,
+                ));
+            }
+            if self.active.contains_key(&ticket.task_id) {
+                return Ok(ClaimOutcome::Rejected(ClaimRejection::TaskBusy));
+            }
+            let outcome = claim_due_loaded(&tx, task, ticket, now, local_tz)?;
+            if matches!(outcome, ClaimOutcome::Claimed(_)) {
+                tx.commit().map_err(err)?;
+            }
+            Ok(outcome)
+        }
+    }
 
     fn ts(raw: &str) -> Timestamp {
         raw.parse().expect("valid test timestamp")

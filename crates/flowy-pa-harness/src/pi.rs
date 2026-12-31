@@ -4,7 +4,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use crate::concierge::reminders;
+use crate::{
+    chat::schedule::{ScheduleChange, ScheduleInput},
+    concierge::reminders,
+};
 use futures_util::future::BoxFuture;
 use rpi_agent::{
     AgentContext, AgentEmitter, AgentError, AgentEvent, AgentLoopConfig,
@@ -139,6 +142,22 @@ impl AgentTool for LocalTool {
     }
 
     fn prepare_arguments(&self, mut args: Value) -> Result<Value, AgentError> {
+        if let Some(value) = args.get("schedule") {
+            match self.schema.name.as_str() {
+                "chat_start" if value.is_null() => {
+                    return Err(AgentError::Tool(
+                        "schedule null is only allowed on chat_update".into(),
+                    ));
+                }
+                "chat_start" => {
+                    ScheduleInput::parse(value).map_err(AgentError::Tool)?;
+                }
+                "chat_update" => {
+                    ScheduleChange::parse(value).map_err(AgentError::Tool)?;
+                }
+                _ => {}
+            }
+        }
         reminders::validate(&self.schema.name, &args)
             .map_err(AgentError::Tool)?;
         if let Handler::Application(actions, _) = &self.call {

@@ -6,7 +6,7 @@ use crate::{
     Inner, Outcome, Task,
     chat::{
         Store, dialogue,
-        schedule::TaskPatch,
+        schedule::{ScheduleChange, TaskPatch},
         task_meta::{self, ListBucket},
     },
 };
@@ -96,9 +96,51 @@ pub(super) fn update_schema() -> Value {
             "putOffUntil": {
                 "type": "string",
                 "description": "Only valid together with putOff=true. Strict ISO-8601 timestamp with explicit timezone (e.g. 2026-12-31T18:00:00+08:00 or Z)."
-            }
+            },
+            "schedule": schedule_schema(true)
         },
         "required": ["chatId"],
+        "additionalProperties": false
+    })
+}
+
+pub(super) fn schedule_schema(allow_null: bool) -> Value {
+    let ty = if allow_null {
+        json!(["object", "null"])
+    } else {
+        json!("object")
+    };
+    json!({
+        "type": ty,
+        "description": "Recurring schedule configuration, saved only: never starts a task, grants execution/payment authorization, or decides approvals. Object requires local 24-hour at (no cron). On chat_update pass null to remove the schedule; null is invalid on chat_start. when_it_matters is policy configuration only and its report filtering is not yet in effect.",
+        "properties": {
+            "at": {
+                "type": "string",
+                "pattern": "^([0-9]|0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$",
+                "description": "Local wall-clock time of day in H:MM or HH:MM (canonicalized to HH:MM, 24-hour, e.g. 09:00). Never a cron expression or full timestamp."
+            },
+            "tzid": {
+                "type": ["string", "null"],
+                "description": "IANA timezone name (e.g. Asia/Shanghai), never a fixed offset such as +08:00. Omit to inherit existing timezone on update; null resets to floating system-local timezone."
+            },
+            "days": {
+                "type": ["array", "null"],
+                "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+                "minItems": 1,
+                "description": "Weekdays mon..sun. Omit or null for daily; all seven days also mean daily."
+            },
+            "brief": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Private recurring instruction for claimed runs. Omit on create to inherit the task brief or on update to keep the current schedule brief."
+            },
+            "report": {
+                "type": "string",
+                "enum": ["every_run", "when_it_matters"],
+                "description": "Report policy (default every_run). when_it_matters is stored as policy only; report filtering is not yet in effect."
+            }
+        },
+        "required": ["at"],
         "additionalProperties": false
     })
 }
@@ -323,7 +365,13 @@ pub(super) fn update(db: &mut Store, args: &Value) -> Outcome<String> {
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "chatId" | "name" | "note" | "archived" | "putOff" | "putOffUntil"
+            "chatId"
+                | "name"
+                | "note"
+                | "archived"
+                | "putOff"
+                | "putOffUntil"
+                | "schedule"
         ) {
             return Err(format!("unsupported chat_update field: {key}"));
         }
@@ -372,6 +420,14 @@ pub(super) fn update(db: &mut Store, args: &Value) -> Outcome<String> {
     if put_off_flag && new_archived == Some(true) {
         return Err("cannot set putOff and archived=true together".into());
     }
+    let schedule = match obj.get("schedule") {
+        None => None,
+        Some(value) => Some(ScheduleChange::parse(value)?),
+    };
+    let set_schedule = matches!(schedule, Some(ScheduleChange::Set(_)));
+    if put_off_flag && set_schedule {
+        return Err("cannot set putOff and schedule together".into());
+    }
 
     let patch = TaskPatch {
         name: new_name,
@@ -382,18 +438,32 @@ pub(super) fn update(db: &mut Store, args: &Value) -> Outcome<String> {
         } else {
             None
         },
-        ..TaskPatch::default()
+        schedule,
+        wait_for_schedule: set_schedule,
     };
-    let local_tz = TimeZone::try_system().unwrap_or_else(|_| TimeZone::UTC);
+    // Only a schedule Set touches system timezone; never silently fall back to UTC.
+    let local_tz = if set_schedule {
+        TimeZone::try_system()
+            .map_err(|_| "system timezone unavailable for schedule")?
+    } else {
+        TimeZone::UTC
+    };
     let t = db.apply_task_patch(key, patch, Timestamp::now(), &local_tz)?;
     let preview = db.delivered_preview(&t)?;
-    Ok(main_row(&t, preview, false)?.to_string())
+    let mut row = main_row(&t, preview, false)?;
+    if obj.contains_key("schedule") {
+        row["executionAuthorized"] = json!(false);
+        row["next"] = json!(
+            "Only the schedule configuration was saved (or removed if schedule was null). Nothing was started or woken and no execution or payment authorization was granted; separate independent execution authorization is still required. Setting a schedule places an eligible idle/unstarted task into schedule wait (status paused, never an automatic paid run). when_it_matters is policy only and its report filtering is not yet in effect."
+        );
+    }
+    Ok(row.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::schedule::{ScheduleChange, ScheduleInput};
+    use crate::chat::schedule::ScheduleInput;
     const SECRET: &str = "私密周期指令-NEVER-LEAK-A4C1";
 
     fn ts(raw: &str) -> Timestamp {
@@ -468,13 +538,16 @@ mod tests {
         let before = store.task(&t.id).unwrap();
         let bad_cases = [
             json!({"chatId": t.id, "name": "坏名", "note": "坏注", "putOff": true}),
-            json!({"chatId": t.id, "name": "坏名", "schedule": null}),
-            json!({"chatId": t.id, "schedule": {"at": "10:00"}}),
+            json!({"chatId": t.id, "name": "坏名", "note": "坏注", "schedule": {"at": "25:00"}}),
+            json!({"chatId": t.id, "name": "坏名", "schedule": {"at": "10:00", "tzid": "+08:00"}}),
+            json!({"chatId": t.id, "name": "坏名", "schedule": "0 10 * * *"}),
+            json!({"chatId": t.id, "name": "坏名", "archived": true, "schedule": {"at": "10:00"}}),
+            json!({"chatId": t.id, "name": "坏名", "putOff": true, "schedule": {"at": "10:00"}}),
             json!({"chatId": t.id, "putOff": false}),
             json!({"chatId": t.id, "putOffUntil": "2099-01-01T00:00:00Z"}),
         ];
         for bad in &bad_cases {
-            assert!(update(&mut store, bad).is_err());
+            assert!(update(&mut store, bad).is_err(), "unexpected ok: {bad}");
         }
         let after = store.task(&t.id).unwrap();
         assert_eq!(after.title, "原任务名");
@@ -482,6 +555,29 @@ mod tests {
         assert_eq!(after.title_version, before.title_version);
         assert_eq!(after.note_version, before.note_version);
         assert_eq!(after.schedule_version(), before.schedule_version());
+        assert_eq!(after.schedule().unwrap().at, before.schedule().unwrap().at);
+
+        // Valid schedule update inherits tzid/brief, enters schedule wait, and clears via null.
+        let upd = json!({"chatId": t.id, "name": "周期新名", "schedule": {"at": "10:30"}});
+        let out = update(&mut store, &upd).unwrap();
+        let row: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(row["title"], "周期新名");
+        assert_eq!(row["schedule"]["at"], "10:30");
+        assert_eq!(row["schedule"]["tzid"], "UTC");
+        assert_eq!(row["executionAuthorized"], false);
+        assert!(row["schedule"].get("brief").is_none());
+        let saved = store.task(&t.id).unwrap();
+        assert_eq!(saved.status, "paused");
+        assert_eq!(saved.schedule().unwrap().brief.as_str(), SECRET);
+        let cleared = update(
+            &mut store,
+            &json!({"chatId": t.id, "name": "移除计划", "schedule": null}),
+        )
+        .unwrap();
+        let row: Value = serde_json::from_str(&cleared).unwrap();
+        assert_eq!(row["title"], "移除计划");
+        assert!(row.get("schedule").is_none());
+        assert!(store.task(&t.id).unwrap().schedule().is_none());
 
         let mut w = done_task(&store, "待答");
         let wait_id = crate::id();

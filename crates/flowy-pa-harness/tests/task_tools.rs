@@ -264,7 +264,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         .find(|t| t.session.starts_with("report/"))
         .expect("Report Pi turn");
 
-    // 1. Main exposes chat_update with strict chatId schema (no legacy task, no schedule).
+    // 1. Main exposes chat_update with strict chatId + schedule schema (no legacy task).
     let update = tool_cap(main_turn, "chat_update")
         .expect("Main must expose chat_update");
     assert_eq!(update.2["required"], json!(["chatId"]));
@@ -280,9 +280,31 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
     assert_eq!(uprops["archived"]["type"], json!("boolean"));
     assert_eq!(uprops["putOff"]["type"], json!("boolean"));
     assert_eq!(uprops["putOffUntil"]["type"], json!("string"));
+    assert_eq!(uprops["schedule"]["type"], json!(["object", "null"]));
+    assert_eq!(uprops["schedule"]["required"], json!(["at"]));
+    assert_eq!(uprops["schedule"]["additionalProperties"], json!(false));
+    let usched = uprops["schedule"]["properties"].as_object().unwrap();
+    assert_eq!(usched.len(), 5, "schedule fields fixed: {usched:?}");
+    assert_eq!(usched["at"]["type"], json!("string"));
+    assert_eq!(usched["tzid"]["type"], json!(["string", "null"]));
+    assert_eq!(usched["days"]["type"], json!(["array", "null"]));
+    assert_eq!(
+        usched["days"]["items"]["enum"],
+        json!(["mon", "tue", "wed", "thu", "fri", "sat", "sun"])
+    );
+    assert_eq!(usched["brief"]["type"], json!("string"));
+    assert_eq!(
+        usched["report"]["enum"],
+        json!(["every_run", "when_it_matters"])
+    );
     assert!(
-        !uprops.contains_key("schedule"),
-        "schedule must not be exposed yet"
+        !usched.contains_key("cron"),
+        "schedule must never accept arbitrary cron"
+    );
+    assert!(
+        uprops["schedule"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("not yet in effect"))
     );
 
     // 2. Main chat_list exposes includeEnded/recentlyEnded/here/status and only caps previews at 20.
@@ -395,6 +417,25 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
     let start_props = start.2["properties"].as_object().unwrap();
     assert_eq!(start_props["title"]["type"], json!("string"));
     assert_eq!(start_props["brief"]["type"], json!("string"));
+    assert_eq!(start_props["schedule"]["type"], json!("object"));
+    assert_eq!(start_props["schedule"]["required"], json!(["at"]));
+    assert_eq!(
+        start_props["schedule"]["additionalProperties"],
+        json!(false)
+    );
+    let ssched = start_props["schedule"]["properties"].as_object().unwrap();
+    assert_eq!(ssched.len(), 5);
+    assert_eq!(ssched["at"]["type"], json!("string"));
+    assert_eq!(ssched["tzid"]["type"], json!(["string", "null"]));
+    assert_eq!(
+        ssched["report"]["enum"],
+        json!(["every_run", "when_it_matters"])
+    );
+    assert!(
+        start.1.contains("NOT started") && start.1.contains("authorization"),
+        "chat_start description must mark scheduled start as saved-only and unauthorized: {}",
+        start.1
+    );
 
     let resume = tool_cap(main_turn, "chat_resume")
         .expect("Main must expose chat_resume");
@@ -468,6 +509,8 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         "card_forward",
         "chatId",
         "delivered_preview",
+        "schedule",
+        "separate independent execution authorization",
     ] {
         assert!(trusted.contains(token), "Main prompt missing {token}");
     }
@@ -1129,5 +1172,549 @@ async fn legacy_task_and_message_tool_inputs_are_rejected_without_side_effects()
             .status,
         "stopped"
     );
+    drop(h);
+}
+
+async fn run_main_script(
+    h: &Harness,
+    queue: &Arc<Mutex<VecDeque<Vec<Content>>>>,
+    notify: &Arc<Notify>,
+    label: &str,
+    steps: Vec<Vec<Content>>,
+    ack: bool,
+) -> (Snapshot, String) {
+    {
+        let mut q = queue.lock().unwrap();
+        q.clear();
+        q.extend(steps);
+        if ack {
+            q.push_back(call(
+                "say",
+                json!({"text":"已处理计划配置。","kind":"acknowledgement"}),
+            ));
+        }
+        q.push_back(vec![Content::text("done")]);
+    }
+    let input_id = h.submit(label).unwrap();
+    let snap = wait_snap(h, notify, label, |s| {
+        s.messages.iter().any(|m| {
+            m.id == input_id
+                && matches!(m.status.as_str(), "done" | "interrupted")
+        })
+    })
+    .await;
+    queue.lock().unwrap().clear();
+    (snap, input_id)
+}
+
+fn tool_json(
+    results: &[(String, bool, String)],
+    from_idx: usize,
+    name: &str,
+) -> Value {
+    let raw = results[from_idx..]
+        .iter()
+        .find(|(n, err, _)| n == name && !*err)
+        .map(|(_, _, raw)| raw.as_str())
+        .unwrap_or_else(|| panic!("missing ok {name} result"));
+    serde_json::from_str(raw).unwrap()
+}
+
+fn assert_utc_run_string(view: &Value) {
+    let next = view["nextRunAt"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing nextRunAt UTC string: {view}"));
+    assert!(
+        next.len() == 24 && next.ends_with('Z') && next.contains('T'),
+        "nextRunAt must be a UTC time string: {next}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_chat_tools_save_only_read_update_clear_and_fail_atomically()
+{
+    const SECRET: &str = "私密周期指令-NEVER-LEAK-A4C2";
+    let dir = tempfile::tempdir().unwrap();
+    let queue = Arc::new(Mutex::new(VecDeque::<Vec<Content>>::new()));
+    let results = Arc::new(Mutex::new(Vec::<(String, bool, String)>::new()));
+    let work_calls = Arc::new(AtomicUsize::new(0));
+    let seq = AtomicUsize::new(0);
+    let notify = Arc::new(Notify::new());
+
+    let stream = {
+        let queue = queue.clone();
+        let results = results.clone();
+        let work_calls = work_calls.clone();
+        let notify = notify.clone();
+        stream_fn(move |m, ctx, opts| {
+            let session = opts.session_id.clone().unwrap_or_default();
+            if session.starts_with("work/") {
+                work_calls.fetch_add(1, Ordering::SeqCst);
+                return emit_blocks(
+                    m,
+                    vec![Content::text("不应执行的Work")],
+                    &seq,
+                    &notify,
+                );
+            }
+            if session.starts_with("report/") {
+                return emit_blocks(
+                    m,
+                    vec![Content::text("done")],
+                    &seq,
+                    &notify,
+                );
+            }
+            if let Some(Message::ToolResult(r)) = ctx.messages.last() {
+                results.lock().unwrap().push((
+                    r.tool_name.clone(),
+                    r.is_error,
+                    Content::text_only(&r.content, ""),
+                ));
+            }
+            let content = queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| vec![Content::text("done")]);
+            emit_blocks(m, content, &seq, &notify)
+        })
+    };
+    let h = Harness::open(dir.path(), "a4c2-sched-pi", local_model(), stream)
+        .unwrap();
+
+    // 1. Real chat_start with schedule: saved only, same-delegation resend deduped,
+    // conflicting immediate/changed-schedule retries refused without side effects.
+    let sched_args = json!({
+        "title": "每日日报",
+        "brief": "整理每日日报",
+        "schedule": {
+            "at": "9:00",
+            "tzid": "UTC",
+            "days": ["wed", "mon"],
+            "brief": SECRET,
+            "report": "when_it_matters"
+        }
+    });
+    let before = results.lock().unwrap().len();
+    let (snap, _) = run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "带计划新建任务",
+        vec![
+            call("chat_start", sched_args.clone()),
+            call("chat_start", sched_args),
+            call(
+                "chat_start",
+                json!({"title": "每日日报", "brief": "整理每日日报"}),
+            ),
+            call(
+                "chat_start",
+                json!({
+                    "title": "每日日报",
+                    "brief": "整理每日日报",
+                    "schedule": {"at": "18:00", "tzid": "UTC"}
+                }),
+            ),
+        ],
+        true,
+    )
+    .await;
+    assert_eq!(snap.tasks.len(), 1, "resend must not duplicate task");
+    assert_eq!(snap.tasks[0].status, "paused");
+    assert_eq!(snap.tasks[0].revision, 1);
+    assert_eq!(snap.tasks[0].received, 0);
+    let tid = snap.tasks[0].id.clone();
+    {
+        let r = results.lock().unwrap();
+        let starts: Vec<&(String, bool, String)> = r[before..]
+            .iter()
+            .filter(|(n, err, _)| n == "chat_start" && !*err)
+            .collect();
+        assert_eq!(
+            starts.len(),
+            4,
+            "all four chat_start calls answered: {starts:?}"
+        );
+        let first: Value = serde_json::from_str(&starts[0].2).unwrap();
+        let second: Value = serde_json::from_str(&starts[1].2).unwrap();
+        let as_immediate: Value = serde_json::from_str(&starts[2].2).unwrap();
+        let diff_sched: Value = serde_json::from_str(&starts[3].2).unwrap();
+        assert_eq!(first["id"], json!(tid));
+        assert_eq!(second["id"], json!(tid));
+        assert_eq!(first["scheduleSaved"], json!(true));
+        assert_eq!(first["executionAuthorized"], json!(false));
+        assert_eq!(first["schedule"]["at"], "09:00");
+        assert_eq!(first["status"], json!("paused"));
+        let next = first["next"].as_str().unwrap();
+        assert!(next.contains("Nothing was started"));
+        assert!(next.contains("separate independent execution authorization"));
+        assert!(next.contains("not yet in effect"));
+        for conflict in [&as_immediate, &diff_sched] {
+            assert_eq!(conflict["applied"], json!(false));
+            assert_eq!(conflict["error"], json!("schedule_conflict"));
+            assert_eq!(conflict["task"], json!(tid));
+        }
+    }
+    assert_eq!(work_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Original task list & read expose schedule_view: nextRunAt UTC string, brief only on read.
+    let before = results.lock().unwrap().len();
+    run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "读取计划",
+        vec![
+            call("chat_list", json!({})),
+            call("chat_read", json!({"chatId": tid})),
+        ],
+        true,
+    )
+    .await;
+    {
+        let r = results.lock().unwrap();
+        let list_raw = &r[before..]
+            .iter()
+            .find(|(n, err, _)| n == "chat_list" && !*err)
+            .unwrap()
+            .2;
+        assert!(!list_raw.contains(SECRET), "list must never leak brief");
+        let rows: Vec<Value> = serde_json::from_str(list_raw).unwrap();
+        let row = rows.iter().find(|x| x["id"] == json!(tid)).unwrap();
+        assert_eq!(row["status"], json!("paused"));
+        assert_eq!(row["schedule"]["at"], "09:00");
+        assert_eq!(row["schedule"]["tzid"], "UTC");
+        assert_eq!(row["schedule"]["days"], json!(["mon", "wed"]));
+        assert_eq!(row["schedule"]["report"], "when_it_matters");
+        assert!(row["schedule"].get("brief").is_none());
+        assert_utc_run_string(&row["schedule"]);
+
+        let read = tool_json(&r, before, "chat_read");
+        assert_eq!(read["id"], json!(tid));
+        assert_eq!(read["schedule"]["brief"], SECRET);
+        assert_utc_run_string(&read["schedule"]);
+    }
+
+    // 3. Mixed name/note + schedule update is atomic, inherits tzid & brief.
+    let before = results.lock().unwrap().len();
+    run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "更新计划并改名",
+        vec![
+            call(
+                "chat_update",
+                json!({"chatId": tid, "name": "周报改名", "note": "私注保留",
+                    "schedule": {"at": "10:30", "days": ["fri"]}}),
+            ),
+            call("chat_read", json!({"chatId": tid})),
+        ],
+        true,
+    )
+    .await;
+    {
+        let r = results.lock().unwrap();
+        let upd = tool_json(&r, before, "chat_update");
+        assert_eq!(upd["title"], "周报改名");
+        assert_eq!(upd["schedule"]["at"], "10:30");
+        assert_eq!(upd["schedule"]["tzid"], "UTC");
+        assert_eq!(upd["schedule"]["days"], json!(["fri"]));
+        assert_eq!(upd["executionAuthorized"], json!(false));
+        assert!(upd["schedule"].get("brief").is_none());
+        let read = tool_json(&r, before, "chat_read");
+        assert_eq!(read["note"], "私注保留");
+        assert_eq!(read["schedule"]["brief"], SECRET);
+        assert_eq!(read["status"], json!("paused"));
+    }
+
+    // 4. tzid null resets to floating system-local; nextRunAt is still a UTC string.
+    let before = results.lock().unwrap().len();
+    run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "重置浮动时区",
+        vec![
+            call(
+                "chat_update",
+                json!({"chatId": tid, "schedule": {"at": "11:00", "tzid": null, "report": "every_run"}}),
+            ),
+            call("chat_read", json!({"chatId": tid})),
+        ],
+        true,
+    )
+    .await;
+    {
+        let r = results.lock().unwrap();
+        let read = tool_json(&r, before, "chat_read");
+        assert_eq!(read["schedule"]["at"], "11:00");
+        assert!(read["schedule"].get("tzid").is_none());
+        assert_eq!(read["schedule"]["report"], "every_run");
+        assert_utc_run_string(&read["schedule"]);
+    }
+
+    // 5. schedule:null on chat_update removes schedule atomically with name change.
+    let before = results.lock().unwrap().len();
+    run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "移除计划",
+        vec![
+            call(
+                "chat_update",
+                json!({"chatId": tid, "name": "已移除计划", "schedule": null}),
+            ),
+            call("chat_read", json!({"chatId": tid})),
+        ],
+        true,
+    )
+    .await;
+    {
+        let r = results.lock().unwrap();
+        let read = tool_json(&r, before, "chat_read");
+        assert_eq!(read["title"], "已移除计划");
+        assert!(read.get("schedule").is_none());
+        assert_eq!(read["status"], json!("paused"));
+    }
+
+    // Re-save a schedule (without brief) so failed mixed patches must leave it untouched,
+    // and verify clearing with null erased the prior private SECRET brief.
+    let before = results.lock().unwrap().len();
+    let (resave_snap, resave_id) = run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "重新保存计划",
+        vec![call(
+            "chat_update",
+            json!({"chatId": tid, "schedule": {"at": "09:30", "tzid": "UTC"}}),
+        )],
+        true,
+    )
+    .await;
+    assert_eq!(
+        resave_snap
+            .messages
+            .iter()
+            .find(|m| m.id == resave_id)
+            .unwrap()
+            .status,
+        "done"
+    );
+    {
+        let r = results.lock().unwrap();
+        let resaved = tool_json(&r, before, "chat_update");
+        assert_eq!(resaved["schedule"]["at"], "09:30");
+        assert_eq!(resaved["schedule"]["tzid"], "UTC");
+    }
+
+    let invalid_cases = [
+        (
+            "坏时间混合改名",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "note": "原子坏注", "schedule": {"at": "25:00"}}),
+        ),
+        (
+            "Cron字符串at",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "schedule": {"at": "0 9 * * *"}}),
+        ),
+        (
+            "Cron字段",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "schedule": {"at": "09:00", "cron": "0 9 * * *"}}),
+        ),
+        (
+            "固定偏移时区",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "schedule": {"at": "09:00", "tzid": "+08:00"}}),
+        ),
+        (
+            "非法星期",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "schedule": {"at": "09:00", "days": ["monday"]}}),
+        ),
+        (
+            "非法回报策略",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "schedule": {"at": "09:00", "report": "never"}}),
+        ),
+        (
+            "归档与计划冲突",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "archived": true, "schedule": {"at": "12:00", "tzid": "UTC"}}),
+        ),
+        (
+            "搁置与计划冲突",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "putOff": true, "schedule": {"at": "12:00"}}),
+        ),
+        (
+            "update拒绝null说明",
+            "chat_update",
+            json!({"chatId": tid, "name": "原子坏名", "schedule": {"at": "09:30", "brief": null}}),
+        ),
+        (
+            "start不接受null计划",
+            "chat_start",
+            json!({"title": "空计划", "brief": "空计划", "schedule": null}),
+        ),
+        (
+            "start拒绝null说明",
+            "chat_start",
+            json!({"title": "空说明", "brief": "空说明", "schedule": {"at": "09:00", "brief": null}}),
+        ),
+        (
+            "start拒绝坏时区计划",
+            "chat_start",
+            json!({"title": "坏时区", "brief": "坏时区", "schedule": {"at": "09:00", "tzid": "UTC+8"}}),
+        ),
+    ];
+    for (label, tool, args) in invalid_cases {
+        let before_bad = results.lock().unwrap().len();
+        let (snap, input_id) = run_main_script(
+            &h,
+            &queue,
+            &notify,
+            label,
+            vec![call(tool, args)],
+            false,
+        )
+        .await;
+        let msg = snap
+            .messages
+            .iter()
+            .find(|m| m.id == input_id)
+            .expect("input message in snapshot");
+        assert_eq!(
+            msg.status, "interrupted",
+            "{label}: invalid schedule input must reject the turn"
+        );
+        assert!(
+            !snap
+                .messages
+                .iter()
+                .any(|m| m.reply_to.as_deref() == Some(input_id.as_str())),
+            "{label}: rejected call must not publish a reply"
+        );
+        assert_eq!(
+            snap.tasks.len(),
+            1,
+            "{label}: rejected call must create nothing"
+        );
+        assert_eq!(
+            work_calls.load(Ordering::SeqCst),
+            0,
+            "{label}: rejected call must not launch work"
+        );
+        assert!(
+            results.lock().unwrap()[before_bad..]
+                .iter()
+                .all(|(_, is_err, _)| *is_err),
+            "{label}: rejected call must not yield a success receipt"
+        );
+    }
+
+    // Verify zero partial writes and no side effects from any rejected call.
+    let before = results.lock().unwrap().len();
+    let (final_snap, _) = run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "复核原子性",
+        vec![call("chat_read", json!({"chatId": tid}))],
+        true,
+    )
+    .await;
+    assert_eq!(
+        final_snap.tasks.len(),
+        1,
+        "failed chat_start must create nothing"
+    );
+    {
+        let r = results.lock().unwrap();
+        let read = tool_json(&r, before, "chat_read");
+        assert_eq!(read["title"], "已移除计划");
+        assert_eq!(read["note"], "私注保留");
+        assert_eq!(read["archived"], json!(false));
+        assert_eq!(read["status"], json!("paused"));
+        assert_eq!(read["revision"], json!(1));
+        assert_eq!(read["schedule"]["at"], "09:30");
+        assert_eq!(read["schedule"]["tzid"], "UTC");
+        assert_eq!(read["schedule"]["brief"], "整理每日日报");
+        assert_ne!(read["schedule"]["brief"], SECRET);
+    }
+    assert_eq!(
+        work_calls.load(Ordering::SeqCst),
+        0,
+        "scheduled tasks must never auto-execute"
+    );
+
+    // 6. Same-source ordinary immediate start cannot be masqueraded as scheduled.
+    let before = results.lock().unwrap().len();
+    let (imm_snap, _) = run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "普通立即委托防冒充",
+        vec![
+            call(
+                "chat_start",
+                json!({"title": "立即摘要", "brief": "立刻整理摘要"}),
+            ),
+            call(
+                "chat_start",
+                json!({
+                    "title": "立即摘要",
+                    "brief": "立刻整理摘要",
+                    "schedule": {"at": "09:00", "tzid": "UTC"}
+                }),
+            ),
+        ],
+        true,
+    )
+    .await;
+    assert_eq!(
+        imm_snap.tasks.len(),
+        2,
+        "conflict must not create a third task"
+    );
+    let imm_id = {
+        let r = results.lock().unwrap();
+        let starts: Vec<&(String, bool, String)> = r[before..]
+            .iter()
+            .filter(|(n, err, _)| n == "chat_start" && !*err)
+            .collect();
+        assert_eq!(starts.len(), 2, "immediate + conflict calls answered");
+        let imm: Value = serde_json::from_str(&starts[0].2).unwrap();
+        let conflict: Value = serde_json::from_str(&starts[1].2).unwrap();
+        assert!(
+            imm.get("schedule").is_none() && imm.get("scheduleSaved").is_none()
+        );
+        let id = imm["id"].as_str().unwrap().to_owned();
+        assert_eq!(conflict["applied"], json!(false));
+        assert_eq!(conflict["error"], json!("schedule_conflict"));
+        assert_eq!(conflict["task"], json!(id));
+        id
+    };
+    let before = results.lock().unwrap().len();
+    run_main_script(
+        &h,
+        &queue,
+        &notify,
+        "复核立即任务无计划",
+        vec![call("chat_read", json!({"chatId": imm_id}))],
+        true,
+    )
+    .await;
+    {
+        let r = results.lock().unwrap();
+        let read = tool_json(&r, before, "chat_read");
+        assert!(read.get("schedule").is_none());
+    }
     drop(h);
 }

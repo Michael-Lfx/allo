@@ -1,4 +1,6 @@
 use super::{Inner, Message, Outcome, Task, live, pi, work};
+use crate::chat::schedule::ScheduleInput;
+use jiff::{Timestamp, tz::TimeZone};
 use rpi_agent::{AgentTool, StreamFn};
 use serde_json::{Value, json};
 use std::sync::{
@@ -526,7 +528,7 @@ fn main_tools(
         ),
         (
             "chat_start",
-            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, but must never drop requirements or be just a reply-format instruction). The task runs while you keep talking. Its result is pushed to you as a later <task_events> message. After success call say to confirm the request has been recorded, then end your turn. Do not wait, read back, or poll.",
+            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, but must never drop requirements or be just a reply-format instruction). Normally the task runs while you keep talking. When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), ONLY the schedule is saved on the original task in schedule-wait state: it is NOT started, NOT executed, and NOT authorized, and still needs separate independent execution authorization before any paid run. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
             &["title", "brief"],
         ),
         (
@@ -541,7 +543,7 @@ fn main_tools(
         ),
         (
             "chat_update",
-            "Update metadata or lifecycle flags on one of your own tasks by its exact id from chat_list as chatId: rename (name, 1..=50 chars), set or clear a Concierge-private note (note, empty/null clears; never exposed to user, snapshots, Work, or logs), archive/unarchive (archived; true stops unfinished/pending-approval work, false only unarchives without restarting), or defer an active wait (putOff=true with optional strict timezone ISO-8601 putOffUntil, bound to the current wait). Never decides approvals, never restarts tasks, and does not support schedule.",
+            "Update metadata, lifecycle flags, or schedule on one of your own tasks by its exact id from chat_list as chatId: rename (name, 1..=50 chars), set or clear a Concierge-private note (note, empty/null clears; never exposed to user, snapshots, Work, or logs), archive/unarchive (archived; true stops unfinished/pending-approval work and removes any schedule, false only unarchives without restarting), defer an active wait (putOff=true with optional strict timezone ISO-8601 putOffUntil, bound to the current wait), or set schedule object {at, tzid?, days?, brief?, report?} / remove with schedule:null (update only). Fields can mix atomically; invalid combinations write nothing. Saving a schedule never starts work, never wakes old runs, and grants no execution/payment authorization (separate independent execution authorization still required). Never decides approvals.",
             &["chatId"],
         ),
         (
@@ -625,6 +627,10 @@ pub(super) fn main_schema(
             def["properties"]["working_file"] = super::locations::schema();
             if name == "chat_send" {
                 def["properties"]["reread_working_file"] = json!({"type":"boolean","description":"Only on the specific task for which the latest user message explicitly requests re-reading its original source. Never for edits to an existing delivery or a new location."});
+            }
+            if name == "chat_start" {
+                def["properties"]["schedule"] =
+                    task_tools::schedule_schema(false);
             }
             def["properties"]["depth"] = json!({"type":"string","enum":["quick","standard","deep"],
                 "description":"Depth of work, not a model. Omit for standard on a new task or to retain the existing depth on an update."});
@@ -888,6 +894,54 @@ fn missing_selection(db: &super::chat::Store, parent: &str) -> Outcome<String> {
         "next":"Nothing was applied. Repeat only this action once. Include the guardian's attached material by copying the applicable available_upload_ids to upload_ids. Only for a separate unrelated task, supply upload_ids=[] and uploads_unrelated=true."}).to_string())
 }
 
+fn validate_chat_start_keys(args: &Value) -> Outcome<()> {
+    let obj = args
+        .as_object()
+        .ok_or("chat_start arguments must be an object")?;
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "title"
+                | "brief"
+                | "reply_in_chat"
+                | "goal_quote"
+                | "working_file"
+                | "depth"
+                | "upload_ids"
+                | "uploads_unrelated"
+                | "schedule"
+        ) {
+            return Err(format!("unsupported chat_start field: {key}"));
+        }
+    }
+    Ok(())
+}
+
+fn scheduled_start_receipt(
+    task: &Task,
+    deduped: bool,
+    now: Timestamp,
+) -> Outcome<String> {
+    let mut receipt = summary(task);
+    if let Some(view) = task.schedule_view(now, false)? {
+        receipt["schedule"] = view;
+    }
+    receipt["scheduleSaved"] = json!(true);
+    receipt["executionAuthorized"] = json!(false);
+    receipt["note"] = json!(
+        "Saved schedule only; task is waiting for schedule and still requires separate independent execution authorization. No run started and no payment is authorized. when_it_matters report filtering is not yet in effect."
+    );
+    let dup_note = if deduped {
+        " This is the already-saved task for the same commission; nothing new was created."
+    } else {
+        ""
+    };
+    receipt["next"] = json!(format!(
+        "Schedule saved only on the original task, now in schedule-wait (status paused). Nothing was started, run, or authorized, and no paid execution can start automatically; separate independent execution authorization from the guardian/host is still required. Acknowledge with say that only the schedule was saved and separate execution authorization is still needed — never say it has started, is running, or is authorized.{dup_note} when_it_matters is policy only and its report filtering is not yet in effect."
+    ));
+    Ok(receipt.to_string())
+}
+
 fn dispatch(
     host: &Arc<Inner>,
     parent: &str,
@@ -929,8 +983,28 @@ fn dispatch(
             return cards::forward(&mut db, parent, args);
         }
         "chat_start" => {
+            validate_chat_start_keys(args)?;
             let title = param(args, "title")?;
             let brief = param(args, "brief")?;
+            let schedule_input = match args.get("schedule") {
+                None => None,
+                Some(Value::Null) => {
+                    return Err(
+                        "schedule null is only allowed on chat_update".into()
+                    );
+                }
+                Some(value) => Some(ScheduleInput::parse(value)?),
+            };
+            // Resolve system timezone up front for schedule starts so an
+            // unavailable local timezone fails before anything is persisted.
+            let sched_tz =
+                if schedule_input.is_some() {
+                    Some(TimeZone::try_system().map_err(
+                        |_| "system timezone unavailable for schedule",
+                    )?)
+                } else {
+                    None
+                };
             let Some(selected) = selected_uploads(&db, parent, args)? else {
                 return missing_selection(&db, parent);
             };
@@ -956,6 +1030,12 @@ fn dispatch(
                 None => None,
             };
             let started = db.starts(parent)?;
+            let was_scheduled = |t: &Task| {
+                t.schedule().is_some()
+                    || (t.schedule_version() > 0
+                        && t.status == "paused"
+                        && t.received == 0)
+            };
             if let Some(t) = started.iter().find(|t| {
                 t.requests.first().is_some_and(|r| {
                     r.brief == brief && r.upload_ids == selected
@@ -963,7 +1043,8 @@ fn dispatch(
                     || !super::chat::reply::ChatReply::same_start(
                         t.chat_reply.as_ref(),
                         reply.as_ref(),
-                    ))
+                    )
+                    || was_scheduled(t) != schedule_input.is_some())
             }) {
                 if !super::chat::reply::ChatReply::same_start(
                     t.chat_reply.as_ref(),
@@ -971,6 +1052,23 @@ fn dispatch(
                 ) {
                     return Ok(json!({"applied":false,"error":"delivery_conflict","task":t.id,
                         "next":"This task was already started with a different delivery requirement. Do not start another. Clarify the intended format."}).to_string());
+                }
+                if let Some(input) = &schedule_input {
+                    if let Some(existing) = t.schedule()
+                        && input.matches_existing(existing, brief)
+                    {
+                        return scheduled_start_receipt(
+                            t,
+                            true,
+                            Timestamp::now(),
+                        );
+                    }
+                    return Ok(json!({"applied":false,"error":"schedule_conflict","task":t.id,
+                        "next":"This task already exists for this input with a different or missing schedule; nothing new was created or changed. Use chat_update with its chatId to save or edit a schedule."}).to_string());
+                }
+                if was_scheduled(t) {
+                    return Ok(json!({"applied":false,"error":"schedule_conflict","task":t.id,
+                        "next":"This task was already saved with a schedule for this input and was not started immediately; nothing new was created or run. Do not treat it as an immediate task; use chat_update or clarify with the guardian."}).to_string());
                 }
                 return Ok(summary(t).to_string());
             }
@@ -1006,6 +1104,19 @@ fn dispatch(
                     &input.text,
                     args,
                 );
+            }
+            if let Some(input) = schedule_input {
+                let now = Timestamp::now();
+                let local_tz = sched_tz
+                    .as_ref()
+                    .ok_or("system timezone unavailable for schedule")?;
+                task.attach_initial_schedule(&input, now, local_tz)?;
+                task.wait_for_schedule()?;
+                db.save(&task)?;
+                #[cfg(feature = "capture-acceptance")]
+                host.capture_dispatch(parent, &db);
+                // Saved only: never launch and never mark execution authorized.
+                return scheduled_start_receipt(&task, false, now);
             }
             task
         }
@@ -2061,5 +2172,123 @@ mod tests {
             renamed_new["id"].is_string() && renamed_new["id"] != tid.as_str()
         );
         assert_eq!(h.snapshot().unwrap().tasks.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn chat_start_schedule_rejects_null_and_conflicts_without_masquerading()
+     {
+        use serde_json::json;
+
+        let start_tool = super::pi::tool(
+            "chat_start",
+            "start",
+            super::main_schema("chat_start", &["title", "brief"], &[]),
+            Arc::new(|_| Ok("ok".into())),
+        );
+        let update_tool = super::pi::tool(
+            "chat_update",
+            "update",
+            super::main_schema("chat_update", &["chatId"], &[]),
+            Arc::new(|_| Ok("ok".into())),
+        );
+        assert!(
+            start_tool
+                .prepare_arguments(
+                    json!({"title":"空计划","brief":"空计划","schedule":null}),
+                )
+                .is_err()
+        );
+        assert!(
+            start_tool
+                .prepare_arguments(
+                    json!({"title":"坏说明","brief":"坏说明","schedule":{"at":"09:00","brief":null}}),
+                )
+                .is_err()
+        );
+        assert!(
+            start_tool
+                .prepare_arguments(
+                    json!({"title":"坏时区","brief":"坏时区","schedule":{"at":"09:00","tzid":"UTC+8"}}),
+                )
+                .is_err()
+        );
+        assert!(
+            update_tool
+                .prepare_arguments(json!({"chatId":"t1","schedule":null}))
+                .is_ok()
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let h = before_poll(root.path(), Arc::default());
+        let weak = Arc::downgrade(&h.inner);
+        let sched_parent = h.submit("每天九点整理日报").unwrap();
+        let turn = super::Effects::default();
+        assert!(
+            super::main_action(
+                &weak,
+                &sched_parent,
+                "chat_start",
+                json!({"title":"日报","brief":"整理日报","schedule":null}),
+                &turn,
+            )
+            .is_err()
+        );
+        assert!(h.snapshot().unwrap().tasks.is_empty());
+
+        let run = |parent: &str, args| {
+            let raw = super::main_action(
+                &weak,
+                parent,
+                "chat_start",
+                args,
+                &super::Effects::default(),
+            )
+            .unwrap();
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap()
+        };
+        let sched = run(
+            &sched_parent,
+            json!({"title":"日报","brief":"整理日报","schedule":{"at":"09:00","tzid":"UTC"}}),
+        );
+        let sid = sched["id"].as_str().unwrap().to_owned();
+        let dup = run(
+            &sched_parent,
+            json!({"title":"日报","brief":"整理日报","schedule":{"at":"9:00","tzid":"UTC"}}),
+        );
+        assert_eq!(dup["id"], sid.as_str());
+        for conflict_args in [
+            json!({"title":"日报","brief":"整理日报"}),
+            json!({"title":"换名日报","brief":"整理日报"}),
+            json!({"title":"日报","brief":"整理日报","schedule":{"at":"10:00","tzid":"UTC"}}),
+        ] {
+            let res = run(&sched_parent, conflict_args);
+            assert_eq!(res["applied"], false);
+            assert_eq!(res["error"], "schedule_conflict");
+            assert_eq!(res["task"], sid.as_str());
+        }
+
+        let imm_parent = h.submit("立刻整理摘要").unwrap();
+        let imm =
+            run(&imm_parent, json!({"title":"摘要","brief":"立刻整理摘要"}));
+        let iid = imm["id"].as_str().unwrap().to_owned();
+        for conflict_args in [
+            json!({"title":"摘要","brief":"立刻整理摘要","schedule":{"at":"09:00","tzid":"UTC"}}),
+            json!({"title":"换名摘要","brief":"立刻整理摘要","schedule":{"at":"09:00","tzid":"UTC"}}),
+        ] {
+            let res = run(&imm_parent, conflict_args);
+            assert_eq!(res["applied"], false);
+            assert_eq!(res["error"], "schedule_conflict");
+            assert_eq!(res["task"], iid.as_str());
+        }
+        assert_eq!(h.snapshot().unwrap().tasks.len(), 2);
+        assert!(
+            h.inner
+                .store()
+                .unwrap()
+                .task(&iid)
+                .unwrap()
+                .schedule()
+                .is_none()
+        );
     }
 }

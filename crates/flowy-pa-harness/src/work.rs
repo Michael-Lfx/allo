@@ -247,6 +247,19 @@ async fn run(
                 input.append(correction);
             }
         }
+        // Only a run claimed under independent host authorization carries a
+        // revision-bound ScheduledRun. Append its private instruction to this
+        // revision's Pi input without creating a user message or mutating
+        // task.requests; other revisions never match scheduled_run().
+        if let Some(run) = task.scheduled_run() {
+            input.append(&format!(
+                "Scheduled run private instruction (bound to revision {}, local date {}, report policy {}): {}\nPolicy note: when_it_matters report filtering is not yet in effect.",
+                run.revision,
+                run.local_date,
+                run.report.as_str(),
+                run.brief.as_str()
+            ));
+        }
         let has_materials = !materials.is_empty();
         if has_materials {
             input =
@@ -1783,5 +1796,241 @@ mod tests {
         let wait = saved.waiting.as_ref().unwrap();
         assert_eq!(wait.kind, "information");
         assert_eq!(wait.prompt, question::render(&valid).unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claimed_scheduled_run_instruction_enters_only_its_own_revision() {
+        use crate::chat::schedule::{ClaimOutcome, ScheduleInput};
+        use jiff::{Timestamp, tz::TimeZone};
+        use rpi_ai::{
+            AssistantMessage, AssistantMessageEvent as Ev, Content,
+            DoneReason as Dr, Message, UserContent as Uc,
+        };
+
+        const RUN_BRIEF: &str = "本轮私密周期指令-NEVER-LEAK-REV2";
+        const NEXT_BRIEF: &str = "下一周期指令-不应混入已领取轮次";
+        const UNCLAIMED_BRIEF: &str = "未领取计划指令-不应进入普通Work";
+        const ORIGINAL: &str = "原始委托正文不可污染";
+
+        let root = tempfile::tempdir().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let mut model = rpi_ai::Model::new(
+            "local",
+            "local",
+            rpi_ai::Api::Other("local".into()),
+            "local",
+            "",
+        );
+        model.context_window = 64_000;
+        model.max_tokens = 4096;
+        let stream = {
+            let captured = captured.clone();
+            rpi_agent::stream_fn(move |m, ctx, opts| {
+                let session = opts.session_id.clone().unwrap_or_default();
+                if session.starts_with("work/") {
+                    let mut text = String::new();
+                    for msg in &ctx.messages {
+                        if let Message::User(u) = msg {
+                            match &u.content {
+                                Uc::Text(s) => {
+                                    text.push_str(s);
+                                    text.push('\n');
+                                }
+                                Uc::Blocks(b) => {
+                                    text.push_str(&Content::text_only(b, ""));
+                                    text.push('\n');
+                                }
+                            }
+                        }
+                    }
+                    captured.lock().unwrap().push((session, text));
+                }
+                let reason = Dr::Stop;
+                let mut msg = AssistantMessage::empty(
+                    m.api.clone(),
+                    m.provider.clone(),
+                    m.id.clone(),
+                    0,
+                );
+                msg.stop_reason = reason.into();
+                msg.content = vec![Content::text("本轮周期工作已完成。")];
+                let (mut tx, rx) =
+                    rpi_ai::event_stream::create_assistant_message_event_stream(
+                    );
+                tokio::spawn(async move {
+                    let _ = tx
+                        .push(Ev::Start {
+                            partial: Arc::new(msg.clone()),
+                        })
+                        .await;
+                    let _ = tx
+                        .push(Ev::Done {
+                            reason,
+                            message: msg,
+                        })
+                        .await;
+                });
+                rx
+            })
+        };
+        let h = crate::Harness::open(root.path(), "work-sched", model, stream)
+            .unwrap();
+        let weak = Arc::downgrade(&h.inner);
+        let utc = TimeZone::UTC;
+        let now: Timestamp = "2026-04-06T08:00:00Z".parse().unwrap();
+        let due_at: Timestamp = "2026-04-06T09:00:00Z".parse().unwrap();
+
+        let mut task = Task::first(&crate::id(), "周期巡检", ORIGINAL);
+        let sched = ScheduleInput::parse(&json!({
+            "at": "09:00", "tzid": "UTC", "brief": RUN_BRIEF, "report": "when_it_matters"
+        }))
+        .unwrap();
+        task.attach_initial_schedule(&sched, now, &utc).unwrap();
+        task.wait_for_schedule().unwrap();
+        let id = task.id.clone();
+        let signal = CancellationToken::new();
+        {
+            let mut db = h.inner.store().unwrap();
+            db.save(&task).unwrap();
+            let due = db.wakeable_due_tasks(due_at, &utc).unwrap();
+            assert_eq!(due.len(), 1);
+            // Independent host-side authorization claims the run for revision 2.
+            assert!(matches!(
+                db.claim_authorized_run(
+                    &due[0].0,
+                    due[0].1,
+                    due_at,
+                    &utc,
+                    || false,
+                )
+                .unwrap(),
+                ClaimOutcome::Claimed(_)
+            ));
+            db.active.insert(id.clone(), signal.clone());
+        }
+
+        let mut attempted = 0;
+        super::run(&weak, &id, &signal, &mut attempted)
+            .await
+            .unwrap();
+        {
+            let c = captured.lock().unwrap();
+            let (session, text) = c
+                .iter()
+                .find(|(s, _)| s == &format!("work/{id}/2"))
+                .expect("work turn captured for claimed revision");
+            assert!(session.ends_with("/2"));
+            assert!(
+                text.contains(RUN_BRIEF),
+                "scheduled brief in Pi input: {text}"
+            );
+            assert!(text.contains(ORIGINAL), "original request kept: {text}");
+            assert!(text.contains("2026-04-06"), "local date included: {text}");
+            assert!(
+                text.contains("when_it_matters")
+                    && text.contains("not yet in effect"),
+                "policy limitation stated, never overclaimed: {text}"
+            );
+        }
+        {
+            let db = h.inner.store().unwrap();
+            let saved = db.task(&id).unwrap();
+            assert_eq!(
+                saved.requests.len(),
+                1,
+                "no user message added to task"
+            );
+            assert_eq!(
+                saved.requests[0].brief, ORIGINAL,
+                "task brief unpolluted"
+            );
+            assert!(saved.scheduled_run().is_some());
+        }
+
+        // Unclaimed task with schedule metadata never injects schedule brief.
+        let mut unclaimed = Task::first(&crate::id(), "未领取任务", "普通委托");
+        let unclaimed_sched = ScheduleInput::parse(&json!({
+            "at": "10:00", "tzid": "UTC", "brief": UNCLAIMED_BRIEF
+        }))
+        .unwrap();
+        unclaimed
+            .attach_initial_schedule(&unclaimed_sched, now, &utc)
+            .unwrap();
+        unclaimed.status = "queued".into();
+        let uid = unclaimed.id.clone();
+        {
+            let mut db = h.inner.store().unwrap();
+            db.save(&unclaimed).unwrap();
+            db.active.insert(uid.clone(), signal.clone());
+        }
+        super::run(&weak, &uid, &signal, &mut attempted)
+            .await
+            .unwrap();
+        {
+            let c = captured.lock().unwrap();
+            let (_, text) = c
+                .iter()
+                .find(|(s, _)| s == &format!("work/{uid}/1"))
+                .expect("work turn captured for unclaimed task");
+            assert!(!text.contains(UNCLAIMED_BRIEF));
+            assert!(!text.contains(RUN_BRIEF));
+        }
+
+        // Advance to a new revision and change schedule config: old ScheduledRun
+        // must not mix into the new revision, nor must unclaimed new schedule brief.
+        {
+            let mut db = h.inner.store().unwrap();
+            let mut amended = db.task(&id).unwrap();
+            amended.amend(&crate::id(), "后续人工补充要求", vec![]);
+            amended.status = "queued".into();
+            db.save(&amended).unwrap();
+            let patched = db.apply_task_patch(
+                &id,
+                crate::chat::schedule::TaskPatch {
+                    schedule: Some(crate::chat::schedule::ScheduleChange::Set(
+                        ScheduleInput::parse(&json!({
+                            "at": "15:00", "tzid": "UTC", "brief": NEXT_BRIEF
+                        }))
+                        .unwrap(),
+                    )),
+                    ..Default::default()
+                },
+                now,
+                &utc,
+            );
+            assert!(
+                patched.is_err() || patched.unwrap().scheduled_run().is_none()
+            );
+            let mut latest = db.task(&id).unwrap();
+            latest.status = "queued".into();
+            db.save(&latest).unwrap();
+            assert!(latest.scheduled_run().is_none());
+            db.active.insert(id.clone(), signal.clone());
+        }
+        super::run(&weak, &id, &signal, &mut attempted)
+            .await
+            .unwrap();
+        {
+            let c = captured.lock().unwrap();
+            let (_, text) = c
+                .iter()
+                .find(|(s, _)| s == &format!("work/{id}/3"))
+                .expect("work turn captured for revision 3");
+            assert!(text.contains("后续人工补充要求"));
+            assert!(
+                !text.contains(RUN_BRIEF),
+                "old run brief must not leak: {text}"
+            );
+            assert!(
+                !text.contains(NEXT_BRIEF),
+                "unclaimed new brief not injected"
+            );
+            let saved = h.inner.store().unwrap().task(&id).unwrap();
+            assert!(
+                saved.requests.iter().all(|r| !r.brief.contains(RUN_BRIEF)),
+                "schedule brief never written into task.requests"
+            );
+        }
+        drop(h);
     }
 }

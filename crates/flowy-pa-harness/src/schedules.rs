@@ -482,14 +482,15 @@ mod tests {
         // interrupted tasks are NEVER auto-woken even on the next day.
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
-                let db = h.inner.store().unwrap();
-                let saved = db.task(&tid).unwrap();
-                if saved.status == "interrupted"
-                    && !db.active.contains_key(&tid)
-                {
+                let settled = {
+                    let db = h.inner.store().unwrap();
+                    let saved = db.task(&tid).unwrap();
+                    saved.status == "interrupted"
+                        && !db.active.contains_key(&tid)
+                };
+                if settled {
                     break;
                 }
-                drop(db);
                 tokio::time::sleep(std::time::Duration::from_millis(15)).await;
             }
         })
