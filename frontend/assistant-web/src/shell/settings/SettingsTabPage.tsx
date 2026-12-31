@@ -3,10 +3,8 @@ import {PaSettingsRows} from "./SettingsPaBridge";
 import {type UiScalePreference,LogOut} from "@flowy/design-system";
 import {useLocation,useNavigate} from "react-router-dom";
 import ConnectionDetailPage from "../../connections/ConnectionDetailPage";
-import { ProfileNames } from "../../components/profile-names";
 import { DevicesSection } from "./devices-section";
-import { TeamSection } from "./lib/settings-offline";
-import { SettingsGroup, SettingsGroupFooter } from "../../components/settings-group";
+import { SettingsGroup } from "../../components/settings-group";
 import { Measure, Section } from "@flowy/design-system";
 import { useState, useEffect, useId, useRef, type ReactNode } from "react";
 import { VoiceConversationRows } from "./voice-conversation-rows";
@@ -16,8 +14,8 @@ import { ComputerUseRow } from "./computer-use-section";
 import { ShortcutsGroup } from "../../components/shortcuts-group";
 import { ChatListLayoutRow } from "../../components/chat-list-layout-row";
 import { SpokenRecapsRows } from "./spoken-recaps-section";
-import { Trans, useTranslation } from "react-i18next";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import { Navigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   CLAUDE_OPUS_SELECTION,
@@ -39,7 +37,6 @@ import type {
   FavorRechargePackView,
 } from "./lib/settings-offline";
 import { artifactLocalName } from "../../connections/lib/connections-offline";
-import { getApiErrorMessage } from "../../apps/lib/apps-offline";
 import { fetchJson } from "../../lib/fetch-json";
 import { awaitsFirstRead } from "../../apps/lib/apps-offline";
 import { setPresentationMode, usePresentationMode } from "./lib/settings-offline";
@@ -54,7 +51,6 @@ import {
   Languages,
   Monitor,
   Moon,
-  Info,
   Palette,
   RefreshCw,
   Sun,
@@ -73,7 +69,7 @@ import {
 } from "@flowy/design-system";
 import { Spinner } from "@flowy/design-system";
 import { toast } from "@flowy/design-system";
-import { Alert, AlertDescription, AlertTitle } from "@flowy/design-system";
+import { Alert, AlertDescription } from "@flowy/design-system";
 import { Badge } from "@flowy/design-system";
 import { Button } from "@flowy/design-system";
 import { Card, CardContent } from "@flowy/design-system";
@@ -81,26 +77,14 @@ import { Field, FieldLabel } from "@flowy/design-system";
 import { IconButton } from "@flowy/design-system";
 import { Input } from "@flowy/design-system";
 import { Sheet, SheetTitle } from "@flowy/design-system";
-import { Dialog, DialogDescription, DialogTitle } from "@flowy/design-system";
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@flowy/design-system";
 import { Switch } from "@flowy/design-system";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@flowy/design-system";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@flowy/design-system";
 import {
   ADVANCED_EASTER_EGG_ART,
   ADVANCED_EASTER_EGG_INITIAL_SEQUENCE,
@@ -114,12 +98,6 @@ import { AiToolsPanel } from "./ai-tools-panel";
 import { SystemVersionRow } from "./system-upgrade-section";
 import { SystemDiagnosisRow } from "./system-diagnosis-section";
 import { RelayOwnerFailuresList, type RelayOwnerFailures } from "./lib/settings-offline";
-import {
-  offlineSettingsRequest,
-  useInvalidateSettings,
-  usePatchSettings,
-  useSettings,
-} from "./lib/settings-offline";
 import { useRememberedCount } from "../../apps/lib/apps-offline";
 import { useTheme } from "../../hooks/use-theme";
 import { useVoiceInputInfo } from "./lib/settings-offline";
@@ -226,7 +204,10 @@ export default function SettingsTabPage({app}:{app:SessionController}) {
     <Page>
       {activeTab === "General" && <GeneralSection app={app} />}
       {["Account","Models","Shortcuts"].includes(activeTab) && (
-        <Measure><Section className="gap-8"><PaSettingsRows app={app} path={pathname}/></Section></Measure>
+        <Measure><Section className="gap-8">
+          <PaSettingsRows app={app} path={pathname}/>
+          {activeTab==="Models" && <AiToolsPanel />}
+        </Section></Measure>
       )}
       {activeTab === "Team" && (
         <Measure>
@@ -965,6 +946,7 @@ function PresentationModeRow() {
       description={t("advanced.presentationMode.description")}
       label={t("advanced.presentationMode.toggleLabel")}
       checked={enabled}
+      failure={{message:t("unavailable")}}
       onChange={setPresentationMode}
     />
   );

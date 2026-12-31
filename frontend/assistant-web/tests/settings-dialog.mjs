@@ -110,6 +110,12 @@ try {
       await panel.waitFor({timeout:2000});
       assert.ok(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
       if(id==="models") assert.equal(await panel.locator("[data-capability]").count(),6);
+      if(id==="models"){
+        const providers=dialog.locator("[data-ai-tool-card]");
+        assert.equal(await providers.count(),2);
+        assert.equal(await providers.locator("button:disabled").count(),2);
+        assert.equal(await providers.locator("button:enabled,input").count(),0);
+      }
       if(id==="advanced") assert.equal(await panel.locator("button:disabled").count(),2);
       if(id==="shortcuts") assert.ok(await panel.locator("kbd").count()>=4);
     }

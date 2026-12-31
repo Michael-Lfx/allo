@@ -96,6 +96,13 @@ try {
       await cancel.click();
       await page.locator("[data-apps-index]").waitFor();
     }
+    await go("/settings/advanced");
+    const advanced=page.getByRole("dialog");
+    const stores=advanced.getByRole("button",{name:/Open (App keys|Vault)/});
+    await stores.first().waitFor({timeout:3000});
+    assert.equal(await stores.count(),2);
+    for(const button of await stores.all())assert.ok(await button.isDisabled(),"offline key store access");
+    await go("/");
     await go("/full/apps/unknown");
     await page.locator("[data-app-unavailable]").waitFor({timeout:3000});
     assert.equal(await page.locator("iframe").count(),0);

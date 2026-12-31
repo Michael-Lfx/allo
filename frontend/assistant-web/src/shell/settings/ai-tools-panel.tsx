@@ -1203,7 +1203,7 @@ export function AiToolsPanel({
   // card's height and the cards' order, so they draw once all three are known.
   // A read that fails holds nothing up.
   const cardsPending =
-    awaitsFirstRead(status) || awaitsFirstRead(defaultProviderQuery) || showUsage === null;
+    status.isFetching || defaultProviderQuery.isFetching || showUsage === null;
   const fetchesRomeCredits = showRomeCredits && providedRomeCredits === undefined;
   // Rome Cloud owns the balance. A failed read keeps the last known one rather
   // than hiding the row during a transient outage.
@@ -1852,7 +1852,7 @@ export function AiToolsPanel({
                             buttonClassName="text-muted-foreground"
                           />
                         )}
-                        {!connected && !needsReauth && statusPill}
+                        {status && !connected && !needsReauth && statusPill}
                       </div>
                       {subtitle ? (
                         <p className="mt-1 text-ui text-muted-foreground">{subtitle}</p>
@@ -1861,7 +1861,7 @@ export function AiToolsPanel({
                   </div>
                   <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
                     {(connected || needsReauth) && statusPill}
-                    {headerActions}
+                    {status ? headerActions : <Button disabled variant="outline">{t("unavailable")}</Button>}
                   </div>
                 </div>
 
@@ -2242,7 +2242,7 @@ export function AiToolsPanel({
             variant="ghost"
             size="sm"
             onClick={() => void handleRefresh()}
-            disabled={refreshPending}
+            disabled={refreshPending || !status.data}
             className="text-muted-foreground"
           >
             {refreshPending ? (

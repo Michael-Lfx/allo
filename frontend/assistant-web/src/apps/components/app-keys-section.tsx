@@ -190,7 +190,8 @@ function KeysRow<T extends KeyRowItem>({ spec }: { spec: KeysRowSpec<T> }) {
   const close = () => {
     if (!saving) setOpen(false);
   };
-  const keysQuery = useQuery({ queryKey: spec.queryKey, queryFn: spec.load });
+  const {t}=useTranslation("settings");
+  const keysQuery = useQuery({ queryKey: spec.queryKey, queryFn: spec.load, retry:false });
   const count = keysQuery.data?.length;
   const lastCount = useRememberedCount(`keys.${spec.i18nPrefix}`, count, 0);
   const countText = (stored: number) =>
@@ -215,12 +216,13 @@ function KeysRow<T extends KeyRowItem>({ spec }: { spec: KeysRowSpec<T> }) {
       <FormRow>
         <FormRowHeading>
           <FormRowLabel>{tk("title")}</FormRowLabel>
-          <FormRowDescription>{summary}</FormRowDescription>
+          <FormRowDescription>{keysQuery.isError ? t("unavailable") : summary}</FormRowDescription>
         </FormRowHeading>
         <FormRowControl>
           <Button
             variant="outline"
             size="sm"
+            disabled={!keysQuery.isSuccess}
             aria-label={tk("openLabel")}
             onClick={() => setOpen(true)}
           >
@@ -249,7 +251,7 @@ function KeysManager<T extends KeyRowItem>({
   const tk = useKeysText(spec.i18nPrefix);
   const uid = useId();
   const queryClient = useQueryClient();
-  const keysQuery = useQuery({ queryKey: spec.queryKey, queryFn: spec.load });
+  const keysQuery = useQuery({ queryKey: spec.queryKey, queryFn: spec.load, retry:false });
   const formLabelOf = spec.formLabel ?? ((item: T) => item.label);
   const blankLabelOf = spec.blankLabel ?? ((name: string) => name);
 

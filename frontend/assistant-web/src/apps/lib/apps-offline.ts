@@ -265,7 +265,7 @@ export const APP_KEYS_QUERY_KEY = ["app-keys"] as const;
 const offlineAppKeysErr = () => new ApiError(501, "App keys unavailable offline", "UNAVAILABLE");
 
 export async function fetchAppKeys(): Promise<AppKeyDto[]> {
-  return [];
+  throw offlineAppKeysErr();
 }
 export async function saveAppKey(_input: { name: string; value: string; label?: string }): Promise<AppKeyDto> {
   throw offlineAppKeysErr();
@@ -322,10 +322,10 @@ export function vaultLockedText(lockedUntil: string | undefined): string {
 
 const offlineVaultErr = () => new VaultError("Vault unavailable offline", "unavailable");
 export async function fetchVaultSecrets(): Promise<VaultItem[]> {
-  return [];
+  throw offlineVaultErr();
 }
 export async function fetchVaultPin(): Promise<VaultPinState> {
-  return { set: false, lockedUntil: null };
+  throw offlineVaultErr();
 }
 export async function saveVaultSecret(_input: {
   name: string;
