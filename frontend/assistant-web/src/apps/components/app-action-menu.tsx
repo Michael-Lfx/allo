@@ -146,6 +146,7 @@ export function getAppActionMenuEntries({
     entries.push({
       type: "action",
       key: "add-to-desktop",
+      disabled: true,
       label: t("installed.addToDesktop"),
       icon: MonitorDown,
       onSelect: () => addAppToDesktop(desktop, app, t),
@@ -158,6 +159,7 @@ export function getAppActionMenuEntries({
     entries.push({
       type: "action",
       key: "share-shortcut",
+      disabled: true,
       label: t("installed.useWithShareShortcut"),
       icon: Keyboard,
       onSelect: () => assignShareShortcut(shareShortcut, app, t),
@@ -167,6 +169,7 @@ export function getAppActionMenuEntries({
     entries.push({
       type: "action",
       key: "pin",
+      disabled: true,
       label: pin.pinned ? t("installed.unpin") : t("installed.pin"),
       icon: Pin,
       onSelect: pin.onToggle,

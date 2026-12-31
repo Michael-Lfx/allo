@@ -1,5 +1,5 @@
 import { lazy as reactLazy, useCallback, useMemo, useState, type ReactNode } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../../lib/fetch-json";
 import type { ConnectionsView } from "../../../connections/lib/connections-offline";
 
@@ -111,7 +111,8 @@ export function useDefaultProvider(_opts?: { refetchInterval?: number }) {
 }
 
 export function useInvalidateDefaultProvider() {
-  return useCallback(async () => {}, []);
+  const cache=useQueryClient();
+  return useCallback(() => cache.invalidateQueries({queryKey:["ai-tools","default"],refetchType:"none"}), [cache]);
 }
 
 export function useDismissDefaultProviderNote() {
@@ -378,9 +379,9 @@ export function findMicrophone(
   );
 }
 export async function listMicrophones(): Promise<MicrophoneOption[] | null> {
-  return [];
+  return null;
 }
-export async function revealMicrophones(): Promise<void> {}
+export async function revealMicrophones(): Promise<void> { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); }
 
 // ── Settings, Connections, Devices, Upgrades, Release notes ──────────────────
 export type SettingsMap = Record<string, unknown>;
@@ -394,7 +395,8 @@ export function useSettings(_enabled = true) {
 }
 
 export function useInvalidateSettings() {
-  return useCallback(async () => {}, []);
+  const cache=useQueryClient();
+  return useCallback(() => cache.invalidateQueries({queryKey:["settings"],refetchType:"none"}), [cache]);
 }
 
 export function usePatchSettings() {
@@ -507,8 +509,8 @@ export function useUpgradeStatus() {
 
 export function useDeviceManage(_onRemoved?: (deviceId: string) => void) {
   return {
-    remove: async (_deviceId: string) => {},
-    rename: async (_deviceId: string, _name: string) => {},
+    remove: async (_deviceId: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
+    rename: async (_deviceId: string, _name: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
     removingId: null as string | null,
     busy: false,
   };

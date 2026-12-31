@@ -2,7 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, cn } from "@flowy/design-system";
-import { fetchJson } from "../../lib/fetch-json";
+import { ApiError, fetchJson } from "../../lib/fetch-json";
 
 // ── Shared connection & setup types ──────────────────────────────────────────
 export const CONNECTIONS_REFRESH_INTERVAL_MS = 30_000;
@@ -722,8 +722,8 @@ export function useTeamSlack() {
     refetch: async () => ({ data: { workspaces } }),
     isLoading: false,
     isPending: false,
-    connect: async (_workspaceId?: string) => {},
-    disconnect: async (_workspaceId?: string) => {},
+    connect: async (_workspaceId?: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
+    disconnect: async (_workspaceId?: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
   };
 }
 

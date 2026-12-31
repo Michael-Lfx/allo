@@ -370,7 +370,7 @@ export default function AppsIndexPage() {
         menuLabel={t("installed.moreActionsAria", { name: label })}
         menu={
           <DropdownMenuItem
-            onClick={() => togglePin("builtin", entry.id)}
+            disabled
             className="text-foreground"
           >
             <Pin className="h-3.5 w-3.5 text-subtle-foreground" aria-hidden />

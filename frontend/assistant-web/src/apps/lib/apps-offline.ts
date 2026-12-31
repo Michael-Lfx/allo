@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import i18n from "i18next";
@@ -454,12 +455,13 @@ export function useAppsList(_options?: { enabled?: boolean; refetchInterval?: nu
 }
 
 export function useInvalidateApps() {
+  const cache=useQueryClient();
   return useMemo(
     () => ({
-      list: async () => {},
-      updates: async () => {},
+      list: () => cache.invalidateQueries({ queryKey:["apps"], refetchType:"none" }),
+      updates: () => cache.invalidateQueries({ queryKey:["app-updates"], refetchType:"none" }),
     }),
-    [],
+    [cache],
   );
 }
 
@@ -490,9 +492,9 @@ export function useSidebarPins() {
     pins: [] as Array<{ type: "app" | "builtin"; id: string }>,
     pinnedAppIds: pinnedIds,
     isPinned: (_type: "app" | "builtin", _id: string) => false,
-    togglePin: async (_type: "app" | "builtin", _id: string) => {},
-    pin: async (_type: "app" | "builtin", _id: string) => {},
-    unpin: async (_type: "app" | "builtin", _id: string) => {},
+    togglePin: async (_type: "app" | "builtin", _id: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
+    pin: async (_type: "app" | "builtin", _id: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
+    unpin: async (_type: "app" | "builtin", _id: string) => { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); },
     isPending: false,
   };
 }
@@ -563,8 +565,8 @@ export function serverRenderedName(_pathname?: string): string | null {
   return null;
 }
 
-export async function addAppToDesktop(_app: InstalledAppCard, _arg2?: unknown, _arg3?: unknown): Promise<void> {}
-export async function assignShareShortcut(_app: InstalledAppCard, _arg2?: unknown, _arg3?: unknown): Promise<void> {}
+export async function addAppToDesktop(_app: InstalledAppCard, _arg2?: unknown, _arg3?: unknown): Promise<void> { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); }
+export async function assignShareShortcut(_app: InstalledAppCard, _arg2?: unknown, _arg3?: unknown): Promise<void> { throw new ApiError(501, "Unavailable offline", "UNAVAILABLE"); }
 export function desktopApps(): null {
   return null;
 }

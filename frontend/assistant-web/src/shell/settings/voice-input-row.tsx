@@ -129,7 +129,7 @@ function MicrophoneRow({ disabled }: { disabled: boolean }) {
 
   useEffect(() => {
     if (!navigator.mediaDevices?.enumerateDevices) {
-      setOptions([]);
+      setOptions(null);
       return;
     }
     refresh();
@@ -162,7 +162,7 @@ function MicrophoneRow({ disabled }: { disabled: boolean }) {
     else if (stale && found) setChosen(chooseMicrophone(found));
   }, [disabled, unplugged, stale, found]);
   const description = refused
-    ? t("system.voiceInput.microphone.refused")
+    ? t("unavailable")
     : t("system.voiceInput.microphone.description");
 
   return (
