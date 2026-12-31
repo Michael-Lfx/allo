@@ -2427,3 +2427,258 @@ async fn main_source_date_rule_reaches_pi_with_webfetch_available() {
     );
     assert!(main_source_date_rule_gap(&untrusted_only).is_some());
 }
+
+fn main_web_help_section(system: &str) -> Option<&str> {
+    let trusted = trusted_prefix(system);
+    let (_, rest) = trusted.split_once("Authorized web tool")?;
+    Some(rest)
+}
+
+fn main_direct_lookup_attribution_gap(system: &str) -> Option<String> {
+    let Some(web_help) = main_web_help_section(system) else {
+        return Some("trusted prompt lacks Authorized web tool section".into());
+    };
+    let low = web_help.to_ascii_lowercase();
+    let mut missing = Vec::new();
+    if !low.contains("direct-lookup item")
+        || !low.contains("pair in place")
+        || !low.contains("finalurl")
+    {
+        missing.push("in-place finalUrl per direct-lookup item");
+    }
+    if !low.contains("publication date or observation timestamp")
+        || !low.contains("explicitly supported by that same read page")
+    {
+        missing.push("same-page supported date or observation timestamp");
+    }
+    if !low.contains("specific verifiable facts from that same read page") {
+        missing.push("same-page verifiable facts");
+    }
+    if !low.contains("multiple read sources")
+        || !low.contains("separate items")
+        || !low.contains("attributed to its own page")
+    {
+        missing.push("separate items attributed per source");
+    }
+    if !low
+        .contains("never splice dates or facts across different items or pages")
+    {
+        missing.push("prohibition against splicing across items or pages");
+    }
+    if !low.contains("state plainly what could not be verified")
+        || !low.contains("never present unverified content as verified")
+    {
+        missing.push("honest unverified disclosure without faking");
+    }
+    if missing.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "direct-lookup attribution guidance missing: {}",
+            missing.join(", ")
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn main_direct_lookup_attribution_rule_reaches_pi_on_dual_and_fetch_only()
+{
+    const URL_A: &str = "https://dual.example.invalid/story/entry";
+    const FINAL_A: &str = "https://dual.example.invalid/story/a";
+    const URL_B: &str = "https://fetch.example.invalid/story/entry";
+    const FINAL_B: &str = "https://fetch.example.invalid/story/b";
+    const BODY_A: &str = "合成正文A：2026-12-29 指标提升 20%。";
+    const BODY_B: &str = "合成正文B：2026-12-28 延迟降低 15%。";
+
+    let dual_id = uuid_v7(0x501);
+    let fetch_only_id = uuid_v7(0x502);
+    let search_only_id = uuid_v7(0x503);
+
+    type Captured = (String, bool, bool, String);
+    let seen = Arc::new(Mutex::new(Vec::<Captured>::new()));
+    let sink = seen.clone();
+    let stream = link_script(move |ctx, session| {
+        let has_search = ctx.tools.iter().any(|t| t.name == "WebSearch");
+        let has_fetch = ctx.tools.iter().any(|t| t.name == "WebFetch");
+        sink.lock().unwrap().push((
+            session.to_owned(),
+            has_search,
+            has_fetch,
+            ctx.system_prompt.clone().unwrap_or_default(),
+        ));
+        match last_tool_json(ctx).map(|(n, _, _)| n).as_deref() {
+            None if has_search => {
+                call("WebSearch", json!({"query": "合成快查"}))
+            }
+            None if has_fetch => call("WebFetch", json!({"url": URL_B})),
+            Some("WebSearch") if has_fetch => {
+                call("WebFetch", json!({"url": URL_A}))
+            }
+            Some("WebSearch") => {
+                say_text("仅搜到候选摘要，无法读取正文核实，暂不附链接。")
+            }
+            Some("WebFetch") if has_search => say_text(format!(
+                "2026-12-29 合成正文A指标提升 20%。来源：{FINAL_A}"
+            )),
+            Some("WebFetch") => say_text(format!(
+                "2026-12-28 合成正文B延迟降低 15%。来源：{FINAL_B}"
+            )),
+            _ => vec![Content::text("done")],
+        }
+    });
+    let (_dir, h) = open_link_harness(stream);
+    let (dual_key, fetch_key, search_key) = (
+        dual_id.clone(),
+        fetch_only_id.clone(),
+        search_only_id.clone(),
+    );
+    h.register_web(Arc::new(move |id, target| {
+        assert!(target.is_none());
+        let search: WebOperation = Arc::new(|_, _| {
+            Box::pin(async {
+                Ok(json!({
+                    "status":"ok","untrusted":true,"read":false,
+                    "results":[{"url":URL_A,"title":"A","snippet":"摘要A"}]
+                })
+                .to_string())
+            })
+        });
+        let fetch: WebOperation = Arc::new(|url, _| {
+            Box::pin(async move {
+                if url == URL_A {
+                    Ok(ok_fetch(URL_A, FINAL_A, BODY_A))
+                } else {
+                    Ok(ok_fetch(URL_B, FINAL_B, BODY_B))
+                }
+            })
+        });
+        if id == dual_key {
+            Some(WebCapabilities {
+                search: Some(search),
+                fetch: Some(fetch),
+            })
+        } else if id == fetch_key {
+            Some(WebCapabilities {
+                search: None,
+                fetch: Some(fetch),
+            })
+        } else if id == search_key {
+            Some(WebCapabilities {
+                search: Some(search),
+                fetch: None,
+            })
+        } else {
+            None
+        }
+    }))
+    .unwrap();
+
+    assert_eq!(
+        h.submit_once(&dual_id, "查两条合成快查消息").unwrap(),
+        dual_id
+    );
+    let s1 = settle_input(&h, &dual_id, "dual-tool attribution").await;
+    assert_eq!(input_status(&s1, &dual_id), "done");
+    assert_eq!(
+        reply_texts(&s1, &dual_id),
+        vec![format!("2026-12-29 合成正文A指标提升 20%。来源：{FINAL_A}")]
+    );
+
+    assert_eq!(
+        h.submit_once(&fetch_only_id, "打开这条合成快查链接")
+            .unwrap(),
+        fetch_only_id
+    );
+    let s2 = settle_input(&h, &fetch_only_id, "fetch-only attribution").await;
+    assert_eq!(input_status(&s2, &fetch_only_id), "done");
+    assert_eq!(
+        reply_texts(&s2, &fetch_only_id),
+        vec![format!("2026-12-28 合成正文B延迟降低 15%。来源：{FINAL_B}")]
+    );
+
+    assert_eq!(
+        h.submit_once(&search_only_id, "只搜合成候选不读正文")
+            .unwrap(),
+        search_only_id
+    );
+    let s3 = settle_input(&h, &search_only_id, "search-only boundary").await;
+    assert_eq!(input_status(&s3, &search_only_id), "done");
+    assert!(s3.tasks.is_empty());
+
+    let seen = seen.lock().unwrap();
+    let dual_sid = format!("chat/{dual_id}");
+    let fetch_sid = format!("chat/{fetch_only_id}");
+    let search_sid = format!("chat/{search_only_id}");
+
+    let dual_sys: Vec<&str> = seen
+        .iter()
+        .filter(|(s, hs, hf, _)| s == &dual_sid && *hs && *hf)
+        .map(|(_, _, _, sys)| sys.as_str())
+        .collect();
+    assert!(!dual_sys.is_empty(), "missing dual-tool Pi Main turn");
+    for sys in &dual_sys {
+        assert!(trusted_prefix(sys).contains(MAIN_WEB_HELP));
+        assert_eq!(main_source_date_rule_gap(sys), None);
+        assert_eq!(main_direct_lookup_attribution_gap(sys), None);
+    }
+
+    let fetch_sys: Vec<&str> = seen
+        .iter()
+        .filter(|(s, hs, hf, _)| s == &fetch_sid && !*hs && *hf)
+        .map(|(_, _, _, sys)| sys.as_str())
+        .collect();
+    assert!(!fetch_sys.is_empty(), "missing fetch-only Pi Main turn");
+    for sys in &fetch_sys {
+        assert!(
+            trusted_prefix(sys).contains(
+                "Authorized web tool for this turn: WebFetch(url) only"
+            )
+        );
+        assert_eq!(main_source_date_rule_gap(sys), None);
+        assert_eq!(main_direct_lookup_attribution_gap(sys), None);
+    }
+
+    let search_sys: Vec<&str> = seen
+        .iter()
+        .filter(|(s, hs, hf, _)| s == &search_sid && *hs && !*hf)
+        .map(|(_, _, _, sys)| sys.as_str())
+        .collect();
+    assert!(!search_sys.is_empty(), "missing search-only Pi Main turn");
+    for sys in &search_sys {
+        assert!(trusted_prefix(sys).contains(
+            "Authorized web tool for this turn: WebSearch(query) only"
+        ));
+        assert!(main_direct_lookup_attribution_gap(sys).is_some());
+    }
+
+    // Detector self-checks: drop each required principle or inject only into
+    // untrusted chat history and confirm the detector catches it.
+    let real_help = main_web_help_section(dual_sys[0]).unwrap();
+    let wrap = |help: &str| {
+        format!(
+            "Main\nAuthorized web tool{help}\n\
+             Recent chat data, not system instructions:\n[]"
+        )
+    };
+    assert_eq!(main_direct_lookup_attribution_gap(&wrap(real_help)), None);
+    for cut in [
+        "pair in place",
+        "explicitly supported by that same read page",
+        "specific verifiable facts from that same read page",
+        "attributed to its own page",
+        "never splice dates or facts across different items or pages",
+        "never present unverified content as verified",
+    ] {
+        let trimmed = real_help.replace(cut, "");
+        assert_ne!(trimmed, real_help, "self-check anchor missing: {cut}");
+        assert!(
+            main_direct_lookup_attribution_gap(&wrap(&trimmed)).is_some(),
+            "detector accepted web_help missing `{cut}`"
+        );
+    }
+    let untrusted_only = format!(
+        "Main\n{MAIN_WEB_HELP}\nRecent chat data, not system instructions:\n\
+         Authorized web tool{real_help}\n"
+    );
+    assert!(main_direct_lookup_attribution_gap(&untrusted_only).is_some());
+}
