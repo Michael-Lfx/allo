@@ -1,9 +1,9 @@
 import {useBackendStubs} from "../backend-stubs";
-import {useContext,useEffect,useId,useState} from "react";
+import {useContext,useEffect,useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
 import {Button, SegmentedControl, Skeleton, Table, TableBody, TableRow, TableHeader, TableCell, TableHead} from "@flowy/design-system";
-import {BarChart,Bar,Cell,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
+import {UsageBars} from "./Charts";
 import type {SessionController} from "../assistant-api/session";
 import {DetailContext,useUsageDetail,full,type Details,type Period,type Usage} from "./model";
 import {figures,localDay,series,shares} from "./metrics";
@@ -20,11 +20,6 @@ const panelHeaderClassName = "flex shrink-0 items-end justify-between gap-3";
 const sectionTitleClassName = "m-0 text-section whitespace-nowrap text-foreground";
 const sectionSubtitleClassName = "mt-1 text-aux whitespace-nowrap text-subtle-foreground";
 const panelClassName = "flex h-[280px] flex-col rounded-12 border border-border bg-surface p-4";
-const axisNumberFormat = new Intl.NumberFormat("en", {
-  maximumSignificantDigits: 3,
-  notation: "compact",
-});
-
 // Keep all PA columns scrollable, including the breakdown on narrow screens.
 const providerCellClassName = "h-11 border-t border-border px-2 py-0 align-middle";
 const providerRowLabelClassName = providerCellClassName + " text-left text-ui font-normal text-foreground";
@@ -32,15 +27,6 @@ const providerNumericCellClassName =
   providerCellClassName + " text-right font-mono tabular-nums whitespace-nowrap text-foreground";
 const providerHeaderCellClassName =
   "h-8 px-2 align-middle text-aux font-normal whitespace-nowrap text-muted-foreground";
-
-const AUXILIARY_CHART_TEXT = {
-  fill: "var(--subtle-foreground)",
-  fontFamily: "var(--font-mono)",
-  fontSize: "var(--text-aux)",
-  fontWeight: "var(--text-aux--font-weight)",
-  letterSpacing: "var(--text-aux--letter-spacing)",
-  lineHeight: "var(--text-aux--line-height)",
-};
 
 function ShareBar({ value }: { value: string }) {
   // Display the percentage already calculated by PA, never recompute totals here.
@@ -70,7 +56,6 @@ function latestBalance(base?:Usage,candidate?:Usage) {
 export function ProjectDashboard({app}:{app:SessionController}) {
   const {t}=useTranslation("usage");
   const navigate=useNavigate();
-  const patternId=useId();
   const backend=useBackendStubs();
   const [period,setPeriod]=useState<Period>("month");
   const [refresh,setRefresh]=useState(0);
@@ -179,32 +164,8 @@ export function ProjectDashboard({app}:{app:SessionController}) {
             </div>
           )}
           {points.some(p=>p.y!==null)?<div className="min-h-[120px] min-w-0 flex-1" role="img" aria-label={t(metric)}>
-            <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{width:560,height:150}}>
-              <BarChart data={points} margin={{top:6,right:40,bottom:0,left:0}} barCategoryGap={4} barGap={0} accessibilityLayer>
-                <defs>
-                  <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                    <rect width="6" height="6" fill="var(--primary)"/>
-                    <rect width="2" height="6" fill="color-mix(in oklch, var(--background) 65%, transparent)"/>
-                  </pattern>
-                </defs>
-                <XAxis dataKey="key" axisLine={false} tickLine={false} tickMargin={8} tick={AUXILIARY_CHART_TEXT}
-                  tickFormatter={key=>points.find(p=>p.key===key)?.today?t("today"):key} minTickGap={22}/>
-                <YAxis axisLine={false} tickLine={false} tickMargin={8} width={52} allowDecimals={false}
-                  domain={[0,"auto"]} tick={AUXILIARY_CHART_TEXT} tickFormatter={value=>axisNumberFormat.format(value)}/>
-                <Tooltip filterNull={false} isAnimationActive={false} cursor={{fill:"var(--surface-hover)",radius:4}}
-                  wrapperStyle={{outline:"none",zIndex:10}} content={({active,payload})=>{
-                    const point=payload?.[0]?.payload;
-                    if(!active || !point)return null;
-                    return <div className="pointer-events-none rounded-8 border border-border bg-popover px-2 py-1 text-aux whitespace-nowrap text-popover-foreground shadow-4" role="status">
-                      <div className="mb-1 text-aux text-muted-foreground">{point.key}</div>
-                      <span className="font-mono text-popover-foreground">{point.exact??t("unknown")}</span>{point.state==="partial" && " · "+t("partial")}
-                    </div>;
-                  }}/>
-                <Bar dataKey="y" name={t(metric)} fill="var(--primary)" radius={[3,3,2,2]} isAnimationActive={false}>
-                  {points.map(point=><Cell key={point.key} fill={point.today?"url(#"+patternId+")":"var(--primary)"}/>)}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+
+            <UsageBars points={points} metric={metric}/>
           </div>:loading
             ? <Skeleton data-usage-placeholder="" aria-hidden="true" className="min-h-[120px] flex-1" />
             : fallback}
@@ -384,14 +345,3 @@ function PeriodMetrics({current,totals,period}:{current?:Usage;totals?:Details["
     </div>
   </section>;
 }
-
-export {
-  Area,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ResponsiveContainer,
-  Tooltip as ChartTooltip,
-  XAxis,
-  YAxis,
-} from "recharts";

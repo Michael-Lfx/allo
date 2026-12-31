@@ -3817,6 +3817,14 @@
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SessionsTrendChart.tsx",
+    "target": "frontend/assistant-web/src/usage-dashboard/Charts.tsx",
+    "changes": "Extract the original activity plot beside PA usage bars, with typed data and callbacks only. No chart primitives exported.",
+    "tests": "frontend/assistant-web/tests/usage.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SessionsOverview.tsx",
     "target": "frontend/assistant-web/src/sessions/SessionsOverview.tsx",
     "changes": "C8 1:1 source port of sessions overview metrics panel",

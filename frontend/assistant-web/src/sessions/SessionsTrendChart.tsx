@@ -4,16 +4,7 @@ import type {
   SessionMetricsBucket,
   SessionsMetric,
 } from "./lib/sessions-offline";
-import {
-  Area,
-  CartesianGrid,
-  ComposedChart,
-  Line,
-  ResponsiveContainer,
-  ChartTooltip,
-  XAxis,
-  YAxis,
-} from "../usage-dashboard/ProjectDashboard";
+import {ActivityTrend} from "../usage-dashboard/Charts";
 import { ModelProviderIcon } from "../components/brand-icons/ai-tool-icons";
 import { cn } from "@flowy/design-system";
 import { formatCompactNumber, formatCost, metricGroupLabel } from "./sessions-format";
@@ -32,16 +23,6 @@ const SERIES_COLORS = [
   "#93c5fd",
   "#4f46e5",
 ];
-
-const TOTAL_LINE_COLOR = "#4f46e5";
-
-const AUXILIARY_TICK_TEXT = {
-  fill: "var(--muted-foreground)",
-  fontSize: "var(--text-aux)",
-  fontWeight: "var(--text-aux--font-weight)",
-  letterSpacing: "var(--text-aux--letter-spacing)",
-  lineHeight: "var(--text-aux--line-height)",
-};
 
 type ChartDatum = {
   bucket: string;
@@ -205,94 +186,25 @@ export function SessionsTrendChart({
         role="img"
         aria-label={`${metric} usage trend with ${series.length} series`}
       >
-        <ResponsiveContainer
-          width="100%"
-          height="100%"
-          minWidth={0}
-          initialDimension={{ width: 1_000, height: 220 }}
-        >
-          <ComposedChart
-            data={data}
-            margin={{ top: 8, right: 8, bottom: 0, left: 0 }}
-            accessibilityLayer
-            onMouseLeave={() => setHoveredKey(null)}
-          >
-            <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 5" />
-            <XAxis
-              dataKey="bucket"
-              axisLine={false}
-              tickLine={false}
-              tickMargin={10}
-              minTickGap={48}
-              interval="preserveStartEnd"
-              tick={AUXILIARY_TICK_TEXT}
-              tickFormatter={(value: string) => formatBucketLabel(value, includesTime)}
+        <ActivityTrend
+          data={data}
+          renderedSeries={renderedSeries}
+          hoveredKey={hoveredKey}
+          setHoveredKey={setHoveredKey}
+          onSeriesSelect={onSeriesSelect}
+          labelFor={metricGroupLabel}
+          fractional={metric === "cost"}
+          formatX={(value) => formatBucketLabel(value, includesTime)}
+          formatY={(value) => formatMetric(value, metric)}
+          tooltip={(active,label) => (
+            <TrendTooltip
+              active={active}
+              bucket={buckets.find((bucket) => bucket.bucket === label) ?? null}
+              series={series}
+              metric={metric}
             />
-            <YAxis
-              axisLine={false}
-              tickLine={false}
-              tickMargin={10}
-              tickCount={3}
-              // Sized from the formatted ticks: they range from "0" to "$1,045.44".
-              width="auto"
-              allowDecimals={metric === "cost"}
-              domain={[0, (maximum: number) => (maximum > 0 ? maximum * 1.08 : 1)]}
-              tick={AUXILIARY_TICK_TEXT}
-              tickFormatter={(value: number) => formatMetric(value, metric)}
-            />
-            <ChartTooltip
-              isAnimationActive={false}
-              allowEscapeViewBox={{ x: false, y: true }}
-              cursor={{
-                stroke: "var(--border-strong)",
-                strokeDasharray: "3 4",
-                strokeWidth: 1,
-              }}
-              wrapperStyle={{ outline: "none", zIndex: 10 }}
-              content={({ active, label }) => (
-                <TrendTooltip
-                  active={active}
-                  bucket={buckets.find((bucket) => bucket.bucket === String(label ?? "")) ?? null}
-                  series={series}
-                  metric={metric}
-                />
-              )}
-            />
-            {renderedSeries.map(({ entry, dataKey, color }) => (
-              <Area
-                key={entry.key}
-                dataKey={dataKey}
-                name={metricGroupLabel(entry)}
-                type="monotone"
-                stackId="usage"
-                fill={color}
-                fillOpacity={hoveredKey && hoveredKey !== entry.key ? 0.2 : 0.8}
-                stroke="none"
-                dot={false}
-                activeDot={false}
-                isAnimationActive={false}
-                className="cursor-pointer transition-opacity duration-150"
-                onMouseEnter={() => setHoveredKey(entry.key)}
-                onMouseLeave={() => setHoveredKey(null)}
-                onClick={() => onSeriesSelect(entry)}
-              />
-            ))}
-            <Line
-              dataKey="total"
-              type="monotone"
-              stroke={TOTAL_LINE_COLOR}
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              dot={false}
-              activeDot={false}
-              isAnimationActive={false}
-              tooltipType="none"
-              legendType="none"
-              pointerEvents="none"
-            />
-          </ComposedChart>
-        </ResponsiveContainer>
+          )}
+        />
         {!hasRuns ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui text-muted-foreground">
             No runs in this period

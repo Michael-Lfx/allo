@@ -54,7 +54,7 @@ export const testOnly = /(?:^|\/)(?:__tests__|tests?|__fixtures__|fixtures?|mock
 
 function checkImport(layer: Layer, file: string, spec: string) {
   if (spec==="recharts" && layer==="assistant-web" &&
-      (file==="package.json" || file.replaceAll("\\","/")==="usage-dashboard/ProjectDashboard.tsx")) return;
+      (file==="package.json" || file.replaceAll("\\","/")==="usage-dashboard/Charts.tsx")) return;
   if (spec==="parse5" && layer==="assistant-web" &&
       (file==="package.json" || file.replaceAll("\\","/")==="reader/static.ts")) return;
   if (spec.startsWith("@tauri-apps/") && layer !== "desktop-bridge") {
@@ -108,11 +108,28 @@ function checkCapability(node: ts.Node, file: string) {
 
 export function checkSource(layer: Layer, file: string, source: string) {
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const chartOutlet = file.replaceAll("\\","/")==="usage-dashboard/Charts.tsx";
+  const charts = new Set(["UsageBars","ActivityTrend"]);
+  if (chartOutlet) for (const statement of ast.statements) {
+    if (ts.isExportDeclaration(statement) || ts.isExportAssignment(statement) ||
+        (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword) &&
+        !(ts.isFunctionDeclaration(statement) && statement.name && charts.has(statement.name.text))))
+      throw Error("B1: chart outlet only exports presentation components");
+  }
   function inspect(spec: ts.Node | undefined) {
     if (!spec || !ts.isStringLiteralLike(spec)) {
       throw new Error(`B1-FE-02: ${file} needs a literal module path`);
     }
     checkImport(layer, file, spec.text);
+    if (spec.text==="recharts" && !ts.isImportDeclaration(spec.parent))
+      throw Error("B1: chart primitives cannot be re-exported");
+    if (/(^|\/)usage-dashboard\/Charts(?:\.tsx?)?$/.test(spec.text)) {
+      const clause=ts.isImportDeclaration(spec.parent) ? spec.parent.importClause : undefined;
+      const names=clause?.namedBindings;
+      if (clause?.name || !names || !ts.isNamedImports(names) ||
+          names.elements.some(e=>!charts.has((e.propertyName??e.name).text)))
+        throw Error("B1: import only controlled charts");
+    }
   }
   function visit(node: ts.Node) {
     if (ts.isIdentifier(node) && node.text==="Worker" && !ts.isTypeReferenceNode(node.parent)

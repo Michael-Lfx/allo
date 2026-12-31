@@ -3,7 +3,8 @@ import {checkSource} from "../../checks/boundaries";
 test("Recharts stays in usage UI",()=>{
   for (const layer of ["desktop-bridge","design-system","assistant-web"] as const)
     expect(()=>checkSource(layer,"page.ts",'import "recharts"')).toThrow();
-  checkSource("assistant-web","usage-dashboard/ProjectDashboard.tsx",'import "recharts"');
+  expect(()=>checkSource("assistant-web","usage-dashboard/ProjectDashboard.tsx",'import "recharts"')).toThrow();
+  checkSource("assistant-web","usage-dashboard/Charts.tsx",'import {Bar} from "recharts"');
 });
 
 import {figures,percent,localDay,series,shares} from "../src/usage-dashboard/metrics";
@@ -47,4 +48,18 @@ test("UC08C rejects a share on partial task spending",()=>{
   expect(decode(command,response).ok).toBe(true);
   response.data.taskUsage.items[0].sharePercent="30";
   expect(()=>decode(command,response)).toThrow();
+});
+
+test("R06 F04 no direct, indirect or cross-layer chart primitives",()=>{
+  const outlet="usage-dashboard/Charts.tsx";
+  for (const source of [
+    'export {Area as Draw} from "recharts"',
+    'import {Area as A} from "recharts"; export {A as Chart}',
+    'import * as Charts from "recharts"; export default Charts',
+    'import {Line} from "recharts"; export const Wrapped=Line',
+    'export * from "recharts"'
+  ]) expect(()=>checkSource("assistant-web",outlet,source)).toThrow();
+  expect(()=>checkSource("assistant-web","usage-dashboard/ProjectDashboard.tsx",'export {Area} from "recharts"')).toThrow();
+  expect(()=>checkSource("assistant-web","sessions/view.tsx",'import {Line} from "../usage-dashboard/Charts"')).toThrow();
+  expect(()=>checkSource("design-system","charts.tsx",'export * from "../../assistant-web/src/usage-dashboard/Charts"')).toThrow();
 });
