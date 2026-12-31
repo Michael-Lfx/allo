@@ -920,6 +920,82 @@ async fn live_recheck() -> Check<()> {
     }).await.map_err(|_|"billing interrupted")?
 }
 
+// Never include free-form provider text, request bodies, tool names or credentials.
+pub(super) fn failure_shape(
+    detail: &str,
+    context: &Context,
+    tokens: u64,
+    started: bool,
+) -> Value {
+    let http = detail
+        .strip_prefix("http error ")
+        .and_then(|s| s.split_once(": "))
+        .and_then(|(status, _)| status.parse::<u16>().ok())
+        .filter(|s| (400..600).contains(s));
+    let lower = detail.to_ascii_lowercase();
+    let signals = [
+        "invalid_request_error",
+        "invalid_api_key",
+        "authentication_error",
+        "invalid_token",
+        "unauthorized",
+        "permission_denied",
+        "access denied",
+        "too many",
+        "concurrent",
+        "quota",
+        "rate limit",
+        "context length",
+        "max_tokens",
+        "function.name",
+        "function.parameters",
+        "schema",
+        "tool",
+        "invalid parameter",
+        "invalid_request",
+        "bad request",
+        "overloaded",
+        "upstream",
+        "余额",
+        "并发",
+        "参数",
+        "鉴权",
+        "权限",
+        "限流",
+        "未授权",
+    ];
+    let present = signals
+        .iter()
+        .filter(|k| lower.contains(**k))
+        .collect::<Vec<_>>();
+    let mut distinct = HashSet::new();
+    let mut invalid = 0;
+    for tool in &context.tools {
+        let name = tool.name.as_str();
+        distinct.insert(name);
+        invalid += usize::from(
+            !(1..=64).contains(&name.len())
+                || !name.bytes().all(|c| {
+                    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+                }),
+        );
+    }
+    json!({"http":http,"started":started,"signals":present,"tokens":tokens,"tools":context.tools.len(),"distinct":distinct.len(),"invalid_names":invalid,"messages":context.messages.len(),"writer":distinct.contains("write")})
+}
+
+#[test]
+fn failure_shape_never_prints_provider_details() {
+    let v = failure_shape(
+        "http error 502: unauthorized SECRET tool",
+        &Context::new(vec![]),
+        8192,
+        false,
+    );
+    assert_eq!(v["http"], 502);
+    assert_eq!(v["signals"], json!(["unauthorized", "tool"]));
+    assert!(!v.to_string().contains("SECRET"));
+}
+
 fn read_charge(
     auth: &AuthClient,
     authorize: impl Fn() -> Option<Session>,

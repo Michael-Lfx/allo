@@ -1066,6 +1066,15 @@ impl Gateway {
                                         })
                                 })
                         });
+                    #[cfg(test)]
+                    if binding.request_limit.is_some() {
+                        println!(
+                            "live_failure_shape {}",
+                            acceptance::failure_shape(
+                                detail, context, tokens, started
+                            )
+                        );
+                    }
                     let class = failure_class(detail);
                     self.record(
                         &turn,
