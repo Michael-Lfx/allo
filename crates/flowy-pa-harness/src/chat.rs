@@ -357,6 +357,7 @@ pub struct Snapshot {
 }
 
 pub struct Store {
+    pub(crate) watches: crate::wake::Book,
     db: Connection,
     private_changes: Cell<u64>,
     pub active: HashMap<String, CancellationToken>,
@@ -412,6 +413,7 @@ impl Store {
             db,
             private_changes: Cell::new(0),
             active: HashMap::new(),
+            watches: Default::default(),
             application_grants: HashMap::new(),
             _lock: lock,
         }))
@@ -460,6 +462,7 @@ impl Store {
             db,
             private_changes: Cell::new(0),
             active: HashMap::new(),
+            watches: Default::default(),
             application_grants: HashMap::new(),
             _lock: lock,
         })
@@ -830,7 +833,9 @@ impl Store {
             if current.id != input
                 || !current.is_input()
                 || current.task_id.is_some()
-                || current.status != "running"
+                || (current.status != "running"
+                    && !self.watches.running(input, None))
+                || !crate::wake::valid_run(self, input)
             {
                 return Err("inactive main input".into());
             }

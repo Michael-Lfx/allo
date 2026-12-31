@@ -235,7 +235,13 @@ pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
         if here && !task.is_origin_here() {
             continue;
         }
-        let bucket = task_meta::list_bucket(&task);
+        let bucket = if db.watches.later(&task)
+            && !task_meta::is_ended_status(&task.status)
+        {
+            ListBucket::Later
+        } else {
+            task_meta::list_bucket(&task)
+        };
         let keep = match status {
             Some(want) => bucket == want,
             None => {
@@ -291,6 +297,12 @@ pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
             row["report"] = Value::Null;
             rows.push(row);
         }
+        if db.watches.later(task)
+            && !task_meta::is_ended_status(&task.status)
+            && let Some(row) = rows.last_mut()
+        {
+            row["state"] = json!("later");
+        }
     }
     Ok(Value::Array(rows).to_string())
 }
@@ -341,10 +353,14 @@ pub(super) fn read(host: &Arc<Inner>, args: &Value) -> Outcome<String> {
     }
     let delivered = db.delivered(&t)?;
     let preview = db.delivered_preview(&t)?;
+    let later = db.watches.later(&t);
     let messages = db.read_dialogue(&t, last, from)?;
     drop(db);
 
     let mut result = main_row(&t, preview, true)?;
+    if later && !task_meta::is_ended_status(&t.status) {
+        result["state"] = json!("later");
+    }
     if let Some(wait) = t.forwardable_wait() {
         result["waiting"]["cardId"] = json!(wait.wait_id);
     }

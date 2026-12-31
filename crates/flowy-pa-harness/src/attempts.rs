@@ -101,7 +101,25 @@ impl Harness {
             let check = {
                 let db = host.store()?;
                 let key = db.active_attempt(input)?;
-                db.application_grants.get(key).cloned()
+                let revision = if input.contains('/') {
+                    Some(task_key(input)?.1)
+                } else {
+                    None
+                };
+                if db.watches.running(key, revision) {
+                    if !crate::wake::valid_run(&db, key) {
+                        return Err("wake cancelled".into());
+                    }
+                    Some(
+                        host.wakes
+                            .get()
+                            .ok_or("missing wake capability")?
+                            .current
+                            .clone(),
+                    )
+                } else {
+                    db.application_grants.get(key).cloned()
+                }
             };
             if let Some(current) = check {
                 if !current() {

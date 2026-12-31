@@ -82,6 +82,41 @@ pub(in crate::workspace) fn wire(
             })
         }))
         .map_err(|_| Failure::Unavailable)?;
+    if gate.workspace.confirm_watch.get().is_some() {
+        let weak = Arc::downgrade(gate);
+        let binding = Arc::downgrade(running);
+        let login =
+            live_login_grant(gate, running).ok_or(Failure::AuthRequired)?;
+        let view = weak.clone();
+        running
+            .harness
+            .register_wake_host(
+                move |label, description| {
+                    let Some(gate) = view.upgrade() else {
+                        return false;
+                    };
+                    let Some(epoch) = gate.visible_epoch() else {
+                        return false;
+                    };
+                    gate.authorized(&epoch).is_ok()
+                        && gate.workspace.confirm_watch.get().is_some_and(
+                            |dialog| dialog(&epoch, label, description),
+                        )
+                        && gate.authorized(&epoch).is_ok()
+                },
+                move || {
+                    let (Some(gate), Some(host)) =
+                        (weak.upgrade(), binding.upgrade())
+                    else {
+                        return false;
+                    };
+                    !host.gateway.is_revoked()
+                        && live_login_grant(&gate, &host).as_ref()
+                            == Some(&login)
+                },
+            )
+            .map_err(|_| Failure::Unavailable)?;
+    }
     wire_task_schedules(gate, running)
 }
 

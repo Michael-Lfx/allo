@@ -16,6 +16,7 @@ mod schedules;
 mod skills;
 pub use children::DelegationGrant;
 pub use skills::{Skill, SkillResolver, SkillRole};
+mod wake;
 mod work;
 
 pub use actions::application::{
@@ -83,6 +84,7 @@ struct Inner {
     memory: std::sync::OnceLock<chat::memory::Grant>,
     delegation: std::sync::OnceLock<children::Authority>,
     skills: std::sync::OnceLock<SkillResolver>,
+    wakes: std::sync::OnceLock<wake::Host>,
     reminders: std::sync::OnceLock<ReminderResolver>,
     schedules: std::sync::OnceLock<ScheduleAuthorizer>,
     resolve_work: std::sync::OnceLock<WorkRouting>,
@@ -200,6 +202,7 @@ impl Harness {
             memory: Default::default(),
             delegation: Default::default(),
             skills: Default::default(),
+            wakes: std::sync::OnceLock::new(),
             reminders: std::sync::OnceLock::new(),
             schedules: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),

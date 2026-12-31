@@ -426,16 +426,33 @@ pub(super) async fn listen(
             break;
         };
         match turn {
+            Turn::Wake(key) => {
+                let _ = super::recheck(&inner, &key).await;
+                if let Ok(host) = crate::live(&inner)
+                    && let Ok(mut db) = host.store()
+                {
+                    db.watches.finish(&key);
+                }
+            }
             Turn::User(message) => {
                 if !handle_user(&inner, &mut state, *message).await {
                     return;
                 }
             }
             Turn::Report {
+                at,
                 task,
                 revision,
                 attempt,
             } => {
+                crate::wake::observe(
+                    &inner,
+                    "task.report",
+                    &task,
+                    revision,
+                    attempt,
+                    at,
+                );
                 let now = state.now_ms();
                 state.batcher.push(
                     task,
@@ -446,11 +463,20 @@ pub(super) async fn listen(
                 state.reset_eviction_recheck();
             }
             Turn::Progress {
+                at,
                 task,
                 revision,
                 attempt,
                 text,
             } => {
+                crate::wake::observe(
+                    &inner,
+                    "task.progress",
+                    &task,
+                    revision,
+                    attempt,
+                    at,
+                );
                 let now = state.now_ms();
                 state.batcher.push(
                     task,
@@ -466,12 +492,21 @@ pub(super) async fn listen(
                 state.waits.remove(&task);
             }
             Turn::Waiting {
+                at,
                 task,
                 revision,
                 attempt,
                 wait_id,
                 approval,
             } => {
+                crate::wake::observe(
+                    &inner,
+                    "task.waiting",
+                    &task,
+                    revision,
+                    attempt,
+                    at,
+                );
                 let now = state.now_ms();
                 let version = TaskVersion::new(revision, attempt);
                 let change = if approval {

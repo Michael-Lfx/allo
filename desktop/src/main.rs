@@ -309,6 +309,15 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         let owner = std::sync::Arc::downgrade(&desktop);
+        let checks = std::sync::Arc::downgrade(&desktop);
+        if !host.ipc.on_watch_confirm(move |epoch, label, details| {
+            checks.upgrade().is_some_and(|app| {
+                files::confirm_watch(app.as_ref(), epoch, label, details)
+                    == Some(true)
+            })
+        }) {
+            return ExitCode::FAILURE;
+        }
         let projects = std::sync::Arc::downgrade(&desktop);
         if !host.ipc.on_task_project(
             move |epoch, folder, expected, task, revision| {

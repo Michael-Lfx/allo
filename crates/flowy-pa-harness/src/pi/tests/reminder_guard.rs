@@ -21,7 +21,7 @@ async fn attempts(script: Vec<Vec<Content>>) -> usize {
     };
     let mut tools = Vec::new();
     let effects = Arc::new(Effects::default());
-    port.install(&mut tools, &effects);
+    port.install(&mut tools, &effects, &std::sync::Weak::new(), "fixture");
     let mut messages = script
         .into_iter()
         .map(|actions| (StopReason::ToolUse, actions))

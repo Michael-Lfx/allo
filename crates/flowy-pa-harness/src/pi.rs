@@ -480,6 +480,16 @@ fn config(
         should_stop_after_turn: Some(Arc::new(move |ctx| {
             // A report enqueues exactly one decision. Main can already have
             // delivered it or moved to another revision when the tool returns.
+            let deferred = work
+                && ctx.tool_results.iter().any(|result| {
+                    !result.is_error
+                        && result.tool_name == "defer"
+                        && serde_json::from_str::<Value>(&Content::text_only(
+                            &result.content,
+                            "",
+                        ))
+                        .is_ok_and(|v| v["applied"] == true)
+                });
             let decided = report
                 && ctx.tool_results.iter().any(|result| {
                     !result.is_error
@@ -491,7 +501,7 @@ fn config(
             let exhausted =
                 ctx.new_messages.iter().filter(|m| m.is_assistant()).count()
                     >= MAX_REQUESTS;
-            Box::pin(async move { decided || exhausted })
+            Box::pin(async move { deferred || decided || exhausted })
         })),
         transform_context: None,
         get_api_key: None,
@@ -499,6 +509,18 @@ fn config(
         after_tool_results: Some(Arc::new(move |ctx| {
             // A lookup can only narrow a target. A write (even unconfirmed)
             // leaves just the public reply, never a second attempt.
+            if work && ctx.tool_results.iter().any(|t| t.tool_name == "defer") {
+                // A refused watch is a tool result. Keep the task alive to report it.
+                let mut context = ctx.context.clone();
+                context.tools.retain(|tool| tool.schema().name != "defer");
+                return Box::pin(async move {
+                    Some(rpi_agent::AgentLoopTurnUpdate {
+                        context: Some(context),
+                        model: None,
+                        thinking_level: None,
+                    })
+                });
+            }
             if let Some(result) = ctx.tool_results.iter().find(|t| {
                 reminders::writes(&t.tool_name)
                     || t.tool_name == "search_routine"

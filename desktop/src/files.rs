@@ -16,6 +16,40 @@ use tauri_runtime_wry::{
 
 type Selection = Result<Vec<PathBuf>, &'static str>;
 
+pub(super) fn confirm_watch<R: Runtime>(
+    app: &AppHandle<R>,
+    epoch: &str,
+    label: &str,
+    details: &str,
+) -> Option<bool> {
+    let window = app.get_webview_window(MAIN)?;
+    let state = app.state::<Host>();
+    let _dialog = state.dialog.try_lock().ok()?;
+    if !window.is_focused().ok()?
+        || state.ipc.selection_epoch()?.as_str() != epoch
+        || details.chars().count() > 1000
+        || details.chars().any(
+            |c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'),
+        )
+    {
+        return None;
+    }
+    let text = format!(
+        "允许在本次登录期间自动复查吗？\n{label}\n\n每次复查会发送相关会话内容给模型，按实际用量扣除当前账号积分，可能多次请求。含 every 的计划会重复扣费，直至取消或退出。此次授权不含对外操作。\n\n以下为模型提出的复查条件和内容\n{details}"
+    );
+    let choice = rfd::MessageDialog::new()
+        .set_parent(&window)
+        .set_title("Flowy · 付费复查授权")
+        .set_level(rfd::MessageLevel::Warning)
+        .set_description(text)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    Some(
+        choice == rfd::MessageDialogResult::Yes
+            && state.ipc.selection_epoch()?.as_str() == epoch,
+    )
+}
+
 pub(super) fn task_project<R: Runtime>(
     app: &AppHandle<R>,
     epoch: &str,

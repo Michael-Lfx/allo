@@ -123,7 +123,8 @@ pub(super) fn tick_recurring_tasks(
         return Ok(0);
     }
     let due = running.harness.due_authorized_tasks(now, local_tz)?;
-    if due.is_empty() {
+    let wakes = running.harness.watch_due(now, local_tz)?;
+    if due.is_empty() && !wakes {
         return Ok(0);
     }
     if gate.background(running).is_err()
@@ -131,7 +132,11 @@ pub(super) fn tick_recurring_tasks(
     {
         return Ok(0);
     }
-    let mut dispatched = 0;
+    let mut dispatched = if wakes && running.gateway.has_route() {
+        running.harness.dispatch_watches(now, local_tz)?
+    } else {
+        0
+    };
     for (item, grant) in due {
         if gate.background(running).is_err() || !running.gateway.has_route() {
             break;
