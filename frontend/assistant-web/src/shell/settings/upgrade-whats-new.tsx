@@ -149,9 +149,9 @@ function HighlightList({ highlights }: { highlights: ReleaseNotesRangeHighlight[
 function ExternalLink({ href, children }: { href: string; children: string }) {
   return (
     <Button asChild variant="link" size="sm" className="h-auto px-0">
-      <a href={href} target="_blank" rel="noreferrer">
+      <span role="link" aria-disabled="true">
         {children}
-      </a>
+      </span>
     </Button>
   );
 }

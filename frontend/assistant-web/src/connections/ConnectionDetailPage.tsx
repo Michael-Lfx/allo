@@ -150,9 +150,9 @@ export default function ConnectionDetailPage() {
               <AlertDescription className="space-y-3">
                 <p>Shopify installed Rome OS on this store. Connect it so Rome can work in it.</p>
                 <Button asChild size="sm">
-                  <a href={`/api/oauth/shopify/start?shop=${encodeURIComponent(shopToConnect)}`}>
+                  <span role="link" aria-disabled="true">
                     Connect {shopToConnect}
-                  </a>
+                  </span>
                 </Button>
               </AlertDescription>
             </Alert>

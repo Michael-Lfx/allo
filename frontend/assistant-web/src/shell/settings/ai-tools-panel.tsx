@@ -378,14 +378,11 @@ function ChatgptSettingsDropdown() {
         </DialogHeader>
         <DialogBody className="space-y-3">
           <DialogDescription>{t("aiTools.codexCredits.description")}</DialogDescription>
-          <a
-            href="https://chatgpt.com/settings/usage"
-            target="_blank"
-            rel="noopener noreferrer"
+          <span role="link" aria-disabled="true"
             className="text-ui text-primary-text underline underline-offset-4"
           >
             {t("aiTools.codexCredits.manageCredits")}
-          </a>
+          </span>
           {save.isError && (
             <p role="alert" className="text-ui text-destructive">
               {t("aiTools.codexCredits.saveFailed")}
@@ -887,14 +884,11 @@ function GeminiConnection({ state }: { state: DefaultProviderState }) {
           <DialogDescription>{t("gemini.notice")}</DialogDescription>
           {login && (
             <>
-              <a
+              <span role="link" aria-disabled="true"
                 className="text-ui text-primary-text underline"
-                href={login.url}
-                target="_blank"
-                rel="noopener noreferrer"
               >
                 {t("gemini.open")} ↗
-              </a>
+              </span>
               <p className="text-ui">{t("gemini.instructions")}</p>
               <form
                 id={uid}

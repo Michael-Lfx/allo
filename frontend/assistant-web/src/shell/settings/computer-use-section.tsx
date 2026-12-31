@@ -170,14 +170,11 @@ export function ComputerUseRow() {
               </ul>
             ))}
           <Button asChild variant="link" size="sm" className="mt-4 px-0">
-            <a
-              href="https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk"
-              target="_blank"
-              rel="noopener noreferrer"
+            <span role="link" aria-disabled="true"
             >
               {t("advanced.computerUse.installExtension")}
               <ExternalLink className="size-3.5" aria-hidden="true" />
-            </a>
+            </span>
           </Button>
         </div>
       </Sheet>

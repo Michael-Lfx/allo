@@ -21,7 +21,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@flowy/design-system";
-import { isElectronShell } from "../connections/lib/connections-offline";
 import { isInternalHref, toInternalPath } from "../connections/lib/connections-offline";
 import type {
   SetupFormFieldOption,
@@ -124,21 +123,11 @@ export function StandardSetupRenderer(
     case "awaiting-redirect":
       return (
         <div className="space-y-2" data-testid="setup-redirect">
-          <a
-            href={state.url}
-            className="text-info-fg underline underline-offset-2"
-            rel="noreferrer"
-            onClick={(event) => {
-              // The desktop window has no keychain or platform authenticator,
-              // so a sign-in with a passkey cannot finish there. `window.open`
-              // reaches the shell, which hands the URL to the system browser.
-              if (!isElectronShell()) return;
-              event.preventDefault();
-              window.open(state.url);
-            }}
-          >
-            {labels.continue}
-          </a>
+          {isInternalHref(state.url) ? (
+            <Link to={toInternalPath(state.url)}>{labels.continue}</Link>
+          ) : (
+            <Button disabled>{labels.continue} · {t("unavailable")}</Button>
+          )}
         </div>
       );
     case "done":
@@ -359,7 +348,8 @@ function ViewBody({ view }: { view: SetupView }): ReactElement {
 }
 
 /** A QR code on white, so a phone can scan it in a dark theme too. */
-function QrImage(props: { src: string; alt: string }): ReactElement {
+function QrImage(props: { src: string; alt: string }): ReactElement | null {
+  if (!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(props.src)) return null;
   return (
     <img
       src={props.src}
@@ -446,26 +436,14 @@ function StepText({ step }: { step: SetupViewStep }): ReactElement {
 }
 
 /**
- * Labeled links — shared by presented views and prompt-form preambles.
- *
- * Payloads mix destinations: Telegram sends the guardian to t.me, LinkedIn to
- * `/desktop`, this dashboard's own view of the browser Rome signs in through.
- * A new tab is right for the first and right for the second in a browser, where
- * the panel stays readable in the tab behind it.
- *
- * The Mac app has no tabs, and its shell hands every new-window request to
- * Safari, which holds no Rome session — so there a link home arrives at a
- * sign-in wall. Only that shell switches to in-app routing; a browser keeps the
- * new tab it already opens.
- */
+ * Only the PA router can handle setup links. */
 function LinkList({ links }: { links?: SetupViewLink[] }): ReactElement | null {
   if (!links || links.length === 0) return null;
-  const keepInApp = isElectronShell();
   return (
     <ul className="space-y-1 text-aux">
       {links.map((link) => (
         <li key={link.url}>
-          <SetupLink link={link} keepInApp={keepInApp} />
+          <SetupLink link={link} />
         </li>
       ))}
     </ul>
@@ -474,18 +452,17 @@ function LinkList({ links }: { links?: SetupViewLink[] }): ReactElement | null {
 
 function SetupLink({
   link,
-  keepInApp = isElectronShell(),
 }: {
   link: SetupViewLink;
-  keepInApp?: boolean;
 }): ReactElement {
-  return keepInApp && isInternalHref(link.url) ? (
+  const {t}=useTranslation("settings");
+  return isInternalHref(link.url) ? (
     <Link to={toInternalPath(link.url)} className={SETUP_LINK_CLASS}>
       {link.label}
     </Link>
   ) : (
-    <a href={link.url} target="_blank" rel="noreferrer" className={SETUP_LINK_CLASS}>
-      {link.label}
-    </a>
+    <span role="link" aria-disabled="true" className="text-muted-foreground">
+      {link.label} · {t("unavailable")}
+    </span>
   );
 }

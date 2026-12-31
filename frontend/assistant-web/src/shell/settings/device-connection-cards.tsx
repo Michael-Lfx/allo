@@ -69,14 +69,11 @@ function PlatformCard({ platform }: { platform: Platform }) {
   return (
     <Card className="gap-0 overflow-hidden py-0">
       {platform.href ? (
-        <a
-          href={platform.href}
-          target="_blank"
-          rel="noopener noreferrer"
+        <span role="link" aria-disabled="true"
           className="flex items-center gap-3 p-3 outline-none outline-1 -outline-offset-1 outline-transparent transition-colors hover:bg-surface-hover focus-visible:outline-solid focus-visible:outline-ring/50"
         >
           {body}
-        </a>
+        </span>
       ) : (
         <div aria-disabled className="flex items-center gap-3 p-3">
           {body}
@@ -117,11 +114,11 @@ export function LinkDeviceMenu() {
         {platforms.map(({ name, icon: Icon, href }) =>
           href ? (
             <DropdownMenuItem key={name} asChild>
-              <a href={href} target="_blank" rel="noopener noreferrer">
+              <span role="link" aria-disabled="true">
                 <Icon />
                 <span className="flex-1">{name}</span>
                 <ArrowUpRight aria-hidden className="text-muted-foreground" />
-              </a>
+              </span>
             </DropdownMenuItem>
           ) : (
             <DropdownMenuItem key={name} disabled>

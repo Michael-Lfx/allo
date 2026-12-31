@@ -8,14 +8,11 @@ export function SettingText({ setting }: { setting: Setting }) {
   if (!url) return <>{text}</>;
   const at = page ? text.indexOf(page) : -1;
   const link = (words: string) => (
-    <a
-      href={url}
-      target="_blank"
-      rel="noreferrer"
+    <span role="link" aria-disabled="true"
       className="text-foreground underline underline-offset-2"
     >
       {words}
-    </a>
+    </span>
   );
   if (!page || at < 0) return link(text);
   return (

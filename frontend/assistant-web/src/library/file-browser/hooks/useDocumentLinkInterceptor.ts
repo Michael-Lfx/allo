@@ -18,6 +18,14 @@ export function useDocumentLinkInterceptor({ handBack = false }: { handBack?: bo
   useEffect(() => {
     let handingBack = false;
     const handleDocumentClick = (event: globalThis.MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const anchor = target?.closest("a[href]");
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      if (!/^https?:$/.test(anchor.protocol) || anchor.origin !== window.location.origin) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       const fileSlice = store.getState().file;
       if (
         handingBack ||
@@ -32,9 +40,6 @@ export function useDocumentLinkInterceptor({ handBack = false }: { handBack?: bo
         return;
       }
 
-      const target = event.target instanceof Element ? event.target : null;
-      const anchor = target?.closest("a[href]");
-      if (!(anchor instanceof HTMLAnchorElement)) return;
       if (anchor.download || (anchor.target && anchor.target !== "_self")) return;
 
       const nextUrl = new URL(anchor.href, window.location.href);
@@ -69,12 +74,14 @@ export function useDocumentLinkInterceptor({ handBack = false }: { handBack?: bo
           navigate(nextBrowserPath);
           return;
         }
-        store.getState().file.setSuppressNextBeforeUnload(true);
-        window.location.assign(nextUrl.href);
       });
     };
 
     document.addEventListener("click", handleDocumentClick, true);
-    return () => document.removeEventListener("click", handleDocumentClick, true);
+    document.addEventListener("auxclick", handleDocumentClick, true);
+    return () => {
+      document.removeEventListener("click", handleDocumentClick, true);
+      document.removeEventListener("auxclick", handleDocumentClick, true);
+    };
   }, [handBack, navigate, store]);
 }

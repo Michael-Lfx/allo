@@ -102,9 +102,9 @@ function ToDoRow({ setting, service }: { setting: Setting; service: string }) {
       </ListRowContent>
       {url && (
         <Button asChild size="sm">
-          <a href={url} target="_blank" rel="noreferrer" aria-label={`${open}: ${text}`}>
+          <span role="link" aria-disabled="true" aria-label={`${open}: ${text}`}>
             {open}
-          </a>
+          </span>
         </Button>
       )}
     </ListRow>
@@ -140,9 +140,9 @@ function ReachRow({
       </ListRowContent>
       {reach.change && "url" in reach.change ? (
         <Button asChild size="sm" variant="outline">
-          <a href={reach.change.url} target="_blank" rel="noreferrer">
+          <span role="link" aria-disabled="true">
             {change}
-          </a>
+          </span>
         </Button>
       ) : reach.change ? (
         <TileConnect
@@ -250,14 +250,11 @@ function ChatLinkRow({ link }: { link: ChatLink }) {
   if (!link.qr) {
     return (
       <ListRow>
-        <a
-          href={link.url}
-          target="_blank"
-          rel="noreferrer"
+        <span role="link" aria-disabled="true"
           className="underline underline-offset-2"
         >
           {open}
-        </a>
+        </span>
       </ListRow>
     );
   }
@@ -265,9 +262,9 @@ function ChatLinkRow({ link }: { link: ChatLink }) {
     <ListRow>
       {/* The code is also the link, for a guardian on the phone that has the
           app, who cannot scan their own screen. */}
-      <a href={link.url} target="_blank" rel="noreferrer" className="shrink-0">
+      <span role="link" aria-disabled="true" className="shrink-0">
         <img src={link.qr} alt={open} className="size-24 rounded-4" />
-      </a>
+      </span>
       <ListRowContent>{t("connections.accountGuide.chatLinkScan")}</ListRowContent>
     </ListRow>
   );

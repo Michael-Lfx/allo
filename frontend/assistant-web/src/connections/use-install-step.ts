@@ -1,29 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { INSTALLATIONS_UNKNOWN_RETRY_WINDOW_MS } from "./lib/connections-offline";
 import type { ApiConnection, Kind } from "./lib/connections-offline";
-import { isElectronShell } from "./lib/connections-offline";
-import { openPlatformPage } from "./lib/connections-offline";
 
 export interface InstallStep {
+  unavailable: boolean;
   /** The guardian pressed Connect on this page. */
   watch: () => void;
   /** A connect this page showed finished. */
   connected: () => void;
 }
 
-/**
- * Goes on to GitHub's install page once Rome's GitHub App connects and reaches
- * no installation, so connecting and picking repositories is one trip. In a
- * browser the OAuth callback tab does that. In the desktop shell the callback
- * runs in the system browser, which has no dashboard session to count with, so
- * the page does it once the connect it watches finishes.
- *
- * "Just connected" lasts until the installations are known, so a later change
- * never sends the guardian away, and no longer than the dashboard's quick reads
- * of an unknown count: a late answer must not pull the guardian off a page they
- * are by then using.
- */
+// PA has no installation handoff. Notify only the page that watched the connection.
 export function useInstallStep(kind: Kind, connections: readonly ApiConnection[]): InstallStep {
+  const [unavailable,setUnavailable] = useState(false);
   const own = connections.filter((entry) => entry.connectionKind === kind.kind);
   const install = own.find((entry) => entry.install)?.install;
   const url = install?.url ?? null;
@@ -40,7 +29,7 @@ export function useInstallStep(kind: Kind, connections: readonly ApiConnection[]
   const watched = useRef(false);
   if (own.some((entry) => Object.keys(entry.setups).length > 0)) watched.current = true;
   useEffect(() => {
-    if (unconnected.current && watched.current && state === "connected" && isElectronShell()) {
+    if (unconnected.current && watched.current && state === "connected") {
       setJustConnected(true);
     }
     unconnected.current = state === null;
@@ -54,15 +43,17 @@ export function useInstallStep(kind: Kind, connections: readonly ApiConnection[]
   useEffect(() => {
     if (!justConnected || state !== "connected" || installations === null) return;
     setJustConnected(false);
-    if (installations === 0 && url) openPlatformPage(url);
+    setUnavailable(installations === 0 && !!url);
   }, [justConnected, state, installations, url]);
 
   return {
+    unavailable,
     watch: () => {
+      setUnavailable(false);
       watched.current = true;
     },
     connected: () => {
-      if (isElectronShell()) setJustConnected(true);
+      setJustConnected(true);
     },
   };
 }

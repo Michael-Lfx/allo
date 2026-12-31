@@ -336,17 +336,14 @@ export function TileConnect({
         <span className="flex shrink-0 items-center gap-2">
           {blockedPage ? (
             <Button asChild size="sm" variant="outline">
-              <a
-                href={blockedPage}
-                target="_blank"
-                rel="noreferrer"
+              <span role="link" aria-disabled="true"
                 // A page with no setup behind it is handed off once followed.
                 onClick={() => {
                   if (!followable) setHandedOff(true);
                 }}
               >
                 {t("connections.openPlatform", { name: shownName })}
-              </a>
+              </span>
             </Button>
           ) : (
             <Spinner size="sm" label={t("common.connecting")} />
@@ -492,9 +489,9 @@ function ConnectWait({
         </Button>
         {page ? (
           <Button asChild variant={blocked ? "default" : "outline"}>
-            <a href={page} target="_blank" rel="noreferrer">
+            <span role="link" aria-disabled="true">
               {t(blocked ? "connections.addByUrl.openPage" : "connections.addByUrl.openPageAgain")}
-            </a>
+            </span>
           </Button>
         ) : null}
       </div>

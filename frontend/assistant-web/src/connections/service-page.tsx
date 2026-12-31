@@ -204,6 +204,7 @@ function KindPane({
   onOpenAccount: (connectionId: string) => void | Promise<void>;
 }) {
   const { kind, connections } = props;
+  const { t } = useTranslation("settings");
   const installStep = useInstallStep(kind, connections);
   const connected = kind.accounts.length > 0;
   return (
@@ -219,6 +220,7 @@ function KindPane({
       action={connected ? null : <ConnectKind {...props} prominent installStep={installStep} />}
     >
       {notice}
+      {installStep.unavailable && <p role="status">{t("unavailable")}</p>}
       {connected ? (
         <Accounts
           {...props}

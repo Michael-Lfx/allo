@@ -449,32 +449,20 @@ export const isAddress = (search: string): boolean =>
   /^(https?:\/\/\S+|[^\s/:@]+\.[a-z]{2,}(:\d+)?(\/\S*)?)$/i.test(search);
 
 export function isInternalHref(href: string | undefined): href is string {
-  if (!href) return false;
-  if (href.startsWith("/") && !href.startsWith("//")) return true;
-  if (href.startsWith("#") || href.startsWith("?")) return true;
-  if (typeof window !== "undefined") {
-    try {
-      const url = new URL(href, window.location.href);
-      return url.origin === window.location.origin;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  if (!href || /[\\\u0000-\u001f]/.test(href) || href.startsWith("//")) return false;
+  if (/^\/(?!\/)|^[#?]/.test(href)) return true;
+  try {
+    const url = new URL(href);
+    return /^https?:$/.test(url.protocol) && typeof window !== "undefined" &&
+      url.origin === window.location.origin;
+  } catch { return false; }
 }
 
 export function toInternalPath(href: string): string {
-  if (href.startsWith("/") || href.startsWith("#") || href.startsWith("?")) return href;
-  try {
-    const url = new URL(href, window.location.href);
-    return `${url.pathname}${url.search}${url.hash}`;
-  } catch {
-    return href;
-  }
-}
-
-export function isElectronShell(): boolean {
-  return false;
+  if (!isInternalHref(href)) throw Error("UNAVAILABLE");
+  if (/^[#?/]/.test(href)) return href;
+  const url = new URL(href);
+  return url.pathname + url.search + url.hash;
 }
 
 export interface PlatformPage {
@@ -495,7 +483,7 @@ export async function openReservedPage(
   link: () => Promise<string>,
 ): Promise<void> {
   try {
-    await link();
+    throw Error("UNAVAILABLE");
   } finally {
     page?.close();
   }

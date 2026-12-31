@@ -186,14 +186,11 @@ export function SyncStatusPanel({ path, className }: SyncStatusPanelProps) {
               >
                 <SourceIcon source={status.sourceId} className="size-3.5 shrink-0" />
                 {status.remoteUrl ? (
-                  <a
-                    href={status.remoteUrl}
-                    target="_blank"
-                    rel="noreferrer"
+                  <span role="link" aria-disabled="true"
                     className="min-w-0 truncate rounded-4 underline-offset-2 transition hover:text-foreground hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {status.remoteLabel}
-                  </a>
+                  </span>
                 ) : (
                   <span className="truncate">{status.remoteLabel}</span>
                 )}
