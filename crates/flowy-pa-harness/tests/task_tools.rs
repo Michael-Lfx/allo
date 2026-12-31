@@ -28,6 +28,8 @@ use rpi_ai::{
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+#[path = "task_tools/cards.rs"]
+mod cards;
 #[path = "task_tools/updates.rs"]
 mod updates;
 
@@ -303,9 +305,25 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
     assert_eq!(rprops["from"]["type"], json!("integer"));
     assert_eq!(rprops["from"]["minimum"], json!(0));
 
-    // 4. Role isolation: Work and Report never receive chat_update/chat_list/chat_read.
+    // 4. Main card_forward exposes only cardId (required string) and optional replyTo (string).
+    let forward = tool_cap(main_turn, "card_forward")
+        .expect("Main must expose card_forward");
+    assert_eq!(forward.2["required"], json!(["cardId"]));
+    assert_eq!(forward.2["additionalProperties"], json!(false));
+    let fprops = forward.2["properties"].as_object().unwrap();
+    assert_eq!(
+        fprops.len(),
+        2,
+        "card_forward must only accept cardId and optional replyTo: {fprops:?}"
+    );
+    assert_eq!(fprops["cardId"]["type"], json!("string"));
+    assert_eq!(fprops["replyTo"]["type"], json!("string"));
+
+    // 5. Role isolation: Work and Report never receive chat_update/chat_list/chat_read/card_forward.
     for (label, turn) in [("Work", work_turn), ("Report", report_turn)] {
-        for forbidden in ["chat_update", "chat_list", "chat_read"] {
+        for forbidden in
+            ["chat_update", "chat_list", "chat_read", "card_forward"]
+        {
             assert!(
                 tool_cap(turn, forbidden).is_none(),
                 "{label} must not expose {forbidden}"
@@ -313,7 +331,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         }
     }
 
-    // 5. Trusted Main prompt stays aligned with exposed tools.
+    // 6. Trusted Main prompt stays aligned with exposed tools.
     let trusted = trusted_prefix(&main_turn.system);
     for token in [
         "chat_update",
@@ -321,6 +339,7 @@ async fn task_tools_pi_contract_exposes_chat_update_and_parameterized_list_read(
         "recentlyEnded",
         "putOff",
         "archived",
+        "card_forward",
     ] {
         assert!(trusted.contains(token), "Main prompt missing {token}");
     }

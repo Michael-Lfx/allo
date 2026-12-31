@@ -297,6 +297,9 @@ pub(super) fn read(host: &Arc<Inner>, args: &Value) -> Outcome<String> {
     drop(db);
 
     let mut result = main_row(&t, preview);
+    if let Some(wait) = t.forwardable_wait() {
+        result["waiting"]["cardId"] = json!(wait.wait_id);
+    }
     result["messages"] = Value::Array(messages);
     result["last"] = json!(last);
     result["from"] = json!(from);
