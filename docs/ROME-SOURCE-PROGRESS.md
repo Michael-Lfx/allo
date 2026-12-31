@@ -230,3 +230,38 @@ C5 files/outputs/use-output-share.tsx 148/157 match=70.9% length=94.3%
 C5 files/outputs/QuickOutputList.tsx 68/69 match=92.6% length=98.6%
 C5 files/outputs/quick-outputs.ts 26/26 match=84.6% length=100.0%
 ```
+
+## C5d · 完整文件树与文件浏览器（#881）
+
+- 候选基于 `c01ce94d5`。本批按原文件迁入 C5d 全部 26 个文件浏览器原件、13 个纯辅助模块（路由/选择/树合并/监听路径/保存基线/上传条目/宽度容器/拖放）与离线只读 store 适配层 `library/file-browser/store/vanilla.ts`（零外部 `zustand` / `motion` / `fetch` / `XMLHttpRequest` / SSE 依赖，未授权写操作返回 `unavailable`）。
+- 保留 C5b 既有的 `FileView.tsx`、`files-pane.tsx`、`ContextMenu.tsx` 与 `useContextMenuActions.ts` 无退化，在 `Shell.tsx` / `Content.tsx` 对齐只读预览和上下文菜单接口。
+- 复验 `bun run check:frontend`（263 通过、2 跳过、B1 边界 27/27、类型、来源、离线生产构建）及 `bun scripts/check-source-fidelity.ts C5`（26/26 全部在 82%–100% 留存率达标）。全量累计 172/246（69.9%），C5 仅余 C5e 6 项，全量仍有 74 项。
+
+```text
+C5 library/file-browser/Shell.tsx 226/213 match=89.4% length=106.1%
+C5 library/file-browser/Sidebar.tsx 216/216 match=95.8% length=100.0%
+C5 library/file-browser/Tree.tsx 356/362 match=97.5% length=98.3%
+C5 library/file-browser/Content.tsx 97/83 match=82.5% length=116.9%
+C5 library/file-browser/Dialogs.tsx 61/61 match=96.7% length=100.0%
+C5 library/file-browser/MoveDialog.tsx 202/201 match=97.0% length=100.5%
+C5 library/file-browser/HistoryPanel.tsx 122/122 match=100.0% length=100.0%
+C5 library/file-browser/SearchResults.tsx 58/58 match=94.8% length=100.0%
+C5 library/file-browser/FolderPanelTabBar.tsx 32/32 match=93.8% length=100.0%
+C5 library/file-browser/UploadProgress.tsx 99/99 match=98.0% length=100.0%
+C5 library/file-browser/PreviewNeedsReload.tsx 13/13 match=92.3% length=100.0%
+C5 library/file-browser/file-browser-page.tsx 154/154 match=96.1% length=100.0%
+C5 library/file-browser/store/context.tsx 34/34 match=97.1% length=100.0%
+C5 library/file-browser/store/create.ts 1264/1298 match=97.9% length=97.4%
+C5 library/file-browser/store/types.ts 266/266 match=98.1% length=100.0%
+C5 library/file-browser/store/utils.ts 82/82 match=100.0% length=100.0%
+C5 library/file-browser/hooks/useAutoSaveOrchestration.ts 93/93 match=98.9% length=100.0%
+C5 library/file-browser/hooks/useBeforeUnloadGuard.ts 35/35 match=100.0% length=100.0%
+C5 library/file-browser/hooks/useDocumentLinkInterceptor.ts 63/63 match=100.0% length=100.0%
+C5 library/file-browser/hooks/useExternalSelection.ts 27/27 match=100.0% length=100.0%
+C5 library/file-browser/hooks/useFileBrowserWatch.ts 165/184 match=93.9% length=89.7%
+C5 library/file-browser/hooks/usePageHideKeepalive.ts 37/36 match=91.9% length=102.8%
+C5 library/file-browser/hooks/usePersistedSidebarWidth.ts 19/19 match=94.7% length=100.0%
+C5 library/file-browser/hooks/useResolvedSelection.ts 49/50 match=95.9% length=98.0%
+C5 library/file-browser/hooks/useSelectionChangeBroadcast.ts 21/21 match=100.0% length=100.0%
+C5 library/file-browser/hooks/useUrlSelectionSync.ts 97/96 match=94.8% length=101.0%
+```

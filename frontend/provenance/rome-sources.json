@@ -2766,5 +2766,325 @@
     "changes": "保留全聊成果原件，使用当前 PA 消息与任务快照，精确版本只读预览，无分享、下载、编辑和远程资源。",
     "tests": "frontend/assistant-web/tests/chat-outputs.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/Shell.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/Shell.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/Sidebar.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/Sidebar.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/Tree.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/Tree.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/Content.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/Content.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/Dialogs.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/Dialogs.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/MoveDialog.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/MoveDialog.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/HistoryPanel.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/HistoryPanel.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/SearchResults.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/SearchResults.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/FolderPanelTabBar.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/FolderPanelTabBar.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/UploadProgress.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/UploadProgress.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/PreviewNeedsReload.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/PreviewNeedsReload.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser-page.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/file-browser-page.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/store/context.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/store/context.tsx",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/store/create.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/store/create.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/store/types.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/store/types.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/store/utils.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/store/utils.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useAutoSaveOrchestration.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useAutoSaveOrchestration.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useBeforeUnloadGuard.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useBeforeUnloadGuard.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useDocumentLinkInterceptor.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useDocumentLinkInterceptor.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useExternalSelection.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useExternalSelection.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useFileBrowserWatch.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useFileBrowserWatch.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/usePageHideKeepalive.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/usePageHideKeepalive.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/usePersistedSidebarWidth.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/usePersistedSidebarWidth.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useResolvedSelection.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useResolvedSelection.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useSelectionChangeBroadcast.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useSelectionChangeBroadcast.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useUrlSelectionSync.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useUrlSelectionSync.ts",
+    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/store/context.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/store/vanilla.ts",
+    "changes": "提供无外部 zustand 依赖的本地 store 原语与离线只读数据源适配层。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-autosave-keepalive.ts",
+    "target": "frontend/assistant-web/src/lib/file-autosave-keepalive.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-initial-selection.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-initial-selection.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-path-change.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-path-change.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-routing.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-routing.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-selection.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-selection.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-tree.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-tree.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-upload.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-upload.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-browser-watch.ts",
+    "target": "frontend/assistant-web/src/lib/file-browser-watch.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-preview.ts",
+    "target": "frontend/assistant-web/src/lib/file-preview.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/file-save-baseline.ts",
+    "target": "frontend/assistant-web/src/lib/file-save-baseline.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/reload-holds.ts",
+    "target": "frontend/assistant-web/src/lib/reload-holds.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/useContainerBelowWidth.ts",
+    "target": "frontend/assistant-web/src/lib/useContainerBelowWidth.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-file-drop-area.ts",
+    "target": "frontend/assistant-web/src/hooks/use-file-drop-area.ts",
+    "changes": "原样迁入文件浏览器纯辅助逻辑与拖放交互原件。",
+    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "license": "MIT"
   }
 ]
