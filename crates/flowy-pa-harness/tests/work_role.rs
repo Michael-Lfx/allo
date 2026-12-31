@@ -626,26 +626,59 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ask_question_emits_information_wait_and_resumes_with_answer() {
+    check_answered_review(DOC_GOAL, None, "希望采用哪种风格？").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chat_review_pairs_the_same_answer_with_the_right_question() {
+    check_answered_review(
+        CHAT_GOAL,
+        Some(CHAT_QUOTE),
+        "第一项简略，第二项详细。选哪项？",
+    )
+    .await;
+    check_answered_review(
+        CHAT_GOAL,
+        Some(CHAT_QUOTE),
+        "第一项详细，第二项简略。选哪项？",
+    )
+    .await;
+}
+async fn check_answered_review(
+    goal: &str,
+    quote: Option<&str>,
+    question: &str,
+) {
     let name = "style.md";
-    let question = "希望采用哪种风格？";
-    let answer = "详细风格，面向管理层。";
-    let (_dir, h, seen) = open_harness(
-        vec![delegate("风格说明", DOC_GOAL, None, "standard")],
-        vec![
-            call(
-                "ask_question",
-                json!({"questions":[{"id":"q1","question":question,"type":"text"}]}),
-            ),
+    let answer = if quote.is_some() {
+        "第二项"
+    } else {
+        "详细风格，面向管理层。"
+    };
+    let mut work = vec![call(
+        "ask_question",
+        json!({"questions":[{"id":"q1","question":question,"type":"text"}]}),
+    )];
+    if quote.is_none() {
+        work.extend([
             call(
                 "write",
                 json!({"name":name,"content":"# 风格说明\n详细版\n"}),
             ),
             show(name),
-            vec![Content::text("已按详细风格完成。")],
-        ],
+        ]);
+    }
+    let result = if quote.is_some() {
+        "方案甲更适用。"
+    } else {
+        "已按详细风格完成。"
+    };
+    work.push(vec![Content::text(result)]);
+    let (_dir, h, seen) = open_harness(
+        vec![delegate("风格说明", goal, quote, "standard")],
+        work,
         vec![],
     );
-    h.submit(DOC_GOAL).unwrap();
+    h.submit(goal).unwrap();
     let s = wait_snap(&h, "waiting question", |s| {
         s.tasks.first().is_some_and(|t| t.status == "waiting")
     })
@@ -669,7 +702,7 @@ async fn ask_question_emits_information_wait_and_resumes_with_answer() {
     h.input_submit(input).unwrap();
     let s =
         wait_snap(&h, "answered done", |s| s.tasks[0].status == "done").await;
-    assert_eq!(s.tasks[0].report.as_deref(), Some("已按详细风格完成。"));
+    assert_eq!(s.tasks[0].report.as_deref(), Some(result));
 
     let turns = seen.lock().unwrap().clone();
     let resumed = turns
@@ -679,6 +712,15 @@ async fn ask_question_emits_information_wait_and_resumes_with_answer() {
                 && t.all_non_system_text.contains(answer)
         })
         .expect("answer delivered to resumed Work turn");
+    let review = turns
+        .iter()
+        .find(|t| t.session.starts_with(&format!("report/{}/", task.id)))
+        .unwrap();
+    assert!(review.all_non_system_text.contains(answer));
+    assert!(
+        review.all_non_system_text.contains(question),
+        "information answer lost its question at review"
+    );
     assert!(resumed.tools.iter().any(|(n, _)| n == "ask_question"));
     assert!(!resumed.tools.iter().any(|(n, _)| n == "request_input"));
 }

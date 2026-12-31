@@ -2,7 +2,7 @@
 //! the current runner state. A later plan replaces the entire snapshot.
 use super::{Inner, Outcome, Value, current_work};
 use serde_json::json;
-pub(super) fn schema() -> Value {
+pub(crate) fn schema() -> Value {
     json!({"type":"object","required":["todos"],"additionalProperties":false,"properties":{
         "todos":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["content","status"],
         "properties":{"content":{"type":"string"},"activeForm":{"type":"string"},
@@ -10,12 +10,7 @@ pub(super) fn schema() -> Value {
     }})
 }
 
-pub(super) fn update(
-    host: &Inner,
-    key: &str,
-    rev: u64,
-    args: &Value,
-) -> Outcome<String> {
+pub(crate) fn parse(args: &Value) -> Outcome<Value> {
     let raw = args["todos"].as_array().ok_or("expected todos")?;
     let steps: Vec<_> = raw
         .iter()
@@ -41,12 +36,21 @@ pub(super) fn update(
     if steps.is_empty() && !raw.is_empty() {
         return Err("no valid plan steps".into());
     }
+    Ok(json!({"steps":steps}))
+}
+
+pub(super) fn update(
+    host: &Inner,
+    key: &str,
+    rev: u64,
+    args: &Value,
+) -> Outcome<String> {
+    let plan = parse(args)?;
     let db = host.store()?;
     let mut task = current_work(&db, key, rev)?;
     if task.archived || host.cancel.is_cancelled() {
         return Err("work session closed".into());
     }
-    let plan = json!({"steps":steps});
     task.plan = Some((rev, plan.clone()));
     db.save(&task)?;
     Ok(plan.to_string())

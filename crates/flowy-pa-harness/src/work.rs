@@ -12,7 +12,7 @@ mod draft;
 pub(crate) mod find;
 mod prompt;
 mod question;
-mod todos;
+pub(super) mod todos;
 mod turn;
 use crate::chat::turn::Landing;
 use draft::TurnDrafts;

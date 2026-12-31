@@ -1,6 +1,25 @@
 use super::{Message, OptionalExtension, Store, err, insert, params};
 use crate::{Outcome, Presentation};
 use serde_json::Value;
+fn activation_key(draft: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut identity = serde_json::json!([
+        draft["trigger"],
+        draft["account"],
+        draft["actionName"],
+        draft["args"]
+    ]);
+    identity.sort_all_objects();
+    if identity[0]["type"] == "event-bus"
+        && let Some(conditions) =
+            identity[0].get_mut("filter").and_then(Value::as_array_mut)
+    {
+        conditions.sort_by_cached_key(Value::to_string);
+        conditions.dedup();
+    }
+    format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
+}
+
 impl Store {
     pub(crate) fn react(
         &self,
@@ -12,7 +31,11 @@ impl Store {
         if !m.is_input()
             || m.task_id.is_some()
             || self.chat_of(source)? != self.chat_of(target)?
-            || (emoji.is_some() && !self.linked(target)?.is_empty())
+            || (emoji.is_some()
+                && self.linked(target)?.iter().any(|task| {
+                    task.target() == target
+                        && !super::task_meta::is_ended_status(&task.status)
+                }))
         {
             return Err("ineligible target".into());
         }
@@ -55,18 +78,26 @@ impl Store {
         // A change of tool id, wording or review revision cannot authorize
         // a second execution. Commit the effect key BEFORE either host call.
         if let Some((task, draft)) = activation {
-            use sha2::{Digest, Sha256};
-            let mut identity = serde_json::json!([
-                draft["trigger"],
-                draft["account"],
-                draft["actionName"],
-                draft["args"]
-            ]);
-            identity.sort_all_objects();
-            let effect = format!(
-                "{:x}",
-                Sha256::digest(identity.to_string().as_bytes())
-            );
+            let effect = activation_key(draft);
+            if draft["trigger"]["filter"].is_array() {
+                // Older reservations hashed the original order. Reconstruct
+                // them only from a confirmed card, never from a guess.
+                let mut stmt = tx.prepare("SELECT json_extract(m.body,'$.presentation.draft')
+                    FROM routine_activation a LEFT JOIN chat_message m ON m.id=a.message
+                    WHERE a.task=?1").map_err(err)?;
+                let mut cards = stmt.query([task]).map_err(err)?;
+                while let Some(row) = cards.next().map_err(err)? {
+                    let json = row
+                        .get::<_, Option<String>>(0)
+                        .map_err(err)?
+                        .ok_or("unconfirmed prior activation")?;
+                    let previous: Value =
+                        serde_json::from_str(&json).map_err(err)?;
+                    if activation_key(&previous) == effect {
+                        return Err("activation already reserved".into());
+                    }
+                }
+            }
             tx.execute("INSERT INTO routine_activation(task,effect,message) VALUES(?1,?2,?3)",
                 params![task,effect,item.message_id]).map_err(|_|"activation already reserved".to_string())?;
         }
@@ -90,4 +121,36 @@ impl Store {
         }
         tx.commit().map_err(err)
     }
+}
+
+#[test]
+fn legacy_activation_uses_the_confirmed_draft_and_preserves_action_order() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let msg = Message::reply("input", "review", vec![]);
+    let mut draft = json!({"trigger":{"type":"event-bus","filter":[{"field":"z","equals":"2"},{"field":"a","equals":"1"}]},"actionName":"sample:read","args":{"steps":[1,2]}});
+    let item = Presentation {
+        input: "input".into(),
+        turn: "turn".into(),
+        tool_use_id: "call".into(),
+        message_id: msg.id.clone(),
+        content: json!({"type":"routine","draft":draft}),
+    };
+    db.reserve_presentation(&item).unwrap();
+    db.post_presentation(&item, &msg).unwrap();
+    db.db.execute("INSERT INTO routine_activation(task,effect,message) VALUES('task','legacy-order',?1)",[&msg.id]).unwrap();
+    draft["trigger"]["filter"].as_array_mut().unwrap().reverse();
+    let next = Presentation {
+        turn: "next".into(),
+        message_id: "new".into(),
+        ..item
+    };
+    assert_eq!(
+        db.reserve_effect(&next, Some(("task", &draft)))
+            .unwrap_err(),
+        "activation already reserved"
+    );
+    draft["args"]["steps"] = json!([2, 1]);
+    db.reserve_effect(&next, Some(("task", &draft))).unwrap();
 }

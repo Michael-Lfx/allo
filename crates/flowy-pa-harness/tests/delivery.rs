@@ -569,6 +569,68 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn document_review_sees_the_original_commission_even_if_the_brief_omits_a_requirement()
+ {
+    const ORIGINAL: &str = "准备交接说明，保留审批编号 ZX-713。";
+    const BRIEF: &str = "准备交接说明。";
+    let (_dir, root, trace) = Trace::new("commission-");
+    let log = trace.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let last = last_tool(ctx).map(|r| r.tool_name.as_str());
+        let input = prompt(ctx);
+        let content = if input.starts_with("<task_events>") {
+            if last.is_none() {
+                let event: Value = serde_json::from_str(
+                    input
+                        .trim_start_matches("<task_events>")
+                        .trim_end_matches("</task_events>"),
+                )
+                .unwrap();
+                tx.send(event).unwrap();
+            }
+            if last.is_some() {
+                Content::text("done")
+            } else {
+                Content::tool_call(
+                    "notice",
+                    "say",
+                    json!({"complete":false,"gap":"missing","text":""}),
+                )
+            }
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            match last {
+                None => Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"交接","brief":BRIEF}),
+                ),
+                Some("chat_start") => {
+                    Content::tool_call("ack", "say", json!({"text":"已接收。"}))
+                }
+                _ => Content::text("done"),
+            }
+        } else {
+            assert!(
+                !input.contains("ZX-713"),
+                "the Work must see only its own brief"
+            );
+            make_file(last, "handover.md", "交接说明")
+        };
+        respond(model, content, log.clone(), None, opts.signal.clone())
+    });
+    let h = open(&root, stream);
+    let source = trace.submit(&h, ORIGINAL);
+    let review = tokio::time::timeout(Duration::from_secs(25), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(review["requests"][0]["brief"], BRIEF);
+    assert_eq!(review["guardian_inputs"][0]["id"], source);
+    assert_eq!(review["guardian_inputs"][0]["text"], ORIGINAL);
+}
+
 async fn exercise_single(
     expected: &str,
     work: impl Fn(&Context) -> Content + Send + Sync + 'static,

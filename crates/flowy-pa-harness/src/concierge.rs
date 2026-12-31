@@ -1955,6 +1955,37 @@ fn review_file(task: &Task) -> Outcome<Option<&super::Asset>> {
     Ok(Some(copy))
 }
 
+fn review_inputs(db: &crate::chat::Store, task: &Task) -> Outcome<Vec<Value>> {
+    let chat = task.origin_chat.as_deref().unwrap_or("main");
+    let questions = db.answered(task)?;
+    let mut inputs = Vec::new();
+    for request in &task.requests {
+        let Some(input) = db.message(&request.parent)? else {
+            continue;
+        };
+        if !input.is_input() || input.kind != crate::InputKind::Message {
+            continue;
+        }
+        match input.task_id.as_deref() {
+            Some(id) if id != task.id => continue,
+            None if db.chat_of(&input.id)? != chat => continue,
+            _ => {}
+        }
+        let mut entry = chat_context(&input);
+        if input.wait_id.is_some() {
+            let Some(question) = questions.get(&input.id) else {
+                continue;
+            };
+            entry["question"] = json!(question);
+        } else if task.chat_reply.is_some() {
+            // Chat replies already supply the quoted request and revision.
+            continue;
+        }
+        inputs.push(entry);
+    }
+    Ok(inputs)
+}
+
 fn review_starter(
     db: &crate::chat::Store,
     task: &Task,
@@ -1987,7 +2018,16 @@ async fn report(
         return Err("review cancelled".into());
     }
     let (key, revision, attempt) = target;
-    let (task, recent, original, update, live_progress, can_silence, starter) = {
+    let (
+        task,
+        recent,
+        original,
+        guardian_inputs,
+        update,
+        live_progress,
+        can_silence,
+        starter,
+    ) = {
         let host = live(inner)?;
         let db = host.store()?;
         let task = db.task(key)?;
@@ -2011,6 +2051,7 @@ async fn report(
         } else {
             None
         };
+        let guardian_inputs = review_inputs(&db, &task)?;
         let update = db.reply_update(&task)?;
         let live_progress = event_loop::live_progress_entries(
             &db,
@@ -2027,6 +2068,7 @@ async fn report(
             task,
             recent,
             original,
+            guardian_inputs,
             update,
             live_progress,
             can_silence,
@@ -2040,6 +2082,9 @@ async fn report(
         .collect();
     let mut facts = json!({"task":key,"by":starter,"depth":task.depth,"title":task.title,"requests":task.requests,
         "unresolved_inputs":unanswered,"answer":task.report,"files":task.staged,"corrections":task.feedback.len()});
+    if !guardian_inputs.is_empty() {
+        facts["guardian_inputs"] = Value::Array(guardian_inputs);
+    }
     if is_when_it_matters_run(&task) {
         facts["report"] = json!(ReportPolicy::WhenItMatters.as_str());
     }

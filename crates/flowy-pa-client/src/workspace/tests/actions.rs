@@ -509,14 +509,28 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
         } else if session.contains("/child/") {
             match id {
                 "begin" if names.iter().any(|n| n == "edit") => {
-                    Content::tool_call(
-                        "modify",
-                        "edit",
-                        json!({"name":"spec.md","edits":[{"old_string":"start","new_string":"ready"}]}),
-                    )
+                    if serde_json::to_string(&c.messages)
+                        .unwrap()
+                        .contains("verify privately")
+                    {
+                        tx.send(json!({"type":"resumed","session":session}))
+                            .unwrap();
+                        Content::text("checked")
+                    } else {
+                        Content::tool_call(
+                            "plan",
+                            "TodoWrite",
+                            json!({"todos":[{"content":"verify privately","status":"pending"}]}),
+                        )
+                    }
                 }
+                "plan" => Content::tool_call(
+                    "call_1",
+                    "edit",
+                    json!({"name":"spec.md","edits":[{"old_string":"start","new_string":"ready"}]}),
+                ),
                 "begin" => Content::tool_call(
-                    "create",
+                    "call_1",
                     "write",
                     json!({"name":"spec.md","content":"# start"}),
                 ),
@@ -533,7 +547,18 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
                     delegate("draft", "assistant:assistant")
                 }
                 "draft" => delegate("change", "coding:coding"),
-                "change" => Content::tool_call(
+                "change" => {
+                    let saved: Value = serde_json::from_str(&raw).unwrap();
+                    Content::tool_call(
+                        "resume",
+                        format!(
+                            "sa_{:.16}",
+                            format!("{:x}", Sha256::digest("coding:coding"))
+                        ),
+                        json!({"prompt":"verify the change","resumeSessionId":saved["sessionId"]}),
+                    )
+                }
+                "resume" => Content::tool_call(
                     "verify",
                     "read",
                     json!({"name":"spec.md"}),
@@ -571,9 +596,16 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
     let prompt = first["prompt"].as_str().unwrap();
     let created = next(&mut rx).await;
     let edited = next(&mut rx).await;
-    assert_eq!(created["type"], "create");
-    assert_eq!(edited["type"], "modify");
+    assert_eq!(created["type"], "call_1");
+    assert_eq!(edited["type"], "call_1");
     assert_ne!(created["session"], edited["session"]);
+    assert!(
+        edited["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "TodoWrite")
+    );
     for event in [&created, &edited] {
         assert_eq!(
             serde_json::from_str::<Value>(event["receipt"].as_str().unwrap())
@@ -582,6 +614,9 @@ async fn work_orchestration_explains_and_runs_both_writing_roles() {
         );
         assert_eq!(event["actions"], json!([READ]));
     }
+    let last = next(&mut rx).await;
+    assert_eq!(last["type"], "resumed");
+    assert_eq!(last["session"], edited["session"]);
     let last = next(&mut rx).await;
     assert_eq!(last["type"], "verify");
     assert!(last["text"].as_str().unwrap().contains("# ready"));
