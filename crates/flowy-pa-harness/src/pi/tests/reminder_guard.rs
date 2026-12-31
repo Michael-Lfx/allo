@@ -61,6 +61,11 @@ async fn reminder_raw_arguments_are_checked_before_coercion() {
             json!({"note":"test","at":"2100-03-01T09:00","notify":true}),
         ),
         ("search_routine", json!({"query":true})),
+        ("brief_configure", json!({})),
+        ("brief_configure", json!({"enabled":"false"})),
+        ("brief_configure", json!({"times":[900]})),
+        ("brief_configure", json!({"enabled":true,"times":null})),
+        ("brief_configure", json!({"enabled":true,"owner":"other"})),
     ] {
         assert_eq!(
             attempts(vec![vec![Content::tool_call(

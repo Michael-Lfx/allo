@@ -26,6 +26,9 @@ pub(in crate::workspace) fn wire(
             let tomorrow = now.date().tomorrow().ok()?;
             let weak = weak.clone();
             let binding = binding.clone();
+            let config =
+                crate::due::schedule::briefs::snapshot(&host.harness).ok();
+            let source = input.clone();
             let mut_turn = Mutex::new(Turn {
                 input,
                 local: local.clone(),
@@ -46,12 +49,31 @@ pub(in crate::workspace) fn wire(
                     if !current() {
                         return Err("login changed".into());
                     }
-                    let result = mut_turn
-                        .lock()
-                        .map_err(|_| "reminder session closed")?
-                        .run(&host.harness, request, || {
-                            host.gateway.is_revoked()
-                        })?;
+                    let result = if let ReminderRequest::BriefConfigure {
+                        enabled,
+                        times,
+                    } = request
+                    {
+                        let old = config
+                            .as_ref()
+                            .ok_or("brief schedule unavailable")?;
+                        crate::due::schedule::briefs::configure(
+                            &host.harness,
+                            old,
+                            &source,
+                            &local,
+                            enabled,
+                            times,
+                            || host.gateway.is_revoked(),
+                        )?
+                    } else {
+                        mut_turn
+                            .lock()
+                            .map_err(|_| "reminder session closed")?
+                            .run(&host.harness, request, || {
+                                host.gateway.is_revoked()
+                            })?
+                    };
                     if !current() {
                         return Err("reminder result unconfirmed".into());
                     }
@@ -226,6 +248,9 @@ impl Turn {
     ) -> Result<Value, String> {
         let now = Timestamp::now();
         let (plan, previous) = match request {
+            ReminderRequest::BriefConfigure { .. } => {
+                return Err("missing schedule snapshot".into());
+            }
             ReminderRequest::SearchRoutine { query } => {
                 self.selected = None;
                 let (rows, more) = reminders::search(h, &query, now)?;

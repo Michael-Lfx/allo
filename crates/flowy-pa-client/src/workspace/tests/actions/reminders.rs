@@ -3,6 +3,110 @@ use super::super::catalog;
 use super::*;
 
 mod guards;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn main_configures_both_brief_slots_once_and_reports_saved_local_times() {
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("slots");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = catalog::signed_in(&path, &account, true).await;
+    let (model, _) = crate::fixture::sample();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream = stream_fn(move |m, c, _| {
+        let call = match c.messages.last() {
+            Some(Message::ToolResult(r))
+                if r.tool_name == "brief_configure" =>
+            {
+                tx.send(
+                    serde_json::from_str::<Value>(&Content::text_only(
+                        &r.content, "",
+                    ))
+                    .unwrap_or(Value::Null),
+                )
+                .unwrap();
+                Content::tool_call(
+                    "ack",
+                    "say",
+                    json!({"text":"已调整简报时段。","kind":"acknowledgement"}),
+                )
+            }
+            Some(Message::ToolResult(_)) => Content::text("done"),
+            _ => {
+                let names =
+                    c.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>();
+                tx.send(json!(names)).unwrap();
+                if names.contains(&"brief_configure") {
+                    Content::tool_call(
+                        "times",
+                        "brief_configure",
+                        json!({"enabled":true,"times":["17:15","08:25"]}),
+                    )
+                } else {
+                    Content::text("done")
+                }
+            }
+        };
+        crate::fixture::reply(m, call, None)
+    });
+    let active = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || {
+            let h = Harness::open(&path, OWNER, model, stream)
+                .map_err(|_| Failure::Unavailable)?;
+            crate::due::set_enabled(&h, false)
+                .map_err(|_| Failure::Unavailable)?;
+            Running::bind(gateway, h)
+        })
+        .unwrap_or_else(|_| panic!("binding failed"));
+    let msg = input("请开启每天早上 08:25 和下午 17:15 的简报。");
+    submit(&pa, &epoch, &account, &msg).await;
+    let get = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(8), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let tools = get(&mut rx).await;
+    assert!(
+        tools
+            .as_array()
+            .unwrap()
+            .contains(&json!("brief_configure")),
+        "missing brief_configure on private Main"
+    );
+    assert!(!tools.as_array().unwrap().contains(&json!("brief_publish")));
+    let receipt = get(&mut rx).await;
+    assert_eq!(receipt["enabled"], true);
+    assert_eq!(receipt["times"], json!(["08:25", "17:15"]));
+    assert_eq!(
+        settled(&active.harness, msg["inputId"].as_str().unwrap()).await,
+        "done"
+    );
+    data(pa.pa_input_submit(request(&epoch, msg)).await.unwrap());
+    let page = data(
+        pa.pa_schedules_get(request(
+            &epoch,
+            json!({"planId":null,"cursor":null}),
+        ))
+        .await
+        .unwrap(),
+    );
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for row in items {
+        assert_eq!(row["plan"]["kind"], "dailyBrief");
+        assert_eq!(row["plan"]["mode"], "active");
+        assert_eq!(row["revision"], "1");
+        assert!(
+            receipt["times"]
+                .as_array()
+                .unwrap()
+                .contains(&row["plan"]["time"])
+        );
+        assert!(row["nextAt"].is_string());
+    }
+    assert_eq!(active.gateway.requests(), 0);
+}
 mod replay;
 
 async fn submit(
