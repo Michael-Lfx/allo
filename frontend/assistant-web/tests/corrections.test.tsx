@@ -50,6 +50,7 @@ for(const [taskId,assetTask,visible] of [
   const chat=new Transcript(port,"e1",taskId,()=>{});
   await chat.refresh();
   expect(chat.view.messages).toHaveLength(1);
+  expect(chat.view.messages[0].assets).toEqual(visible ? message.assets : []);
   const app={files:{},view:{}} as SessionController;
   const html=renderToStaticMarkup(<FileContext.Provider value={app}>
     <OutputsPanel message={chat.view.messages[0]}/></FileContext.Provider>);

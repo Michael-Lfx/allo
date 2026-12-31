@@ -97,6 +97,10 @@ const message = z.object({
   origin:z.enum(["user","main","work","forward","report","notice"]),
   text:z.string(),uploadIds:z.array(z.uuidv7().lowercase()),assets:z.array(asset),
   createdAt:z.iso.datetime({offset:true}),
+}).transform(message => {
+  // Main, forwards and reports may cite assets published by another task.
+  if (message.origin !== "work") return message;
+  return {...message, assets:message.assets.filter(ref => ref.taskId === message.taskId)};
 });
 export type Message = z.output<typeof message>;
 export type Receipt = z.output<typeof receipt>;
