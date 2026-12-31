@@ -121,7 +121,10 @@ export function webAssets(root) {
 }
 
 const workspace = ["--workspace", "--locked", "--all-targets"];
-export const workspaceTest = ["test", ...workspace, "--", "--test-threads=3"];
+const runner = [process.execPath, join(import.meta.dir, "run-pa-test.mjs")];
+export const workspaceTest = [
+  "test", ...workspace, "--config", "target.'cfg(all())'.runner=" + JSON.stringify(runner),
+];
 
 function verifyWorkspace() {
   run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");

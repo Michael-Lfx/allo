@@ -185,9 +185,21 @@ test("the desktop package must belong to the root workspace at its own manifest"
   expect(backend.hasDesktop({ ...workspace, packages: [{ ...host, manifest_path: "/pa/crates/ui/Cargo.toml" }] })).toBe(false);
 });
 
-test("CI test concurrency leaves the entire locked workspace selected", () => {
-  expect(backend.workspaceTest).toEqual(["test", "--workspace", "--locked", "--all-targets", "--", "--test-threads=3"]);
-});
+test("CI test concurrency keeps one workspace and isolates Client and new packages", () => {
+  expect(backend.workspaceTest.slice(0, 4)).toEqual(["test", "--workspace", "--locked", "--all-targets"]);
+  expect(backend.workspaceTest).not.toContain("--test-threads=3");
+  expect(backend.workspaceTest[4]).toBe("--config");
+  const { runner } = Bun.TOML.parse(backend.workspaceTest[5]).target["cfg(all())"];
+  for (const [cwd, threads] of [
+    ["crates/flowy-pa-harness", "3"], ["crates/flowy-pa-client", "1"], ["desktop", "1"], [".", "1"],
+  ]) {
+    const result = Bun.spawnSync([...runner, process.execPath, "-e",
+      "console.log(process.env.RUST_TEST_THREADS)"], { cwd });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim()).toBe(threads);
+  }
+  expect(Bun.spawnSync([...runner, process.execPath, "-e", "process.exit(19)"]).exitCode).toBe(19);
+}, 30_000);
 
 test("CI web digest binds file names and contents, not directory enumeration order", () => {
   const assets = { "index.html": "a", "assets/main.js": "b" };
