@@ -90,8 +90,8 @@ async fn run(work: bool, keywords: bool) {
                 if work {
                     Content::tool_call(
                         "next",
-                        "request_input",
-                        json!({"prompt":"Review source"}),
+                        "ask_question",
+                        json!({"questions":[{"id":"q1","question":"Review source","type":"text"}]}),
                     )
                 } else {
                     Content::tool_call("cite", "say", json!({"text":URL}))

@@ -8,6 +8,7 @@ use rpi_agent::AgentTool;
 use serde_json::{Value, json};
 mod draft;
 mod prompt;
+mod question;
 mod turn;
 use crate::chat::turn::Landing;
 use draft::FirstDraft;
@@ -444,11 +445,7 @@ fn tools(
         .then(|| Arc::new(Mutex::new(FirstDraft::default())));
     let edit_rejections = Arc::new(AtomicUsize::new(0));
     let specs = [
-        (
-            "request_input",
-            "Ask for essential missing information in this task. Supply one clear question. This suspends work until the user answers. It cannot request approval.",
-            schema(&["prompt"]),
-        ),
+        ("ask_question", question::DESCRIPTION, question::schema()),
         (
             "progress_report",
             "Report a milestone in long work to the Concierge. Use plan_set for a settled plan or phase_done for a substantial finished step. Never use this for a question, failure, periodic update or final result.",
@@ -489,7 +486,7 @@ fn tools(
         .chain(actions::tools(action))
         .filter(|(name, _, _)| {
             if task.chat_reply.is_some() {
-                matches!(*name, "request_input" | "progress_report")
+                matches!(*name, "ask_question" | "progress_report")
             } else {
                 *name != "read_previous" || has_previous
             }
@@ -848,17 +845,12 @@ fn execute_inner(
         let db = host.store()?;
         return Ok(report_progress(&db, key, rev, args)?);
     }
-    if tool == "request_input" {
-        let prompt = param(args, "prompt")?.trim();
-        if prompt.chars().count() > 1000
-            || args.as_object().is_none_or(|m| m.len() != 1)
-        {
-            return Err("invalid question".into());
-        }
+    if tool == "ask_question" {
+        let prompt = question::render(args)?;
         let mut db = host.store()?;
         let mut task = current_work(&db, key, rev)?;
         let token = db.active.get(key).cloned().ok_or("no active task")?;
-        db.ask(&mut task, prompt)?;
+        db.ask(&mut task, &prompt)?;
         token.cancel();
         return Ok(json!({"status":"waiting"}).to_string());
     }
@@ -1693,5 +1685,80 @@ mod tests {
             execute_inner(host, &key, 2, "edit", &missing, None),
             Err(EditError::Fatal(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn ask_question_replaces_request_input_and_preserves_wait_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let harness = isolated(root.path());
+        let host = &harness.inner;
+        let mut task = Task::first("parent", "Plan", "Draft a plan");
+        task.status = "running".into();
+        task.received = 1;
+        let key = task.id.clone();
+        {
+            let mut db = host.store().unwrap();
+            db.save(&task).unwrap();
+            db.active.insert(key.clone(), CancellationToken::new());
+        }
+
+        let specs = tools(&Weak::new(), &task, false, None);
+        assert!(specs.iter().any(|t| t.schema().name == "ask_question"));
+        assert!(!specs.iter().any(|t| t.schema().name == "request_input"));
+        let sys = prompt::build(&task, &specs, &prompt::Notes::default());
+        assert!(sys.contains("`ask_question`"));
+        assert!(!sys.contains("request_input"));
+
+        assert!(
+            execute(
+                host,
+                &key,
+                1,
+                "request_input",
+                &json!({"prompt": "old"}),
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            execute(
+                host,
+                &key,
+                1,
+                "ask_question",
+                &json!({
+                    "questions": [{
+                        "id": "q1",
+                        "question": "批准操作吗？",
+                        "type": "approval"
+                    }]
+                }),
+                None,
+            )
+            .is_err()
+        );
+        assert_eq!(host.store().unwrap().task(&key).unwrap().status, "running");
+        assert!(!host.store().unwrap().active[&key].is_cancelled());
+
+        let valid = json!({
+            "questions": [{
+                "id": "style",
+                "question": "希望什么风格？",
+                "type": "single",
+                "options": ["简洁", "详细"],
+                "defaults": ["简洁"],
+                "freeText": true
+            }]
+        });
+        assert!(execute(host, &key, 2, "ask_question", &valid, None).is_err());
+        let out = execute(host, &key, 1, "ask_question", &valid, None).unwrap();
+        assert_eq!(out, r#"{"status":"waiting"}"#);
+        let db = host.store().unwrap();
+        let saved = db.task(&key).unwrap();
+        assert_eq!(saved.status, "waiting");
+        assert!(db.active[&key].is_cancelled());
+        let wait = saved.waiting.as_ref().unwrap();
+        assert_eq!(wait.kind, "information");
+        assert_eq!(wait.prompt, question::render(&valid).unwrap());
     }
 }

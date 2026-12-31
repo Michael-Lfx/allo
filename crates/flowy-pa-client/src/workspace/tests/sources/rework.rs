@@ -91,7 +91,7 @@ fn script(
         }
 
         assert!(
-            c.tools.iter().any(|t| t.name == "request_input"),
+            c.tools.iter().any(|t| t.name == "ask_question"),
             "expected task Work context"
         );
         assert!(
@@ -565,21 +565,21 @@ async fn pi_probe(
                 .iter()
                 .any(|msg| matches!(msg, Message::ToolResult(r) if r.tool_name == name))
         };
-        if has("request_input") && !has("chat_start") {
-            if !result("request_input") {
+        if has("ask_question") && !has("chat_start") {
+            if !result("ask_question") {
                 seen.lock().unwrap().push(json!({
                     "role": "work",
                     "has_search": has("WebSearch"),
                     "has_fetch": has("WebFetch"),
-                    "has_request_input": has("request_input"),
+                    "has_ask_question": has("ask_question"),
                     "chat_only": !has("write") && !has("edit"),
                 }));
             }
-            let action = if !result("request_input") {
+            let action = if !result("ask_question") {
                 Content::tool_call(
                     "park",
-                    "request_input",
-                    json!({"prompt":"Confirm source"}),
+                    "ask_question",
+                    json!({"questions":[{"id":"q1","question":"Confirm source","type":"text"}]}),
                 )
             } else {
                 Content::text("done")
@@ -766,7 +766,7 @@ async fn research_prompt_first_main_and_work_pi_contexts_have_web_tools() {
     assert_eq!(main_ctx["has_search"], true, "Main: {main_ctx}");
     assert_eq!(main_ctx["has_fetch"], true, "Main: {main_ctx}");
     assert_eq!(work_ctx["chat_only"], true, "Work: {work_ctx}");
-    assert_eq!(work_ctx["has_request_input"], true, "Work: {work_ctx}");
+    assert_eq!(work_ctx["has_ask_question"], true, "Work: {work_ctx}");
     assert_eq!(work_ctx["has_search"], true, "Work: {work_ctx}");
     assert_eq!(work_ctx["has_fetch"], true, "Work: {work_ctx}");
 }
@@ -981,7 +981,7 @@ fn order_stream(
             };
         }
 
-        assert!(has("request_input"), "expected Work context");
+        assert!(has("ask_question"), "expected Work context");
         let text = all_user_text(&c.messages);
         if !reorder {
             if text.contains("cometh2") {

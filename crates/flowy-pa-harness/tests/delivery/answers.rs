@@ -113,10 +113,10 @@ async fn chat_result_is_delivered_once_and_reopens_without_creating_a_file() {
 }
 
 fn assert_read_only(ctx: &Context) {
-    assert!(ctx.tools.iter().any(|t| t.name == "request_input"));
+    assert!(ctx.tools.iter().any(|t| t.name == "ask_question"));
     assert!(ctx.tools.iter().all(|t| matches!(
         t.name.as_str(),
-        "request_input" | "progress_report"
+        "ask_question" | "progress_report"
     )));
 }
 

@@ -21,10 +21,10 @@ fn tool_result_json(ctx: &Context) -> (String, Value) {
 }
 
 fn assert_chat_tools(ctx: &Context, web: bool) {
-    assert!(ctx.tools.iter().any(|t| t.name == "request_input"));
+    assert!(ctx.tools.iter().any(|t| t.name == "ask_question"));
     assert!(ctx.tools.iter().any(|t| t.name == "progress_report"));
     for t in &ctx.tools {
-        let ok = matches!(t.name.as_str(), "request_input" | "progress_report")
+        let ok = matches!(t.name.as_str(), "ask_question" | "progress_report")
             || (web && matches!(t.name.as_str(), "WebSearch" | "WebFetch"));
         assert!(ok, "unexpected tool {} on chat-only work", t.name);
     }

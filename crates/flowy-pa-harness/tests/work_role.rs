@@ -272,7 +272,7 @@ const FORBIDDEN_TOKENS: &[&str] = &[
     "core:mail_search",
     "system:send_message",
     "show_card",
-    "ask_question",
+    "request_input",
     "<chat_memory>",
     "Recurring:",
     "propose_routine",
@@ -359,7 +359,7 @@ fn assert_tools_match_guidance(seen: &Seen) {
         "edit",
         "read",
         "read_previous",
-        "request_input",
+        "ask_question",
         "progress_report",
         "execute_action",
         "list_actions",
@@ -434,8 +434,10 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
         for main_only in ["say", "chat_start", "chat_send", "chat_read"] {
             assert!(!names.contains(&main_only));
         }
-        assert!(names.contains(&"request_input"));
+        assert!(names.contains(&"ask_question"));
+        assert!(!names.contains(&"request_input"));
         assert!(names.contains(&"progress_report"));
+        assert!(seen_turn.system.contains("`ask_question`"));
         assert!(seen_turn.system.contains("`progress_report`"));
         assert!(seen_turn.system.contains("plan_set"));
         assert!(seen_turn.system.contains("phase_done"));
@@ -455,11 +457,19 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
         let ask = &seen_turn
             .tools
             .iter()
-            .find(|(n, _)| n == "request_input")
+            .find(|(n, _)| n == "ask_question")
             .unwrap()
             .1;
-        assert_eq!(ask["required"], json!(["prompt"]));
+        assert_eq!(ask["required"], json!(["questions"]));
         assert_eq!(ask["additionalProperties"], json!(false));
+        let item = &ask["properties"]["questions"]["items"];
+        assert_eq!(item["required"], json!(["id", "question", "type"]));
+        assert_eq!(item["additionalProperties"], json!(false));
+        assert_eq!(
+            item["properties"]["type"]["enum"],
+            json!(["single", "multi", "text"])
+        );
+        assert!(ask["properties"].get("prompt").is_none());
 
         if doc_branch {
             assert!(names.contains(&"write") && names.contains(&"edit"));
@@ -468,7 +478,7 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
             assert!(seen_turn.system.contains("`write`"));
             assert!(seen_turn.system.contains("`edit`"));
         } else {
-            assert_eq!(names, vec!["request_input", "progress_report"]);
+            assert_eq!(names, vec!["ask_question", "progress_report"]);
             for tool_ref in [
                 "`write`",
                 "`edit`",
@@ -517,6 +527,83 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
     assert_common_and_suffix(&w.system, CHAT_DELIVERY_HEAD);
     assert!(w.user_text.contains(EN_CHAT_GOAL));
     assert!(w.system.contains("Requested depth: standard"));
+
+    for other in turns.iter().filter(|t| {
+        t.session.starts_with("chat/") || t.session.starts_with("report/")
+    }) {
+        assert!(
+            !other
+                .tools
+                .iter()
+                .any(|(n, _)| n == "ask_question" || n == "request_input"),
+            "ask_question leaked to {}: {:?}",
+            other.session,
+            other.tools.iter().map(|t| &t.0).collect::<Vec<_>>()
+        );
+        assert!(!other.system.contains("`ask_question`"));
+        assert!(!other.system.contains("`request_input`"));
+    }
+    assert!(turns.iter().any(|t| t.session.starts_with("chat/")));
+    assert!(turns.iter().any(|t| t.session.starts_with("report/")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ask_question_emits_information_wait_and_resumes_with_answer() {
+    let name = "style.md";
+    let question = "希望采用哪种风格？";
+    let answer = "详细风格，面向管理层。";
+    let (_dir, h, seen) = open_harness(
+        vec![delegate("风格说明", DOC_GOAL, None, "standard")],
+        vec![
+            call(
+                "ask_question",
+                json!({"questions":[{"id":"q1","question":question,"type":"text"}]}),
+            ),
+            call(
+                "write",
+                json!({"name":name,"content":"# 风格说明\n详细版\n"}),
+            ),
+            show(name),
+            vec![Content::text("已按详细风格完成。")],
+        ],
+        vec![],
+    );
+    h.submit(DOC_GOAL).unwrap();
+    let s = wait_snap(&h, "waiting question", |s| {
+        s.tasks.first().is_some_and(|t| t.status == "waiting")
+    })
+    .await;
+    let task = &s.tasks[0];
+    assert!(task.report.is_none());
+    let w = task.waiting.as_ref().expect("information wait");
+    assert_eq!(w.kind, "information");
+    assert_eq!(w.prompt, question);
+
+    let input: Input = serde_json::from_value(json!({
+        "inputId": uuid::Uuid::now_v7().to_string(),
+        "taskId": task.id,
+        "expectedRevision": task.revision.to_string(),
+        "kind": "message",
+        "text": answer,
+        "uploadIds": [],
+        "waitId": w.wait_id
+    }))
+    .unwrap();
+    h.input_submit(input).unwrap();
+    let s =
+        wait_snap(&h, "answered done", |s| s.tasks[0].status == "done").await;
+    assert_eq!(s.tasks[0].report.as_deref(), Some("已按详细风格完成。"));
+
+    let turns = seen.lock().unwrap().clone();
+    let resumed = turns
+        .iter()
+        .find(|t| {
+            t.session.starts_with(&format!("work/{}/", task.id))
+                && t.all_non_system_text.contains(answer)
+        })
+        .expect("answer delivered to resumed Work turn");
+    assert!(resumed.tools.iter().any(|(n, _)| n == "ask_question"));
+    assert!(!resumed.tools.iter().any(|(n, _)| n == "request_input"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

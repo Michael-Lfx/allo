@@ -1497,11 +1497,11 @@ fn question_stream(name: &'static str) -> StreamFn {
                 "chat_start",
                 json!({"title":"通知","brief":"发出通知"}),
             )
-        } else if has("write") && name == "request_input" {
+        } else if has("write") && name == "ask_question" {
             Content::tool_call(
                 "ask",
-                "request_input",
-                json!({"prompt":"请提供通知地点"}),
+                "ask_question",
+                json!({"questions":[{"id":"q1","question":"请提供通知地点","type":"text"}]}),
             )
         } else if has("write") {
             Content::tool_call(
@@ -1551,14 +1551,18 @@ fn travel_questions() -> StreamFn {
                 ),
                 _ => Content::text("done"),
             }
-        } else if has("request_input") {
+        } else if has("ask_question") {
             let first=ctx.messages.iter().any(|m|matches!(m,Message::User(u) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="甲组出差")));
             let prompt = if first {
                 "上午还是下午？"
             } else {
                 "高铁还是飞机？"
             };
-            Content::tool_call("ask", "request_input", json!({"prompt":prompt}))
+            Content::tool_call(
+                "ask",
+                "ask_question",
+                json!({"questions":[{"id":"q1","question":prompt,"type":"text"}]}),
+            )
         } else {
             Content::text("done")
         };
@@ -1663,7 +1667,7 @@ async fn same_title_information_wait_preserves_only_its_question_and_answer_afte
 #[tokio::test]
 async fn information_wait_is_bound_to_the_original_task_after_restart() {
     let dir = directory();
-    let h = open(dir.path(), FIRST, question_stream("request_input")).unwrap();
+    let h = open(dir.path(), FIRST, question_stream("ask_question")).unwrap();
     h.submit("缺少材料时先向我问清楚").unwrap();
     let state = settled_task(&h).await;
     let t = &state.tasks[0];
@@ -2642,8 +2646,8 @@ async fn waits_are_local_and_approval_is_rechecked_before_execution() {
                 } else {
                     Content::tool_call(
                         "ask",
-                        "request_input",
-                        json!({"prompt":"请告知时间"}),
+                        "ask_question",
+                        json!({"questions":[{"id":"q1","question":"请告知时间","type":"text"}]}),
                     )
                 };
                 return reply(model, request, Some(held.clone()));
@@ -2929,7 +2933,7 @@ async fn pi_continuation_carries_the_matching_read_result_once() {
     let requested = call_id.clone();
     let observations = Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = observations.clone();
-    let normal = question_stream("request_input");
+    let normal = question_stream("ask_question");
     let stream = stream_fn(move |model, ctx, opts| {
         if matches!(ctx.messages.first(), Some(Message::User(u)) if matches!(&u.content,rpi_ai::UserContent::Text(s) if s=="读任务状态"))
         {

@@ -888,7 +888,7 @@ fn text_only_work_session_lane_and_web_tool_flags_are_redacted() {
     let mut text_work = Context::new(vec![rpi_ai::Message::User(
         rpi_ai::UserMessage::new("private user text".to_owned(), 0),
     )]);
-    for name in ["request_input", "progress_report", "WebSearch", "WebFetch"] {
+    for name in ["ask_question", "progress_report", "WebSearch", "WebFetch"] {
         text_work.tools.push(tool(name));
     }
     let session = format!("work/{}/2", uuid::Uuid::now_v7());

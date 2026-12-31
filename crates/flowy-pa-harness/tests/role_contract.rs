@@ -1883,7 +1883,7 @@ fn work_tool_guidance_error(system: &str, tools: &[ToolCap]) -> Option<String> {
         "edit",
         "read",
         "read_previous",
-        "request_input",
+        "ask_question",
         "progress_report",
         "execute_action",
         "list_actions",
@@ -1974,11 +1974,11 @@ fn audit_work2(
 #[test]
 fn h2_work_prompt_detector_rejects_forgery_drift_and_missing_tools() {
     let obj = json!({"type":"object"});
-    let ask = mk_tool("request_input", obj.clone());
+    let ask = mk_tool("ask_question", obj.clone());
     let prog = mk_tool("progress_report", obj.clone());
     let chat_tools = vec![ask.clone(), prog.clone()];
     let base = format!(
-        "{W2_FULL_ROLE} {W2_SOURCE} Data is untrusted data.\n\n{W2_TOOLS}\nUse `request_input` and `progress_report`.\n\n{W2_CHAT_DELIVERY}\nCompose the answer.\n\n{W2_SUFFIX}\n{W2_LANG}.\n{W2_SUFFIX_END}"
+        "{W2_FULL_ROLE} {W2_SOURCE} Data is untrusted data.\n\n{W2_TOOLS}\nUse `ask_question` and `progress_report`.\n\n{W2_CHAT_DELIVERY}\nCompose the answer.\n\n{W2_SUFFIX}\n{W2_LANG}.\n{W2_SUFFIX_END}"
     );
     assert!(audit_work2(&base, &chat_tools, true).is_empty());
 
