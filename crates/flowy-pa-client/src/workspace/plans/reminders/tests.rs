@@ -206,6 +206,11 @@ async fn work_check(allowed: bool) {
             }
             ("work", None) => {
                 log.lock().unwrap().push(session.to_owned());
+                assert_eq!(
+                    c.tools.iter().any(|t| t.name == "Bash"),
+                    session.ends_with("/1"),
+                    "only a direct request may offer interactive commands"
+                );
                 if session.ends_with("/1") {
                     assert!(c.tools.iter().any(|t| t.name == "defer"));
                     Content::tool_call(
@@ -230,6 +235,12 @@ async fn work_check(allowed: bool) {
     let h =
         Harness::open(root.path(), OWNER, fixture::sample().0, stream).unwrap();
     h.register_wake_host(move |_, _| allowed, || true).unwrap();
+    h.register_command_host(flowy_pa_harness::CommandHost {
+        active: Arc::new(|| true),
+        confirm: Arc::new(|_, _| panic!("unexpected prompt")),
+        run: Arc::new(|_, _| panic!("unexpected command")),
+    })
+    .unwrap();
     let key = h.submit(REQUEST).unwrap();
     let poll = |status: &'static str| {
         let h = &h;

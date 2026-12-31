@@ -64,7 +64,11 @@ struct Source {
 impl Source {
     fn get(&self, h: &Arc<Inner>, file: Option<&str>) -> Outcome<String> {
         if let Some(rev) = self.revision {
-            let task = crate::work::current_work(&*h.store()?, &self.key, rev)?;
+            let db = h.store()?;
+            if db.watches.running(&self.key, self.revision) {
+                return Err("unattended check".into());
+            }
+            let task = crate::work::current_work(&db, &self.key, rev)?;
             if task.is_application() || task.is_scheduled_revision() {
                 return Err("not a direct work turn".into());
             }
@@ -141,10 +145,10 @@ pub(crate) fn install(
     effects: Option<&Arc<Effects>>,
     tools: &mut Vec<Arc<dyn AgentTool>>,
 ) {
-    if !host
-        .upgrade()
-        .is_some_and(|h| h.commands.get().is_some_and(|p| (p.active)()))
-    {
+    if !host.upgrade().is_some_and(|h| {
+        h.commands.get().is_some_and(|p| (p.active)())
+            && h.store().is_ok_and(|db| !db.watches.running(key, rev))
+    }) {
         return;
     }
     let source = Source {
