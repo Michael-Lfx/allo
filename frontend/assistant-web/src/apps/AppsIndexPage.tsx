@@ -43,7 +43,7 @@ import {
   Section,
   SectionTitle,
 } from "@flowy/design-system";
-import { useAppsList, useInvalidateApps } from "./lib/apps-offline";
+import { useAppsList } from "./lib/apps-offline";
 import { useAppLifecycle } from "./lib/apps-offline";
 import { useRememberedCount } from "./lib/apps-offline";
 import { useLongPressMenu } from "../hooks/use-long-press-menu";
@@ -298,7 +298,7 @@ export default function AppsIndexPage() {
   const navigate = useNavigate();
   const directory=useAppDirectory();
   const { apps, error: appsError, awaitsFirst } = useAppsList();
-  const invalidateApps = useInvalidateApps();
+  const storeTrigger=useRef<HTMLButtonElement>(null);
   const lifecycle = useAppLifecycle(apps);
   const loadError = appsError ? appsError.message || t("installed.errors.loadFailed") : null;
   // Live filter across the apps grid (built-in surfaces + installed apps).
@@ -524,7 +524,7 @@ export default function AppsIndexPage() {
         <Download data-icon="inline-start" className="h-3.5 w-3.5" aria-hidden />
         {lifecycle.bulkUpgradePending ? t("installed.updateAllUpdating") : t("installed.updateAll")}
       </Button>
-      <Button type="button" variant="ghost" size="sm" disabled title={t("disabled")}>
+      <Button type="button" variant="ghost" size="sm" ref={storeTrigger} onClick={()=>setStoreOpen(true)}>
         {t("header.appStore")}
       </Button>
     </>
@@ -703,10 +703,7 @@ export default function AppsIndexPage() {
         <AppStoreSheet
           open={storeOpen}
           onClose={() => setStoreOpen(false)}
-          onInstalled={() => {
-            void invalidateApps.list();
-            void invalidateApps.updates();
-          }}
+          restoreFocus={()=>storeTrigger.current?.focus({preventScroll:true})}
         />
       </Page>
     </TooltipProvider>

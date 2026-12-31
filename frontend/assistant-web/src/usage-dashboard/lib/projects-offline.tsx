@@ -138,7 +138,6 @@ export function useDeviceFolderBrowser(menuOpen: boolean) {
 
 export function RomeProjectFolderPanel(_props: {
   path: string;
-  onStartChat: (path: string) => void;
 }): ReactNode {
   return null;
 }

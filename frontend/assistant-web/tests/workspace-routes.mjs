@@ -108,6 +108,7 @@ try {
     await taskRow.locator("[data-row-menu]").click();
     await page.locator("[data-action=rename]").click();
     assert.ok((await page.getByRole("dialog").locator("input").inputValue()).length > 0);
+    assert.equal(await page.getByRole("dialog").locator("label[for]").count(),1,"Rome rename field");
     await page.keyboard.press("Escape");
     if (hasTouch) await recent.getByRole("button",{name:"Chat",exact:true}).click();
     await page.keyboard.press("Control+k");

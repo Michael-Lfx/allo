@@ -1,105 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import type { AppRemixStoreIntent } from "../lib/apps-offline";
+import { AppInstallConfirm } from "./AppInstallConfirm";
+import { AppStoreRemixConfirm } from "./AppStoreRemixConfirm";
+import type {AppRemixStoreIntent} from "../lib/apps-offline";
 import { useTranslation } from "react-i18next";
-import { toast } from "@flowy/design-system";
 import { X } from "@flowy/design-system";
 import { Sheet, SheetDescription, SheetTitle } from "@flowy/design-system";
 import { Dialog, DialogBody, DialogTitle, DialogDescription } from "@flowy/design-system";
 import { IconButton } from "@flowy/design-system";
-import { AppInstallConfirm } from "./AppInstallConfirm";
-import { AppStoreRemixConfirm } from "./AppStoreRemixConfirm";
-import { APP_STORE_BROWSE_URL } from "../lib/apps-offline";
-import { APP_REMIX_SKILL, parseRemixRequest, remixSourceDraft } from "../lib/apps-offline";
-
-/** Message the embedded store posts when the user picks "install on this Rome". */
-interface InstallRequestMessage {
-  type: "rome:install-request";
-  listingId: string;
-  version: string | null;
-}
-
-function isInstallRequest(value: unknown): value is InstallRequestMessage {
-  if (typeof value !== "object" || value === null) return false;
-  const msg = value as Record<string, unknown>;
-  return msg.type === "rome:install-request" && typeof msg.listingId === "string";
-}
+import { Button } from "@flowy/design-system";
 
 export interface AppStoreSheetProps {
   open: boolean;
   onClose: () => void;
-  /** Called after a successful install so the caller can refresh its app list. */
-  onInstalled: () => void;
-  /** Full URL to embed. Defaults to the store browse root; quick entries pass a
-   *  specific listing URL to land directly on an app. */
-  src?: string;
+  restoreFocus: () => void;
 }
 
-/**
- * Right slide-in panel embedding the Rome App Store. The store runs in
- * `embed` mode and posts an install request back to us instead of navigating;
- * we surface a native confirm dialog and install via `/api/apps`.
- */
-export function AppStoreSheet({ open, onClose, onInstalled, src }: AppStoreSheetProps) {
+/** No remote frame or postMessage channel. Only the app's own routes may request confirmation. */
+export function AppStoreSheet({ open, onClose, restoreFocus }: AppStoreSheetProps) {
   const { t } = useTranslation("apps");
-  const navigate = useNavigate();
-  const iframe = useRef<HTMLIFrameElement>(null);
-  const requestActive = useRef(false);
-  const [remix, setRemix] = useState<AppRemixStoreIntent | null>(null);
-  const [pending, setPending] = useState<{ listingId: string; version: string | null } | null>(
-    null,
-  );
-  useEffect(() => {
-    requestActive.current = pending !== null || remix !== null;
-  }, [pending, remix]);
-
-  useEffect(() => {
-    if (!open) return;
-    function onMessage(event: MessageEvent) {
-      if (
-        event.source !== iframe.current?.contentWindow ||
-        event.origin !== new URL(APP_STORE_BROWSE_URL).origin ||
-        requestActive.current
-      )
-        return;
-      const intent = parseRemixRequest(event.data);
-      if (intent) {
-        requestActive.current = true;
-        setRemix(intent);
-        return;
-      }
-      if (!isInstallRequest(event.data)) return;
-      requestActive.current = true;
-      setPending({ listingId: event.data.listingId, version: event.data.version });
-    }
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [open]);
-
-  // Drop any pending confirm when the whole panel closes.
-  useEffect(() => {
-    if (!open) {
-      setPending(null);
-      setRemix(null);
-    }
-  }, [open]);
-
-  const handleInstalled = useCallback(
-    (name: string) => {
-      toast.success(t("installed.installSuccess", { name }));
-      setPending(null);
-      onInstalled();
-    },
-    [onInstalled, t],
-  );
 
   return (
     <>
-      <Sheet open={open} onClose={onClose} ariaLabel={t("header.appStore")}>
+      <Sheet onCloseAutoFocus={restoreFocus} open={open} onClose={onClose} ariaLabel={t("header.appStore")}>
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
             <SheetTitle className="text-title text-foreground">{t("header.appStore")}</SheetTitle>
-            <SheetDescription className="sr-only">{t("header.appStore")} panel</SheetDescription>
+            <SheetDescription className="sr-only">{t("disabled")}</SheetDescription>
           </div>
           <IconButton
             size="sm"
@@ -109,16 +34,31 @@ export function AppStoreSheet({ open, onClose, onInstalled, src }: AppStoreSheet
           />
         </div>
 
-        <iframe
-          ref={iframe}
-          title={t("header.appStore")}
-          src={src ?? APP_STORE_BROWSE_URL}
-          className="min-h-0 w-full flex-1 border-0 bg-background"
-        />
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <p role="status">{t("unavailable")}</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button disabled>{t("listing.installButton")}</Button>
+            <Button disabled>{t("installed.remix")}</Button>
+          </div>
+        </div>
       </Sheet>
+    </>
+  );
+}
 
-      {/* Sibling of the Sheet (not a child) so the two Radix dialogs don't fight
-          over the focus trap — the confirm dialog takes focus while it's open. */}
+interface InstallRequest {
+  listingId: string;
+  version: string | null;
+}
+
+// The route owns the request. Closing the dialog clears it by returning to the catalog.
+export function StoreInstallDialog({pending,setPending,onInstalled:handleInstalled}:{
+  pending: InstallRequest | null;
+  setPending: (value:null) => void;
+  onInstalled: (name:string) => void;
+}) {
+  const { t } = useTranslation("apps");
+  return (
       <Dialog
         open={pending !== null}
         onClose={() => setPending(null)}
@@ -138,6 +78,15 @@ export function AppStoreSheet({ open, onClose, onInstalled, src }: AppStoreSheet
           ) : null}
         </DialogBody>
       </Dialog>
+  );
+}
+
+export function StoreRemixDialog({remix,setRemix}:{
+  remix: AppRemixStoreIntent | null;
+  setRemix: (value:null) => void;
+}) {
+  const { t } = useTranslation("apps");
+  return (
       <Dialog
         open={remix !== null}
         onClose={() => setRemix(null)}
@@ -151,20 +100,10 @@ export function AppStoreSheet({ open, onClose, onInstalled, src }: AppStoreSheet
               inDialog
               intent={remix}
               onCancel={() => setRemix(null)}
-              onConfirm={(pin) => {
-                setRemix(null);
-                onClose();
-                navigate("/chat", {
-                  state: {
-                    skill: APP_REMIX_SKILL,
-                    draft: remixSourceDraft(pin, t),
-                  },
-                });
-              }}
+              onConfirm={()=>{throw Error("UNAVAILABLE")}}
             />
           ) : null}
         </DialogBody>
       </Dialog>
-    </>
   );
 }

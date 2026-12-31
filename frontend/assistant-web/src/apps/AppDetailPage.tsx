@@ -163,18 +163,6 @@ export default function AppDetailPage() {
   const readme = readmeData?.readme ?? null;
   const storeListing = useStoreListingVersion(appId, { enabled: app?.canPublish === true });
 
-  const startChatWithAgent = (app: InstalledAppCard, agentName: string) => {
-    navigate("/chat", {
-      state: {
-        agentMention: {
-          appId: app.id,
-          appLabel: app.displayName,
-          agentName: `${app.id}:${agentName}`,
-        },
-      },
-    });
-  };
-
   const accessModeLabel = (app: InstalledAppCard): string => {
     const mode = app.accessMode ?? (app.isPublic ? "public" : "private");
     if (mode === "public") return t("installed.accessDialog.publicTitle");
@@ -188,7 +176,7 @@ export default function AppDetailPage() {
       app.canToggle || chatAvailable || app.canManagePublicAccess || app.canPublish;
     if (!hasSettingRow && !app.canUninstall) return null;
 
-    const busy = lifecycle.lifecycleBusy || lifecycle.accessBusy;
+    const busy = !lifecycle.canWrite || lifecycle.lifecycleBusy || lifecycle.accessBusy;
     const isActing = lifecycle.isAppActing(app.id);
 
     // The heading heads whichever card comes first, so the rail's top edge
@@ -253,7 +241,7 @@ export default function AppDetailPage() {
                     variant="outline"
                     size="sm"
                     aria-label={t("installed.chatWithApp")}
-                    onClick={() => lifecycle.chatWithApp(app)}
+                    disabled={busy} onClick={() => lifecycle.chatWithApp(app)}
                   >
                     {t("detail.open")}
                   </Button>
@@ -347,7 +335,7 @@ export default function AppDetailPage() {
           </Button>
         ) : null}
         {remixable ? (
-          <Button type="button" variant="outline" onClick={() => setRemixOpen(true)}>
+          <Button type="button" variant="outline" disabled={!lifecycle.canWrite} onClick={() => setRemixOpen(true)}>
             <GitFork data-icon="inline-start" aria-hidden />
             {t("installed.remix")}
           </Button>
@@ -420,7 +408,7 @@ export default function AppDetailPage() {
                       size="sm"
                       label={t("installed.chatWithAgentAria", { agent: item.name })}
                       icon={<MessageSquare aria-hidden />}
-                      onClick={() => startChatWithAgent(app, item.name)}
+                      disabled title={t("disabled")}
                       className="-my-1 text-muted-foreground hover:text-foreground"
                     />
                   ) : null}
@@ -608,7 +596,7 @@ export default function AppDetailPage() {
               type="button"
               size="sm"
               onClick={() => lifecycle.upgrade(app)}
-              disabled={lifecycle.lifecycleBusy}
+              disabled={!lifecycle.canWrite || lifecycle.lifecycleBusy}
             >
               {lifecycle.isAppActing(app.id) ? t("installed.upgrading") : t("detail.update")}
             </Button>

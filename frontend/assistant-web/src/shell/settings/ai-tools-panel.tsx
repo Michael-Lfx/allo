@@ -861,7 +861,7 @@ function GeminiConnection({ state }: { state: DefaultProviderState }) {
       {connected && (
         <div className="px-4 pb-4 text-ui">
           {state.newChatModels?.includes("opencode/google-ai-plan/gemini-4-neon") ? (
-            <Link className="text-primary-text underline" to="/chat" state={{ agentChat: true }}>
+            <Link className="text-primary-text underline" to="/">
               {t("gemini.new")}
             </Link>
           ) : pilot.cleanupOnly ? (

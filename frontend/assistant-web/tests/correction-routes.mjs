@@ -66,6 +66,17 @@ try {
         await grid.locator("input").clear();
         await grid.locator('a[href="#/apps/morning-brief"]').waitFor();
         assert.ok(await grid.locator("button:disabled").count()>=3);
+        const store=grid.getByRole("button",{name:"App Store",exact:true});
+        assert.equal(await store.isEnabled(),true);
+        await store.click();
+        const panel=page.getByRole("dialog",{name:"App Store"});
+        await panel.getByRole("status").waitFor();
+        assert.equal(await panel.locator("iframe").count(),0);
+        assert.equal(await panel.locator("button:disabled").count(),2);
+        await page.keyboard.press("Escape");
+        await panel.waitFor({state:"hidden"});
+        await page.locator('button:focus').waitFor({timeout:2000});
+        assert.equal(await store.evaluate(el=>el===document.activeElement),true);
       }
       await page.screenshot({path:".scratch/redo/routes/"+(hasTouch?360:1280)+route.replaceAll("/","-")+".png"});
       console.log(route,hasTouch,await page.locator("body").innerText().then(t=>t.slice(-190)));
@@ -76,10 +87,10 @@ try {
       await go(route);
       const cancel=page.getByRole("button",{name:/cancel/i}).first();
       await cancel.waitFor({timeout:3000});
-      const content=await page.locator(".pa-route").innerText();
+      const content=await page.getByRole("dialog").innerText();
       console.log(route,content);
       assert.match(content,/unavailable|could not|not available|failed|offline|not configured/i);
-      const actions=await page.locator(".pa-route button:enabled").allTextContents();
+      const actions=await page.getByRole("dialog").locator("button:enabled").allTextContents();
       assert.equal(actions.length,2);
       assert.ok(actions.every(label=>/^(Retry|Cancel|No, cancel)$/.test(label)));
       await cancel.click();

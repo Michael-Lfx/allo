@@ -370,7 +370,6 @@ export function parseListingId(id: string): ParsedListingId | null {
 }
 
 export const APP_REMIX_SKILL = "app-remix";
-export const APP_STORE_BROWSE_URL = "";
 export const APP_CHANGED_MESSAGE = "flowy:app-changed";
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -1,8 +1,8 @@
+import {StoreRemixDialog} from "./components/AppStoreSheet";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { AppStoreRemixConfirm } from "./components/AppStoreRemixConfirm";
 import { Button } from "@flowy/design-system";
-import { APP_REMIX_SKILL, parseRemixSearch, remixSourceDraft } from "./lib/apps-offline";
+import { parseRemixSearch } from "./lib/apps-offline";
 import { PageShell } from "../shell/PageShell";
 
 export default function AppRemixConfirmPage() {
@@ -15,11 +15,7 @@ export default function AppRemixConfirmPage() {
     <PageShell>
       <div className="max-w-xl rounded-12 border border-border bg-surface p-6">
         {intent ? (
-          <AppStoreRemixConfirm
-            intent={intent}
-            onCancel={cancel}
-            onConfirm={()=>{throw Error("UNAVAILABLE")}}
-          />
+          <StoreRemixDialog remix={intent} setRemix={cancel} />
         ) : (
           <div className="flex flex-col gap-4">
             <p role="alert" className="text-ui text-destructive">

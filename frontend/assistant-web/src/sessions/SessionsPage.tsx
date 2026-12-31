@@ -1295,7 +1295,7 @@ function SessionDetailPage({ sessionId }: { sessionId: string }) {
           // A saved workspace tile can outlive its session, so a framed page shows
           // not-found in place: redirecting would nest chat in the tile.
           if (window.parent === window) {
-            navigate(hideSidebar ? "/chat?hideSidebar=1" : "/chat", { replace: true });
+            navigate(hideSidebar ? "/?hideSidebar=1" : "/", { replace: true });
           }
           return;
         }

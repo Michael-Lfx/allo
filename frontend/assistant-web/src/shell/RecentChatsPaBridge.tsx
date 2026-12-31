@@ -1,3 +1,4 @@
+import {RomeInputDialog} from "../components/rome-input-dialog";
 import {TopicChatArchiveDialog} from "./TopicChatArchiveDialog";
 import {TopicChatDeleteDialog} from "./TopicChatDeleteDialog";
 import { DraftWorkingFolders } from "../chat/DraftWorkingFolders";
@@ -35,7 +36,9 @@ export function TopicActionDialog({
   const { t } = useTranslation("common", { keyPrefix: "recentChats" });
   if (action === "delete") return <TopicChatDeleteDialog open name={title ?? ""} onCancel={close} />;
   if (action === "archive") return <TopicChatArchiveDialog open name={title ?? ""} asking={null} onCancel={close} />;
-  const editing = action === "newTopic" || action === "newChannel" || action === "rename";
+  if (action === "rename") return <RomeInputDialog open title={t(action)} description={t("writeUnavailable")}
+    inputLabel={t("name")} initialValue={title ?? ""} onCancel={close} confirmLabel={t(action)} />;
+  const editing = action === "newTopic" || action === "newChannel";
   return (
     <Dialog open onClose={close} size="sm">
       <form

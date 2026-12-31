@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate } from "react-router-dom";
 import { FileBrowserPage } from "../library/file-browser/file-browser-page";
 import type { DeleteDescriptionResolver } from "../library/file-browser/store/types";
 import { RomeProjectFolderPanel as ProjectDashboard } from "./lib/projects-offline";
@@ -22,8 +21,6 @@ function getProjectName(path: string): string {
 
 export default function ProjectsPage() {
   const { t } = useTranslation("files");
-  const navigate = useNavigate();
-  const location = useLocation();
 
   // The optional source link is captured inside
   // the create dialog (NewFolderSyncSection) via a ref so it doesn't churn the
@@ -62,14 +59,6 @@ export default function ProjectsPage() {
     [],
   );
 
-  const startChatFromFolder = (path: string) => {
-    const projectPath = path.replace(/^projects\/?/, "");
-    if (!projectPath) return;
-    const hideSidebar = new URLSearchParams(location.search).get("hideSidebar");
-    navigate(hideSidebar === "1" ? "/chat?hideSidebar=1" : "/chat", {
-      state: { projectPath },
-    });
-  };
 
   const handleFolderCreated = (createdPath: string) => {
     const choice = linkChoiceRef.current;
@@ -94,12 +83,11 @@ export default function ProjectsPage() {
         apiBasePath="/api/projects"
         autoSave={getProjectsAutoSavePolicy}
         folderPanel={({ path }) => (
-          <ProjectDashboard onStartChat={startChatFromFolder} path={path} />
+          <ProjectDashboard path={path} />
         )}
         getDeleteDescription={getDeleteDescription}
         initialSelectedFolderPath="projects"
         logicalRootPath="projects"
-        onStartChatFromFolder={startChatFromFolder}
         onPathsDeleted={handlePathsDeleted}
         onFolderCreated={handleFolderCreated}
         renderCreateExtra={renderCreateExtra}

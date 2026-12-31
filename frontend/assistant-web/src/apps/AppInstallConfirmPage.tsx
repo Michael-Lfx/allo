@@ -1,8 +1,8 @@
+import {StoreInstallDialog} from "./components/AppStoreSheet";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "@flowy/design-system";
-import { AppInstallConfirm } from "./components/AppInstallConfirm";
 import { PageShell } from "../shell/PageShell";
 
 export default function AppInstallConfirmPage() {
@@ -30,14 +30,11 @@ export default function AppInstallConfirmPage() {
 
   return (
     <PageShell>
-      {/* The confirm card keeps its own narrow measure; the frame around it is
-          the shared one, so the card starts at the same x as every page's h1. */}
       <div className="max-w-xl">
-        <AppInstallConfirm
-          listingId={listingId}
-          requestedVersion={requestedVersion}
+        <StoreInstallDialog
+          pending={{listingId,version:requestedVersion}}
           onInstalled={handleInstalled}
-          onCancel={handleCancel}
+          setPending={handleCancel}
         />
       </div>
     </PageShell>

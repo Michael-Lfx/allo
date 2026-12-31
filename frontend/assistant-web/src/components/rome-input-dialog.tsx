@@ -19,7 +19,7 @@ interface RomeInputDialogProps {
   inputLabel: string;
   inputPlaceholder?: string;
   onCancel: () => void;
-  onConfirm: (value: string) => void;
+  onConfirm?: (value: string) => void;
   open: boolean;
   title: string;
   /** Optional content rendered below the input (e.g. a sync-source picker). */
@@ -80,7 +80,7 @@ export function RomeInputDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          onConfirm(value);
+          onConfirm?.(value);
         }}
       >
         <div>
@@ -121,7 +121,7 @@ export function RomeInputDialog({
           <Button type="button" variant="outline" onClick={onCancel}>
             {resolvedCancelLabel}
           </Button>
-          <Button type="submit">{confirmLabel}</Button>
+          <Button type="submit" disabled={!onConfirm}>{confirmLabel}</Button>
         </div>
       </form>
     </Dialog>
