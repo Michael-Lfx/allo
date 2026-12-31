@@ -13,6 +13,7 @@
 | P4 | `feat(frontend): align Rome main chat, composer and uploads (#881)` | 主聊气泡、组字保护、附件进度与滚动锚点 |
 | P5 | `feat(frontend): align Rome file views, library and task workspace (#881)` | 文件详情、资料库分栏与网格、任务关联和标签保活 |
 | P6 | `feat(frontend): align Rome usage, login and settings overlays (#881)` | 用量图例、占比与骨架屏，登录防重提与短窗适配，设置覆盖与焦点恢复 |
+| P6 全量复跑记录 | `docs(frontend): record Rome migration regression results and remaining acceptance work (#881)` | 候选 9dfa08b55 的测试结果、来源核对与剩余验收项 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -250,5 +251,25 @@ final.log 的鼠标拖动首败定位到来源标题覆盖分隔条中心。提�
 
 正式入口只验证现有锁定页。按安排不合入，不使用真实账号、云端调用或真实账单。WebView2、系统输入法、原生拖放、正式工作区与非作者复核仍待验。G001–G004 保留原裁决，隔离浏览器证据不能替代真机签收。
 
+**历史中断记录。** `.scratch/rome-p56/release.log` 中 DOM 矩阵在 42/224 时按要求停止，后续已在 P6 提交上完整重跑。
 
-**本轮测试已按要求停止。** release.log 中 224 项单测通过，两项 Rust 联调跳过，类型、构建及各专项浏览器场景通过。最后的 224 项 DOM 矩阵完成 42 项后中止，排队复跑已取消。焦点修复另见 settings-focus.log，未在最终代码上完成全量复跑。scan-final.log 记录 10 项扫描通过。
+## 全量复跑与验收差距
+
+本次被测提交为 `9dfa08b55cdf6315049b17296837a6117e2893ea`，分支 `feat/pa-rome-rebuild`。本地证据目录为 `.scratch/rome-qa-9dfa08b55/`。start.log 与 end.log 记录相同提交及干净工作树。exits.txt 记录以下三条命令退出码均为 0。本次复跑没有失败项，早先的首败按阶段保留。
+
+| 复跑命令 | 结果 | 证据 |
+|---|---|---|
+| `bun test scripts/rome-p0.test.ts` | 10 通过，0 失败 | p0.log |
+| `bun run test:migration` | 批次 0–6 全部通过。锁定安装、Rome 归档 2108 文件、W09、类型、正式及预览构建通过。前端单测 224 通过，0 失败，2 跳过。DOM 矩阵 224/224 | migration.log |
+| `node .scratch/rome-p56/focus.mjs` | BP07 在 Ember 浅色英文 1440 与 360 两种宽度均通过。关闭设置后草稿和焦点恢复，离底滚动位置分别保持 2401、2501 px，订阅与退订计数均未增加 | focus.log |
+
+另见本机 `.scratch/rome-audit-9dfa08b55/` 下按提交命名的三份 JSON。P4、P5、P6 分别核对 34/7、16/1、10/1 条执行起点与 REF。三个 subject 在主计划和执行记录中一致，新增的 9 个源文件均已登记。P4–P6 未发现未解释的目标缺失或接口、只读归档、锁文件越界修改。该核对不代替非作者签收。
+
+[依赖表](ROME-PACKAGES.tsv) 的 96 项均有处理决定，43 项保留 PA、3 项映射、49 项排除、1 项在 P1 新增。P0 初审中的暂缓项已处理。
+
+### 尚未关闭的验收项
+
+1. **BP03 组合场景。** journey.mjs 分别覆盖同名原件定位与成果修订。尚未找到两条消息各自同时带上传和成果、更新其中一项后逐一核对两组原件、历史版本及最新版本的完整证据。补该输入与请求标识断言，保留同输入复跑结果。
+2. **两项 Rust 联测。** morning-brief-api.test.ts 中 `FLOWY_APP_WIRE` 与 `FLOWY_BRIEF_USAGE_WIRE` 对应的测试跳过。需用隔离 Rust 宿主实际输出核验应用解码与已发布早报的个人金额，分别记录结果。模拟端口旅程不能覆盖这两项。
+3. **视觉与交互。** 按主计划 6.2 和 8.2 补同版本、同输入的 Rome 与 PA 证据，记录缺少参考的状态及允许差异。P1 留下的 Slate 浅色英文 1024 用量页有 21 个像素差异，单通道最大差值 1，需结合 P6 新布局复核。自动矩阵只覆盖其断言范围。
+4. **桌面与复核。** 补 WebView2 实机窗口、缩放、真实中文输入法、原生拖放的证据。独立复核按安排暂缓。正式构建验证到锁定页，G001 正式工作区另验。G002–G004 维持既有范围裁决。未进行真实账号或云端调用。
