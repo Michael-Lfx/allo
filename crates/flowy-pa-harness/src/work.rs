@@ -12,7 +12,7 @@ mod prompt;
 mod question;
 mod turn;
 use crate::chat::turn::Landing;
-use draft::FirstDraft;
+use draft::TurnDrafts;
 use std::sync::{
     Arc, LazyLock, Mutex, Weak,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -574,8 +574,12 @@ fn tools(
     progress["properties"]["text"]["description"] = json!(format!(
         "What happened, in at most {MILESTONE_MAX_CHARS} characters. Keep any numbers, identifiers and links exact."
     ));
-    let first = (!has_previous && task.revision_base.is_none())
-        .then(|| Arc::new(Mutex::new(FirstDraft::default())));
+    let first_draft = !has_previous && task.revision_base.is_none();
+    let drafts = Arc::new(Mutex::new(if first_draft {
+        TurnDrafts::default()
+    } else {
+        TurnDrafts::for_revision()
+    }));
     let edit_rejections = Arc::new(AtomicUsize::new(0));
     let specs = [
         ("ask_question", question::DESCRIPTION, question::schema()),
@@ -586,7 +590,7 @@ fn tools(
         ),
         (
             "edit",
-            if first.is_some() {
+            if first_draft {
                 "Only after write confirms a single editable first draft. Correct specific errors in the latest private text before staging it. Group related changes, with a unique verbatim old_string for each new_string. No overlaps or cascading changes. Keep the same path and the document within 64 KiB."
             } else {
                 "Create a new revision from the supplied private draft or last delivery. Provide edits together. Each old_string is a unique verbatim quote from that same base, with new_string as its replacement. Use replace_all=true for identical repeated references to the same fact. No overlaps or cascading changes. Limit 64 replacements. Use the returned path for core:show_file."
@@ -628,8 +632,7 @@ fn tools(
             let inner = weak.clone();
             let key = task.id.clone();
             let rev = task.revision;
-            let first = first.clone();
-            let first_draft = first.is_some();
+            let drafts = drafts.clone();
             let edit_rejections = edit_rejections.clone();
             let required = source
                 .filter(|_| matches!(name, "write" | "edit" | "execute_action"))
@@ -650,18 +653,15 @@ fn tools(
                             true,
                         );
                     }
-                    let mut draft = first
-                        .as_ref()
-                        .map(|state| state.lock())
-                        .transpose()
-                        .map_err(|_| "draft unavailable")?;
+                    let mut draft =
+                        drafts.lock().map_err(|_| "draft unavailable")?;
                     match execute_inner(
                         &live(&inner)?,
                         &key,
                         rev,
                         name,
                         &args,
-                        draft.as_deref_mut(),
+                        &mut draft,
                     ) {
                         Ok(output) => Ok(output),
                         Err(EditError::Recoverable(mismatch))
@@ -1021,6 +1021,15 @@ fn receipt(name: &str, editable: bool) -> Value {
     json!({"path":name, "next":next})
 }
 
+fn duplicate_draft_write_receipt() -> String {
+    json!({
+        "applied": false,
+        "error": "draft_already_exists",
+        "next": "The first draft already exists in this revision. No second write was executed and the original draft is unchanged. Call read on the returned filename to inspect the exact original file, then use edit for targeted corrections before staging with core:show_file. Do not call write again on this file, and never claim this write succeeded."
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 fn execute(
     host: &Arc<Inner>,
@@ -1028,10 +1037,17 @@ fn execute(
     rev: u64,
     tool: &str,
     args: &Value,
-    first: Option<&mut FirstDraft>,
+    first: Option<&mut TurnDrafts>,
 ) -> Outcome<String> {
-    execute_inner(host, key, rev, tool, args, first)
-        .map_err(EditError::into_message)
+    execute_inner(
+        host,
+        key,
+        rev,
+        tool,
+        args,
+        first.unwrap_or(&mut TurnDrafts::for_revision()),
+    )
+    .map_err(EditError::into_message)
 }
 
 fn execute_inner(
@@ -1040,8 +1056,18 @@ fn execute_inner(
     rev: u64,
     tool: &str,
     args: &Value,
-    first: Option<&mut FirstDraft>,
+    draft: &mut TurnDrafts,
 ) -> Result<String, EditError> {
+    let t = current_work(&*host.store()?, key, rev)?;
+    if !t.staged.is_empty()
+        && !(tool == "execute_action"
+            && args["action_name"] == actions::SHOW
+            && t.staged.iter().any(|a| {
+                Some(a.name.as_str()) == args["json_args"]["path"].as_str()
+            }))
+    {
+        return Err("the document is already staged".into());
+    }
     if tool == "progress_report" {
         let db = host.store()?;
         let (receipt, attempt, text) = save_progress(&db, key, rev, args)?;
@@ -1063,7 +1089,6 @@ fn execute_inner(
         super::concierge::notify_wait(host, &task);
         return Ok(json!({"status":"waiting"}).to_string());
     }
-    let t = current_work(&*host.store()?, key, rev)?;
     if tool == "read_previous" {
         let asset = host
             .store()?
@@ -1073,7 +1098,7 @@ fn execute_inner(
     }
     match tool {
         "edit" => {
-            if let Some(draft) = first {
+            if draft.is_initial() {
                 let mut result =
                     receipt(&draft.correct(host, &t, args)?, false);
                 result["corrected"] = json!(true);
@@ -1116,30 +1141,41 @@ fn execute_inner(
                 return Err("this edit is no longer current".into());
             }
             assets::write(&host.root, key, rev, &base.name, &content)?;
+            draft.remember(&t, &base.name, &content);
             Ok(receipt(&base.name, false).to_string())
         }
         "write" => {
-            if first.as_deref().is_some_and(FirstDraft::corrected) {
+            if draft.corrected() {
                 return Err("the corrected draft is ready to stage".into());
+            }
+            if args.as_object().is_none_or(|o| o.len() != 2) {
+                return Err("expected only name and content".into());
             }
             let name = param(args, "name")?;
             let content = param(args, "content")?;
+            if !assets::valid_text(content) {
+                return Err(
+                    "expected a nonempty text document up to 100 MiB".into()
+                );
+            }
+            if t.is_scheduled_revision()
+                && !super::schedules::is_run_authorized(host, &t)
+            {
+                return Err("schedule authorization unavailable".into());
+            }
+            if draft.is_tracked_name(name) {
+                draft.reject_duplicate_write(host, &t, name, content)?;
+                return Ok(duplicate_draft_write_receipt());
+            }
             assets::write(&host.root, key, rev, name, content)?;
-            Ok(receipt(
-                name,
-                first.is_some_and(|draft| draft.remember(&t, name, content)),
-            )
-            .to_string())
+            Ok(receipt(name, draft.remember(&t, name, content)).to_string())
         }
         "read" => {
             let name = param(args, "name")?;
             if !assets::exists(&host.root, key, rev, name)? {
                 return Ok(json!({"status":"error","error":"File does not exist in this revision. Follow this turn's editing instructions. Only read the exact name returned when the file was created in this revision."}).to_string());
             }
-            Ok(match first {
-                Some(draft) => draft.read(host, &t, name)?,
-                None => assets::read(&host.root, key, rev, name)?,
-            })
+            Ok(draft.inspect(host, &t, name)?)
         }
         "list_actions" | "search_actions" | "read_action" => {
             // A rejected lookup has made no change. Let Pi correct the query.
@@ -1166,13 +1202,8 @@ fn execute_inner(
                 if !assets::exists(&host.root, key, rev, path)? {
                     return Ok(json!({"status":"error","error":"File does not exist in this revision. Create it first, then show its returned path."}).to_string());
                 }
-                let a = match first {
-                    Some(draft) => {
-                        let text = draft.read(host, &t, path)?;
-                        assets::snapshot(&host.root, key, rev, path, &text)?
-                    }
-                    None => assets::show(&host.root, key, rev, path)?,
-                };
+                let text = draft.stage_read(host, &t, path)?;
+                let a = assets::snapshot(&host.root, key, rev, path, &text)?;
                 let db = host.store()?;
                 let mut fresh = current_work(&db, key, rev)?;
                 fresh.staged.push(a.clone());
@@ -1303,13 +1334,13 @@ mod tests {
             task
         };
         let run =
-            |t: &Task, state: &mut FirstDraft, tool: &str, args: &Value| {
+            |t: &Task, state: &mut TurnDrafts, tool: &str, args: &Value| {
                 execute(host, &t.id, 1, tool, args, Some(state))
             };
         let a = begin();
         let b = begin();
-        let mut draft = FirstDraft::default();
-        let mut other = FirstDraft::default();
+        let mut draft = TurnDrafts::default();
+        let mut other = TurnDrafts::default();
         assert!(run(&a, &mut draft, "edit", &edit).is_err());
         run(&a, &mut draft, "write", &write).unwrap();
         run(&b, &mut other, "write", &write).unwrap();
@@ -1318,7 +1349,7 @@ mod tests {
         run(&b, &mut other, "execute_action", &show).unwrap();
         assert!(run(&b, &mut other, "edit", &edit).is_err());
         let cancelled = begin();
-        let mut cancelled_draft = FirstDraft::default();
+        let mut cancelled_draft = TurnDrafts::default();
         run(&cancelled, &mut cancelled_draft, "write", &write).unwrap();
         run(&cancelled, &mut cancelled_draft, "edit", &edit).unwrap();
         host.store().unwrap().active[&cancelled.id].cancel();
@@ -1389,7 +1420,7 @@ mod tests {
 
         for case in ["multiple", "cancelled", "amended"] {
             let mut task = begin();
-            let mut state = FirstDraft::default();
+            let mut state = TurnDrafts::default();
             run(&task, &mut state, "write", &write).unwrap();
             match case {
                 "multiple" => {
@@ -1416,6 +1447,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stage_binds_each_write_and_stops_mutation_after_show() {
+        let root = tempfile::tempdir().unwrap();
+        let harness = isolated(root.path());
+        let host = &harness.inner;
+        for changed in [false, true] {
+            let mut task = Task::first("parent", "Guide", "Write two drafts");
+            task.status = "running".into();
+            task.received = 1;
+            let key = &task.id;
+            host.store().unwrap().save(&task).unwrap();
+            host.store()
+                .unwrap()
+                .active
+                .insert(key.clone(), CancellationToken::new());
+            let mut state = TurnDrafts::default();
+            let mut run = |tool, args: Value| {
+                execute(host, key, 1, tool, &args, Some(&mut state))
+            };
+            for name in ["first.md", "second.md"] {
+                run("write", json!({"name":name, "content":"expected"}))
+                    .unwrap();
+            }
+            let show = json!({"action_name":"core:show_file","json_args":{"path":"second.md"}});
+            if changed {
+                std::fs::write(
+                    host.root.join("work").join(key).join("1/second.md"),
+                    "different",
+                )
+                .unwrap();
+                assert!(run("execute_action", show).is_err());
+                assert!(
+                    host.store().unwrap().task(key).unwrap().staged.is_empty()
+                );
+            } else {
+                run("execute_action", show.clone()).unwrap();
+                run("execute_action", show).unwrap();
+                assert!(
+                    run("write", json!({"name":"late.md","content":"late"}))
+                        .is_err()
+                );
+                assert!(
+                    !assets::exists(&host.root, key, 1, "late.md").unwrap()
+                );
+                assert_eq!(
+                    host.store().unwrap().task(key).unwrap().staged.len(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn sealed_receipt_never_reads_a_sibling_or_a_prior_revision() {
         let root = tempfile::tempdir().unwrap();
         let harness = isolated(root.path());
@@ -1434,7 +1517,21 @@ mod tests {
             db.active.insert(t.id.clone(), CancellationToken::new());
         };
         let read = |t: &Task| {
-            execute(host, &t.id, t.revision, "execute_action", &show, None)
+            let mut state = TurnDrafts::default();
+            let content = if t.revision == 1 {
+                text.into()
+            } else {
+                "X".repeat(assets::EDIT_BYTES + 1)
+            };
+            state.remember(t, name, &content);
+            execute(
+                host,
+                &t.id,
+                t.revision,
+                "execute_action",
+                &show,
+                Some(&mut state),
+            )
         };
         install(&task);
         let receipt: Value =
@@ -1515,7 +1612,10 @@ mod tests {
         assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
         let change =
             json!({"edits":[{"old_string":"东门","new_string":"西门"}]});
-        let result = execute(host, &key, 2, "edit", &change, None).unwrap();
+        let mut revision = TurnDrafts::for_revision();
+        let result =
+            execute(host, &key, 2, "edit", &change, Some(&mut revision))
+                .unwrap();
         assert!(
             serde_json::from_str::<Value>(&result)
                 .unwrap()
@@ -1533,6 +1633,23 @@ mod tests {
             first.as_bytes()
         );
         assert_eq!(host.store().unwrap().task(&key).unwrap().staged.len(), 0);
+        let working = host.root.join("work").join(&key).join("2").join(name);
+        std::fs::write(&working, "externally replaced").unwrap();
+        let show =
+            json!({"action_name":"core:show_file","json_args":{"path":name}});
+        assert!(
+            execute(
+                host,
+                &key,
+                2,
+                "execute_action",
+                &show,
+                Some(&mut revision)
+            )
+            .is_err()
+        );
+        assert!(host.store().unwrap().task(&key).unwrap().staged.is_empty());
+        std::fs::write(&working, second).unwrap();
         let private = assets::show(&host.root, &key, 2, name).unwrap();
         t.staged.push(private.clone());
         t.advance_revision();
@@ -1748,13 +1865,12 @@ mod tests {
         };
 
         let a = begin();
-        let mut draft = FirstDraft::default();
+        let mut draft = TurnDrafts::default();
         assert!(matches!(
-            execute_inner(host, &a.id, 1, "edit", &missing, Some(&mut draft)),
+            execute_inner(host, &a.id, 1, "edit", &missing, &mut draft),
             Err(EditError::Fatal(_))
         ));
-        execute_inner(host, &a.id, 1, "write", &write, Some(&mut draft))
-            .unwrap();
+        execute_inner(host, &a.id, 1, "write", &write, &mut draft).unwrap();
         for (args, expected) in [
             (&missing, EditMismatch::OldStringNotFound { edit_number: 1 }),
             (
@@ -1773,7 +1889,7 @@ mod tests {
             ),
         ] {
             assert!(matches!(
-                execute_inner(host, &a.id, 1, "edit", args, Some(&mut draft)),
+                execute_inner(host, &a.id, 1, "edit", args, &mut draft),
                 Err(EditError::Recoverable(got)) if got == expected
             ));
             let receipt: Value =
@@ -1800,30 +1916,23 @@ mod tests {
             json!({"edits":[{"old_string":text,"new_string":"rewritten"}]}),
         ] {
             assert!(matches!(
-                execute_inner(host, &a.id, 1, "edit", &fatal, Some(&mut draft)),
+                execute_inner(host, &a.id, 1, "edit", &fatal, &mut draft),
                 Err(EditError::Fatal(_))
             ));
         }
 
         // Sealed, tampered, cancelled, and amended states fail fatal even on a missing old_string.
         let sealed = begin();
-        let mut sealed_draft = FirstDraft::default();
-        execute_inner(
-            host,
-            &sealed.id,
-            1,
-            "write",
-            &write,
-            Some(&mut sealed_draft),
-        )
-        .unwrap();
+        let mut sealed_draft = TurnDrafts::default();
+        execute_inner(host, &sealed.id, 1, "write", &write, &mut sealed_draft)
+            .unwrap();
         execute_inner(
             host,
             &sealed.id,
             1,
             "execute_action",
             &show,
-            Some(&mut sealed_draft),
+            &mut sealed_draft,
         )
         .unwrap();
         assert!(matches!(
@@ -1833,20 +1942,20 @@ mod tests {
                 1,
                 "edit",
                 &missing,
-                Some(&mut sealed_draft),
+                &mut sealed_draft,
             ),
             Err(EditError::Fatal(_))
         ));
 
         let tampered = begin();
-        let mut tampered_draft = FirstDraft::default();
+        let mut tampered_draft = TurnDrafts::default();
         execute_inner(
             host,
             &tampered.id,
             1,
             "write",
             &write,
-            Some(&mut tampered_draft),
+            &mut tampered_draft,
         )
         .unwrap();
         std::fs::write(
@@ -1865,14 +1974,14 @@ mod tests {
                 1,
                 "edit",
                 &missing,
-                Some(&mut tampered_draft),
+                &mut tampered_draft,
             ),
             Err(EditError::Fatal(_))
         ));
 
         host.store().unwrap().active[&a.id].cancel();
         assert!(matches!(
-            execute_inner(host, &a.id, 1, "edit", &missing, Some(&mut draft)),
+            execute_inner(host, &a.id, 1, "edit", &missing, &mut draft),
             Err(EditError::Fatal(_))
         ));
 
@@ -1894,21 +2003,44 @@ mod tests {
             .active
             .insert(key.clone(), CancellationToken::new());
         assert!(matches!(
-            execute_inner(host, &key, 2, "edit", &missing, None),
+            execute_inner(
+                host,
+                &key,
+                2,
+                "edit",
+                &missing,
+                &mut TurnDrafts::for_revision()
+            ),
             Err(EditError::Recoverable(EditMismatch::OldStringNotFound {
                 edit_number: 1
             }))
         ));
         assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
+        let mut revision = TurnDrafts::for_revision();
         let valid = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"UPDATED"}]});
-        execute_inner(host, &key, 2, "edit", &valid, None).unwrap();
+        execute_inner(host, &key, 2, "edit", &valid, &mut revision).unwrap();
         assert!(matches!(
-            execute_inner(host, &key, 2, "edit", &missing, None),
+            execute_inner(
+                host,
+                &key,
+                2,
+                "edit",
+                &missing,
+                &mut TurnDrafts::for_revision()
+            ),
             Err(EditError::Fatal(_))
         ));
-        execute_inner(host, &key, 2, "execute_action", &show, None).unwrap();
+        execute_inner(host, &key, 2, "execute_action", &show, &mut revision)
+            .unwrap();
         assert!(matches!(
-            execute_inner(host, &key, 2, "edit", &missing, None),
+            execute_inner(
+                host,
+                &key,
+                2,
+                "edit",
+                &missing,
+                &mut TurnDrafts::for_revision()
+            ),
             Err(EditError::Fatal(_))
         ));
     }

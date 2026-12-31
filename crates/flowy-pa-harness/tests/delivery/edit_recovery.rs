@@ -624,6 +624,7 @@ enum FatalEditCase {
     OverMatchLimit,
     WholeDocumentRewrite,
     DuplicateAppliedEdit,
+    ReplayInLaterBatch,
     TamperedBeforeMissingEdit,
     AfterShowSealed,
 }
@@ -640,6 +641,7 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
         FatalEditCase::OverMatchLimit,
         FatalEditCase::WholeDocumentRewrite,
         FatalEditCase::DuplicateAppliedEdit,
+        FatalEditCase::ReplayInLaterBatch,
         FatalEditCase::TamperedBeforeMissingEdit,
         FatalEditCase::AfterShowSealed,
     ] {
@@ -694,7 +696,8 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                     }
                     Some(Message::ToolResult(r)) if r.tool_name == "write" => {
                         match case {
-                            FatalEditCase::DuplicateAppliedEdit => {
+                            FatalEditCase::DuplicateAppliedEdit
+                            | FatalEditCase::ReplayInLaterBatch => {
                                 Content::tool_call(
                                     "apply-once",
                                     "edit",
@@ -802,6 +805,33 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                         }
                     }
                     Some(Message::ToolResult(r))
+                        if r.tool_call_id == "apply-once"
+                            && matches!(
+                                case,
+                                FatalEditCase::ReplayInLaterBatch
+                            ) =>
+                    {
+                        Content::tool_call(
+                            "middle",
+                            "edit",
+                            json!({"edits": [
+                                {"old_string": SENTINEL, "new_string": "replacement"}
+                            ]}),
+                        )
+                    }
+                    Some(Message::ToolResult(r))
+                        if r.tool_call_id == "middle" =>
+                    {
+                        Content::tool_call(
+                            "fatal-edit",
+                            "edit",
+                            json!({"edits": [
+                                {"old_string": "replacement", "new_string": "changed"},
+                                {"old_string": "line", "new_string": "first line", "replace_all": false}
+                            ]}),
+                        )
+                    }
+                    Some(Message::ToolResult(r))
                         if r.tool_call_id == "apply-once" =>
                     {
                         Content::tool_call(
@@ -853,4 +883,206 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
             assert!(end.tasks[0].staged.is_empty());
         }
     }
+}
+
+const DUP_SENTINEL: &str = "DUPLICATE_DRAFT_SENTINEL_7b1c";
+
+fn assert_duplicate_write_receipt(tool: &ToolResultMessage) -> Value {
+    assert!(
+        !tool.is_error,
+        "unapplied duplicate write must return a recoverable receipt"
+    );
+    let raw = Content::text_only(&tool.content, "");
+    let receipt: Value =
+        serde_json::from_str(&raw).expect("structured duplicate write receipt");
+    assert_eq!(receipt["applied"], false);
+    assert_eq!(receipt["error"], "draft_already_exists");
+    let next = receipt["next"]
+        .as_str()
+        .expect("corrective next guidance")
+        .to_ascii_lowercase();
+    assert!(
+        next.contains("read") && next.contains("edit"),
+        "next must guide read then edit: {next}"
+    );
+    assert!(receipt.get("corrected").is_none());
+    assert!(!raw.contains(SENTINEL), "leaked draft content: {raw}");
+    assert!(
+        !raw.contains(DUP_SENTINEL),
+        "leaked duplicate content: {raw}"
+    );
+    assert!(!raw.contains("命中 99 条"), "echoed duplicate text: {raw}");
+    receipt
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn duplicate_draft_write_recovers_via_read_edit_and_show() {
+    let draft = format!(
+        "{MD}\r\n{SENTINEL}\r\n示例一：命中 0 条。\r\n示例二：命中 0 条。\r\n"
+    );
+    let expected =
+        draft.replacen("示例一：命中 0 条。", "示例一：命中 1 条。", 1);
+    let duplicate =
+        format!("{MD}\r\n{DUP_SENTINEL}\r\n示例一：命中 99 条。\r\n");
+    assert_ne!(draft, duplicate);
+    assert_ne!(duplicate, expected);
+    let work_draft = draft.clone();
+    let work_expected = expected.clone();
+    let rejections = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let observed = Arc::clone(&rejections);
+
+    exercise_single(&expected, move |context| {
+        let Some(tool) = last_tool(context) else {
+            return make_file(None, "fts5.md", &work_draft);
+        };
+        match tool.tool_call_id.as_str() {
+            "write" => Content::tool_call(
+                "dup-write",
+                "write",
+                json!({"name": "fts5.md", "content": duplicate}),
+            ),
+            "dup-write" => {
+                let receipt = assert_duplicate_write_receipt(tool);
+                observed.lock().unwrap().push(receipt);
+                Content::tool_call(
+                    "read-after-dup",
+                    "read",
+                    json!({"name": "fts5.md"}),
+                )
+            }
+            "read-after-dup" => {
+                assert_eq!(
+                    Content::text_only(&tool.content, ""),
+                    work_draft,
+                    "rejected duplicate write must not change first draft bytes"
+                );
+                assert!(
+                    !Content::text_only(&tool.content, "")
+                        .contains(DUP_SENTINEL)
+                );
+                Content::tool_call(
+                    "edit-after-dup",
+                    "edit",
+                    json!({"edits": [{
+                        "old_string": "示例一：命中 0 条。",
+                        "new_string": "示例一：命中 1 条。"
+                    }]}),
+                )
+            }
+            "edit-after-dup" => {
+                let receipt: Value = serde_json::from_str(&Content::text_only(
+                    &tool.content,
+                    "",
+                ))
+                .expect("valid edit receipt");
+                assert_eq!(receipt["path"], "fts5.md");
+                assert_eq!(receipt["corrected"], true);
+                make_file(Some("write"), "fts5.md", &work_expected)
+            }
+            "show" => {
+                let receipt: Value = serde_json::from_str(&Content::text_only(
+                    &tool.content,
+                    "",
+                ))
+                .expect("show receipt");
+                assert_eq!(receipt["status"], "ok");
+                assert_eq!(receipt["data"]["document"], work_expected);
+                Content::text(WORK_REPLY)
+            }
+            other => panic!("unexpected work step {other}"),
+        }
+    })
+    .await;
+
+    assert_eq!(rejections.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn duplicate_draft_write_second_consecutive_still_interrupts_without_delivery()
+ {
+    let draft = format!("{MD}\r\n{SENTINEL}\r\n");
+    let work_draft = draft.clone();
+    let duplicate_one =
+        format!("{MD}\r\n{DUP_SENTINEL}\r\n示例一：命中 99 条。\r\n");
+    let duplicate_two = format!("{MD}\r\n第二份未生效重写。\r\n");
+    let (_dir, root, trace) = Trace::new("dup-write-bound-");
+    let log = Arc::clone(&trace);
+    let recoveries = Arc::new(AtomicUsize::new(0));
+    let after_limit = Arc::new(AtomicUsize::new(0));
+    let seen_recovery = Arc::clone(&recoveries);
+    let leaked = Arc::clone(&after_limit);
+
+    let stream = stream_fn(move |model, ctx, opts| {
+        let input = prompt(ctx);
+        let content = if input.starts_with("<task_events>") {
+            panic!("interrupted duplicate write must never reach review");
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            match last_tool(ctx).map(|r| r.tool_name.as_str()) {
+                None => Content::tool_call(
+                    "create",
+                    "chat_start",
+                    json!({"title": TITLE, "brief": RESEARCH}),
+                ),
+                Some("chat_start") => Content::tool_call(
+                    "ack",
+                    "say",
+                    json!({"text": "已接收 FTS5 调研。"}),
+                ),
+                Some("say") => Content::text("已受理。"),
+                other => panic!("unexpected main step {other:?}"),
+            }
+        } else {
+            match ctx.messages.last() {
+                Some(Message::User(_)) => {
+                    make_file(None, "fts5.md", &work_draft)
+                }
+                Some(Message::ToolResult(r)) if r.tool_call_id == "write" => {
+                    Content::tool_call(
+                        "dup-write-1",
+                        "write",
+                        json!({"name": "fts5.md", "content": duplicate_one}),
+                    )
+                }
+                Some(Message::ToolResult(r))
+                    if r.tool_call_id == "dup-write-1" =>
+                {
+                    assert_duplicate_write_receipt(r);
+                    seen_recovery.fetch_add(1, Ordering::SeqCst);
+                    Content::tool_call(
+                        "dup-write-2",
+                        "write",
+                        json!({"name": "fts5.md", "content": duplicate_two}),
+                    )
+                }
+                Some(Message::ToolResult(r))
+                    if r.tool_call_id == "dup-write-2" =>
+                {
+                    leaked.fetch_add(1, Ordering::SeqCst);
+                    Content::text(WORK_REPLY)
+                }
+                other => panic!("unexpected work state {other:?}"),
+            }
+        };
+        respond(model, content, Arc::clone(&log), None, opts.signal.clone())
+    });
+
+    let h = open(&root, stream);
+    trace.submit(&h, RESEARCH);
+    let end = trace
+        .wait(&h, "second duplicate write interrupted", |s| {
+            s.tasks.len() == 1
+                && matches!(
+                    s.tasks[0].status.as_str(),
+                    "done" | "interrupted" | "unreported" | "incomplete"
+                )
+        })
+        .await;
+    assert_eq!(end.tasks[0].status, "interrupted");
+    assert_eq!(recoveries.load(Ordering::SeqCst), 1);
+    assert_eq!(after_limit.load(Ordering::SeqCst), 0);
+    assert!(end.tasks[0].staged.is_empty());
+    assert!(end.messages.iter().all(|m| m.assets.is_empty()));
+    let disk = std::fs::read(work_file(&root, &end.tasks[0].id, 1, "fts5.md"))
+        .unwrap();
+    assert_eq!(disk, draft.as_bytes());
 }

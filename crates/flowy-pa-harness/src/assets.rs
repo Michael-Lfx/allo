@@ -224,6 +224,7 @@ fn seal(path: &Path) -> Result<(), String> {
         .map_err(|_| "cannot seal snapshot".into())
 }
 
+#[cfg(test)]
 pub fn show(
     root: &Path,
     task: &str,
