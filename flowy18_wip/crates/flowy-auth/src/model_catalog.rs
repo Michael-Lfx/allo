@@ -106,6 +106,7 @@ fn parse_extra_vision(extra: &Value) -> Option<bool> {
     if let Some(modalities) = extra
         .get("input_modalities")
         .or_else(|| extra.get("inputModalities"))
+        .or_else(|| extra.get("input"))
         .and_then(Value::as_array)
     {
         let has_image = modalities.iter().any(|entry| {
@@ -200,6 +201,7 @@ mod tests {
                 { "id": "m-vision-true", "extra": { "vision": true } },
                 { "id": "m-vision-false", "extra": { "vision": false } },
                 { "id": "m-mod-img", "extra": { "input_modalities": ["text", "IMAGE"] } },
+                { "id": "m-input-img", "extra": { "input": ["text", "image"] } },
                 { "id": "m-mod-text", "extra": { "input_modalities": ["text"] } },
                 { "id": "m-mod-empty", "extra": { "input_modalities": [] } },
                 { "id": "m-top-true", "supportsVision": true },
@@ -221,6 +223,7 @@ mod tests {
         assert_eq!(vision_of("m-vision-true"), Some(true));
         assert_eq!(vision_of("m-vision-false"), Some(false));
         assert_eq!(vision_of("m-mod-img"), Some(true));
+        assert_eq!(vision_of("m-input-img"), Some(true));
         assert_eq!(vision_of("m-mod-text"), Some(false));
         assert_eq!(vision_of("m-mod-empty"), Some(false));
         assert_eq!(vision_of("m-top-true"), Some(true));

@@ -11,6 +11,11 @@ members = [
     "crates/flowy-production",
     "crates/flowy-media-jobs",
     "crates/flowy-media-compose",
+    "crates/flowy-vimax",
+    "crates/flowy-vimax-flowy",
+    "crates/flowy-clip-jobs",
+    "crates/flowy-tv",
+    "crates/flowy-video-player",
     "crates/flowy-manuscript",
     "crates/flowy-agent-store",
     "crates/flowy-memory",
@@ -47,6 +52,11 @@ default-members = [
     "crates/flowy-production",
     "crates/flowy-media-jobs",
     "crates/flowy-media-compose",
+    "crates/flowy-vimax",
+    "crates/flowy-vimax-flowy",
+    "crates/flowy-clip-jobs",
+    "crates/flowy-tv",
+    "crates/flowy-video-player",
     "crates/flowy-manuscript",
     "crates/flowy-agent-store",
     "crates/flowy-memory",
@@ -116,6 +126,11 @@ flowy-media-gateway = { path = "crates/flowy-media-gateway" }
 flowy-media-compose = { path = "crates/flowy-media-compose" }
 flowy-production = { path = "crates/flowy-production" }
 flowy-media-jobs = { path = "crates/flowy-media-jobs" }
+flowy-vimax = { path = "crates/flowy-vimax" }
+flowy-vimax-flowy = { path = "crates/flowy-vimax-flowy" }
+flowy-clip-jobs = { path = "crates/flowy-clip-jobs" }
+flowy-tv = { path = "crates/flowy-tv" }
+flowy-video-player = { path = "crates/flowy-video-player" }
 flowy-create = { path = "crates/flowy-create" }
 flowy-manuscript = { path = "crates/flowy-manuscript" }
 # Pre-registered in Wave 0 so Wave 1 parallel worktrees do not collide on Cargo.toml.

@@ -5,6 +5,7 @@
 //! blocking client. Routine tests use the pure builders and never call the
 //! network.
 
+mod chat;
 mod image_body;
 mod oss;
 mod records;
@@ -13,6 +14,9 @@ mod speech;
 mod transport;
 mod video_body;
 
+pub use chat::{
+    CHAT_COMPLETIONS_PATH, ChatRequest, build_chat_body, chat_text,
+};
 pub use image_body::{ImageRequest, build_image_body, image_size_token};
 pub use oss::{
     OSS_PRESIGN_PATH, PresignGrant, PresignRequest, build_presign_body,
@@ -27,7 +31,8 @@ pub use retry::{
 };
 pub use speech::{SPEECH_PATH, SpeechRequest, build_speech_body};
 pub use transport::{
-    GatewayError, GatewayResponse, delete_path, get_path, post_json,
+    GatewayError, GatewayResponse, delete_path, get_path,
+    get_path_with_headers, post_json, post_json_with_headers, public_get,
 };
 pub use video_body::{
     VideoCaps, VideoImage, VideoRequest, build_video_body, fit_duration,

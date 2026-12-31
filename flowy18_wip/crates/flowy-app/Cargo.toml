@@ -22,10 +22,16 @@ flowy-library = { workspace = true }
 flowy-local-engine = { workspace = true }
 flowy-manuscript = { workspace = true }
 flowy-create = { workspace = true }
+flowy-clip-jobs = { workspace = true }
 flowy-media-compose = { workspace = true }
 flowy-media-gateway = { workspace = true }
 flowy-media-jobs = { workspace = true }
 flowy-production = { workspace = true }
+flowy-tv = { workspace = true }
+flowy-video-player = { workspace = true }
+flowy-vimax = { workspace = true }
+flowy-vimax-flowy = { workspace = true }
+tokio = { workspace = true }
 flowy-memory = { workspace = true }
 flowy-net = { workspace = true }
 flowy-obs = { workspace = true }

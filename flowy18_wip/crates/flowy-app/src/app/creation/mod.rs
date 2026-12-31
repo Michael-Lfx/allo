@@ -1,46 +1,57 @@
-//! Creation section host.
+//! Video generation host.
 //!
-//! The view lives in `flowy-create`. This module owns the studio file, enqueues
-//! work, and resumes it on a background timer. It does not submit a paid
-//! request on the UI thread.
+//! The view lives in `flowy-create`. Paid requests, polling, ffmpeg, and
+//! archive IO run off the GPUI thread. Blocking JWT stays on
+//! `spawn_blocking` inside the dedicated tokio runtime.
 
-mod apply;
-mod ask;
-mod pump;
+mod ffmpeg;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use flowy_clip_jobs::{
+    ClipStatus, ClipStore, ClipTask, ClipWorker, resume_running,
+};
 use flowy_create::{
-    StudioAction, StudioDesk, StudioLabels, StudioPlace, StudioSnapshot,
-    StudioStep,
+    AgentLine, CampaignCard, ClipView, DramaWorkflow, HubSkillCard, RecentCard,
+    ShotCard, SkillCard, TvCard, TvChannel, VideoAction, VideoDesk,
+    VideoLabels, VideoMode, VideoPlace, VideoSnapshot, WorkspaceView,
+    look_prompt,
 };
 use flowy_creation::OpusLibraryEntry;
 use flowy_i18n::I18n;
+use flowy_tv::TvClient;
 use flowy_ui::ResolvedTheme;
+use flowy_video_player::VideoPlayer;
+use flowy_vimax::{
+    CreateSession, PipelineBackends, ShotPacketPatch, ShotReviewDecision,
+    VimaxService, WorkflowKind,
+};
+use flowy_vimax_flowy::FlowyBackends;
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, Subscription,
     Window, prelude::*,
 };
 
-use super::runtime::background_worker::spawn_one_shot;
-use apply::{
-    add_asset, add_styling, asset_cards, batch_bind, board_payload, cancel,
-    create_project, enqueue_batch, enqueue_video, ensure_episode,
-    episode_cards, film_cards, find_opus, force_task, insert_mention,
-    insert_voice, keep_snapshot, missing_ffmpeg, open_store, playable,
-    project_cards, queue_film, read_script, recover_task, restore_snapshot,
-    retry_failed_videos, retry_shot_video, save_asset_notes,
-    save_picture_prompt, save_raw, save_script, save_shot, save_styling_look,
-    segment_cards, set_status, skip_rewrite, snapshot_cards, sync_mentions,
-    task_cards, toggle_bind, upload_image, upload_voice, write_sidecars,
-};
-use ask::{StudioJob, StudioRequest, run as run_read};
-use pump::{account_snapshot, pump_catalog};
+use super::runtime::background_worker::{WorkerFailure, spawn_one_shot};
+use ffmpeg::ffmpeg_binary;
 
 pub(super) enum CreationEvent {
+    #[expect(
+        dead_code,
+        reason = "navigation still matches retired creation events"
+    )]
     Continue(String),
+    #[expect(
+        dead_code,
+        reason = "navigation still matches retired creation events"
+    )]
     DeleteProject(String),
-    /// The studio text menu picked the same cloud tier as the home session.
+    #[expect(
+        dead_code,
+        reason = "navigation still matches retired creation events"
+    )]
     SelectTier(flowy_agent::Model),
     #[cfg_attr(
         not(test),
@@ -52,44 +63,40 @@ pub(super) enum CreationEvent {
     Start,
 }
 
+type TvRefresh = (
+    Vec<CampaignCard>,
+    Vec<CampaignCard>,
+    Option<Vec<TvCard>>,
+    Vec<String>,
+    Option<String>,
+    bool,
+    Vec<TvCard>,
+);
+
 pub(super) struct CreationDesk {
     i18n: Option<I18n>,
     catalog: PathBuf,
-    opus_id: Option<String>,
-    episode_id: Option<String>,
-    place: StudioPlace,
-    step: StudioStep,
-    library: bool,
-    burn: bool,
-    aspect: String,
-    automatic: bool,
-    smart_aspect: bool,
-    media_kind: String,
-    style: String,
+    video_root: PathBuf,
+    snapshot: VideoSnapshot,
     notice: String,
-    script_generation: u64,
-    signed_in: bool,
-    balance: Option<i64>,
-    image_model: String,
-    image_size: String,
-    video_model: String,
-    video_resolution: String,
-    text_tier: String,
-    text_model: String,
-    text_endpoint: String,
-    image_choices: Vec<pump::CatalogModel>,
-    video_choices: Vec<pump::CatalogModel>,
-    text_rows: Vec<TierRow>,
-    session_tier: u8,
-    media_tier: i32,
-    dirty: bool,
-    shelf_stamp: u64,
-    busy: bool,
-    read_task: Option<gpui::Task<()>>,
-    pump_started: bool,
-    view: Option<Entity<StudioDesk>>,
+    view: Option<Entity<VideoDesk>>,
     subscription: Option<Subscription>,
-    labels: Option<StudioLabels>,
+    view_observe: Option<Subscription>,
+    player: Option<VideoPlayer>,
+    runtime: Option<Arc<tokio::runtime::Runtime>>,
+    vimax: Option<Arc<VimaxService>>,
+    player_tick: bool,
+    job_poll: bool,
+    hydrated: bool,
+    tv_epoch: u64,
+    tv_inflight: bool,
+    tv_loaded: bool,
+    tv_retry_at: Option<Instant>,
+    carousel_loaded: bool,
+    models_inflight: bool,
+    plaza_watch: bool,
+    carousel_watch: bool,
+    job_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventEmitter<CreationEvent> for CreationDesk {}
@@ -99,41 +106,27 @@ impl CreationDesk {
         Self {
             i18n: None,
             catalog: PathBuf::new(),
-            opus_id: None,
-            episode_id: None,
-            place: StudioPlace::Shelf,
-            step: StudioStep::Script,
-            library: false,
-            burn: false,
-            aspect: "9:16".to_string(),
-            automatic: false,
-            smart_aspect: false,
-            media_kind: "video".to_string(),
-            style: "ink".to_string(),
+            video_root: PathBuf::new(),
+            snapshot: VideoSnapshot::default(),
             notice: String::new(),
-            script_generation: 1,
-            signed_in: false,
-            balance: None,
-            image_model: String::new(),
-            image_size: "2K".to_string(),
-            video_model: String::new(),
-            video_resolution: "720p".to_string(),
-            text_tier: "lite".to_string(),
-            text_model: String::new(),
-            text_endpoint: String::new(),
-            image_choices: Vec::new(),
-            video_choices: Vec::new(),
-            text_rows: Vec::new(),
-            session_tier: 0,
-            media_tier: 0,
-            dirty: true,
-            shelf_stamp: 0,
-            busy: false,
-            read_task: None,
-            pump_started: false,
             view: None,
             subscription: None,
-            labels: None,
+            view_observe: None,
+            player: None,
+            runtime: None,
+            vimax: None,
+            player_tick: false,
+            job_poll: false,
+            hydrated: false,
+            tv_epoch: 0,
+            tv_inflight: false,
+            tv_loaded: false,
+            tv_retry_at: None,
+            carousel_loaded: false,
+            models_inflight: false,
+            plaza_watch: false,
+            carousel_watch: false,
+            job_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -145,133 +138,58 @@ impl CreationDesk {
 
     pub(super) fn install(&mut self, i18n: I18n) {
         self.i18n = Some(i18n);
-        self.labels = None;
-        self.dirty = true;
+        self.relocalize_notice();
     }
 
-    /// Keep the studio text menu on the home session's three cloud tiers.
-    pub(super) fn sync_text_tier(
-        &mut self,
-        selected: flowy_agent::Model,
-        models: &[flowy_agent::CatalogModel],
-        effective: u8,
+    #[expect(
+        clippy::unused_self,
+        reason = "render still syncs the retired creation model tier"
+    )]
+    pub(super) const fn sync_text_tier(
+        &self,
+        _selected: flowy_agent::Model,
+        _models: &[flowy_agent::CatalogModel],
+        _effective: u8,
     ) {
-        let selected = if selected.is_cloud() {
-            selected
-        } else {
-            flowy_agent::Model::Lite
-        };
-        let rows: Vec<TierRow> = flowy_agent::CLOUD_TIERS
-            .iter()
-            .map(|spec| {
-                let resolved = match flowy_agent::resolve_tier(
-                    spec.tier, models, effective,
-                ) {
-                    flowy_agent::TierResolution::Available(model) => {
-                        Some(model)
-                    }
-                    flowy_agent::TierResolution::Unavailable => None,
-                };
-                TierRow {
-                    tier: spec.tier,
-                    locked: flowy_agent::is_locked(
-                        spec.tier, effective, resolved,
-                    ),
-                    unavailable: resolved.is_none(),
-                    pro: spec.pro_badge,
-                }
-            })
-            .collect();
-        let route = match flowy_agent::resolve_tier(selected, models, effective)
-        {
-            flowy_agent::TierResolution::Available(model)
-                if !flowy_agent::is_locked(
-                    selected,
-                    effective,
-                    Some(model),
-                ) && !model.endpoint.trim().is_empty() =>
-            {
-                (model.id.clone(), model.endpoint.clone())
-            }
-            _ => (String::new(), String::new()),
-        };
-        let tier_changed = self.session_tier != effective;
-        let changed = tier_changed
-            || self.text_tier != tier_key(selected)
-            || self.text_model != route.0
-            || self.text_endpoint != route.1
-            || self.text_rows != rows;
-        self.session_tier = effective;
-        self.text_tier = tier_key(selected).to_string();
-        self.text_model = route.0;
-        self.text_endpoint = route.1;
-        self.text_rows = rows;
-        if tier_changed {
-            self.apply_media_access();
-            self.image_model = pump::resolve_model(
-                &self.image_model,
-                &self.image_choices,
-                false,
-            );
-            self.video_model = pump::resolve_model(
-                &self.video_model,
-                &self.video_choices,
-                true,
-            );
-        }
-        if changed {
-            self.dirty = true;
-        }
     }
 
     pub(super) fn open_from_library(
         &mut self,
         catalog: PathBuf,
-        opus_id: String,
-        cx: &Context<'_, Self>,
+        _opus_id: String,
+        _cx: &Context<'_, Self>,
     ) {
         self.catalog = catalog;
-        self.opus_id = Some(opus_id);
-        self.episode_id = None;
-        self.place = StudioPlace::Project;
-        self.library = false;
+        self.snapshot.place = VideoPlace::Home;
         self.notice.clear();
-        self.dirty = true;
-        self.refresh_account(cx);
     }
 
-    pub(super) fn leave_if_open(&mut self, opus_id: &str) {
-        if self.opus_id.as_deref() == Some(opus_id) {
-            self.place = StudioPlace::Shelf;
-            self.opus_id = None;
-            self.episode_id = None;
-            self.library = false;
-        }
-        self.dirty = true;
+    #[expect(
+        clippy::unused_self,
+        reason = "library overlays still close a retired creation project"
+    )]
+    pub(super) const fn leave_if_open(&self, _opus_id: &str) {}
+
+    pub(super) fn model_menu_scope(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<&'static str> {
+        self.view
+            .as_ref()
+            .and_then(|view| view.read(cx).popup_scope())
     }
 
-    fn sync_shelf(&mut self, entries: &[OpusLibraryEntry]) {
-        let stamp = shelf_stamp(entries);
-        if stamp != self.shelf_stamp {
-            self.shelf_stamp = stamp;
-            self.dirty = true;
-        }
-        if let Some(id) = self.opus_id.clone()
-            && entries
-                .iter()
-                .any(|entry| entry.opus_id == id && !entry.creation_listed)
-        {
-            self.place = StudioPlace::Shelf;
-            self.opus_id = None;
-            self.episode_id = None;
-            self.library = false;
-            self.dirty = true;
+    pub(super) fn close_model_menu(&self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = &self.view {
+            view.update(cx, |desk, cx| {
+                desk.close_menus(cx);
+            });
         }
     }
 
     pub(super) fn show(
         &mut self,
-        entries: Vec<OpusLibraryEntry>,
+        _entries: Vec<OpusLibraryEntry>,
         theme: ResolvedTheme,
         ui: flowy_ui::UiContext,
         catalog: PathBuf,
@@ -279,42 +197,102 @@ impl CreationDesk {
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         self.catalog = catalog;
-        self.ensure_view(theme, ui, window, cx);
-        self.ensure_pump(cx);
-        self.sync_shelf(&entries);
-        if self.dirty {
-            if let Some(view) = self.view.clone() {
-                let snapshot = self.snapshot(&entries);
-                view.update(cx, |desk, cx| {
-                    desk.set_snapshot(snapshot, window, cx);
-                });
-            }
-            self.dirty = false;
+        self.ensure_roots();
+        self.ensure_runtime();
+        if !self.hydrated {
+            self.load_draft();
+            self.refresh_local_lists();
+            self.resume_clips(cx);
+            self.refresh_tv_bg(cx);
+            self.load_models_bg(cx);
+            self.start_plaza_watch(cx);
+            self.start_carousel_watch(cx);
+            self.hydrated = true;
+        } else if self.snapshot.place == VideoPlace::Home {
+            self.retry_empty_plaza(cx);
+            self.retry_empty_models(cx);
+            self.start_plaza_watch(cx);
+            self.start_carousel_watch(cx);
         }
-        self.view.clone().map_or_else(
-            || gpui::div().into_any_element(),
-            IntoElement::into_any_element,
-        )
+        self.ensure_view(theme, ui, window, cx);
+        if let Some(view) = self.view.clone() {
+            if self.snapshot.place == VideoPlace::Home {
+                let live = view.read(cx).draft_text(cx);
+                if live != self.snapshot.draft {
+                    self.snapshot.draft = live;
+                    self.apply_slash_workflow();
+                    self.save_draft();
+                }
+            }
+            let snapshot = self.filled_snapshot();
+            view.update(cx, |desk, cx| {
+                desk.set_snapshot(snapshot, window, cx);
+            });
+            view.into_any_element()
+        } else {
+            gpui::div().into_any_element()
+        }
     }
 
-    pub(super) fn model_menu_scope(
-        &self,
-        cx: &gpui::App,
-    ) -> Option<&'static str> {
-        self.view.as_ref().and_then(|view| {
-            view.read(cx)
-                .model_menu_open()
-                .then_some(flowy_create::STUDIO_MODEL_MENU)
+    fn ensure_roots(&mut self) {
+        if let Some(creation) = self.catalog.parent()
+            && let Some(root) = creation.parent()
+        {
+            self.video_root = root.join("video");
+            let _ = flowy_core::fs::create_dir_all(&self.video_root);
+            let _ = flowy_core::fs::create_dir_all(
+                self.video_root.join("voice-bank"),
+            );
+            let _ = flowy_core::fs::create_dir_all(
+                self.video_root.join("vimax").join("skills").join("user"),
+            );
+            let _ = flowy_core::fs::create_dir_all(
+                self.video_root.join("vimax").join("skills").join("hub"),
+            );
+        }
+    }
+
+    fn ensure_runtime(&mut self) {
+        if self.runtime.is_some() && self.vimax.is_some() {
+            return;
+        }
+        if self.runtime.is_none() {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_time()
+                .thread_name("vid-tokio")
+                .build()
+                .ok();
+            self.runtime = runtime.map(Arc::new);
+        }
+        if self.vimax.is_none() {
+            let service =
+                Arc::new(VimaxService::new(&self.video_root, self.ffmpeg()));
+            let _ = service.interrupt_all();
+            self.vimax = Some(service);
+        }
+        let store = ClipStore::new(&self.video_root);
+        let _ = resume_running(&store);
+    }
+
+    fn vimax(&self) -> Arc<VimaxService> {
+        self.vimax.clone().unwrap_or_else(|| {
+            Arc::new(VimaxService::new(&self.video_root, self.ffmpeg()))
         })
     }
 
-    pub(super) fn close_model_menu(&self, cx: &mut Context<'_, Self>) {
-        if let Some(view) = &self.view {
-            view.update(cx, |desk, cx| {
-                desk.close_model_menu();
-                cx.notify();
-            });
-        }
+    fn ffmpeg(&self) -> Option<PathBuf> {
+        self.catalog
+            .parent()
+            .and_then(Path::parent)
+            .and_then(ffmpeg_binary)
+    }
+
+    fn token(&self) -> Option<String> {
+        let root = self.catalog.parent()?.parent()?;
+        flowy_auth::SessionStore::new(root.to_path_buf())
+            .load()
+            .map(|session| session.access_token)
     }
 
     fn ensure_view(
@@ -324,21 +302,19 @@ impl CreationDesk {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let labels = self.cached_labels();
+        let labels = self.labels();
         if self.view.is_none() {
             let view =
-                cx.new(|cx| StudioDesk::new(labels, theme, ui, window, cx));
+                cx.new(|cx| VideoDesk::new(labels, theme, ui, window, cx));
             self.subscription =
                 Some(cx.subscribe(&view, |this, desk, action, cx| {
                     this.on_action(desk, action, cx);
                 }));
+            self.view_observe = Some(cx.observe(&view, |_, _, cx| cx.notify()));
             self.view = Some(view);
-            self.dirty = true;
             return;
         }
-        if let Some(view) = &self.view
-            && !view.read(cx).same_chrome(&labels, theme)
-        {
+        if let Some(view) = &self.view {
             view.update(cx, |desk, _cx| {
                 desk.set_labels(labels);
                 desk.set_theme(theme);
@@ -347,2474 +323,3346 @@ impl CreationDesk {
         }
     }
 
-    fn ensure_pump(&mut self, cx: &Context<'_, Self>) {
-        if self.pump_started || self.catalog.as_os_str().is_empty() {
-            return;
-        }
-        self.pump_started = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                let catalog = this.update(cx, |desk, _| desk.catalog.clone());
-                let Ok(catalog) = catalog else {
-                    break;
-                };
-                let changed = cx
-                    .background_executor()
-                    .spawn(async move { pump_catalog(&catalog) })
-                    .await;
-                if changed
-                    && this
-                        .update(cx, |desk, cx| {
-                            desk.dirty = true;
-                            cx.notify();
-                        })
-                        .is_err()
-                {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(5))
-                    .await;
-            }
-        })
-        .detach();
-    }
-
-    fn kick_pump(&self, cx: &Context<'_, Self>) {
-        if self.catalog.as_os_str().is_empty() {
-            return;
-        }
-        let catalog = self.catalog.clone();
-        cx.spawn(async move |this, cx| {
-            let changed = cx
-                .background_executor()
-                .spawn(async move { pump_catalog(&catalog) })
-                .await;
-            if changed {
-                let _ = this.update(cx, |desk, cx| {
-                    desk.dirty = true;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn on_action(
         &mut self,
-        desk: Entity<StudioDesk>,
-        action: &StudioAction,
+        desk: Entity<VideoDesk>,
+        action: &VideoAction,
         cx: &mut Context<'_, Self>,
     ) {
         match action {
-            StudioAction::OpenProject(id) => {
-                self.opus_id = Some(id.clone());
-                self.episode_id = None;
-                self.place = StudioPlace::Project;
-                self.refresh_account(cx);
+            VideoAction::SetMode(mode) => {
+                self.snapshot.mode = *mode;
+                self.save_draft();
             }
-            StudioAction::Talk(id) => {
-                cx.emit(CreationEvent::Continue(id.clone()));
+            VideoAction::SetWorkflow(workflow) => {
+                self.snapshot.workflow = *workflow;
+                self.save_draft();
             }
-            StudioAction::DeleteProject(id) => {
-                cx.emit(CreationEvent::DeleteProject(id.clone()));
-            }
-            StudioAction::Back => {
-                if self.place == StudioPlace::Episode {
-                    self.place = StudioPlace::Project;
+            VideoAction::SetTab(tab) => self.snapshot.tab = *tab,
+            VideoAction::SetChannel(channel) => {
+                if *channel == TvChannel::Mine && self.token().is_none() {
+                    self.notice = self.t("video.login_required");
                 } else {
-                    self.place = StudioPlace::Shelf;
-                    self.opus_id = None;
+                    self.snapshot.channel = *channel;
+                    self.tv_loaded = false;
+                    self.refresh_tv_bg(cx);
                 }
             }
-            StudioAction::NewProject => {
-                let title = desk.read(cx).title_text(cx);
-                match create_project(
-                    &self.catalog,
-                    &title,
-                    &self.aspect,
-                    &self.style,
-                ) {
-                    Ok(id) => {
-                        self.opus_id = Some(id);
-                        self.place = StudioPlace::Project;
-                        self.notice.clear();
+            VideoAction::SetLook(look) => {
+                self.snapshot.look = look_prompt(look);
+                self.save_draft();
+            }
+            VideoAction::SetAspect(aspect) => {
+                self.snapshot.aspect.clone_from(aspect);
+                self.snapshot.auto_plan = false;
+                self.save_draft();
+            }
+            VideoAction::SetDuration(duration) => {
+                self.snapshot.duration = *duration;
+                self.save_draft();
+            }
+            VideoAction::SetResolution(resolution) => {
+                self.snapshot.resolution.clone_from(resolution);
+                self.snapshot.auto_plan = false;
+                self.save_draft();
+            }
+            VideoAction::SetLlmModel(model) => {
+                self.snapshot.llm_model.clone_from(model);
+                self.snapshot.auto_plan = false;
+                self.save_draft();
+            }
+            VideoAction::SetImageModel(model) => {
+                self.snapshot.image_model.clone_from(model);
+                self.snapshot.media_kind = "image".into();
+                self.snapshot.auto_plan = false;
+                self.save_draft();
+            }
+            VideoAction::SetVideoModel(model) => {
+                self.snapshot.video_model.clone_from(model);
+                self.snapshot.media_kind = "video".into();
+                self.snapshot.auto_plan = false;
+                self.snapshot.duration = clamp_duration(
+                    &self.snapshot.video_model,
+                    self.snapshot.duration,
+                );
+                self.save_draft();
+            }
+            VideoAction::SetMediaKind(kind) => {
+                self.snapshot.media_kind.clone_from(kind);
+                self.save_draft();
+            }
+            VideoAction::ToggleAutoPlan => {
+                self.snapshot.auto_plan = !self.snapshot.auto_plan;
+                self.save_draft();
+            }
+            VideoAction::SetSkill(skill) => {
+                if let Some(index) = self
+                    .snapshot
+                    .skill_ids
+                    .iter()
+                    .position(|item| item == skill)
+                {
+                    self.snapshot.skill_ids.remove(index);
+                } else {
+                    self.snapshot.skill_ids.push(skill.clone());
+                }
+                self.snapshot.skill = self
+                    .snapshot
+                    .skill_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+                self.save_draft();
+            }
+            VideoAction::SetSkillTab(tab) => {
+                self.snapshot.skill_tab.clone_from(tab);
+                if self.snapshot.skill_tab == "hub"
+                    || self.snapshot.skill_tab == "mine"
+                {
+                    self.refresh_skill_hub(cx);
+                }
+            }
+            VideoAction::CreateSkill => self.create_skill(desk, cx),
+            VideoAction::ImportSkill => Self::import_skill(cx),
+            VideoAction::DeleteSkill(id) => {
+                let _ = flowy_vimax::delete_skill(&self.video_root, id);
+                self.snapshot.skill_ids.retain(|item| item != id);
+                self.refresh_local_lists();
+            }
+            VideoAction::PublishSkill(id) => self.publish_skill(id, cx),
+            VideoAction::InstallHubSkill(id) => self.install_hub_skill(*id, cx),
+            VideoAction::LikeHubSkill(id, liked) => {
+                self.like_hub_skill(*id, *liked, cx);
+            }
+            VideoAction::UnpublishHubSkill(id) => {
+                if let Some(token) = self.token() {
+                    let _ = TvClient::new(Some(token)).skill_unpublish(*id);
+                }
+                self.refresh_skill_hub(cx);
+            }
+            VideoAction::SetRenderMode(mode) => {
+                self.snapshot.render_mode.clone_from(mode);
+                if let Some(workspace) = &self.snapshot.workspace {
+                    let _ = self.vimax().set_render_mode(&workspace.id, mode);
+                }
+            }
+            VideoAction::PersistDraft(draft) => {
+                if draft.trim().is_empty() {
+                    self.snapshot.document_name.clear();
+                }
+                self.snapshot.draft.clone_from(draft);
+                self.snapshot.draft_epoch =
+                    self.snapshot.draft_epoch.saturating_add(1);
+                self.apply_slash_workflow();
+                self.save_draft();
+            }
+            VideoAction::Submit => self.submit(desk, cx),
+            VideoAction::BackHome => {
+                self.snapshot.draft = desk.read(cx).draft_text(cx);
+                self.snapshot.draft_epoch =
+                    self.snapshot.draft_epoch.saturating_add(1);
+                self.save_draft();
+                self.snapshot.place = VideoPlace::Home;
+                self.snapshot.clip = None;
+                self.snapshot.workspace = None;
+                self.snapshot.tv_detail = None;
+                self.snapshot.player_fullscreen = false;
+            }
+            VideoAction::OpenClip(id) | VideoAction::OpenRecent(id) => {
+                self.open_recent(id, cx);
+            }
+            VideoAction::OpenSession(id) => self.open_session(id, cx),
+            VideoAction::Plan => self.run_plan(cx),
+            VideoAction::Render => self.run_render(cx),
+            VideoAction::Continue => self.run_continue(cx),
+            VideoAction::PlayPause => self.toggle_player(cx),
+            VideoAction::Seek(position) => self.seek_player(*position),
+            VideoAction::SeekRatio(ratio) => {
+                let duration = self.snapshot.player_duration_ms;
+                let position =
+                    ((*ratio).clamp(0.0, 1.0) * duration as f32) as u64;
+                self.seek_player(position);
+            }
+            VideoAction::SetVolume(volume) => self.set_player_volume(*volume),
+            VideoAction::ToggleMute => self.toggle_mute(),
+            VideoAction::ToggleFullscreen => {
+                self.snapshot.player_fullscreen =
+                    !self.snapshot.player_fullscreen;
+            }
+            VideoAction::Refresh => {
+                self.refresh_current();
+                self.tv_loaded = false;
+                self.refresh_tv_bg(cx);
+            }
+            VideoAction::ShotPrev => self.step_shot(-1),
+            VideoAction::ShotNext => self.step_shot(1),
+            VideoAction::CloseTv => self.snapshot.tv_detail = None,
+            VideoAction::DeleteTv(id) => self.delete_tv(*id, cx),
+            VideoAction::SelectTake(take) => {
+                self.select_take(take);
+                if let Some(id) =
+                    self.snapshot.workspace.as_ref().map(|item| item.id.clone())
+                {
+                    self.open_session(&id, cx);
+                }
+            }
+            VideoAction::Cancel => {
+                self.cancel_current();
+                if let Some(id) =
+                    self.snapshot.workspace.as_ref().map(|item| item.id.clone())
+                {
+                    self.open_session(&id, cx);
+                }
+            }
+            VideoAction::ReviewApprove | VideoAction::ApproveShot => {
+                self.review(ShotReviewDecision::Approve);
+            }
+            VideoAction::ReviewContinuous => {
+                self.review(ShotReviewDecision::SwitchToContinuous);
+            }
+            VideoAction::ReviewPause => {
+                self.review(ShotReviewDecision::Stop);
+            }
+            VideoAction::SelectShot(idx) => {
+                if let Some(workspace) = &mut self.snapshot.workspace {
+                    workspace.selected_shot = *idx;
+                }
+            }
+            VideoAction::PatchPrompt(prompt) => {
+                self.patch_prompt(prompt);
+                if let Some(id) =
+                    self.snapshot.workspace.as_ref().map(|item| item.id.clone())
+                {
+                    self.open_session(&id, cx);
+                }
+            }
+            VideoAction::Retake => self.retake(cx),
+            VideoAction::Publish => self.publish(cx, None),
+            VideoAction::SubmitCampaign(session) => {
+                self.publish_session(
+                    session,
+                    cx,
+                    Some(self.snapshot.campaign_id),
+                );
+            }
+            VideoAction::Like(id) => self.like(*id, cx),
+            VideoAction::Remix(id) => self.remix(*id, cx),
+            VideoAction::OpenTv(id) => self.open_tv(*id, cx),
+            VideoAction::TvPrev => self.step_tv(-1, cx),
+            VideoAction::TvNext => self.step_tv(1, cx),
+            VideoAction::OpenCampaign(id) => self.open_campaign(*id, cx),
+            VideoAction::DeleteSession(id) => self.delete_session(id),
+            VideoAction::DeleteClip(id) => self.delete_clip(id),
+            VideoAction::RegenerateClip => self.regenerate_clip(cx),
+            VideoAction::OpenClipFolder => self.open_clip_folder(),
+            VideoAction::Export => self.export_current(cx),
+            VideoAction::Rename(title) => self.rename(title),
+            VideoAction::ToggleRail => {
+                self.snapshot.rail_open = !self.snapshot.rail_open;
+            }
+            VideoAction::ImportArchive => self.import_archive(cx),
+            VideoAction::PickReference => self.pick_reference(cx, false),
+            VideoAction::BindShotRef => self.pick_reference(cx, true),
+            VideoAction::UnbindShotRef(path) => {
+                self.unbind_shot_ref(path);
+                if let Some(id) =
+                    self.snapshot.workspace.as_ref().map(|item| item.id.clone())
+                {
+                    self.open_session(&id, cx);
+                }
+            }
+            VideoAction::CancelClip => self.cancel_clip(),
+            VideoAction::RetakeFollowing => self.retake_following(cx),
+            VideoAction::InsertMention(index) => {
+                self.insert_mention(desk, *index, false, cx);
+            }
+            VideoAction::InsertShotMention(index) => {
+                self.insert_mention(desk, *index, true, cx);
+            }
+            VideoAction::SetRailWidth(width) => {
+                self.snapshot.rail_width = width.clamp(240.0, 520.0);
+            }
+            VideoAction::OpenUrl(url) => Self::open_url(url),
+            VideoAction::RemoveReference(index) => {
+                let idx = usize::try_from(*index).unwrap_or(usize::MAX);
+                if idx < self.snapshot.references.len() {
+                    self.snapshot.references.remove(idx);
+                    self.snapshot.draft = retarget_mentions_after_remove(
+                        &self.snapshot.draft,
+                        idx,
+                        self.snapshot.references.len() + 1,
+                    );
+                    self.snapshot.draft_epoch =
+                        self.snapshot.draft_epoch.saturating_add(1);
+                    self.save_draft();
+                }
+            }
+            VideoAction::SetTvQuery(query) => {
+                if self.snapshot.tv_query == *query {
+                    return;
+                }
+                self.snapshot.tv_query.clone_from(query);
+                self.snapshot.tv_page = 1;
+                self.tv_loaded = false;
+                self.refresh_tv_bg(cx);
+            }
+            VideoAction::RefreshSkillHub => self.refresh_skill_hub(cx),
+            VideoAction::PopSkill => {
+                self.snapshot.skill_ids.pop();
+                self.snapshot.skill = self
+                    .snapshot
+                    .skill_ids
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+                self.save_draft();
+            }
+            VideoAction::SetTvSort(sort) => {
+                self.snapshot.tv_sort.clone_from(sort);
+                self.snapshot.tv_page = 1;
+                self.tv_loaded = false;
+                self.refresh_tv_bg(cx);
+            }
+            VideoAction::LoadMoreTv => {
+                self.snapshot.tv_page = self.snapshot.tv_page.saturating_add(1);
+                self.refresh_tv_bg(cx);
+            }
+            VideoAction::SetCampaignEnded(ended) => {
+                self.snapshot.campaign_ended = *ended;
+                self.tv_loaded = false;
+                self.refresh_tv_bg(cx);
+            }
+            VideoAction::DeleteRecent(id, kind) => {
+                if !self.snapshot.confirm_delete {
+                    self.snapshot.confirm_delete = true;
+                    self.notice = self.t("video.confirm_delete");
+                    return;
+                }
+                self.snapshot.confirm_delete = false;
+                if kind == "clip" {
+                    self.delete_clip(id);
+                } else {
+                    self.delete_session(id);
+                    self.snapshot.place = VideoPlace::Home;
+                }
+            }
+            VideoAction::CopyClipPrompt => {
+                if let Some(clip) = &self.snapshot.clip {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        clip.prompt.clone(),
+                    ));
+                }
+            }
+            VideoAction::SelectFilm(version) => {
+                if let Some(id) =
+                    self.snapshot.workspace.as_ref().map(|item| item.id.clone())
+                {
+                    let _ = self.vimax().select_film(&id, *version);
+                    self.open_session(&id, cx);
+                }
+            }
+            VideoAction::PatchShotDuration(duration) => {
+                self.patch_shot_duration(*duration);
+                if let Some(id) =
+                    self.snapshot.workspace.as_ref().map(|item| item.id.clone())
+                {
+                    self.open_session(&id, cx);
+                }
+            }
+            VideoAction::SetFps(fps) => {
+                self.snapshot.fps = *fps;
+                self.save_draft();
+            }
+            VideoAction::PatchBrief(brief) => {
+                if let Some(workspace) = &mut self.snapshot.workspace {
+                    workspace.brief.clone_from(brief);
+                }
+            }
+            VideoAction::SaveWorkspaceSettings => {
+                self.save_workspace_settings();
+            }
+        }
+        self.push_view(cx);
+    }
+
+    fn push_view(&self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.view.clone() else {
+            cx.notify();
+            return;
+        };
+        let snapshot = self.filled_snapshot();
+        view.update(cx, |desk, cx| {
+            desk.sync_background(snapshot, cx);
+        });
+    }
+
+    fn apply_slash_workflow(&mut self) {
+        let draft = self.snapshot.draft.trim();
+        if let Some(rest) = draft.strip_prefix('/') {
+            let token = rest.split_whitespace().next().unwrap_or("");
+            self.snapshot.workflow = match token {
+                "script" | "剧本" => DramaWorkflow::Script,
+                "novel" | "小说" => DramaWorkflow::Novel,
+                _ => DramaWorkflow::Idea,
+            };
+        }
+    }
+
+    fn submit(&mut self, desk: Entity<VideoDesk>, cx: &mut Context<'_, Self>) {
+        let draft = desk.read(cx).draft_text(cx);
+        self.snapshot.draft.clone_from(&draft);
+        self.apply_slash_workflow();
+        if draft.trim().is_empty() {
+            self.notice = self.t("video.empty_brief");
+            return;
+        }
+        if self.token().is_none() {
+            self.notice = self.t("video.login_required");
+            return;
+        }
+        if self.snapshot.mode == VideoMode::Clip
+            && self.snapshot.video_model.trim().is_empty()
+            && pick_default_video(&self.snapshot.models_video).is_none()
+        {
+            self.notice = self.t("video.model_missing");
+            Self::open_prefs(desk, cx);
+            return;
+        }
+        if self.snapshot.mode == VideoMode::Drama
+            && self.snapshot.llm_model.trim().is_empty()
+        {
+            self.notice = self.t("video.model_missing");
+            Self::open_prefs(desk, cx);
+            return;
+        }
+        match self.snapshot.mode {
+            VideoMode::Clip => self.start_clip(draft, cx),
+            VideoMode::Drama => self.start_drama(draft, cx),
+        }
+    }
+
+    fn start_clip(&mut self, prompt: String, cx: &mut Context<'_, Self>) {
+        let store = ClipStore::new(&self.video_root);
+        let Some(model) = (if self.snapshot.video_model.is_empty() {
+            pick_default_video(&self.snapshot.models_video)
+        } else {
+            Some(self.snapshot.video_model.clone())
+        }) else {
+            self.notice = self.t("video.model_missing");
+            return;
+        };
+        let prompt = compose_clip_prompt(
+            &materialize_mentions(&prompt),
+            &look_prompt(&self.snapshot.look),
+        );
+        let mut task = ClipTask::draft(
+            prompt,
+            model,
+            self.snapshot.duration,
+            request_aspect(&self.snapshot.aspect),
+        );
+        task.resolution.clone_from(&self.snapshot.resolution);
+        task.reference_paths.clone_from(&self.snapshot.references);
+        let Ok(task) = store.enqueue(task) else {
+            self.notice = self.t("video.clip_failed");
+            return;
+        };
+        self.snapshot.place = VideoPlace::Clip;
+        self.snapshot.clip = Some(clip_view(&task));
+        self.start_job_poll(cx);
+        let token = self.token().unwrap_or_default();
+        let video_root = self.video_root.clone();
+        let task_id = task.id;
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "clip-run",
+            move || {
+                run_blocking(runtime, move || {
+                    let store = ClipStore::new(video_root);
+                    ClipWorker::new(store, token).run(&task_id)
+                })
+            },
+            |_| Err("clip worker failed".into()),
+            |this, result, cx| {
+                match result {
+                    Ok(task) => {
+                        this.snapshot.clip = Some(clip_view(&task));
+                        if task.status == ClipStatus::Succeeded {
+                            this.open_player(&task.media_path, cx);
+                        } else if task.status == ClipStatus::Failed {
+                            this.notice = this.classify_error(
+                                task.error.as_deref().unwrap_or(""),
+                            );
+                        }
                     }
-                    Err(message) => self.notice = self.speak(&message),
+                    Err(error) => this.notice = this.classify_error(&error),
                 }
-            }
-            StudioAction::PickAspect(aspect) => {
-                self.aspect.clone_from(aspect);
-                self.smart_aspect = false;
-                self.automatic = false;
-                self.persist_aspect(aspect);
-            }
-            StudioAction::PickSmartAspect => {
-                if !self.automatic {
-                    self.smart_aspect = true;
+                this.refresh_local_lists();
+                cx.notify();
+            },
+        );
+    }
+
+    fn start_drama(&mut self, draft: String, cx: &mut Context<'_, Self>) {
+        let service = self.vimax();
+        let workflow = match self.snapshot.workflow {
+            DramaWorkflow::Idea => WorkflowKind::Idea2Video,
+            DramaWorkflow::Script => WorkflowKind::Script2Video,
+            DramaWorkflow::Novel => WorkflowKind::Novel2Video,
+        };
+        let source = draft.clone();
+        let created = service.create_session(CreateSession {
+            workflow,
+            title: String::new(),
+            idea: if workflow == WorkflowKind::Idea2Video {
+                draft.clone()
+            } else {
+                String::new()
+            },
+            script: if workflow == WorkflowKind::Script2Video {
+                draft.clone()
+            } else {
+                String::new()
+            },
+            novel_text: if workflow == WorkflowKind::Novel2Video {
+                draft
+            } else {
+                String::new()
+            },
+            user_requirement: append_image_legend(
+                &materialize_mentions(&source),
+                &self.snapshot.references,
+            ),
+            style: look_prompt(&self.snapshot.look),
+            aspect_ratio: request_aspect(&self.snapshot.aspect),
+            llm_model: self.snapshot.llm_model.clone(),
+            image_model: self.snapshot.image_model.clone(),
+            video_model: self.snapshot.video_model.clone(),
+            resolution: self.snapshot.resolution.clone(),
+            render_mode: self.snapshot.render_mode.clone(),
+            auto_plan: self.snapshot.auto_plan,
+            vertical_skill_ids: if self.snapshot.skill_ids.is_empty() {
+                if self.snapshot.skill.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![self.snapshot.skill.clone()]
                 }
-            }
-            StudioAction::SetAutomatic(on) => self.automatic = *on,
-            StudioAction::PickMediaKind(kind) => {
-                if kind == "image" || kind == "video" {
-                    self.media_kind.clone_from(kind);
+            } else {
+                self.snapshot.skill_ids.clone()
+            },
+            target_duration_secs: None,
+            fps: self.snapshot.fps,
+        });
+        let Ok(record) = created else {
+            self.notice = self.t("video.clip_failed");
+            return;
+        };
+        let _ = flowy_vimax::store_uploads(
+            Path::new(&record.working_dir),
+            &self.snapshot.references,
+        );
+        self.open_session(&record.session_id, cx);
+        if self.snapshot.auto_plan {
+            self.run_plan(cx);
+        }
+    }
+
+    fn run_plan(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
+            return;
+        };
+        let token = self.token().unwrap_or_default();
+        let service = self.vimax();
+        let session_id = workspace.id;
+        let references = self.snapshot.references.clone();
+        let runtime = self.runtime.clone();
+        self.job_cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let cancel = self.job_cancel.clone();
+        self.start_job_poll(cx);
+        self.spawn_job(
+            cx,
+            "vimax-plan",
+            move || {
+                run_blocking(runtime, move || {
+                    let record = service
+                        .get_session(&session_id)
+                        .map_err(|e| e.to_string())?;
+                    let _ = flowy_vimax::store_uploads(
+                        Path::new(&record.working_dir),
+                        &references,
+                    );
+                    let backends = FlowyBackends::new(
+                        token,
+                        record.session_id.clone(),
+                        record.llm_model.clone(),
+                        record.image_model.clone(),
+                        record.video_model.clone(),
+                        record.aspect_ratio.clone(),
+                        record.resolution,
+                    )
+                    .with_cancel(cancel);
+                    let pipeline = PipelineBackends {
+                        chat: &backends,
+                        image: &backends,
+                        video: &backends,
+                    };
+                    service
+                        .plan(&session_id, &pipeline)
+                        .map_err(|error| error.to_string())?;
+                    let _ = references;
+                    Ok(session_id)
+                })
+            },
+            |_| Err("plan worker failed".into()),
+            |this, result, cx| {
+                match result {
+                    Ok(id) => this.open_session(&id, cx),
+                    Err(error) => this.notice = this.classify_error(&error),
                 }
-            }
-            StudioAction::PickStyle(style) => {
-                self.style.clone_from(style);
-                self.persist_style(style);
-            }
-            StudioAction::OpenEpisode(id) => self.open_episode(id, cx),
-            StudioAction::SelectStep(step) => self.step = *step,
-            StudioAction::ShowLibrary(library) => self.library = *library,
-            StudioAction::SaveScript => self.save(desk, cx),
-            StudioAction::SaveRaw => self.save_raw_script(desk, cx),
-            StudioAction::Rewrite => {
-                self.persist_panes(&desk, cx);
-                self.start_read(StudioJob::Rewrite, cx);
-            }
-            StudioAction::SkipRewrite => self.skip_script_rewrite(desk, cx),
-            StudioAction::Extract => {
-                self.persist_panes(&desk, cx);
-                self.start_extract(String::new(), cx);
-            }
-            StudioAction::ExtractKind(kind) => {
-                self.persist_panes(&desk, cx);
-                self.start_extract(kind.clone(), cx);
-            }
-            StudioAction::BreakStoryboard => {
-                self.persist_panes(&desk, cx);
-                self.start_read(StudioJob::Board, cx);
-            }
-            StudioAction::GenerateImage(id) => {
-                self.generate_image(id, "", cx);
-            }
-            StudioAction::GenerateStyling(payload) => {
-                if let Some((bible, styling)) = payload.split_once('|') {
-                    self.generate_image(bible, styling, cx);
-                }
-            }
-            StudioAction::BatchImages => {
-                self.generate_missing_images("", cx);
-            }
-            StudioAction::BatchImagesKind(kind) => {
-                self.generate_missing_images(kind, cx);
-            }
-            StudioAction::UploadImage(id) => {
-                let path = desk.read(cx).path_text(cx);
-                self.upload(id, &path);
-            }
-            StudioAction::UploadStyling(payload) => {
-                let path = desk.read(cx).path_text(cx);
-                self.upload_styling(payload, &path);
-            }
-            StudioAction::UploadVoice(id) => {
-                let path = desk.read(cx).path_text(cx);
-                self.upload_character_voice(id, &path);
-            }
-            StudioAction::BrowseImage(id) => {
-                self.browse_upload(BrowseKind::Image(id.clone()), cx);
-            }
-            StudioAction::BrowseStyling(payload) => {
-                self.browse_upload(BrowseKind::Styling(payload.clone()), cx);
-            }
-            StudioAction::BrowseVoice(id) => {
-                self.browse_upload(BrowseKind::Voice(id.clone()), cx);
-            }
-            StudioAction::RemoveVoice(id) => self.remove_voice(id),
-            StudioAction::AddStyling(id) => {
-                let name = desk.read(cx).styling_text(cx);
-                let look = desk.read(cx).look_text(cx);
-                self.add_character_styling(id, &name, &look);
-            }
-            StudioAction::SaveStyling(id) => {
-                let look = desk.read(cx).look_text(cx);
-                let styling = desk.read(cx).selected_styling_id();
-                self.write_styling_look(id, styling.as_deref(), &look);
-            }
-            StudioAction::DeleteStyling(payload) => {
-                if let Some((_, styling)) = payload.split_once('|') {
-                    self.delete_character_styling(styling);
-                }
-            }
-            StudioAction::PickShotStyling(payload) => {
-                self.pick_shot_styling(payload);
-            }
-            StudioAction::AddAsset(kind) => {
-                let name = desk.read(cx).name_text(cx);
-                self.create_asset(kind, &name);
-            }
-            StudioAction::DeleteAsset(id) => self.remove_asset(id),
-            StudioAction::SaveAssetNotes(id) => {
-                let notes = desk.read(cx).note_text(cx);
-                let look = desk.read(cx).look_text(cx);
-                let styling = desk.read(cx).selected_styling_id();
-                self.write_asset_notes(id, &notes, &look, styling.as_deref());
-            }
-            StudioAction::SavePicturePrompt(id) => {
-                let prompt = desk.read(cx).picture_text(cx);
-                self.write_picture_prompt(id, &prompt);
-            }
-            StudioAction::GenerateAssetPrompt(id) => {
-                self.generate_asset_prompt(id, cx);
-            }
-            StudioAction::InsertMention(payload) => self.mention(payload),
-            StudioAction::InsertVoice(payload) => self.voice_mention(payload),
-            StudioAction::ToggleBind(payload) => self.toggle_shot_bind(payload),
-            StudioAction::SyncMentions(id) => self.sync_shot_mentions(id),
-            StudioAction::SaveShot(id) => self.persist_shot(desk, id, cx),
-            StudioAction::GeneratePrompt(id) => {
-                self.start_prompt(id, cx);
-            }
-            StudioAction::BatchPrompts => self.start_batch_prompts(&desk, cx),
-            StudioAction::BatchBind => self.apply_batch_bind(&desk, cx),
-            StudioAction::RetryFailed => self.retry_failed(cx),
-            StudioAction::SaveSnapshot(kind) => self.store_snapshot(kind),
-            StudioAction::RestoreSnapshot(id) => {
-                self.restore_episode_snapshot(id);
-            }
-            StudioAction::ExportSidecar(kind) => {
-                self.export_sidecar(desk, kind, cx);
-            }
-            StudioAction::MarkComplete => self.mark_complete(),
-            StudioAction::GenerateVideo(id) => {
-                self.generate_video(id, cx);
-            }
-            StudioAction::RetryShot(id) => self.retry_shot(id, cx),
-            StudioAction::BatchVideo => self.batch(cx),
-            StudioAction::AdoptTake(id) => self.adopt(id),
-            StudioAction::DeleteTake(id) => self.remove_take(id),
-            StudioAction::DeleteFilm(id) => self.remove_film(id),
-            StudioAction::Recover(id) => self.recover(id, cx),
-            StudioAction::ForceNew(id) => self.force_new(id, cx),
-            StudioAction::Cancel(id) => self.cancel_task(id),
-            StudioAction::Play(rel) => {
-                self.play(rel, desk, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    fn run_render(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
+            return;
+        };
+        if self.ffmpeg().is_none() {
+            self.notice = self.t("video.ffmpeg_missing");
+            if workspace.shots.len() > 1 {
                 return;
             }
-            StudioAction::ModelMenuChanged => return,
-            StudioAction::Export => self.export_film(desk, cx),
-            StudioAction::ToggleBurn => self.burn = !self.burn,
-            StudioAction::SetStatus(status) => self.status(status),
-            StudioAction::RefreshAccount => self.refresh_account(cx),
-            StudioAction::PickImageModel(model) => {
-                if !self.automatic {
-                    self.image_model.clone_from(model);
-                }
-            }
-            StudioAction::PickImageSize(size) => {
-                self.image_size =
-                    flowy_media_gateway::image_size_token(size).to_string();
-            }
-            StudioAction::PickVideoModel(model) => {
-                if !self.automatic {
-                    self.video_model.clone_from(model);
-                    self.video_resolution = flowy_media_gateway::fit_resolution(
-                        &self.video_model,
-                        &self.video_resolution,
-                    );
-                }
-            }
-            StudioAction::PickVideoResolution(resolution) => {
-                if !self.automatic {
-                    self.video_resolution = flowy_media_gateway::fit_resolution(
-                        &self.video_model,
-                        resolution,
-                    );
-                }
-            }
-            StudioAction::PickTextModel(model) => {
-                if !self.automatic {
-                    self.pick_text_tier(model, cx);
-                }
-            }
         }
-        self.dirty = true;
-        cx.notify();
+        let token = self.token().unwrap_or_default();
+        let service = self.vimax();
+        let session_id = workspace.id;
+        let runtime = self.runtime.clone();
+        self.job_cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let cancel = self.job_cancel.clone();
+        self.start_job_poll(cx);
+        self.spawn_job(
+            cx,
+            "vimax-render",
+            move || {
+                run_blocking(runtime, move || {
+                    let record = service
+                        .get_session(&session_id)
+                        .map_err(|e| e.to_string())?;
+                    let backends = FlowyBackends::new(
+                        token,
+                        record.session_id.clone(),
+                        record.llm_model.clone(),
+                        record.image_model.clone(),
+                        record.video_model.clone(),
+                        record.aspect_ratio.clone(),
+                        record.resolution,
+                    )
+                    .with_cancel(cancel);
+                    let pipeline = PipelineBackends {
+                        chat: &backends,
+                        image: &backends,
+                        video: &backends,
+                    };
+                    service
+                        .render(&session_id, &pipeline)
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .map_err(|error| error.to_string())
+                })
+            },
+            |_| Err("render worker failed".into()),
+            |this, result, cx| {
+                match result {
+                    Ok(path) => {
+                        if let Some(workspace) = &this.snapshot.workspace {
+                            this.open_session(&workspace.id.clone(), cx);
+                        }
+                        this.open_player(&path, cx);
+                    }
+                    Err(error) => this.notice = this.classify_error(&error),
+                }
+                cx.notify();
+            },
+        );
     }
 
-    fn open_episode(&mut self, episode_id: &str, cx: &Context<'_, Self>) {
-        let Some(open) = self
-            .opus_id
-            .as_deref()
-            .and_then(|id| find_opus(&self.catalog, id))
-        else {
+    fn run_continue(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
             return;
         };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
+        let empty = workspace.shots.is_empty();
+        if empty {
+            self.run_plan(cx);
             return;
+        }
+        self.run_render(cx);
+    }
+
+    fn refresh_local_lists(&mut self) {
+        self.snapshot.signed_in = self.token().is_some();
+        self.snapshot.ffmpeg_ready = self.ffmpeg().is_some();
+        self.snapshot.notice = self.notice.clone();
+        self.snapshot.skill_catalog =
+            flowy_vimax::list_skill_catalog(&self.video_root)
+                .into_iter()
+                .map(|skill| SkillCard {
+                    id: skill.id,
+                    name: skill.name,
+                    display_name: skill.display_name,
+                    description: skill.description,
+                    source: skill.source,
+                })
+                .collect();
+        self.snapshot.skills = self
+            .snapshot
+            .skill_catalog
+            .iter()
+            .map(|skill| skill.display_name.clone())
+            .collect();
+        let mut recent = Vec::new();
+        let mut succeeded = Vec::new();
+        if let Ok(sessions) = self.vimax().list_sessions() {
+            for session in sessions {
+                let card = RecentCard {
+                    id: session.session_id,
+                    title: session.title,
+                    kind: "drama".into(),
+                    status: session.status.as_str().into(),
+                    cover: session.cover_path,
+                };
+                if session.status == flowy_vimax::RunStatus::Succeeded {
+                    succeeded.push(card.clone());
+                }
+                recent.push(card);
+            }
+        }
+        if let Ok(tasks) = ClipStore::new(&self.video_root).list() {
+            for task in tasks {
+                let cover = clip_cover(&task.media_path);
+                recent.push(RecentCard {
+                    id: task.id,
+                    title: task.prompt.chars().take(24).collect(),
+                    kind: "clip".into(),
+                    status: format!("{:?}", task.status).to_lowercase(),
+                    cover,
+                });
+            }
+        }
+        recent.sort_by(|left, right| right.id.cmp(&left.id));
+        self.snapshot.recent = recent;
+        self.snapshot.succeeded_sessions = succeeded;
+    }
+
+    fn spawn_job<T, W, F, A>(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        thread_name: &'static str,
+        work: W,
+        on_failure: F,
+        apply: A,
+    ) where
+        T: Send + 'static,
+        W: FnOnce() -> T + Send + 'static,
+        F: FnOnce(WorkerFailure) -> T + 'static,
+        A: FnOnce(&mut Self, T, &mut Context<'_, Self>) + 'static,
+    {
+        // GPUI cancels a Task as soon as it is dropped. Keep the poller alive
+        // so plaza, clip, and plan results can land on the desk.
+        if let Some(task) =
+            spawn_one_shot(self, cx, thread_name, work, on_failure, apply)
+        {
+            task.detach();
+        }
+    }
+
+    fn retry_empty_plaza(&mut self, cx: &mut Context<'_, Self>) {
+        if self.tv_inflight || (self.tv_loaded && self.carousel_loaded) {
+            return;
+        }
+        if self.tv_retry_at.is_some_and(|when| Instant::now() < when) {
+            return;
+        }
+        self.refresh_tv_bg(cx);
+    }
+
+    fn start_plaza_watch(&mut self, cx: &Context<'_, Self>) {
+        if self.plaza_watch {
+            return;
+        }
+        self.plaza_watch = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let keep = this
+                    .update(cx, |desk, cx| {
+                        if desk.snapshot.place != VideoPlace::Home {
+                            return false;
+                        }
+                        desk.retry_empty_plaza(cx);
+                        desk.retry_empty_models(cx);
+                        !desk.tv_loaded
+                            || !desk.carousel_loaded
+                            || (desk.token().is_some()
+                                && desk.snapshot.models_video.is_empty())
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |desk, _| {
+                desk.plaza_watch = false;
+            });
+        })
+        .detach();
+    }
+
+    fn start_carousel_watch(&mut self, cx: &Context<'_, Self>) {
+        if self.carousel_watch {
+            return;
+        }
+        self.carousel_watch = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let keep = this
+                    .update(cx, |desk, cx| {
+                        if desk.snapshot.place != VideoPlace::Home {
+                            return false;
+                        }
+                        if desk.snapshot.campaigns.len() > 1
+                            && let Some(view) = &desk.view
+                        {
+                            view.update(cx, |desk, cx| {
+                                desk.advance_carousel(cx);
+                            });
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |desk, _| {
+                desk.carousel_watch = false;
+            });
+        })
+        .detach();
+    }
+
+    fn open_prefs(desk: Entity<VideoDesk>, cx: &mut Context<'_, Self>) {
+        desk.update(cx, |desk, cx| {
+            desk.open_prefs(cx);
+        });
+    }
+
+    fn retry_empty_models(&mut self, cx: &mut Context<'_, Self>) {
+        if self.models_inflight
+            || self.token().is_none()
+            || !self.snapshot.models_video.is_empty()
+        {
+            return;
+        }
+        self.load_models_bg(cx);
+    }
+
+    fn refresh_tv_bg(&mut self, cx: &mut Context<'_, Self>) {
+        self.tv_epoch = self.tv_epoch.saturating_add(1);
+        self.tv_inflight = true;
+        let epoch = self.tv_epoch;
+        let token = self.token();
+        let channel = self.snapshot.channel;
+        let apply_channel = channel;
+        let keyword = self.snapshot.tv_query.clone();
+        let sort = if self.snapshot.tv_sort.trim().is_empty() {
+            "publishedAtDesc".to_string()
+        } else {
+            self.snapshot.tv_sort.clone()
         };
-        match ensure_episode(
-            &store,
-            std::path::Path::new(&open.folder),
-            Some(episode_id).filter(|id| !id.is_empty()),
+        let page = self.snapshot.tv_page.max(1);
+        let include_ended = self.snapshot.campaign_ended;
+        self.spawn_job(
+            cx,
+            "tv-refresh",
+            move || -> Result<TvRefresh, String> {
+                let carousel_client = TvClient::new(token.clone());
+                let campaign_client = TvClient::new(token.clone());
+                let list_client = TvClient::new(token.clone());
+                let skill_client = TvClient::new(token.clone());
+                let featured_client = TvClient::new(token.clone());
+                let skill_token = token.clone();
+                let (carousel, campaign_list, list, skills, featured) =
+                    std::thread::scope(|scope| {
+                        let carousel =
+                            scope.spawn(move || carousel_client.carousel());
+                        let campaigns = scope.spawn(move || {
+                            campaign_client
+                                .campaigns_query_page(include_ended, page)
+                        });
+                        let featured = scope
+                            .spawn(move || featured_client.list_featured());
+                        let list = scope.spawn(move || {
+                            let workflow = match channel {
+                                TvChannel::Idea => Some("idea2video"),
+                                TvChannel::Script => Some("script2video"),
+                                TvChannel::Novel => Some("novel2video"),
+                                TvChannel::Campaign
+                                | TvChannel::All
+                                | TvChannel::Mine => None,
+                            };
+                            if channel == TvChannel::Mine {
+                                list_client.mine_query(
+                                    Some(keyword.as_str()),
+                                    &sort,
+                                    page,
+                                )
+                            } else if channel == TvChannel::Campaign {
+                                Ok(flowy_tv::TvList::default())
+                            } else {
+                                list_client.list_query(
+                                    workflow,
+                                    Some(keyword.as_str()),
+                                    &sort,
+                                    page,
+                                )
+                            }
+                        });
+                        let skills = scope.spawn(move || {
+                            skill_token
+                                .as_ref()
+                                .and_then(|_| skill_client.skills().ok())
+                        });
+                        (
+                            carousel.join().unwrap_or_else(|_| {
+                                Err("carousel join failed".into())
+                            }),
+                            campaigns.join().unwrap_or_else(|_| {
+                                Err("campaign join failed".into())
+                            }),
+                            list.join().unwrap_or_else(|_| {
+                                Err("tv list join failed".into())
+                            }),
+                            skills.join().ok().flatten(),
+                            featured.join().ok().and_then(Result::ok),
+                        )
+                    });
+                let carousel_ok = carousel.is_ok();
+                let campaign_cards = carousel.unwrap_or_default().list;
+                let plaza_cards = campaign_list.unwrap_or_default().list;
+                let skills = skills.map_or_else(Vec::new, |page| {
+                    page.list
+                        .into_iter()
+                        .map(|skill| {
+                            if skill.display_name.trim().is_empty() {
+                                skill.name
+                            } else {
+                                skill.display_name
+                            }
+                        })
+                        .filter(|name| !name.trim().is_empty())
+                        .collect::<Vec<_>>()
+                });
+                let (tv_cards, list_error) = match list {
+                    Ok(list) => (
+                        Some(
+                            list.list
+                                .into_iter()
+                                .filter(|item| {
+                                    !flowy_tv::is_canvas_workflow(
+                                        &item.workflow,
+                                    )
+                                })
+                                .map(tv_card)
+                                .collect::<Vec<_>>(),
+                        ),
+                        None,
+                    ),
+                    Err(error) => (None, Some(error)),
+                };
+                Ok((
+                    campaign_cards
+                        .into_iter()
+                        .map(campaign_card)
+                        .collect::<Vec<_>>(),
+                    plaza_cards
+                        .into_iter()
+                        .map(campaign_card)
+                        .collect::<Vec<_>>(),
+                    tv_cards,
+                    skills,
+                    list_error,
+                    carousel_ok,
+                    featured.map_or_else(Vec::new, |list| {
+                        list.list
+                            .into_iter()
+                            .filter(|item| {
+                                !flowy_tv::is_canvas_workflow(&item.workflow)
+                            })
+                            .map(tv_card)
+                            .collect::<Vec<_>>()
+                    }),
+                ))
+            },
+            |_| Err("tv refresh failed".into()),
+            move |this, result, cx| {
+                if this.tv_epoch != epoch {
+                    return;
+                }
+                this.tv_inflight = false;
+                match result {
+                    Ok((
+                        campaigns,
+                        campaign_list,
+                        tv,
+                        skills,
+                        list_error,
+                        carousel_ok,
+                        featured,
+                    )) => {
+                        this.snapshot.tv_featured = featured;
+                        this.snapshot.campaigns = campaigns;
+                        this.snapshot.campaign_list = campaign_list;
+                        this.carousel_loaded = carousel_ok;
+                        if let Some(tv) = tv {
+                            if this.snapshot.tv_page > 1 {
+                                for card in tv {
+                                    if !this
+                                        .snapshot
+                                        .tv
+                                        .iter()
+                                        .any(|item| item.id == card.id)
+                                    {
+                                        this.snapshot.tv.push(card);
+                                    }
+                                }
+                            } else {
+                                this.snapshot.tv = tv;
+                            }
+                            this.tv_loaded = true;
+                            this.tv_retry_at = None;
+                            if list_error.is_none()
+                                && this.notice_is_plaza_failure()
+                            {
+                                this.notice.clear();
+                            }
+                        }
+                        this.merge_skills(skills);
+                        if let Some(error) = list_error {
+                            this.tv_loaded = false;
+                            this.tv_retry_at =
+                                Some(Instant::now() + Duration::from_secs(8));
+                            this.notice = this.classify_error(&error);
+                        } else if this.snapshot.tv.is_empty()
+                            && this.snapshot.campaigns.is_empty()
+                            && apply_channel != TvChannel::Campaign
+                            && apply_channel != TvChannel::Mine
+                        {
+                            this.tv_loaded = false;
+                            this.carousel_loaded = false;
+                            this.tv_retry_at =
+                                Some(Instant::now() + Duration::from_secs(8));
+                        } else if !carousel_ok {
+                            this.tv_retry_at =
+                                Some(Instant::now() + Duration::from_secs(8));
+                        }
+                        this.localize_tv_bg(epoch, cx);
+                    }
+                    Err(error) => {
+                        this.tv_loaded = false;
+                        this.carousel_loaded = false;
+                        this.tv_retry_at =
+                            Some(Instant::now() + Duration::from_secs(8));
+                        this.notice = this.classify_error(&error);
+                    }
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn notice_is_plaza_failure(&self) -> bool {
+        let folded = self.notice.to_ascii_lowercase();
+        folded.contains("transport")
+            || folded.contains("timeout")
+            || folded.contains("tv refresh")
+            || self.notice == self.t("video.clip_failed")
+    }
+
+    fn merge_skills(&mut self, skills: Vec<String>) {
+        for skill in skills {
+            if !self.snapshot.skills.iter().any(|item| item == &skill) {
+                self.snapshot.skills.push(skill);
+            }
+        }
+    }
+
+    fn create_skill(
+        &mut self,
+        desk: Entity<VideoDesk>,
+        cx: &Context<'_, Self>,
+    ) {
+        let name = desk.read(cx).skill_name_text(cx);
+        let body = desk.read(cx).skill_body_text(cx);
+        if name.trim().is_empty() {
+            self.notice = "请填写 Skill 名称".into();
+            return;
+        }
+        match flowy_vimax::create_skill(
+            &self.video_root,
+            name.trim(),
+            "",
+            body.trim(),
         ) {
-            Ok((id, _)) => {
-                self.episode_id = Some(id);
-                self.place = StudioPlace::Episode;
-                self.script_generation =
-                    self.script_generation.saturating_add(1);
-                self.notice.clear();
-                self.kick_pump(cx);
+            Ok(skill) => {
+                if !self.snapshot.skill_ids.iter().any(|item| item == &skill.id)
+                {
+                    self.snapshot.skill_ids.push(skill.id);
+                }
+                self.refresh_local_lists();
             }
-            Err(message) => self.notice = self.speak(&message),
+            Err(error) => self.notice = error.to_string(),
         }
     }
 
-    fn persist_panes(&self, desk: &Entity<StudioDesk>, cx: &Context<'_, Self>) {
-        if let Some(raw) = desk.read(cx).raw_request(cx)
-            && let Some(open) = self.current_script()
+    fn import_skill(cx: &Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("导入 Skill".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |desk, cx| {
+                match flowy_vimax::import_skill(&desk.video_root, &path) {
+                    Ok(_) => desk.refresh_local_lists(),
+                    Err(error) => desk.notice = error.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn publish_skill(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        let _ = flowy_vimax::publish_skill_local(&self.video_root, id);
+        if let Some(skill) = self
+            .snapshot
+            .skill_catalog
+            .iter()
+            .find(|skill| skill.id == id)
+            .cloned()
+            && let Some(token) = self.token()
         {
-            let _ = self.write_raw(&open, &raw.text);
+            let name = skill.name.clone();
+            let display = skill.display_name.clone();
+            let description = skill.description;
+            let video_root = self.video_root.clone();
+            let skill_id = skill.id;
+            self.spawn_job(
+                cx,
+                "skill-publish",
+                move || {
+                    let playbook =
+                        flowy_vimax::skill_playbook(&video_root, &skill_id)
+                            .unwrap_or_default();
+                    TvClient::new(Some(token)).skill_publish(
+                        &video_root,
+                        &skill_id,
+                        &name,
+                        &display,
+                        &description,
+                        &playbook,
+                    )
+                },
+                |_| Err("skill publish failed".to_string()),
+                |this, result, cx| {
+                    if let Err(error) = result {
+                        this.notice = this.classify_error(&error);
+                    }
+                    this.refresh_local_lists();
+                    this.push_view(cx);
+                },
+            );
+        } else {
+            self.refresh_local_lists();
         }
-        if let Some(request) = desk.read(cx).script_request(cx)
-            && let Some(open) = self.current_script()
+    }
+
+    fn install_hub_skill(&mut self, id: i64, cx: &mut Context<'_, Self>) {
+        let Some(token) = self.token() else {
+            self.notice = self.t("video.login_required");
+            return;
+        };
+        let video_root = self.video_root.clone();
+        self.spawn_job(
+            cx,
+            "skill-install",
+            move || {
+                let client = TvClient::new(Some(token.clone()));
+                let skill = client.skill_install(id)?;
+                let name = if skill.display_name.trim().is_empty() {
+                    skill.name.clone()
+                } else {
+                    skill.display_name.clone()
+                };
+                if let Some(url) = skill
+                    .package_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    let scratch = video_root.join("skill-scratch");
+                    flowy_core::fs::create_dir_all(&scratch)
+                        .map_err(|error| error.to_string())?;
+                    let pack = scratch.join(format!("hub-{id}.vimaxskill"));
+                    client.download_preview(url, &pack)?;
+                    flowy_vimax::import_skill(&video_root, &pack)
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    let playbook = skill
+                        .playbook
+                        .as_deref()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or(skill.description.as_str());
+                    flowy_vimax::create_skill(
+                        &video_root,
+                        &name,
+                        &skill.description,
+                        playbook,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                Ok::<(), String>(())
+            },
+            |_| Err("skill install failed".to_string()),
+            |this, result, cx| {
+                let installed = result.is_ok();
+                if let Err(error) = result {
+                    this.notice = this.classify_error(&error);
+                }
+                this.refresh_local_lists();
+                if installed
+                    && let Some(skill) = this.snapshot.skill_catalog.last()
+                {
+                    let skill_id = skill.id.clone();
+                    if !this
+                        .snapshot
+                        .skill_ids
+                        .iter()
+                        .any(|item| item == &skill_id)
+                    {
+                        this.snapshot.skill_ids.push(skill_id);
+                    }
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn like_hub_skill(
+        &mut self,
+        id: i64,
+        liked: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(token) = self.token() {
+            let _ = TvClient::new(Some(token)).skill_like(id, liked);
+        }
+        self.refresh_skill_hub(cx);
+    }
+
+    fn refresh_skill_hub(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(token) = self.token() else {
+            return;
+        };
+        let keyword = self.view.as_ref().map_or_else(String::new, |view| {
+            view.read(cx).skill_query_text(cx)
+        });
+        self.spawn_job(
+            cx,
+            "skill-hub",
+            move || {
+                let client = TvClient::new(Some(token));
+                let hub = client
+                    .skill_hub_list(Some(keyword.as_str()))
+                    .unwrap_or_default();
+                let mine = client.skill_hub_mine().unwrap_or_default();
+                Ok::<_, String>((hub.list, mine.list))
+            },
+            |_| Err("skill hub failed".to_string()),
+            |this, result, cx| {
+                if let Ok((hub, mine)) = result {
+                    this.snapshot.hub_skills =
+                        hub.into_iter().map(hub_skill_card).collect();
+                    this.snapshot.mine_skills =
+                        mine.into_iter().map(hub_skill_card).collect();
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn localize_tv_bg(&mut self, epoch: u64, cx: &mut Context<'_, Self>) {
+        let video_root = self.video_root.clone();
+        let campaigns = self.snapshot.campaigns.clone();
+        let campaign_list = self.snapshot.campaign_list.clone();
+        let tv = self.snapshot.tv.clone();
+        let featured = self.snapshot.tv_featured.clone();
+        self.spawn_job(
+            cx,
+            "tv-covers",
+            move || -> Result<_, String> {
+                let campaigns = campaigns
+                    .into_iter()
+                    .map(|mut card| {
+                        card.poster = localize_media(
+                            &video_root,
+                            &card.poster,
+                            &format!("camp-{}.jpg", card.id),
+                        );
+                        card
+                    })
+                    .collect::<Vec<_>>();
+                let campaign_list = campaign_list
+                    .into_iter()
+                    .map(|mut card| {
+                        card.poster = localize_media(
+                            &video_root,
+                            &card.poster,
+                            &format!("camp-list-{}.jpg", card.id),
+                        );
+                        card
+                    })
+                    .collect::<Vec<_>>();
+                let tv = tv
+                    .into_iter()
+                    .map(|mut card| {
+                        card.cover = localize_media(
+                            &video_root,
+                            &card.cover,
+                            &format!("tv-{}.jpg", card.id),
+                        );
+                        card
+                    })
+                    .collect::<Vec<_>>();
+                let featured = featured
+                    .into_iter()
+                    .map(|mut card| {
+                        card.cover = localize_media(
+                            &video_root,
+                            &card.cover,
+                            &format!("tv-featured-{}.jpg", card.id),
+                        );
+                        card
+                    })
+                    .collect::<Vec<_>>();
+                Ok((campaigns, campaign_list, tv, featured))
+            },
+            |_| Err("tv covers failed".into()),
+            move |this, result, cx| {
+                if this.tv_epoch != epoch {
+                    return;
+                }
+                if let Ok((campaigns, campaign_list, tv, featured)) = result {
+                    this.snapshot.campaigns = campaigns;
+                    this.snapshot.campaign_list = campaign_list;
+                    this.snapshot.tv = tv;
+                    this.snapshot.tv_featured = featured;
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn seed_default_models(&mut self) {
+        if self.snapshot.video_model.trim().is_empty()
+            && let Some(model) = pick_default_video(&self.snapshot.models_video)
         {
-            let _ = save_script(
-                std::path::Path::new(&open.folder),
-                &open.script_rel,
-                &request.text,
-                &request.base_hash,
+            self.snapshot.video_model = model;
+        }
+        if self.snapshot.image_model.trim().is_empty()
+            && let Some(model) = self.snapshot.models_image.first()
+        {
+            self.snapshot.image_model.clone_from(model);
+        }
+        if self.snapshot.llm_model.trim().is_empty()
+            && let Some(model) = pick_default_llm(&self.snapshot.models_llm)
+        {
+            self.snapshot.llm_model = model;
+        }
+    }
+
+    fn load_models_bg(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(token) = self.token() else {
+            return;
+        };
+        if self.models_inflight {
+            return;
+        }
+        self.models_inflight = true;
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "video-models",
+            move || {
+                run_blocking(runtime, move || {
+                    let client = flowy_auth::AuthClient::from_env();
+                    let llm = model_ids(&client, &token, 1);
+                    let video = model_ids(&client, &token, 4);
+                    let image = model_ids(&client, &token, 6);
+                    Ok((llm, image, video))
+                })
+            },
+            |_| Err("model catalog failed".into()),
+            |this, result, cx| {
+                this.models_inflight = false;
+                if let Ok((llm, image, video)) = result {
+                    this.snapshot.models_llm = llm;
+                    this.snapshot.models_image = filter_image_models(image);
+                    this.snapshot.models_video = video;
+                    this.seed_default_models();
+                    this.save_draft();
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn open_recent(&mut self, id: &str, cx: &Context<'_, Self>) {
+        if let Ok(task) = ClipStore::new(&self.video_root).get(id) {
+            self.snapshot.place = VideoPlace::Clip;
+            self.snapshot.clip = Some(clip_view(&task));
+            if task.status == ClipStatus::Succeeded {
+                self.open_player(&task.media_path, cx);
+            } else if matches!(
+                task.status,
+                ClipStatus::Queued
+                    | ClipStatus::Submitting
+                    | ClipStatus::Running
+            ) {
+                self.start_job_poll(cx);
+            }
+            return;
+        }
+        self.open_session(id, cx);
+    }
+
+    fn open_session(&mut self, id: &str, cx: &Context<'_, Self>) {
+        let service = self.vimax();
+        let Ok(record) = service.get_session(id) else {
+            self.notice = self.t("video.clip_failed");
+            return;
+        };
+        let status = service.status(id).unwrap_or_default();
+        let shots = service.storyboard(id).unwrap_or_default();
+        let shots_first = shots.first().map_or(0, |shot| shot.idx);
+        let selected_shot = self
+            .snapshot
+            .workspace
+            .as_ref()
+            .filter(|workspace| workspace.id == id)
+            .map(|workspace| workspace.selected_shot)
+            .filter(|idx| shots.iter().any(|shot| shot.idx == *idx))
+            .unwrap_or(shots_first);
+        let pending_video = status
+            .pending_review
+            .as_ref()
+            .map(|pending| pending.video_path.clone());
+        self.snapshot.place = VideoPlace::Workspace;
+        self.snapshot.workspace = Some(WorkspaceView {
+            id: record.session_id,
+            title: record.title,
+            workflow: record.workflow.as_str().into(),
+            status: status.status.as_str().into(),
+            stage: status.stage,
+            message: status.message,
+            credits: status.credits,
+            film: PathBuf::from(&record.working_dir)
+                .join(flowy_vimax::FINAL_VIDEO_FILENAME)
+                .to_string_lossy()
+                .into_owned(),
+            cover: PathBuf::from(&record.working_dir)
+                .join(flowy_vimax::COVER_FILENAME)
+                .to_string_lossy()
+                .into_owned(),
+            shots: shots
+                .into_iter()
+                .map(|shot| ShotCard {
+                    idx: shot.idx,
+                    title: shot.title,
+                    status: shot.status,
+                    image: shot.image_path,
+                    video: shot.video_path,
+                    prompt: shot.prompt,
+                    credits: shot.credits,
+                    takes: shot
+                        .takes
+                        .iter()
+                        .map(|take| take.id.clone())
+                        .collect(),
+                    current_take: shot.current_take,
+                    refs: shot
+                        .refs
+                        .iter()
+                        .map(|item| item.path.clone())
+                        .collect(),
+                    duration_secs: shot.duration_secs,
+                })
+                .collect(),
+            selected_shot,
+            messages: status
+                .messages
+                .into_iter()
+                .map(|line| AgentLine {
+                    role: line.role,
+                    text: line.text,
+                })
+                .collect(),
+            review_pending: status.pending_review.is_some(),
+            planning: status.status == flowy_vimax::RunStatus::Planning,
+            render_mode: record.render_mode,
+            films: service
+                .list_films(id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|row| row.0)
+                .collect(),
+            aspect: record.aspect_ratio.clone(),
+            brief: if record.idea.trim().is_empty() {
+                if record.script.trim().is_empty() {
+                    record.novel_text
+                } else {
+                    record.script
+                }
+            } else {
+                record.idea
+            },
+        });
+        let current_media =
+            self.player.as_ref().map(|player| player.snapshot().path);
+        if let Some(path) = pending_video {
+            if current_media.as_deref() != Some(Path::new(&path)) {
+                self.open_player(&path, cx);
+            }
+        } else if let Some(workspace) = &self.snapshot.workspace
+            && flowy_core::fs::is_file(&workspace.film)
+            && current_media.as_deref() != Some(Path::new(&workspace.film))
+        {
+            self.open_player(&workspace.film.clone(), cx);
+        }
+        if status.status.is_active() {
+            self.start_job_poll(cx);
+        }
+    }
+
+    fn filled_snapshot(&self) -> VideoSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        snapshot.notice = self.localized_notice();
+        snapshot
+    }
+
+    fn open_player(&mut self, path: &str, cx: &Context<'_, Self>) {
+        let scratch = self.video_root.join("player");
+        let mut player = VideoPlayer::new(self.ffmpeg(), scratch);
+        if player.open(Path::new(path)).is_ok() {
+            let snap = player.play();
+            self.apply_player_snapshot(&snap);
+            self.player = Some(player);
+            self.start_player_tick(cx);
+        }
+    }
+
+    fn apply_player_snapshot(
+        &mut self,
+        snap: &flowy_video_player::PlayerSnapshot,
+    ) {
+        self.snapshot.player_playing = snap.playing;
+        self.snapshot.player_silent = snap.silent_fallback;
+        self.snapshot.player_position_ms = snap.position_ms;
+        self.snapshot.player_duration_ms = snap.duration_ms;
+        self.snapshot.player_volume = snap.volume;
+        self.snapshot.player_muted = snap.muted;
+        self.snapshot.player_frame = snap
+            .frame
+            .clone()
+            .or_else(|| snap.poster.clone())
+            .map_or_else(String::new, |path| {
+                path.to_string_lossy().into_owned()
+            });
+    }
+
+    fn toggle_player(&mut self, cx: &Context<'_, Self>) {
+        if let Some(player) = &mut self.player {
+            let snap = if player.snapshot().playing {
+                player.pause()
+            } else {
+                player.play()
+            };
+            self.apply_player_snapshot(&snap);
+            if snap.playing {
+                self.start_player_tick(cx);
+            }
+        }
+    }
+
+    fn start_player_tick(&mut self, cx: &Context<'_, Self>) {
+        if self.player_tick {
+            return;
+        }
+        self.player_tick = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let job = this
+                    .update(cx, |desk, cx| {
+                        if let Some(player) = &mut desk.player {
+                            let snap = player.advance(200);
+                            let job = player.frame_job();
+                            let playing = snap.playing;
+                            desk.apply_player_snapshot(&snap);
+                            cx.notify();
+                            Some((job, playing))
+                        } else {
+                            None
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                let Some((frame_job, playing)) = job else {
+                    break;
+                };
+                if let Some((ffmpeg, source, dest, position)) = frame_job {
+                    let extracted = cx
+                        .background_executor()
+                        .spawn(async move {
+                            flowy_video_player::extract_frame_at(
+                                &ffmpeg, &source, &dest, position,
+                            )
+                            .ok()
+                            .map(|()| dest)
+                        })
+                        .await;
+                    if let Some(dest) = extracted {
+                        let _ = this.update(cx, |desk, cx| {
+                            desk.snapshot.player_frame =
+                                dest.to_string_lossy().into_owned();
+                            cx.notify();
+                        });
+                    }
+                }
+                if !playing {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |desk, _| {
+                desk.player_tick = false;
+            });
+        })
+        .detach();
+    }
+
+    fn start_job_poll(&mut self, cx: &Context<'_, Self>) {
+        if self.job_poll {
+            return;
+        }
+        self.job_poll = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let keep = this
+                    .update(cx, |desk, cx| {
+                        let active = desk.poll_jobs(cx);
+                        cx.notify();
+                        active
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |desk, _| {
+                desk.job_poll = false;
+            });
+        })
+        .detach();
+    }
+
+    fn poll_jobs(&mut self, cx: &Context<'_, Self>) -> bool {
+        if let Some(clip) = &self.snapshot.clip
+            && let Ok(task) = ClipStore::new(&self.video_root).get(&clip.id)
+        {
+            let running = matches!(
+                task.status,
+                ClipStatus::Queued
+                    | ClipStatus::Submitting
+                    | ClipStatus::Running
+            );
+            if task.status == ClipStatus::Succeeded
+                && clip.status != "succeeded"
+            {
+                self.open_player(&task.media_path, cx);
+            }
+            self.snapshot.clip = Some(clip_view(&task));
+            if running {
+                return true;
+            }
+        }
+        if let Some(workspace) = &self.snapshot.workspace {
+            let id = workspace.id.clone();
+            if let Ok(status) = self.vimax().status(&id)
+                && status.status.is_active()
+            {
+                self.open_session(&id, cx);
+                return true;
+            }
+            if let Ok(status) = self.vimax().status(&id)
+                && workspace.status != status.status.as_str()
+            {
+                self.open_session(&id, cx);
+            }
+        }
+        false
+    }
+
+    fn seek_player(&mut self, position_ms: u64) {
+        if let Some(player) = &mut self.player {
+            let snap = player.seek(position_ms);
+            self.apply_player_snapshot(&snap);
+        }
+    }
+
+    fn set_player_volume(&mut self, volume: f32) {
+        if let Some(player) = &mut self.player {
+            let snap = player.set_volume(volume);
+            self.apply_player_snapshot(&snap);
+        }
+    }
+
+    fn toggle_mute(&mut self) {
+        if let Some(player) = &mut self.player {
+            let muted = !player.snapshot().muted;
+            let snap = player.set_muted(muted);
+            self.apply_player_snapshot(&snap);
+        }
+    }
+
+    fn cancel_current(&self) {
+        self.job_cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(workspace) = &self.snapshot.workspace {
+            let id = workspace.id.clone();
+            let _ = self.vimax().cancel(&id);
+        }
+    }
+
+    fn save_workspace_settings(&self) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
+            return;
+        };
+        if let Ok(mut settings) = self.vimax().get_session(&workspace.id) {
+            settings.style = look_prompt(&self.snapshot.look);
+            settings.aspect_ratio = request_aspect(&self.snapshot.aspect);
+            settings.llm_model.clone_from(&self.snapshot.llm_model);
+            settings.image_model.clone_from(&self.snapshot.image_model);
+            settings.video_model.clone_from(&self.snapshot.video_model);
+            settings.resolution.clone_from(&self.snapshot.resolution);
+            settings.fps = self.snapshot.fps;
+            let _ = self.vimax().update_brief(
+                &workspace.id,
+                &workspace.brief,
+                &settings,
             );
         }
     }
 
-    fn save(&mut self, desk: Entity<StudioDesk>, cx: &mut Context<'_, Self>) {
-        let Some(request) = desk.read(cx).script_request(cx) else {
-            return;
-        };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        match save_script(
-            std::path::Path::new(&open.folder),
-            &open.script_rel,
-            &request.text,
-            &request.base_hash,
-        ) {
-            Ok(()) => {
-                if let Some(raw) = desk.read(cx).raw_request(cx) {
-                    let _ = self.write_raw(&open, &raw.text);
-                }
-                desk.update(cx, StudioDesk::confirm_script);
-                self.notice.clear();
-                self.step = StudioStep::Assets;
-            }
-            Err(message) => self.notice = self.speak(&message),
+    fn review(&self, decision: ShotReviewDecision) {
+        if let Some(workspace) = &self.snapshot.workspace {
+            let _ = self.vimax().submit_review(&workspace.id, decision);
         }
     }
 
-    fn save_raw_script(
-        &mut self,
-        desk: Entity<StudioDesk>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(request) = desk.read(cx).raw_request(cx) else {
+    fn patch_prompt(&mut self, prompt: &str) {
+        let Some(workspace) = &self.snapshot.workspace else {
             return;
         };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        match self.write_raw(&open, &request.text) {
-            Ok(()) => {
-                desk.update(cx, StudioDesk::confirm_script);
-                self.notice.clear();
-            }
-            Err(message) => self.notice = self.speak(&message),
-        }
-    }
-
-    fn write_raw(&self, open: &ScriptRef, text: &str) -> Result<(), String> {
-        let store = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        )
-        .map_err(|_| "store".to_string())?;
-        save_raw(
-            &store,
-            std::path::Path::new(&open.folder),
-            &open.episode_id,
-            &open.script_rel,
-            open.source_rel.as_deref(),
-            text,
-        )
-        .map(|_| ())
-    }
-
-    fn skip_script_rewrite(
-        &mut self,
-        desk: Entity<StudioDesk>,
-        cx: &Context<'_, Self>,
-    ) {
-        let Some(raw) = desk.read(cx).raw_request(cx) else {
-            return;
-        };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice = self.labels().fault_store.to_string();
-            return;
-        };
-        if let Err(message) = self.write_raw(&open, &raw.text) {
-            self.notice = self.speak(&message);
+        if workspace.planning {
+            self.notice = self.t("video.planning_locked");
             return;
         }
-        match skip_rewrite(
-            &store,
-            std::path::Path::new(&open.folder),
-            &open.episode_id,
-            &open.script_rel,
-            &raw.text,
-        ) {
-            Ok(()) => {
-                self.script_generation =
-                    self.script_generation.saturating_add(1);
-                self.step = StudioStep::Assets;
-                self.notice.clear();
-            }
-            Err(message) => self.notice = self.speak(&message),
-        }
-    }
-
-    fn start_read(&mut self, kind: StudioJob, cx: &mut Context<'_, Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(open) = self.current_script() else {
-            self.notice = self.labels().no_script.to_string();
-            return;
-        };
-        self.busy = true;
-        self.notice = match kind {
-            StudioJob::Extract => self.phrase(
-                "studio.extracting",
-                "正在用文本模型提取角色、场景和道具。",
-            ),
-            StudioJob::Board | StudioJob::Prompt | StudioJob::Prompts => {
-                self.phrase("studio.splitting", "正在用文本模型拆分镜。")
-            }
-            StudioJob::Rewrite => {
-                self.phrase("studio.rewriting", "正在用文本模型改写剧本。")
-            }
-            StudioJob::Picture | StudioJob::AssetPrompt => self
-                .phrase("studio.picturing", "正在用文本模型写参考图提示词。"),
-            StudioJob::Pictures => self.phrase(
-                "studio.filling_assets",
-                "正在补齐还没有参考图的人物和场景。",
-            ),
-        };
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id.clone(),
-            episode_id: open.episode_id.clone(),
-            script_rel: open.script_rel,
-            source_rel: open.source_rel.unwrap_or_default(),
-            kind,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: String::new(),
-            styling_id: String::new(),
-            extract_kind: String::new(),
-            picture_kind: String::new(),
-            segment_id: String::new(),
-            image_model: String::new(),
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
-    }
-
-    fn start_extract(&mut self, kind: String, cx: &mut Context<'_, Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(open) = self.current_script() else {
-            self.notice = self.labels().no_script.to_string();
-            return;
-        };
-        self.busy = true;
-        self.notice = self.phrase(
-            "studio.extracting",
-            "正在用文本模型提取角色、场景和道具。",
+        let id = workspace.id.clone();
+        let _ = self.vimax().patch_shot(
+            &id,
+            workspace.selected_shot,
+            ShotPacketPatch {
+                prompt: Some(prompt.to_string()),
+                visual_desc: None,
+                duration_secs: None,
+            },
         );
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id.clone(),
-            episode_id: open.episode_id.clone(),
-            script_rel: open.script_rel,
-            source_rel: open.source_rel.unwrap_or_default(),
-            kind: StudioJob::Extract,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: String::new(),
-            styling_id: String::new(),
-            extract_kind: kind,
-            picture_kind: String::new(),
-            segment_id: String::new(),
-            image_model: String::new(),
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
     }
 
-    fn generate_asset_prompt(
-        &mut self,
-        bible_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.busy {
+    fn patch_shot_duration(&mut self, duration: u32) {
+        let Some(workspace) = &self.snapshot.workspace else {
+            return;
+        };
+        if workspace.planning {
+            self.notice = self.t("video.planning_locked");
             return;
         }
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        self.busy = true;
-        self.notice =
-            self.phrase("studio.picturing", "正在用文本模型写参考图提示词。");
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id,
-            episode_id: self.episode_id.clone().unwrap_or_default(),
-            script_rel: String::new(),
-            source_rel: String::new(),
-            kind: StudioJob::AssetPrompt,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: bible_id.to_string(),
-            styling_id: String::new(),
-            extract_kind: String::new(),
-            picture_kind: String::new(),
-            segment_id: String::new(),
-            image_model: String::new(),
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
+        let id = workspace.id.clone();
+        let _ = self.vimax().patch_shot(
+            &id,
+            workspace.selected_shot,
+            ShotPacketPatch {
+                prompt: None,
+                visual_desc: None,
+                duration_secs: Some(duration),
+            },
+        );
     }
 
-    fn start_batch_prompts(
-        &mut self,
-        desk: &Entity<StudioDesk>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.busy {
+    fn retake(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
+            return;
+        };
+        if workspace.planning {
+            self.notice = self.t("video.planning_locked");
             return;
         }
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        self.busy = true;
-        self.notice = self.phrase("studio.splitting", "正在用文本模型拆分镜。");
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id,
-            episode_id: open.episode_id,
-            script_rel: open.script_rel,
-            source_rel: open.source_rel.unwrap_or_default(),
-            kind: StudioJob::Prompts,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: String::new(),
-            styling_id: String::new(),
-            extract_kind: String::new(),
-            picture_kind: String::new(),
-            segment_id: desk.read(cx).batch_ids().join(","),
-            image_model: String::new(),
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
-    }
-
-    fn apply_batch_bind(
-        &mut self,
-        desk: &Entity<StudioDesk>,
-        cx: &Context<'_, Self>,
-    ) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let selected = desk.read(cx).batch_ids();
-        let (scene, ops) = desk.read(cx).batch_bind_plan();
-        self.notice =
-            match batch_bind(&store, &open.episode_id, &selected, &scene, &ops)
-            {
-                Ok(count) => {
-                    Self::counted(count, self.labels().batch_bind.as_ref())
-                }
-                Err(message) => self.speak(&message),
-            };
-    }
-
-    fn start_prompt(&mut self, segment_id: &str, cx: &mut Context<'_, Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        self.busy = true;
-        self.notice = self.phrase("studio.splitting", "正在用文本模型拆分镜。");
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id.clone(),
-            episode_id: open.episode_id.clone(),
-            script_rel: open.script_rel,
-            source_rel: open.source_rel.unwrap_or_default(),
-            kind: StudioJob::Prompt,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: String::new(),
-            styling_id: String::new(),
-            extract_kind: String::new(),
-            picture_kind: String::new(),
-            segment_id: segment_id.to_string(),
-            image_model: String::new(),
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
-    }
-
-    fn spawn_read(
-        &mut self,
-        request: StudioRequest,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.read_task = spawn_one_shot(
-            self,
+        let token = self.token().unwrap_or_default();
+        let service = self.vimax();
+        let runtime = self.runtime.clone();
+        self.job_cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let cancel = self.job_cancel.clone();
+        self.start_job_poll(cx);
+        self.spawn_job(
             cx,
-            "studio-read",
-            move || run_read(request),
-            |_| Err("store".to_string()),
-            |desk, result, cx| {
-                desk.busy = false;
-                desk.notice = match result {
-                    Ok(done) => {
-                        if done.reload {
-                            desk.script_generation =
-                                desk.script_generation.saturating_add(1);
-                        }
-                        let labels = desk.labels();
-                        match done.kind {
-                            StudioJob::Rewrite => {
-                                labels.rewrite_saved.to_string()
-                            }
-                            StudioJob::Extract => Self::counted(
-                                done.count,
-                                labels.extract.as_ref(),
-                            ),
-                            StudioJob::Board => {
-                                Self::counted(done.count, labels.split.as_ref())
-                            }
-                            StudioJob::Picture => Self::counted(
-                                done.count,
-                                labels.generate_image.as_ref(),
-                            ),
-                            StudioJob::Pictures => Self::counted(
-                                done.count,
-                                labels.fill_assets.as_ref(),
-                            ),
-                            StudioJob::Prompt | StudioJob::Prompts => {
-                                labels.regen_prompt.to_string()
-                            }
-                            StudioJob::AssetPrompt => {
-                                labels.picture_regen.to_string()
-                            }
-                        }
-                    }
-                    Err(message) => desk.speak(&message),
-                };
-                desk.dirty = true;
-                desk.kick_pump(cx);
+            "vimax-retake",
+            move || {
+                run_blocking(runtime, move || {
+                    let record = service
+                        .get_session(&workspace.id)
+                        .map_err(|e| e.to_string())?;
+                    let backends = FlowyBackends::new(
+                        token,
+                        record.session_id.clone(),
+                        record.llm_model,
+                        record.image_model,
+                        record.video_model,
+                        record.aspect_ratio,
+                        record.resolution,
+                    )
+                    .with_cancel(cancel);
+                    let pipeline = PipelineBackends {
+                        chat: &backends,
+                        image: &backends,
+                        video: &backends,
+                    };
+                    service
+                        .retake(
+                            &workspace.id,
+                            workspace.selected_shot,
+                            &pipeline,
+                        )
+                        .map(|_| workspace.id)
+                        .map_err(|error| error.to_string())
+                })
+            },
+            |_| Err("retake worker failed".into()),
+            |this, result, cx| {
+                if let Ok(id) = result {
+                    this.open_session(&id, cx);
+                }
                 cx.notify();
             },
         );
     }
 
-    fn chosen_aspect(&self, stored: Option<String>) -> String {
-        if self.smart_aspect {
-            "adaptive".to_string()
-        } else {
-            stored.unwrap_or_else(|| self.aspect.clone())
-        }
+    fn publish(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        campaign_id: Option<i64>,
+    ) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
+            return;
+        };
+        self.publish_session(&workspace.id, cx, campaign_id);
     }
 
-    fn persist_aspect(&mut self, aspect: &str) {
-        let Some(open) = self.current_opus() else {
+    fn publish_session(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<'_, Self>,
+        campaign_id: Option<i64>,
+    ) {
+        if self.token().is_none() {
+            self.notice = self.t("video.login_required");
             return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice =
-                self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
-            return;
-        };
-        let saved = match store.project() {
-            Ok(Some(_)) => store.set_aspect(aspect).is_ok(),
-            Ok(None) => store
-                .save_project(&flowy_production::ProjectRow {
-                    opus_id: open.opus_id,
-                    title: open.title,
-                    aspect_ratio: aspect.to_string(),
-                    style_id: self.style.clone(),
-                    status: "draft".to_string(),
-                })
-                .is_ok(),
-            Err(_) => false,
-        };
-        if !saved {
-            self.notice =
-                self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
         }
-    }
-
-    fn persist_style(&mut self, style: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice =
-                self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
-            return;
-        };
-        let Ok(Some(mut project)) = store.project() else {
-            return;
-        };
-        project.style_id = style.to_string();
-        if store.save_project(&project).is_err() {
-            self.notice =
-                self.phrase("studio.prefs_unsaved", "画幅没有写入作品。");
-        }
-    }
-
-    fn phrase(&self, key: &str, fallback: &str) -> String {
-        self.i18n
-            .as_ref()
-            .map(|i18n| i18n.t(key))
-            .filter(|value| value != key)
-            .unwrap_or_else(|| fallback.to_string())
-    }
-
-    fn speak(&self, message: &str) -> String {
-        let labels = self.labels();
-        let trimmed = message.trim();
-        if trimmed.is_empty() {
-            return String::new();
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("insufficient_credits")
-            || trimmed.contains("积分不足")
-            || trimmed == "credits"
+        if let Some(workspace) = &self.snapshot.workspace
+            && (workspace.status != "succeeded"
+                || !flowy_core::fs::is_file(&workspace.film)
+                || !flowy_core::fs::is_file(&workspace.cover))
         {
-            return labels.credits_low.to_string();
+            self.notice = self.t("video.clip_failed");
+            return;
         }
-        if lower.contains("sensitive") {
-            return labels.fault_sensitive.to_string();
-        }
-        match trimmed {
-            "store" => labels.fault_store.to_string(),
-            "json" => labels.fault_json.to_string(),
-            "script" => labels.no_script.to_string(),
-            "model" => {
-                self.phrase("studio.no_text_model", "没有可用的文本模型。")
-            }
-            "upload" => labels.fault_upload.to_string(),
-            "export" => labels.fault_export.to_string(),
-            "need_ref" => labels.need_ref.to_string(),
-            "voice" => labels.voice_hint.to_string(),
-            "unknown"
-            | "unknown_submit"
-            | "submission_unknown"
-            | "the submit response was not stored" => {
-                labels.unknown_submit.to_string()
-            }
-            "auth" => labels.fault_auth.to_string(),
-            "cancelled" => labels.fault_cancelled.to_string(),
-            "download failed" | "download retrying" => {
-                labels.fault_download.to_string()
-            }
-            other => other.to_string(),
-        }
+        let title = self
+            .vimax()
+            .get_session(session_id)
+            .map_or_else(|_| String::new(), |record| record.title);
+        let token = self.token();
+        let video_root = self.video_root.clone();
+        let session_id = session_id.to_string();
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "tv-publish",
+            move || {
+                run_blocking(runtime, move || {
+                    TvClient::new(token).publish(
+                        &video_root,
+                        &session_id,
+                        &title,
+                        campaign_id,
+                    )
+                })
+            },
+            |_| Err("publish worker failed".into()),
+            |this, result, cx| {
+                this.notice = match result {
+                    Ok(status) => status,
+                    Err(error) => this.classify_error(&error),
+                };
+                this.push_view(cx);
+            },
+        );
     }
 
-    fn pick_text_tier(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        let Some((locked, unavailable)) = self
-            .text_rows
+    fn like(&mut self, id: i64, cx: &mut Context<'_, Self>) {
+        if self.token().is_none() {
+            self.notice = self.t("video.login_required");
+            return;
+        }
+        let liked = self
+            .snapshot
+            .tv
             .iter()
-            .find(|row| tier_key(row.tier) == id)
-            .map(|row| (row.locked, row.unavailable))
+            .chain(self.snapshot.tv_detail.iter())
+            .chain(self.snapshot.campaign_entries.iter())
+            .chain(self.snapshot.campaign_winners.iter())
+            .find(|card| card.id == id)
+            .is_some_and(|card| card.liked);
+        let token = self.token();
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "tv-like",
+            move || {
+                run_blocking(runtime, move || {
+                    TvClient::new(token).like(id, !liked)
+                })
+            },
+            |_| Err("like failed".into()),
+            move |this, result, cx| {
+                match result {
+                    Ok(()) => {
+                        if let Some(card) = &mut this.snapshot.tv_detail
+                            && card.id == id
+                        {
+                            card.liked = !liked;
+                            card.likes = if card.liked {
+                                card.likes.saturating_add(1)
+                            } else {
+                                card.likes.saturating_sub(1)
+                            };
+                        }
+                    }
+                    Err(error) => this.notice = this.classify_error(&error),
+                }
+                this.refresh_tv_bg(cx);
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn remix(&mut self, id: i64, cx: &mut Context<'_, Self>) {
+        if self.token().is_none() {
+            self.notice = self.t("video.login_required");
+            return;
+        }
+        let token = self.token();
+        let video_root = self.video_root.clone();
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "tv-remix",
+            move || {
+                run_blocking(runtime, move || {
+                    TvClient::new(token).remix(
+                        id,
+                        &video_root,
+                        &video_root.join("tv-scratch"),
+                    )
+                })
+            },
+            |_| Err("remix failed".into()),
+            |this, result, cx| {
+                match result {
+                    Ok(session) => this.open_session(&session, cx),
+                    Err(error) => this.notice = this.classify_error(&error),
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn open_tv(&mut self, id: i64, cx: &mut Context<'_, Self>) {
+        let token = self.token();
+        let video_root = self.video_root.clone();
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "tv-open",
+            move || {
+                run_blocking(runtime, move || {
+                    let client = TvClient::new(token);
+                    let detail = client.detail(id)?;
+                    if flowy_tv::is_canvas_workflow(&detail.workflow) {
+                        return Err("canvas packages are not supported".into());
+                    }
+                    let mut preview = None;
+                    if let Some(url) = detail.preview_url.clone() {
+                        let dest = video_root
+                            .join("tv-scratch")
+                            .join(format!("tv-{id}.mp4"));
+                        if client.download_preview(&url, &dest).is_ok() {
+                            preview = Some(dest);
+                        }
+                    }
+                    Ok((detail, preview))
+                })
+            },
+            |_| Err("tv detail failed".into()),
+            |this, result, cx| {
+                match result {
+                    Ok((detail, preview)) => {
+                        this.snapshot.tv_detail = Some(tv_card(detail));
+                        if let Some(path) = preview {
+                            this.open_player(&path.to_string_lossy(), cx);
+                        }
+                    }
+                    Err(error) => this.notice = this.classify_error(&error),
+                }
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn step_tv(&mut self, delta: i32, cx: &mut Context<'_, Self>) {
+        let Some(current) =
+            self.snapshot.tv_detail.as_ref().map(|card| card.id)
         else {
             return;
         };
-        if unavailable {
-            self.notice = self.phrase("model.unavailable", "暂不可用");
-            return;
-        }
-        if locked {
-            self.notice =
-                self.phrase("notice.upgrade_later", "升级后可以使用这一档。");
-            return;
-        }
-        let Some(tier) = parse_tier(id) else {
+        let ids: Vec<i64> =
+            self.snapshot.tv.iter().map(|card| card.id).collect();
+        let Some(index) = ids.iter().position(|id| *id == current) else {
             return;
         };
-        cx.emit(CreationEvent::SelectTier(tier));
+        let next = if delta < 0 {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(ids.len().saturating_sub(1))
+        };
+        if let Some(id) = ids.get(next).copied() {
+            self.open_tv(id, cx);
+        }
     }
 
-    fn apply_media_access(&mut self) {
-        let tier = self.media_tier.max(i32::from(self.session_tier));
-        pump::apply_access(&mut self.image_choices, tier);
-        pump::apply_access(&mut self.video_choices, tier);
-    }
-
-    fn media_cards(
-        &self,
-        models: &[pump::CatalogModel],
-    ) -> Vec<flowy_create::ModelChoice> {
-        models
-            .iter()
-            .map(|model| flowy_create::ModelChoice {
-                badge: if model.locked {
-                    if model.min_tier >= 2 {
-                        self.phrase("credits.plan_ultra", "Ultra").into()
-                    } else {
-                        self.phrase("credits.plan_pro", "Pro").into()
-                    }
-                } else {
-                    gpui::SharedString::default()
-                },
-                id: model.id.clone().into(),
-                name: model.name.clone().into(),
-                detail: if model.locked {
-                    self.phrase("notice.upgrade_later", "升级尚未开通").into()
-                } else {
-                    gpui::SharedString::default()
-                },
-                locked: model.locked,
-            })
-            .collect()
-    }
-
-    fn text_cards(&self) -> Vec<flowy_create::ModelChoice> {
-        self.text_rows
-            .iter()
-            .map(|row| {
-                let (key, fallback) = match row.tier {
-                    flowy_agent::Model::Max => ("model.max", "2.0 Max"),
-                    flowy_agent::Model::Standard => ("model.standard", "2.0"),
-                    _ => ("model.lite", "2.0 Lite"),
-                };
-                let locked = row.locked || row.unavailable;
-                let detail = if locked {
-                    self.phrase("model.unavailable", "暂不可用")
-                } else {
-                    self.phrase(row.tier.detail_key(), "")
-                };
-                flowy_create::ModelChoice {
-                    id: tier_key(row.tier).into(),
-                    name: self.phrase(key, fallback).into(),
-                    detail: detail.into(),
-                    locked,
-                    badge: if row.pro {
-                        self.phrase("model.pro", "Pro").into()
-                    } else {
-                        gpui::SharedString::default()
-                    },
+    fn open_campaign(&mut self, id: i64, cx: &mut Context<'_, Self>) {
+        let token = self.token();
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "tv-campaign",
+            move || {
+                run_blocking(runtime, move || {
+                    let client = TvClient::new(token);
+                    let detail = client.campaign(id)?;
+                    let winners =
+                        client.campaign_winners(id).unwrap_or_default();
+                    let entries =
+                        client.campaign_submissions(id).unwrap_or_default();
+                    Ok((detail, winners, entries))
+                })
+            },
+            |_| Err("campaign failed".into()),
+            |this, result, cx| {
+                if let Ok((detail, winners, entries)) = result {
+                    this.snapshot.place = VideoPlace::Campaign;
+                    this.snapshot.campaign_id = detail.id;
+                    this.snapshot.campaign_title = detail.title;
+                    this.snapshot.campaign_end = detail.end_at;
+                    this.snapshot.campaign_phase =
+                        detail.phase.unwrap_or_default();
+                    this.snapshot.campaign_summary =
+                        detail.summary.unwrap_or_default();
+                    this.snapshot.campaign_can_submit =
+                        detail.can_submit.unwrap_or(true);
+                    this.snapshot.campaign_cover =
+                        detail.cover_url.unwrap_or_default();
+                    this.snapshot.campaign_html =
+                        flowy_tv::sanitize_campaign_html(
+                            detail.content.as_deref().unwrap_or(""),
+                        );
+                    this.snapshot.campaign_winners = winners
+                        .list
+                        .into_iter()
+                        .filter(|item| {
+                            !flowy_tv::is_canvas_workflow(&item.workflow)
+                        })
+                        .map(tv_card)
+                        .collect();
+                    this.snapshot.campaign_entries = entries
+                        .list
+                        .into_iter()
+                        .filter(|item| {
+                            !flowy_tv::is_canvas_workflow(&item.workflow)
+                        })
+                        .map(tv_card)
+                        .collect();
+                    this.refresh_local_lists();
                 }
-            })
-            .collect()
-    }
-
-    fn generate_missing_images(
-        &mut self,
-        kind: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.busy {
-            return;
-        }
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        self.busy = true;
-        self.notice = self.phrase(
-            "studio.filling_assets",
-            "正在补齐还没有参考图的人物和场景。",
+                this.push_view(cx);
+            },
         );
-        let image_model = if self.image_model.is_empty() {
-            "image".to_string()
-        } else {
-            self.image_model.clone()
-        };
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id,
-            episode_id: self.episode_id.clone().unwrap_or_default(),
-            script_rel: String::new(),
-            source_rel: String::new(),
-            kind: StudioJob::Pictures,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: String::new(),
-            styling_id: String::new(),
-            extract_kind: String::new(),
-            picture_kind: kind.to_string(),
-            segment_id: String::new(),
-            image_model,
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
     }
 
-    fn generate_image(
-        &mut self,
-        bible_id: &str,
-        styling_id: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.busy {
+    fn delete_session(&mut self, id: &str) {
+        if self.snapshot.workspace.is_some() && !self.snapshot.confirm_delete {
+            self.snapshot.confirm_delete = true;
+            self.notice = self.t("video.confirm_delete");
             return;
         }
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        self.busy = true;
-        self.notice =
-            self.phrase("studio.picturing", "正在用文本模型写参考图提示词。");
-        let image_model = if self.image_model.is_empty() {
-            "image".to_string()
-        } else {
-            self.image_model.clone()
-        };
-        let request = StudioRequest {
-            catalog: self.catalog.clone(),
-            folder: std::path::PathBuf::from(&open.folder),
-            opus_id: open.opus_id,
-            episode_id: self.episode_id.clone().unwrap_or_default(),
-            script_rel: String::new(),
-            source_rel: String::new(),
-            kind: StudioJob::Picture,
-            text_model: self.text_model.clone(),
-            text_endpoint: self.text_endpoint.clone(),
-            bible_id: bible_id.to_string(),
-            styling_id: styling_id.to_string(),
-            extract_kind: String::new(),
-            picture_kind: String::new(),
-            segment_id: String::new(),
-            image_model,
-            image_size: self.image_size.clone(),
-            style_id: self.style.clone(),
-        };
-        self.spawn_read(request, cx);
+        self.snapshot.confirm_delete = false;
+        let _ = self.vimax().delete_session(id);
+        self.snapshot.place = VideoPlace::Home;
+        self.snapshot.workspace = None;
+        self.refresh_local_lists();
     }
 
-    fn upload(&mut self, bible_id: &str, path: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        self.notice =
-            upload_image(&store, bible_id, std::path::Path::new(path.trim()))
-                .err()
-                .map_or_default(|message| self.speak(&message));
-    }
-
-    fn upload_styling(&mut self, payload: &str, path: &str) {
-        let Some((_, styling_id)) = payload.split_once('|') else {
-            return;
-        };
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let source = std::path::Path::new(path.trim());
-        self.notice = match flowy_core::fs::read(source) {
-            Ok(bytes) => {
-                let extension = source
-                    .extension()
-                    .and_then(|text| text.to_str())
-                    .unwrap_or("png");
-                store
-                    .record_styling_bytes(styling_id, &bytes, extension)
-                    .map(|_| ())
-                    .map_err(|_| "store".to_string())
-                    .err()
-                    .map_or_default(|message| self.speak(&message))
+    fn regenerate_clip(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(clip) = self.snapshot.clip.clone() {
+            self.snapshot.references.clone_from(&clip.references);
+            self.snapshot.duration = clip.duration;
+            self.snapshot.aspect.clone_from(&clip.aspect);
+            self.snapshot.resolution.clone_from(&clip.resolution);
+            if !clip.model.is_empty() {
+                self.snapshot.video_model.clone_from(&clip.model);
             }
-            Err(_) => self.speak("upload"),
-        };
+            self.start_clip(clip.prompt, cx);
+        }
     }
 
-    fn upload_character_voice(&mut self, bible_id: &str, path: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        self.notice =
-            upload_voice(&store, bible_id, std::path::Path::new(path.trim()))
-                .err()
-                .map_or_default(|message| self.speak(&message));
+    fn cancel_clip(&mut self) {
+        if let Some(clip) = &self.snapshot.clip {
+            let token = self.token().unwrap_or_default();
+            let _ = ClipWorker::new(ClipStore::new(&self.video_root), token)
+                .cancel(&clip.id);
+            if let Ok(task) = ClipStore::new(&self.video_root).get(&clip.id) {
+                self.snapshot.clip = Some(clip_view(&task));
+            }
+        }
     }
 
-    fn browse_upload(&self, kind: BrowseKind, cx: &Context<'_, Self>) {
-        let prompt = self.labels().pick_file.to_string();
+    fn retake_following(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(workspace) = self.snapshot.workspace.clone() else {
+            return;
+        };
+        if workspace.planning {
+            self.notice = self.t("video.planning_locked");
+            return;
+        }
+        let token = self.token().unwrap_or_default();
+        let service = self.vimax();
+        let runtime = self.runtime.clone();
+        self.job_cancel
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let cancel = self.job_cancel.clone();
+        self.start_job_poll(cx);
+        self.spawn_job(
+            cx,
+            "vimax-retake-follow",
+            move || {
+                run_blocking(runtime, move || {
+                    let record = service
+                        .get_session(&workspace.id)
+                        .map_err(|error| error.to_string())?;
+                    let backends = FlowyBackends::new(
+                        token,
+                        record.session_id.clone(),
+                        record.llm_model,
+                        record.image_model,
+                        record.video_model,
+                        record.aspect_ratio,
+                        record.resolution,
+                    )
+                    .with_cancel(cancel);
+                    let pipeline = PipelineBackends {
+                        chat: &backends,
+                        image: &backends,
+                        video: &backends,
+                    };
+                    service
+                        .retake_following(
+                            &workspace.id,
+                            workspace.selected_shot,
+                            &pipeline,
+                        )
+                        .map(|_| workspace.id)
+                        .map_err(|error| error.to_string())
+                })
+            },
+            |_| Err("retake following failed".into()),
+            |this, result, cx| {
+                match result {
+                    Ok(id) => this.open_session(&id, cx),
+                    Err(error) => this.notice = this.classify_error(&error),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn insert_mention(
+        &mut self,
+        desk: Entity<VideoDesk>,
+        index: u32,
+        shot: bool,
+        cx: &Context<'_, Self>,
+    ) {
+        let token = format!("@图片{} ", index.saturating_add(1));
+        if shot {
+            if self
+                .snapshot
+                .workspace
+                .as_ref()
+                .is_some_and(|workspace| workspace.planning)
+            {
+                self.notice = self.t("video.planning_locked");
+                return;
+            }
+            let prompt =
+                replace_mention_query(&desk.read(cx).prompt_text(cx), &token);
+            self.patch_prompt(&prompt);
+            let selected = self
+                .snapshot
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.selected_shot);
+            if let Some(selected) = selected
+                && let Some(workspace) = &mut self.snapshot.workspace
+                && let Some(card) =
+                    workspace.shots.iter_mut().find(|item| item.idx == selected)
+            {
+                card.prompt = prompt;
+            }
+            self.snapshot.prompt_epoch =
+                self.snapshot.prompt_epoch.saturating_add(1);
+            return;
+        }
+        let draft =
+            replace_mention_query(&desk.read(cx).draft_text(cx), &token);
+        self.snapshot.draft = draft;
+        self.snapshot.mention_open = false;
+        self.snapshot.draft_epoch = self.snapshot.draft_epoch.saturating_add(1);
+        self.save_draft();
+    }
+
+    fn open_url(url: &str) {
+        let trimmed = url.trim();
+        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            let _ = open::that(trimmed);
+        }
+    }
+
+    fn open_clip_folder(&self) {
+        if let Some(clip) = &self.snapshot.clip
+            && !clip.media.is_empty()
+        {
+            let path = Path::new(&clip.media);
+            let target = path.parent().unwrap_or(path);
+            let _ = open::that(target);
+            return;
+        }
+        if let Some(workspace) = &self.snapshot.workspace {
+            let path = Path::new(&workspace.film);
+            let target = path.parent().unwrap_or(path);
+            let _ = open::that(target);
+        }
+    }
+
+    fn export_current(&self, cx: &Context<'_, Self>) {
+        if let Some(workspace) = self.snapshot.workspace.clone() {
+            if workspace.planning
+                || workspace.status == "planning"
+                || workspace.status == "rendering"
+            {
+                return;
+            }
+            let suggested = format!("{}.nomivimax", workspace.id);
+            let dir = self.video_root.join("exports");
+            let _ = flowy_core::fs::create_dir_all(&dir);
+            let selected = cx.prompt_for_new_path(&dir, Some(&suggested));
+            let video_root = self.video_root.clone();
+            let session_id = workspace.id;
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(dest))) = selected.await else {
+                    return;
+                };
+                let store = flowy_vimax::SessionStore::new(&video_root);
+                let result =
+                    flowy_vimax::export_session(&store, &session_id, &dest);
+                let _ = this.update(cx, |desk, cx| {
+                    if let Err(error) = result {
+                        desk.notice = error.to_string();
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        self.open_clip_folder();
+    }
+
+    fn rename(&mut self, title: &str) {
+        let Some(id) = self
+            .snapshot
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.id.clone())
+        else {
+            return;
+        };
+        let _ = self.vimax().rename(&id, title);
+        if let Some(workspace) = &mut self.snapshot.workspace {
+            workspace.title = title.chars().take(80).collect();
+        }
+    }
+
+    fn import_archive(&self, cx: &Context<'_, Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(prompt.into()),
+            prompt: Some(self.t("video.import").into()),
         });
+        let video_root = self.video_root.clone();
         cx.spawn(async move |this, cx| {
-            let result = picked.await;
-            let path = match result {
-                Ok(Ok(Some(paths))) => paths
-                    .into_iter()
-                    .next()
-                    .map(|path| path.to_string_lossy().into_owned()),
-                _ => None,
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
             };
-            let Some(path) = path else {
+            let Some(path) = paths.into_iter().next() else {
                 return;
             };
             let _ = this.update(cx, |desk, cx| {
-                match kind {
-                    BrowseKind::Image(id) => desk.upload(&id, &path),
-                    BrowseKind::Styling(payload) => {
-                        desk.upload_styling(&payload, &path);
-                    }
-                    BrowseKind::Voice(id) => {
-                        desk.upload_character_voice(&id, &path);
-                    }
+                if flowy_vimax::refuse_if_canvas(&path).is_err() {
+                    desk.notice = desk.t("video.canvas_unsupported");
+                    cx.notify();
+                    return;
                 }
-                desk.dirty = true;
+                let store = flowy_vimax::SessionStore::new(&video_root);
+                match flowy_vimax::import_archive(&store, &path) {
+                    Ok(record) => desk.open_session(&record.session_id, cx),
+                    Err(error) => desk.notice = error.to_string(),
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn remove_voice(&self, bible_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = store.clear_voice(bible_id);
+    fn pick_reference(&self, cx: &Context<'_, Self>, bind_shot: bool) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(self.t("video.import").into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let _ = this.update(cx, |desk, cx| {
+                let stored: Vec<String> = paths
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect();
+                if bind_shot {
+                    if desk
+                        .snapshot
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.planning)
+                    {
+                        desk.notice = desk.t("video.planning_locked");
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(workspace) = &desk.snapshot.workspace {
+                        for path in &stored {
+                            let _ = desk.vimax().add_shot_ref(
+                                &workspace.id,
+                                workspace.selected_shot,
+                                path,
+                            );
+                        }
+                        let id = workspace.id.clone();
+                        desk.open_session(&id, cx);
+                    }
+                } else {
+                    for path in stored {
+                        if desk.snapshot.references.len() >= 8 {
+                            desk.notice = desk.t("video.refs_capped");
+                            break;
+                        }
+                        if !usable_upload(&path) {
+                            desk.notice = desk.t("video.refs_invalid");
+                            continue;
+                        }
+                        if is_document(&path) {
+                            if flowy_core::fs::metadata(&path)
+                                .is_ok_and(|meta| meta.len() > 5 * 1024 * 1024)
+                            {
+                                desk.notice = desk.t("video.refs_invalid");
+                                continue;
+                            }
+                            if let Ok(text) =
+                                flowy_core::fs::read_to_string(&path)
+                            {
+                                desk.snapshot.draft = text;
+                                desk.snapshot.document_name = Path::new(&path)
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("document")
+                                    .to_string();
+                                desk.snapshot.draft_epoch =
+                                    desk.snapshot.draft_epoch.saturating_add(1);
+                                if desk.snapshot.workflow == DramaWorkflow::Idea
+                                {
+                                    desk.snapshot.workflow =
+                                        DramaWorkflow::Script;
+                                }
+                            }
+                            continue;
+                        }
+                        if !desk
+                            .snapshot
+                            .references
+                            .iter()
+                            .any(|item| item == &path)
+                        {
+                            desk.snapshot.references.push(path);
+                        }
+                    }
+                    desk.save_draft();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn add_character_styling(
-        &mut self,
-        bible_id: &str,
-        name: &str,
-        notes: &str,
-    ) {
-        let Some(open) = self.current_opus() else {
+    fn unbind_shot_ref(&self, path: &str) {
+        let Some(workspace) = &self.snapshot.workspace else {
             return;
         };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        self.notice = add_styling(&store, bible_id, name, notes)
-            .err()
-            .map_or_default(|message| self.speak(&message));
+        let id = workspace.id.clone();
+        let _ =
+            self.vimax()
+                .remove_shot_ref(&id, workspace.selected_shot, path);
     }
 
-    fn delete_character_styling(&self, styling_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = store.delete_styling(styling_id);
+    fn labels(&self) -> VideoLabels {
+        VideoLabels {
+            title: self.t("video.title").into(),
+            mode_clip: self.t("video.mode.clip").into(),
+            mode_drama: self.t("video.mode.drama").into(),
+            send_storyboard: self.t("video.send.storyboard").into(),
+            send_clip: self.t("video.send.clip").into(),
+            tab_tv: self.t("video.tab.tv").into(),
+            tab_recent: self.t("video.tab.recent").into(),
+            workflow_idea: self.t("video.workflow.idea").into(),
+            workflow_script: self.t("video.workflow.script").into(),
+            workflow_novel: self.t("video.workflow.novel").into(),
+            placeholder_idea: self.t("video.placeholder.idea").into(),
+            placeholder_script: self.t("video.placeholder.script").into(),
+            placeholder_novel: self.t("video.placeholder.novel").into(),
+            placeholder_clip: self.t("video.placeholder.clip").into(),
+            recent_empty: self.t("video.recent.empty").into(),
+            import: self.t("video.import").into(),
+            plan: self.t("video.plan").into(),
+            render: self.t("video.render").into(),
+            continue_run: self.t("video.continue").into(),
+            cancel: self.t("video.cancel").into(),
+            approve: self.t("video.approve").into(),
+            continuous: self.t("video.continuous").into(),
+            pause: self.t("video.pause").into(),
+            publish: self.t("video.publish").into(),
+            remix: self.t("video.remix").into(),
+            like: self.t("video.like").into(),
+            back: self.t("video.back").into(),
+            regenerate: self.t("video.regenerate").into(),
+            open_folder: self.t("video.open_folder").into(),
+            ffmpeg_missing: self.t("video.ffmpeg_missing").into(),
+            login_required: self.t("video.login_required").into(),
+            credits: self.t("video.credits").into(),
+            canvas_unsupported: self.t("video.canvas_unsupported").into(),
+            play: self.t("video.play").into(),
+            pause_play: self.t("video.pause_play").into(),
+            channel_all: self.t("video.channel.all").into(),
+            channel_mine: self.t("video.channel.mine").into(),
+            channel_campaign: self.t("video.channel.campaign").into(),
+            channel_idea: self.t("video.channel.idea").into(),
+            channel_script: self.t("video.workflow.script").into(),
+            channel_novel: self.t("video.workflow.novel").into(),
+            refresh: self.t("video.refresh").into(),
+            mute: self.t("video.mute").into(),
+            volume: self.t("video.volume").into(),
+            seek: self.t("video.seek").into(),
+            fullscreen: self.t("video.fullscreen").into(),
+            resolution: self.t("video.resolution").into(),
+            delete: self.t("video.delete").into(),
+            rail: self.t("video.rail").into(),
+            export: self.t("video.export").into(),
+            look: self.t("video.look").into(),
+            aspect: self.t("video.aspect").into(),
+            duration: self.t("video.duration").into(),
+            silent: self.t("video.silent").into(),
+            model_llm: self.t("video.models.llm").into(),
+            model_image: self.t("video.models.image").into(),
+            model_video: self.t("video.models.video").into(),
+            auto: self.t("video.auto").into(),
+            skill: self.t("video.skill").into(),
+            prefs: self.t("video.prefs").into(),
+            retake: self.t("video.shot.retake").into(),
+            bind_ref: self.t("video.shot.bind").into(),
+            unbind_ref: self.t("video.shot.unbind").into(),
+            render_review: self.t("video.render.review").into(),
+            render_continuous: self.t("video.render.continuous").into(),
+            campaign_submit: self.t("video.campaign.submit").into(),
+            campaign_countdown: self.t("video.campaign.countdown").into(),
+            campaign_winners: self.t("video.campaign.winners").into(),
+            campaign_entries: self.t("video.campaign.entries").into(),
+            tv_prev: self.t("video.tv.prev").into(),
+            tv_next: self.t("video.tv.next").into(),
+            clip_queued: self.t("video.clip.queued").into(),
+            clip_running: self.t("video.clip.running").into(),
+            clip_failed: self.t("video.clip.failed").into(),
+            clip_succeeded: self.t("video.clip.succeeded").into(),
+            rename: self.t("video.rename").into(),
+            save_prompt: self.t("video.shot.save").into(),
+            retake_following: self.t("video.shot.retake_following").into(),
+            mention: self.t("video.mention").into(),
+            planning_locked: self.t("video.planning_locked").into(),
+            hero_drama: self.t("video.hero.drama").into(),
+            hero_clip: self.t("video.hero.clip").into(),
+            hint_drama: self.t("video.hint.drama").into(),
+            hint_clip: self.t("video.hint.clip").into(),
+            look_cinematic: self.t("video.look.cinematic").into(),
+            look_anime: self.t("video.look.anime").into(),
+            tv_empty: self.t("video.tv.empty").into(),
+            liked: self.t("video.liked").into(),
+            search: self.t("video.search").into(),
+            load_more: self.t("video.load_more").into(),
+            sort_latest: self.t("video.sort.latest").into(),
+            sort_hot: self.t("video.sort.hot").into(),
+            campaign_live: self.t("video.campaign.live").into(),
+            campaign_ended: self.t("video.campaign.ended").into(),
+            copy: self.t("video.copy").into(),
+            films: self.t("video.films").into(),
+            remove: self.t("video.remove").into(),
+            aspect_pick: self.t("video.aspect.pick").into(),
+            model_quality: self.t("video.models.quality").into(),
+            skill_search: self.t("video.skill.search").into(),
+            look_search: self.t("video.look.search").into(),
+            confirm_delete: self.t("video.confirm_delete").into(),
+            mine_login: self.t("video.mine.login").into(),
+            fps: self.t("video.fps").into(),
+            brief: self.t("video.brief").into(),
+            save_brief: self.t("video.save_brief").into(),
+            model_missing: self.t("video.model_missing").into(),
+            featured: self.t("video.featured").into(),
+            document: self.t("video.document").into(),
+            skill_tab_all: self.t("video.skill.tab.all").into(),
+            skill_tab_hub: self.t("video.skill.tab.hub").into(),
+            skill_tab_mine: self.t("video.skill.tab.mine").into(),
+            skill_default: self.t("video.skill.default").into(),
+            skill_selected: self.t("video.skill.selected").into(),
+            skill_login: self.t("video.skill.login").into(),
+            skill_hub_empty: self.t("video.skill.hub_empty").into(),
+            skill_install: self.t("video.skill.install").into(),
+            skill_like: self.t("video.skill.like").into(),
+            skill_unlike: self.t("video.skill.unlike").into(),
+            skill_unpublish: self.t("video.skill.unpublish").into(),
+            skill_create: self.t("video.skill.create").into(),
+            skill_import: self.t("video.skill.import").into(),
+            skill_mine_empty: self.t("video.skill.mine_empty").into(),
+            skill_empty: self.t("video.skill.empty").into(),
+            look_all: self.t("video.look.all").into(),
+            look_live: self.t("video.look.live").into(),
+            look_genre: self.t("video.look.genre").into(),
+            look_anim: self.t("video.look.anim").into(),
+            look_illust: self.t("video.look.illust").into(),
+            look_craft: self.t("video.look.craft").into(),
+            look_none: self.t("video.look.none").into(),
+            look_custom: self.t("video.look.custom").into(),
+            status_planning: self.t("video.status.planning").into(),
+            status_rendering: self.t("video.status.rendering").into(),
+            status_review: self.t("video.status.review").into(),
+            status_succeeded: self.t("video.status.succeeded").into(),
+            status_failed: self.t("video.status.failed").into(),
+            status_interrupted: self.t("video.status.interrupted").into(),
+            status_cancelled: self.t("video.status.cancelled").into(),
+            status_queued: self.t("video.status.queued").into(),
+            status_running: self.t("video.status.running").into(),
+            status_idle: self.t("video.status.idle").into(),
+            stage_storyboard: self.t("video.stage.storyboard").into(),
+            stage_rendering: self.t("video.stage.rendering").into(),
+            stage_film: self.t("video.stage.film").into(),
+            stage_review: self.t("video.stage.review").into(),
+            stage_idea: self.t("video.stage.idea").into(),
+            recent_search: self.t("video.recent.search").into(),
+            credits_estimate: self.t("video.credits.estimate").into(),
+            skill_publish: self.t("video.skill.publish").into(),
+            model_unset: self.t("video.models.unset").into(),
+        }
     }
 
-    fn pick_shot_styling(&self, payload: &str) {
-        let mut parts = payload.splitn(3, '|');
-        let (Some(segment_id), Some(bible_id), Some(styling_id)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            return;
-        };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let pick = if styling_id.is_empty() {
-            None
+    fn relocalize_notice(&mut self) {
+        self.notice = self.localized_notice();
+    }
+
+    fn localized_notice(&self) -> String {
+        if self.notice.starts_with("video.") {
+            self.t(&self.notice)
         } else {
-            Some(styling_id)
-        };
-        let _ = store.set_shot_styling(segment_id, bible_id, pick);
+            self.notice.clone()
+        }
     }
 
-    fn create_asset(&mut self, kind: &str, name: &str) {
-        let Some(open) = self.current_opus() else {
+    fn load_draft(&mut self) {
+        let path = self.video_root.join("draft.json");
+        let Ok(text) = flowy_core::fs::read_to_string(&path) else {
             return;
         };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             return;
         };
-        self.notice = add_asset(&store, kind, name)
-            .err()
-            .map_or_default(|message| self.speak(&message));
+        if let Some(draft) = value.get("draft").and_then(|item| item.as_str()) {
+            self.snapshot.draft = draft.to_string();
+        }
+        if let Some(look) = value.get("look").and_then(|item| item.as_str()) {
+            self.snapshot.look = look_prompt(look);
+        }
+        if let Some(aspect) = value.get("aspect").and_then(|item| item.as_str())
+        {
+            self.snapshot.aspect = aspect.to_string();
+        }
+        if let Some(resolution) =
+            value.get("resolution").and_then(|item| item.as_str())
+        {
+            self.snapshot.resolution = resolution.to_string();
+        }
+        if let Some(duration) =
+            value.get("duration").and_then(serde_json::Value::as_u64)
+        {
+            self.snapshot.duration = u32::try_from(duration).unwrap_or(8);
+        }
+        if let Some(fps) = value.get("fps").and_then(serde_json::Value::as_u64)
+        {
+            self.snapshot.fps = u32::try_from(fps).unwrap_or(24);
+        }
+        if let Some(mode) = value.get("mode").and_then(|item| item.as_str()) {
+            self.snapshot.mode = if mode.eq_ignore_ascii_case("clip") {
+                VideoMode::Clip
+            } else {
+                VideoMode::Drama
+            };
+        }
+        if let Some(workflow) =
+            value.get("workflow").and_then(|item| item.as_str())
+        {
+            self.snapshot.workflow = match workflow {
+                "script" => DramaWorkflow::Script,
+                "novel" => DramaWorkflow::Novel,
+                _ => DramaWorkflow::Idea,
+            };
+        }
+        if let Some(model) =
+            value.get("llm_model").and_then(|item| item.as_str())
+        {
+            self.snapshot.llm_model = model.to_string();
+        }
+        if let Some(model) =
+            value.get("image_model").and_then(|item| item.as_str())
+        {
+            self.snapshot.image_model = model.to_string();
+        }
+        if let Some(model) =
+            value.get("video_model").and_then(|item| item.as_str())
+        {
+            self.snapshot.video_model = model.to_string();
+        }
+        if let Some(skill) = value.get("skill").and_then(|item| item.as_str()) {
+            self.snapshot.skill = skill.to_string();
+        }
+        if let Some(ids) =
+            value.get("skill_ids").and_then(|item| item.as_array())
+        {
+            self.snapshot.skill_ids = ids
+                .iter()
+                .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                .collect();
+        } else if !self.snapshot.skill.trim().is_empty() {
+            self.snapshot.skill_ids = vec![self.snapshot.skill.clone()];
+        }
+        if let Some(auto) =
+            value.get("auto_plan").and_then(serde_json::Value::as_bool)
+        {
+            self.snapshot.auto_plan = auto;
+        }
+        if let Some(kind) =
+            value.get("media_kind").and_then(|item| item.as_str())
+        {
+            self.snapshot.media_kind = kind.to_string();
+        }
+        if let Some(mode) =
+            value.get("render_mode").and_then(|item| item.as_str())
+        {
+            self.snapshot.render_mode = mode.to_string();
+        }
+        if let Some(refs) =
+            value.get("references").and_then(|item| item.as_array())
+        {
+            self.snapshot.references = refs
+                .iter()
+                .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                .take(8)
+                .collect();
+        }
+        self.snapshot.draft_epoch = self.snapshot.draft_epoch.saturating_add(1);
     }
 
-    fn remove_asset(&self, bible_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = store.delete_bible(bible_id);
+    fn save_draft(&self) {
+        let body = serde_json::json!({
+            "draft": self.snapshot.draft,
+            "look": self.snapshot.look,
+            "aspect": self.snapshot.aspect,
+            "resolution": self.snapshot.resolution,
+            "duration": self.snapshot.duration,
+            "mode": format!("{:?}", self.snapshot.mode),
+            "workflow": match self.snapshot.workflow {
+                DramaWorkflow::Script => "script",
+                DramaWorkflow::Novel => "novel",
+                DramaWorkflow::Idea => "idea",
+            },
+            "llm_model": self.snapshot.llm_model,
+            "image_model": self.snapshot.image_model,
+            "video_model": self.snapshot.video_model,
+            "skill": self.snapshot.skill,
+            "skill_ids": self.snapshot.skill_ids,
+            "auto_plan": self.snapshot.auto_plan,
+            "media_kind": self.snapshot.media_kind,
+            "render_mode": self.snapshot.render_mode,
+            "references": self.snapshot.references,
+            "fps": self.snapshot.fps,
+        });
+        if let Ok(bytes) = serde_json::to_vec_pretty(&body) {
+            let _ = flowy_core::persistence::atomic_write(
+                &self.video_root.join("draft.json"),
+                &bytes,
+            );
+        }
     }
 
-    fn write_asset_notes(
-        &mut self,
-        bible_id: &str,
-        notes: &str,
-        look: &str,
-        styling_id: Option<&str>,
-    ) {
-        let Some(open) = self.current_opus() else {
+    fn resume_clips(&mut self, cx: &mut Context<'_, Self>) {
+        let Ok(tasks) = ClipStore::new(&self.video_root).list() else {
             return;
         };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
+        let Some(token) = self.token() else {
             return;
         };
-        let look = if styling_id.is_some() {
-            store
-                .assets()
-                .ok()
-                .and_then(|assets| {
-                    assets.into_iter().find(|asset| asset.bible_id == bible_id)
-                })
-                .and_then(|asset| {
-                    store.read_rel(&asset.file_rel).ok().map(|bytes| {
-                        flowy_production::bible_field(
-                            &String::from_utf8_lossy(&bytes),
-                            "妆造",
-                        )
-                    })
-                })
-                .unwrap_or_default()
+        for task in tasks {
+            if task.status == ClipStatus::Running && task.remote_id.is_some() {
+                let video_root = self.video_root.clone();
+                let task_id = task.id;
+                let token = token.clone();
+                let runtime = self.runtime.clone();
+                self.start_job_poll(cx);
+                self.spawn_job(
+                    cx,
+                    "clip-resume",
+                    move || {
+                        run_blocking(runtime, move || {
+                            ClipWorker::new(ClipStore::new(video_root), token)
+                                .run(&task_id)
+                        })
+                    },
+                    |_| Err("clip resume failed".into()),
+                    |this, result, cx| {
+                        if let Ok(task) = result
+                            && this.snapshot.place == VideoPlace::Clip
+                            && this
+                                .snapshot
+                                .clip
+                                .as_ref()
+                                .is_some_and(|clip| clip.id == task.id)
+                        {
+                            this.snapshot.clip = Some(clip_view(&task));
+                            if task.status == ClipStatus::Succeeded {
+                                this.open_player(&task.media_path, cx);
+                            }
+                        }
+                        this.refresh_local_lists();
+                        cx.notify();
+                    },
+                );
+            }
+        }
+    }
+
+    fn refresh_current(&mut self) {
+        if let Some(workspace) = &self.snapshot.workspace {
+            let id = workspace.id.clone();
+            // open_session needs cx for player; refresh_current is called from
+            // on_action which has cx. Keep a lightweight status reload here.
+            if let Ok(status) = self.vimax().status(&id)
+                && let Some(workspace) = &mut self.snapshot.workspace
+            {
+                workspace.status = status.status.as_str().into();
+                workspace.stage = status.stage;
+                workspace.message = status.message;
+                workspace.review_pending = status.pending_review.is_some();
+                workspace.planning =
+                    status.status == flowy_vimax::RunStatus::Planning;
+            }
+        } else if let Some(clip) = &self.snapshot.clip
+            && let Ok(task) = ClipStore::new(&self.video_root).get(&clip.id)
+        {
+            self.snapshot.clip = Some(clip_view(&task));
+        }
+        self.refresh_local_lists();
+    }
+
+    fn step_shot(&mut self, delta: i32) {
+        let Some(workspace) = &mut self.snapshot.workspace else {
+            return;
+        };
+        if workspace.shots.is_empty() {
+            return;
+        }
+        let current = workspace
+            .shots
+            .iter()
+            .position(|shot| shot.idx == workspace.selected_shot)
+            .unwrap_or(0);
+        let len = workspace.shots.len();
+        let next = if delta < 0 {
+            current.saturating_sub(1)
         } else {
-            look.to_string()
+            (current + 1).min(len - 1)
         };
-        self.notice = save_asset_notes(&store, bible_id, notes, &look)
-            .err()
-            .map_or_default(|message| self.speak(&message));
+        workspace.selected_shot = workspace.shots[next].idx;
     }
 
-    fn write_picture_prompt(&mut self, bible_id: &str, prompt: &str) {
-        let Some(open) = self.current_opus() else {
+    fn select_take(&self, take: &str) {
+        let Some(workspace) = &self.snapshot.workspace else {
             return;
         };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        self.notice = save_picture_prompt(&store, bible_id, prompt)
-            .err()
-            .map_or_default(|message| self.speak(&message));
+        let _ = self.vimax().select_take(
+            &workspace.id,
+            workspace.selected_shot,
+            take,
+        );
     }
 
-    fn write_styling_look(
-        &mut self,
-        bible_id: &str,
-        styling_id: Option<&str>,
-        look: &str,
-    ) {
-        let Some(open) = self.current_opus() else {
+    fn delete_tv(&mut self, id: i64, cx: &mut Context<'_, Self>) {
+        if self.token().is_none() {
+            self.notice = self.t("video.login_required");
             return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        self.notice = if let Some(styling_id) = styling_id {
-            save_styling_look(&store, bible_id, styling_id, look)
+        }
+        let token = self.token();
+        let runtime = self.runtime.clone();
+        self.spawn_job(
+            cx,
+            "tv-delete",
+            move || {
+                run_blocking(runtime, move || TvClient::new(token).delete(id))
+            },
+            |_| Err("delete failed".into()),
+            |this, result, cx| {
+                if let Err(error) = result {
+                    this.notice = this.classify_error(&error);
+                }
+                this.snapshot.tv_detail = None;
+                this.refresh_tv_bg(cx);
+                this.push_view(cx);
+            },
+        );
+    }
+
+    fn delete_clip(&mut self, id: &str) {
+        let _ = ClipStore::new(&self.video_root).delete(id);
+        self.refresh_local_lists();
+    }
+
+    fn classify_error(&self, error: &str) -> String {
+        let folded = error.to_ascii_lowercase();
+        if folded.contains("credit")
+            || error.contains("积分")
+            || folded.contains("quota")
+            || folded.contains("insufficient")
+        {
+            self.t("video.credits_insufficient")
+        } else if folded.contains("not signed")
+            || folded.contains("unauthor")
+            || folded.contains("login")
+            || folded.contains("notauthenticated")
+            || folded == "auth"
+            || folded.contains("\"auth\"")
+        {
+            self.t("video.login_required")
+        } else if folded.contains("ffmpeg") {
+            self.t("video.ffmpeg_missing")
+        } else if folded.contains("review")
+            || folded.contains("sensitive")
+            || folded.contains("rejected")
+        {
+            self.t("video.review_failed")
+        } else if error.trim().is_empty() {
+            self.t("video.clip_failed")
         } else {
-            let notes = store
-                .assets()
-                .ok()
-                .and_then(|assets| {
-                    assets.into_iter().find(|asset| asset.bible_id == bible_id)
-                })
-                .and_then(|asset| {
-                    store.read_rel(&asset.file_rel).ok().map(|bytes| {
-                        let markdown = String::from_utf8_lossy(&bytes);
-                        let appearance =
-                            flowy_production::bible_field(&markdown, "样貌");
-                        if appearance.is_empty() {
-                            flowy_production::visual_notes(&markdown)
+            error.to_string()
+        }
+    }
+
+    fn t(&self, key: &str) -> String {
+        self.i18n
+            .as_ref()
+            .map_or_else(|| key.to_string(), |i18n| i18n.t(key))
+    }
+}
+
+impl Drop for CreationDesk {
+    fn drop(&mut self) {
+        if !self.video_root.as_os_str().is_empty() {
+            let _ = self.vimax().interrupt_all();
+        }
+    }
+}
+
+fn clip_view(task: &ClipTask) -> ClipView {
+    ClipView {
+        id: task.id.clone(),
+        prompt: task.prompt.clone(),
+        status: format!("{:?}", task.status).to_lowercase(),
+        progress: task.progress,
+        media: task.media_path.clone(),
+        error: task.error.clone().unwrap_or_default(),
+        aspect: task.aspect_ratio.clone(),
+        duration: task.duration_secs,
+        references: task.reference_paths.clone(),
+        model: task.model.clone(),
+        resolution: task.resolution.clone(),
+        created_at: task.created_at,
+    }
+}
+
+fn replace_mention_query(text: &str, token: &str) -> String {
+    if let Some(at) = text.rfind('@') {
+        let after = &text[at + 1..];
+        if !after.chars().any(char::is_whitespace) {
+            let mut out = text[..at].to_string();
+            out.push_str(token);
+            return out;
+        }
+    }
+    let mut out = text.to_string();
+    if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+        out.push(' ');
+    }
+    out.push_str(token);
+    out
+}
+
+fn materialize_mentions(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("@图片") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + "@图片".len()..];
+        let digits: String =
+            after.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
+            out.push_str("@图片");
+            rest = after;
+        } else {
+            out.push_str("图片");
+            out.push_str(&digits);
+            rest = &after[digits.len()..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn compose_clip_prompt(user_prompt: &str, style_prompt: &str) -> String {
+    let look = style_prompt.trim();
+    let text = user_prompt.trim();
+    if look.is_empty() {
+        return text.to_string();
+    }
+    if text.is_empty() {
+        return look.to_string();
+    }
+    if text.contains(look) {
+        text.to_string()
+    } else {
+        format!("{look}\n\n{text}")
+    }
+}
+
+fn append_image_legend(prompt: &str, references: &[String]) -> String {
+    if references.is_empty() {
+        return prompt.to_string();
+    }
+    let names: Vec<String> = references
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            Path::new(path)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .filter(|name| !name.trim().is_empty())
+                .map_or_else(
+                    || format!("参考图{}", index + 1),
+                    ToOwned::to_owned,
+                )
+        })
+        .collect();
+    let plate_only = names
+        .iter()
+        .all(|name| name.starts_with("参考图") || name.starts_with("图片"));
+    if plate_only {
+        let labels = (1..=references.len())
+            .map(|index| format!("图片{index}"))
+            .collect::<Vec<_>>()
+            .join("、");
+        return format!(
+            "{prompt}\n\n图片对照：{labels} 是用户上传的角色外观参考（可含三视图或服饰变体）。请锁定剧本中已有角色的外观，不要把这些标签当成新角色名。"
+        );
+    }
+    let legend = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| format!("图片{} → {name}", index + 1))
+        .collect::<Vec<_>>()
+        .join("；");
+    format!("{prompt}\n\n图片对照：{legend}")
+}
+
+fn usable_upload(path: &str) -> bool {
+    let path = Path::new(path);
+    if !flowy_core::fs::is_file(path) {
+        return false;
+    }
+    if flowy_core::fs::metadata(path)
+        .is_ok_and(|meta| meta.len() > 25 * 1024 * 1024)
+    {
+        return false;
+    }
+    is_image_upload(path) || is_document_path(path)
+}
+
+fn is_document(path: &str) -> bool {
+    is_document_path(Path::new(path))
+}
+
+fn is_document_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "txt" | "md" | "markdown" | "json" | "csv" | "srt" | "vtt"
+            )
+        })
+}
+
+fn is_image_upload(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp"
+            )
+        })
+}
+
+fn retarget_mentions_after_remove(
+    text: &str,
+    removed_index: usize,
+    old_count: usize,
+) -> String {
+    let removed_n = removed_index + 1;
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("@图片") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + "@图片".len()..];
+        let digits: String =
+            after.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            if n == removed_n {
+                rest = &after[digits.len()..];
+                continue;
+            }
+            if n > removed_n && n <= old_count {
+                out.push_str("@图片");
+                out.push_str(&(n - 1).to_string());
+                rest = &after[digits.len()..];
+                continue;
+            }
+        }
+        out.push_str("@图片");
+        rest = after;
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clip_cover(media: &str) -> String {
+    if media.is_empty() {
+        return String::new();
+    }
+    let path = Path::new(media);
+    let jpg = path.with_extension("jpg");
+    if flowy_core::fs::is_file(&jpg) {
+        return jpg.to_string_lossy().into_owned();
+    }
+    media.to_string()
+}
+
+fn localize_media(video_root: &Path, url: &str, name: &str) -> String {
+    if url.trim().is_empty() {
+        return String::new();
+    }
+    if flowy_core::fs::is_file(Path::new(url)) {
+        return url.to_string();
+    }
+    let dest = video_root.join("tv-scratch").join(name);
+    if flowy_core::fs::is_file(&dest) {
+        return dest.to_string_lossy().into_owned();
+    }
+    if TvClient::new(None).download_preview(url, &dest).is_ok() {
+        dest.to_string_lossy().into_owned()
+    } else {
+        url.to_string()
+    }
+}
+
+fn request_aspect(aspect: &str) -> String {
+    if aspect.trim() == "smart" || aspect.trim().is_empty() {
+        "16:9".into()
+    } else {
+        aspect.to_string()
+    }
+}
+
+fn clamp_duration(model: &str, secs: u32) -> u32 {
+    let key = model
+        .to_ascii_lowercase()
+        .replace(['_', '.', ' ', '/'], "-");
+    let (min, max, default) = if key.contains("wan3") || key.contains("wan-3-0")
+    {
+        (2, 30, 5)
+    } else if key.contains("minimax") && key.contains("h3") {
+        (4, 15, 5)
+    } else if key.contains("seedance") {
+        (5, 15, 6)
+    } else {
+        (4, 15, 6)
+    };
+    if secs < min || secs > max {
+        default
+    } else {
+        secs
+    }
+}
+
+fn hub_skill_card(item: flowy_tv::CloudSkill) -> HubSkillCard {
+    HubSkillCard {
+        id: item.id,
+        name: item.name,
+        display_name: item.display_name,
+        description: item.description,
+        status: item.status,
+        liked: item.liked,
+        like_count: item.like_count,
+        install_count: item.install_count,
+    }
+}
+
+fn tv_card(item: flowy_tv::TvVideo) -> TvCard {
+    TvCard {
+        id: item.id,
+        title: item.title,
+        cover: item.cover_url,
+        workflow: item.workflow,
+        likes: item.like_count,
+        preview: item.preview_url.unwrap_or_default(),
+        liked: item.liked,
+        is_mine: item.is_mine,
+        author: item.author.name,
+        description: item.description.unwrap_or_default(),
+        status: item.status,
+    }
+}
+
+fn campaign_card(item: flowy_tv::CampaignItem) -> CampaignCard {
+    let poster = item.poster();
+    CampaignCard {
+        id: item.id,
+        title: item.title,
+        media_url: item.media_url,
+        poster,
+        start_at: item.start_at,
+        end_at: item.end_at,
+        show_in_list: item.show_in_list,
+        link_url: item.link_url.unwrap_or_default(),
+        media_type: item.media_type,
+    }
+}
+
+fn normalize_model_key(id: &str) -> String {
+    id.to_ascii_lowercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+fn filter_image_models(models: Vec<String>) -> Vec<String> {
+    let allowed = [
+        "doubaoseedream50flash",
+        "doubaoseedream50lite",
+        "doubaoseedream50pro",
+        "seedream50flash",
+        "seedream50lite",
+        "seedream50pro",
+    ];
+    let filtered = models
+        .iter()
+        .filter(|id| {
+            let key = normalize_model_key(id);
+            allowed.iter().any(|needle| key.contains(needle))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if filtered.is_empty() {
+        models
+    } else {
+        filtered
+    }
+}
+
+fn pick_default_video(models: &[String]) -> Option<String> {
+    if models.is_empty() {
+        return None;
+    }
+    let wan = models
+        .iter()
+        .filter(|id| {
+            let key = normalize_model_key(id);
+            key.contains("wan30") || key.contains("wan3")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    wan.iter()
+        .find(|id| !normalize_model_key(id).contains("prime"))
+        .cloned()
+        .or_else(|| wan.first().cloned())
+        .or_else(|| models.first().cloned())
+}
+
+fn pick_default_llm(models: &[String]) -> Option<String> {
+    models
+        .iter()
+        .find(|id| normalize_model_key(id).contains("deepseekv4pro"))
+        .cloned()
+        .or_else(|| models.first().cloned())
+}
+
+fn model_ids(
+    client: &flowy_auth::AuthClient,
+    token: &str,
+    category: u8,
+) -> Vec<String> {
+    client
+        .available_models_category(token, category)
+        .map_or_else(
+            |_| Vec::new(),
+            |models| {
+                models
+                    .cloud
+                    .into_iter()
+                    .map(|model| {
+                        if model.id.is_empty() {
+                            model.name
                         } else {
-                            appearance
+                            model.id
                         }
                     })
-                })
-                .unwrap_or_default();
-            save_asset_notes(&store, bible_id, &notes, look)
-        }
-        .err()
-        .map_or_default(|message| self.speak(&message));
-    }
-
-    fn voice_mention(&self, payload: &str) {
-        let Some((segment_id, name)) = payload.split_once('|') else {
-            return;
-        };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = insert_voice(&store, segment_id, name);
-    }
-
-    fn persist_shot(
-        &mut self,
-        desk: Entity<StudioDesk>,
-        segment_id: &str,
-        cx: &Context<'_, Self>,
-    ) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let Ok(segment) = store.segment(segment_id) else {
-            return;
-        };
-        let prompt = desk.read(cx).prompt_text(cx);
-        let duration = desk.read(cx).duration_text(cx);
-        let story = desk.read(cx).story_text(cx);
-        let mood = desk.read(cx).mood_text(cx);
-        let description = if story.trim().is_empty() {
-            segment.description.as_str()
-        } else {
-            story.as_str()
-        };
-        let atmosphere = if mood.trim().is_empty() {
-            segment.atmosphere.as_str()
-        } else {
-            mood.as_str()
-        };
-        self.notice = save_shot(
-            &store,
-            segment_id,
-            description,
-            atmosphere,
-            &prompt,
-            &duration,
-        )
-        .err()
-        .map_or_default(|message| self.speak(&message));
-    }
-
-    fn retry_failed(&mut self, cx: &Context<'_, Self>) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        if self.video_model.trim().is_empty() {
-            self.notice =
-                self.phrase("studio.no_video_model", "先选一个视频模型。");
-            return;
-        }
-        let aspect = self.chosen_aspect(
-            store
-                .project()
-                .ok()
-                .flatten()
-                .map(|project| project.aspect_ratio),
-        );
-        self.notice = match retry_failed_videos(
-            &store,
-            &open.episode_id,
-            &self.video_model,
-            &aspect,
-            &self.video_resolution,
-        ) {
-            Ok(count) => {
-                self.kick_pump(cx);
-                Self::counted(count, &self.labels().batch_done)
-            }
-            Err(message) => self.speak(&message),
-        };
-    }
-
-    fn store_snapshot(&mut self, kind: &str) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let payload = if kind == "storyboards" {
-            board_payload(&store, &open.episode_id)
-        } else {
-            read_script(std::path::Path::new(&open.folder), &open.script_rel)
-        };
-        self.notice = keep_snapshot(&store, &open.episode_id, kind, &payload)
-            .err()
-            .map_or_default(|message| self.speak(&message));
-    }
-
-    fn restore_episode_snapshot(&mut self, snapshot_id: &str) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        match restore_snapshot(
-            &store,
-            std::path::Path::new(&open.folder),
-            &open.episode_id,
-            &open.script_rel,
-            snapshot_id,
-        ) {
-            Ok(reload) => {
-                if reload {
-                    self.script_generation =
-                        self.script_generation.saturating_add(1);
-                }
-                self.notice.clear();
-            }
-            Err(message) => self.notice = self.speak(&message),
-        }
-    }
-
-    fn export_sidecar(
-        &mut self,
-        desk: Entity<StudioDesk>,
-        kind: &str,
-        cx: &Context<'_, Self>,
-    ) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let selected = desk.read(cx).export_ids();
-        match write_sidecars(&store, &open.episode_id, &selected, kind) {
-            Ok(rel) => {
-                self.open_external(&rel);
-                self.notice.clear();
-            }
-            Err(message) => self.notice = self.speak(&message),
-        }
-    }
-
-    fn mark_complete(&mut self) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let done = store
-            .project()
-            .ok()
-            .flatten()
-            .is_some_and(|project| project.status == "completed");
-        let next = if done { "active" } else { "completed" };
-        let _ = store.set_episode_status(&open.episode_id, next);
-        let _ = set_status(&store, next);
-        self.notice = if done {
-            self.labels().status_active.to_string()
-        } else {
-            self.labels().status_completed.to_string()
-        };
-    }
-
-    fn remove_take(&self, take_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = store.delete_take(take_id);
-    }
-
-    fn remove_film(&self, film_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = store.delete_film(film_id);
-    }
-
-    fn mention(&self, payload: &str) {
-        let Some((segment_id, name)) = payload.split_once('|') else {
-            return;
-        };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = insert_mention(&store, segment_id, name);
-    }
-
-    fn toggle_shot_bind(&self, payload: &str) {
-        let Some((segment_id, bible_id)) = payload.split_once('|') else {
-            return;
-        };
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = toggle_bind(&store, segment_id, bible_id);
-    }
-
-    fn sync_shot_mentions(&self, segment_id: &str) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = sync_mentions(&store, segment_id);
-    }
-
-    fn retry_shot(&mut self, id: &str, cx: &Context<'_, Self>) {
-        let Some(open) = self.current_script() else {
-            self.notice = self.labels().no_script.to_string();
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice = self.labels().fault_store.to_string();
-            return;
-        };
-        if self.video_model.trim().is_empty() {
-            self.notice =
-                self.phrase("studio.no_video_model", "先选一个视频模型。");
-            return;
-        }
-        let model = self.video_model.as_str();
-        let aspect = self.chosen_aspect(
-            store
-                .project()
-                .ok()
-                .flatten()
-                .map(|project| project.aspect_ratio),
-        );
-        self.notice = match retry_shot_video(
-            &store,
-            &open.episode_id,
-            id,
-            model,
-            &aspect,
-            &self.video_resolution,
-        ) {
-            Ok(()) => {
-                self.kick_pump(cx);
-                self.phrase("studio.queued_shot", "这一镜已排队。")
-            }
-            Err(message) => self.speak(&message),
-        };
-    }
-
-    fn generate_video(&mut self, id: &str, cx: &Context<'_, Self>) {
-        let Some(open) = self.current_script() else {
-            self.notice = self.labels().no_script.to_string();
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice = self.labels().fault_store.to_string();
-            return;
-        };
-        if self.video_model.trim().is_empty() {
-            self.notice =
-                self.phrase("studio.no_video_model", "先选一个视频模型。");
-            return;
-        }
-        let model = self.video_model.as_str();
-        let aspect = self.chosen_aspect(
-            store
-                .project()
-                .ok()
-                .flatten()
-                .map(|project| project.aspect_ratio),
-        );
-        self.notice = match enqueue_video(
-            &store,
-            &open.episode_id,
-            id,
-            model,
-            &aspect,
-            &self.video_resolution,
-            false,
-        ) {
-            Ok(()) => {
-                self.kick_pump(cx);
-                self.phrase("studio.queued_shot", "这一镜已排队。")
-            }
-            Err(message) => self.speak(&message),
-        };
-    }
-
-    fn batch(&mut self, cx: &Context<'_, Self>) {
-        let Some(open) = self.current_script() else {
-            self.notice = self.labels().no_script.to_string();
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice = self.labels().fault_store.to_string();
-            return;
-        };
-        if self.video_model.trim().is_empty() {
-            self.notice =
-                self.phrase("studio.no_video_model", "先选一个视频模型。");
-            return;
-        }
-        let model = self.video_model.as_str();
-        let aspect = self.chosen_aspect(
-            store
-                .project()
-                .ok()
-                .flatten()
-                .map(|project| project.aspect_ratio),
-        );
-        let queued = self.labels().batch_done.to_string();
-        let selected = self
-            .view
-            .as_ref()
-            .map_or_default(|desk| desk.read(cx).batch_ids());
-        self.notice = match enqueue_batch(
-            &store,
-            &open.episode_id,
-            model,
-            &aspect,
-            &self.video_resolution,
-            &selected,
-        ) {
-            Ok(count) => {
-                self.kick_pump(cx);
-                Self::counted(count, &queued)
-            }
-            Err(message) => self.speak(&message),
-        };
-    }
-
-    fn adopt(&self, take_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = store.adopt_take(take_id);
-    }
-
-    fn recover(&mut self, task_id: &str, cx: &Context<'_, Self>) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        self.notice = recover_task(&store, task_id)
-            .err()
-            .map_or_default(|message| self.speak(&message));
-        if self.notice.is_empty() {
-            self.kick_pump(cx);
-        }
-    }
-
-    fn cancel_task(&self, task_id: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        cancel(
-            &self.catalog,
-            std::path::Path::new(&open.folder),
-            &open.opus_id,
-            task_id,
-        );
-    }
-
-    fn force_new(&mut self, task_id: &str, cx: &Context<'_, Self>) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            self.notice = self.labels().fault_store.to_string();
-            return;
-        };
-        let video = store.task(task_id).is_ok_and(|task| task.kind == "video");
-        if video && self.video_model.trim().is_empty() {
-            self.notice =
-                self.phrase("studio.no_video_model", "先选一个视频模型。");
-            return;
-        }
-        let aspect = self.chosen_aspect(
-            store
-                .project()
-                .ok()
-                .flatten()
-                .map(|project| project.aspect_ratio),
-        );
-        self.notice = match force_task(
-            &store,
-            task_id,
-            self.video_model.as_str(),
-            &aspect,
-            &self.video_resolution,
-        ) {
-            Ok(()) => {
-                self.kick_pump(cx);
-                if video {
-                    self.phrase("studio.queued_shot", "这一镜已排队。")
-                } else {
-                    self.labels().batch_done.to_string()
-                }
-            }
-            Err(message) => self.speak(&message),
-        };
-    }
-
-    fn play(
-        &self,
-        rel: &str,
-        desk: Entity<StudioDesk>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if is_video_rel(rel) {
-            self.play_video(rel, desk, cx);
-            return;
-        }
-        self.open_external(rel);
-    }
-
-    fn open_external(&self, rel: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        if let Some(path) = playable(std::path::Path::new(&open.folder), rel) {
-            let _ = open::that(path);
-        }
-    }
-
-    fn play_video(
-        &self,
-        rel: &str,
-        desk: Entity<StudioDesk>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Some(path) = playable(std::path::Path::new(&open.folder), rel)
-        else {
-            desk.update(cx, |view, cx| {
-                view.open_player(rel.to_string(), cx);
-                view.fail_player(rel, cx);
-            });
-            return;
-        };
-        let rel = rel.to_string();
-        desk.update(cx, |view, cx| {
-            view.open_player(rel.clone(), cx);
-        });
-        let ffmpeg = pump::ffmpeg_binary(&self.catalog);
-        if ffmpeg.is_none() {
-            desk.update(cx, |view, cx| {
-                view.fail_player(&rel, cx);
-            });
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let clips = cx
-                .background_executor()
-                .spawn({
-                    let path = path.clone();
-                    async move {
-                        let Some(binary) = ffmpeg else {
-                            return Vec::new();
-                        };
-                        flowy_media_jobs::preview_frames(&binary, &path)
-                            .unwrap_or_default()
-                    }
-                })
-                .await;
-            let played = !clips.is_empty();
-            desk.update(cx, |view, cx| {
-                if clips.is_empty() {
-                    view.fail_player(&rel, cx);
-                } else {
-                    view.set_player_clips(&rel, clips, cx);
-                }
-            });
-            if played {
-                let _ = this.update(cx, |desk, cx| {
-                    desk.kick_pump(cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn export_film(
-        &mut self,
-        desk: Entity<StudioDesk>,
-        cx: &Context<'_, Self>,
-    ) {
-        let Some(open) = self.current_script() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        if missing_ffmpeg(&self.catalog) {
-            self.notice = self.labels().missing_ffmpeg.to_string();
-        }
-        let selected = desk.read(cx).export_ids();
-        match queue_film(&store, &open.episode_id, self.burn, &selected) {
-            Ok(()) => self.kick_pump(cx),
-            Err(message) => self.notice = self.speak(&message),
-        }
-    }
-
-    fn status(&self, status: &str) {
-        let Some(open) = self.current_opus() else {
-            return;
-        };
-        let Ok(store) = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
-        ) else {
-            return;
-        };
-        let _ = set_status(&store, status);
-    }
-
-    fn refresh_account(&self, cx: &Context<'_, Self>) {
-        let catalog = self.catalog.clone();
-        cx.spawn(async move |this, cx| {
-            let account = cx
-                .background_executor()
-                .spawn(async move { account_snapshot(&catalog) })
-                .await;
-            let _ = this.update(cx, |desk, cx| {
-                desk.signed_in = account.signed_in;
-                desk.balance = account.balance;
-                if account.image_ready || account.video_ready {
-                    desk.media_tier = account.media_tier;
-                }
-                if !account.signed_in || account.image_ready {
-                    desk.image_choices.clone_from(&account.image);
-                }
-                if !account.signed_in || account.video_ready {
-                    desk.video_choices.clone_from(&account.video);
-                }
-                desk.apply_media_access();
-                desk.image_model = pump::resolve_model(
-                    &desk.image_model,
-                    &desk.image_choices,
-                    false,
-                );
-                desk.video_model = pump::resolve_model(
-                    &desk.video_model,
-                    &desk.video_choices,
-                    true,
-                );
-                desk.dirty = true;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn snapshot(&self, entries: &[OpusLibraryEntry]) -> StudioSnapshot {
-        let mut snapshot = StudioSnapshot {
-            place: self.place,
-            step: self.step,
-            library: self.library,
-            burn: self.burn,
-            opus_id: self.opus_id.clone().unwrap_or_default().into(),
-            title: self
-                .opus_id
-                .as_deref()
-                .and_then(|id| find_opus(&self.catalog, id))
-                .map_or_else(String::new, |open| open.title)
-                .into(),
-            episode_title: gpui::SharedString::default(),
-            busy: self.busy,
-            aspect: self.aspect.clone().into(),
-            automatic: self.automatic,
-            smart_aspect: self.smart_aspect,
-            media_kind: self.media_kind.clone().into(),
-            image_size: flowy_media_gateway::image_size_token(&self.image_size)
-                .into(),
-            video_resolution: flowy_media_gateway::fit_resolution(
-                &self.video_model,
-                &self.video_resolution,
-            )
-            .into(),
-            video_resolutions: flowy_media_gateway::resolution_choices(
-                &self.video_model,
-            )
-            .iter()
-            .map(|choice| (*choice).into())
-            .collect(),
-            style: self.style.clone().into(),
-            status: "draft".into(),
-            notice: self.notice.clone().into(),
-            script: String::new(),
-            raw_script: String::new(),
-            script_generation: self.script_generation,
-            script_snapshots: Vec::new(),
-            board_snapshots: Vec::new(),
-            projects: project_cards(entries, &self.catalog),
-            episodes: Vec::new(),
-            assets: Vec::new(),
-            segments: Vec::new(),
-            films: Vec::new(),
-            tasks: Vec::new(),
-            account: flowy_create::AccountStrip {
-                balance: self.balance,
-                image_model: self.image_model.clone().into(),
-                video_model: self.video_model.clone().into(),
-                text_model: self.text_tier.clone().into(),
-                image_choices: self.media_cards(&self.image_choices),
-                video_choices: self.media_cards(&self.video_choices),
-                text_choices: self.text_cards(),
-                signed_in: self.signed_in,
+                    .filter(|id| !id.is_empty())
+                    .collect()
             },
-            opus_root: String::new(),
-            ref_limit: flowy_media_gateway::video_caps(&self.video_model)
-                .max_images,
-        };
-        if let Some(open) = self.current_opus() {
-            snapshot.opus_root.clone_from(&open.folder);
-            if let Ok(store) = open_store(
-                &self.catalog,
-                &open.opus_id,
-                std::path::Path::new(&open.folder),
-            ) {
-                if let Some(project) = store.project().ok().flatten() {
-                    snapshot.aspect = project.aspect_ratio.into();
-                    snapshot.style = project.style_id.into();
-                    snapshot.status = project.status.into();
-                }
-                snapshot.episodes = episode_cards(&store);
-                snapshot.assets = asset_cards(&store);
-                snapshot.tasks = task_cards(&store);
-                if let Some(episode_id) = &self.episode_id {
-                    snapshot.films = film_cards(&store, episode_id);
-                    if let Some(episode) =
-                        store.episodes().ok().and_then(|rows| {
-                            rows.into_iter()
-                                .find(|episode| episode.id == *episode_id)
-                        })
-                    {
-                        snapshot.episode_title = episode.title.into();
-                    }
-                }
-                if let Some(script) = self.current_script() {
-                    snapshot.script = read_script(
-                        std::path::Path::new(&open.folder),
-                        &script.script_rel,
-                    );
-                    snapshot.raw_script = script
-                        .source_rel
-                        .as_deref()
-                        .filter(|rel| !rel.is_empty())
-                        .map_or_else(
-                            || snapshot.script.clone(),
-                            |rel| {
-                                read_script(
-                                    std::path::Path::new(&open.folder),
-                                    rel,
-                                )
-                            },
-                        );
-                    snapshot.segments =
-                        segment_cards(&store, &script.episode_id);
-                    snapshot.script_snapshots =
-                        snapshot_cards(&store, &script.episode_id, "script");
-                    snapshot.board_snapshots = snapshot_cards(
-                        &store,
-                        &script.episode_id,
-                        "storyboards",
-                    );
-                }
-            }
-        }
-        snapshot
-    }
-
-    fn current_opus(&self) -> Option<apply::OpenOpus> {
-        self.opus_id
-            .as_deref()
-            .and_then(|id| find_opus(&self.catalog, id))
-    }
-
-    fn current_script(&self) -> Option<ScriptRef> {
-        let open = self.current_opus()?;
-        let episode_id = self.episode_id.clone()?;
-        let store = open_store(
-            &self.catalog,
-            &open.opus_id,
-            std::path::Path::new(&open.folder),
         )
-        .ok()?;
-        let episode = store
-            .episodes()
-            .ok()?
-            .into_iter()
-            .find(|episode| episode.id == episode_id)?;
-        Some(ScriptRef {
-            opus_id: open.opus_id,
-            folder: open.folder,
-            episode_id,
-            script_rel: episode.script_rel,
-            source_rel: episode.source_rel,
-        })
-    }
-
-    fn counted(count: usize, label: &str) -> String {
-        format!("{count} · {label}")
-    }
-
-    fn cached_labels(&mut self) -> StudioLabels {
-        if let Some(labels) = &self.labels {
-            return labels.clone();
-        }
-        let labels = self.labels();
-        self.labels = Some(labels.clone());
-        labels
-    }
-
-    fn labels(&self) -> StudioLabels {
-        let text = |key: &str, fallback: &str| {
-            self.i18n
-                .as_ref()
-                .map(|i18n| i18n.t(key))
-                .filter(|value| value != key)
-                .unwrap_or_else(|| fallback.to_string())
-                .into()
-        };
-        StudioLabels {
-            lead: text("studio.lead", "短剧工作台"),
-            empty_title: text("studio.empty_title", "还没有作品"),
-            empty_body: text(
-                "studio.empty_body",
-                "新建一部作品后，从剧本做到成片。",
-            ),
-            new_project: text("studio.new_project", "新建短剧"),
-            open: text("studio.open", "打开"),
-            back: text("studio.back", "返回"),
-            episodes: text("studio.episodes", "剧集"),
-            library: text("studio.library", "素材库"),
-            new_episode: text("studio.new_episode", "新建一集"),
-            script: text("studio.script", "剧本"),
-            assets: text("studio.assets", "角色与场景"),
-            video: text("studio.video", "分镜"),
-            export_step: text("studio.export", "成片"),
-            save: text("studio.save", "保存"),
-            save_continue: text("studio.save_continue", "保存并继续"),
-            rewrite: text("studio.rewrite", "改写"),
-            extract: text("studio.extract", "整理人物和场景"),
-            generate_image: text("studio.generate_image", "生成参考图"),
-            generate_all_assets: text(
-                "studio.generate_all_assets",
-                "生成全部参考图",
-            ),
-            fill_assets: text("studio.fill_assets", "补齐参考图"),
-            generate_video: text("studio.generate_video", "生成这一镜"),
-            batch: text("studio.batch", "批量生成"),
-            recover: text("studio.recover", "恢复下载"),
-            retry_shot: text("studio.retry_shot", "重试"),
-            force_new: text("studio.force_new", "重新生成"),
-            cancel: text("studio.cancel", "取消"),
-            play: text("studio.play", "播放"),
-            pause: text("studio.pause", "暂停"),
-            preview_video: text("studio.preview_video", "分镜预览"),
-            player_loading: text("studio.player_loading", "正在打开预览"),
-            player_failed: text(
-                "studio.player_failed",
-                "这段视频暂时无法在应用内播放",
-            ),
-            burn_subtitles: text("studio.burn_subtitles", "把字幕写进成片"),
-            tasks: text("studio.tasks", "正在生成"),
-            balance: text("studio.balance", "余额"),
-            sign_in: text("studio.sign_in", "请先登录"),
-            no_script: text("studio.no_script", "这一集还没有可读的剧本。"),
-            primary: text("studio.primary", "选用"),
-            mention: text("studio.mention", "写进这一镜"),
-            duration: text("studio.duration", "时长"),
-            aspect: text("studio.aspect", "画幅"),
-            style: text("studio.style", "风格"),
-            status_draft: text("studio.status_draft", "草稿"),
-            status_active: text("studio.status_active", "进行中"),
-            status_completed: text("studio.status_completed", "已完成"),
-            export_run: text("studio.export_run", "合成这一集"),
-            missing_ffmpeg: text(
-                "studio.missing_ffmpeg",
-                "没有找到 ffmpeg，成片会留在队列里。",
-            ),
-            credits_low: text("studio.credits_low", "积分不足，已停止这一批。"),
-            unknown_submit: text(
-                "studio.unknown_submit",
-                "上次提交没有任务号，不会自动再扣费。",
-            ),
-            talk: text("studio.talk", "用项目会话改"),
-            delete_project: text("studio.delete", "删除"),
-            title_hint: text("studio.title_hint", "作品标题"),
-            upload: text("studio.upload", "选用电脑里的图"),
-            pick_file: text("studio.pick_file", "选择文件"),
-            paste_path: text("studio.paste_path", "粘贴路径"),
-            path_hint: text("studio.path_hint", "粘贴图片路径"),
-            inspector: text("studio.inspector", "属性"),
-            hide_inspector: text("studio.hide_inspector", "收起属性"),
-            updated: text("studio.updated", "更新"),
-            read: text("studio.read", "阅读"),
-            edit: text("studio.edit", "编辑"),
-            outline: text("studio.outline", "目录"),
-            guide_shelf: text("studio.guide_shelf", "从剧本做到成片。"),
-            guide_script: text("studio.guide_script", "保存后进入角色与场景。"),
-            guide_assets: text("studio.guide_assets", "先补齐参考图。"),
-            guide_video: text("studio.guide_video", "先出关键镜，再批量。"),
-            guide_export: text("studio.guide_export", "选用镜头后合成这一集。"),
-            state_waiting: text("studio.state_waiting", "待生成"),
-            state_running: text("studio.state_running", "进行中"),
-            state_ready: text("studio.state_ready", "已有这一镜"),
-            state_failed: text("studio.state_failed", "没画出来"),
-            batch_done: text("studio.batch_done", "已排队"),
-            split: text("studio.split", "拆成分镜"),
-            confirm: text("studio.confirm", "确认生成"),
-            refresh: text("studio.refresh", "刷新"),
-            adopt: text("studio.adopt", "用这一条"),
-            kind_character: text("studio.kind_character", "角色"),
-            kind_scene: text("studio.kind_scene", "场景"),
-            kind_prop: text("studio.kind_prop", "道具"),
-            kind_other: text("studio.kind_other", "其他"),
-            kind_speech: text("studio.kind_speech", "配音"),
-            style_ink: text("studio.style_ink", "墨线"),
-            style_daylight: text("studio.style_daylight", "日光"),
-            style_night: text("studio.style_night", "夜戏"),
-            image_model: text("studio.image_model", "图片模型"),
-            image_size: text("studio.image_size", "尺寸"),
-            video_model: text("studio.video_model", "视频模型"),
-            video_resolution: text("studio.video_resolution", "清晰度"),
-            text_model: text("studio.text_model", "文本模型"),
-            prefs_auto: text("studio.prefs_auto", "自动"),
-            prefs_smart: text("studio.prefs_smart", "智能"),
-            prefs_image: text("studio.prefs_image", "图片"),
-            prefs_video: text("studio.prefs_video", "视频"),
-            prefs_aspect: text("studio.prefs_aspect", "选择比例"),
-            prefs_hint: text(
-                "studio.prefs_hint",
-                "已开启自动，比例与模型选项已锁定；提交时使用当前已选配置。",
-            ),
-            prefs_model_resolution: text(
-                "studio.prefs_model_resolution",
-                "模型与清晰度",
-            ),
-            prefs_planning: text("studio.prefs_planning", "写作模型"),
-            prefs_customize: text("studio.prefs_customize", "画面设置"),
-            prefs_none: text("studio.prefs_none", "未选模型"),
-            stage_submit: text("studio.stage_submit", "提交中"),
-            stage_poll: text("studio.stage_poll", "生成中"),
-            stage_download: text("studio.stage_download", "下载中"),
-            stage_save: text("studio.stage_save", "保存中"),
-            continue_shot: text("studio.continue_shot", "续"),
-            models: text("studio.models", "模型"),
-            model_pick: text("studio.model_pick", "选择模型"),
-            model_empty: text("studio.model_empty", "暂无可用模型"),
-            picture_note: text("studio.picture_note", "画面说明"),
-            shot_note: text("studio.shot_note", "镜头说明"),
-            sent_prompt: text("studio.sent_prompt", "生成提示词"),
-            fail_picture: text("studio.fail_picture", "没画出来"),
-            fail_video: text("studio.fail_video", "这一镜没生成"),
-            fail_film: text("studio.fail_film", "这一集没合成"),
-            state_picture: text("studio.state_picture", "已有参考图"),
-            state_drawing: text("studio.state_drawing", "正在画参考图"),
-            state_shooting: text("studio.state_shooting", "正在生成这一镜"),
-            state_clip: text("studio.state_clip", "已有成片"),
-            next_cast: text("studio.next_cast", "人物齐了就可以拆分镜"),
-            next_board: text(
-                "studio.next_board",
-                "先生成一个关键镜，确认后再批量",
-            ),
-            next_film: text("studio.next_film", "镜头齐了就可以合成这一集"),
-            guide_episodes: text("studio.guide_episodes", "还没有一集。"),
-            prev_picture: text("studio.prev_picture", "上一张"),
-            seconds: text("studio.seconds", "秒"),
-            close_preview: text("studio.close_preview", "关闭"),
-            export_empty: text("studio.export_empty", "还没有成片"),
-            rewrite_saved: text("studio.rewrite_saved", "已另存一版剧本"),
-            fault_store: text("studio.fault_store", "没能写入这部作品。"),
-            fault_json: text(
-                "studio.fault_json",
-                "模型返回的内容没法用，请再试一次。",
-            ),
-            fault_upload: text("studio.fault_upload", "这张图没能加进来。"),
-            fault_export: text("studio.fault_export", "还没有可以拼接的镜头。"),
-            fault_sensitive: text(
-                "studio.fault_sensitive",
-                "内容被拦截了，换一句再试。",
-            ),
-            fault_auth: text(
-                "studio.fault_auth",
-                "登录已失效，请重新登录后再生成。",
-            ),
-            fault_cancelled: text("studio.fault_cancelled", "已取消。"),
-            fault_download: text(
-                "studio.fault_download",
-                "成片已经生成，但下载失败，请重试。",
-            ),
-            picture_kind: text("studio.picture_kind", "参考图"),
-            shot_kind: text("studio.shot_kind", "这一镜"),
-            shots_unit: text("studio.shots_unit", "镜"),
-            next_assets: text("studio.next_assets", "下一步：角色与场景"),
-            next_video: text("studio.next_video", "下一步：分镜"),
-            next_export: text("studio.next_export", "下一步：成片"),
-            goto_script: text("studio.goto_script", "前往剧本"),
-            goto_video: text("studio.goto_video", "前往分镜"),
-            script_first: text("studio.script_first", "请先完成剧本。"),
-            board_first: text("studio.board_first", "请先拆分分镜。"),
-            not_ready: text("studio.not_ready", "尚未准备就绪"),
-            assets_ready: text("studio.assets_ready", "已就绪"),
-            filter_all: text("studio.filter_all", "全部"),
-            ref_title: text("studio.ref_title", "参考素材"),
-            ref_pending: text("studio.ref_pending", "待图"),
-            ref_goto: text("studio.ref_goto", "去生成"),
-            ref_remove: text("studio.ref_remove", "移出"),
-            ref_add: text("studio.ref_add", "选择素材"),
-            ref_sync: text("studio.ref_sync", "同步提及"),
-            ref_unbound: text("studio.ref_unbound", "提及未绑"),
-            ref_empty: text(
-                "studio.ref_empty",
-                "这一镜还没有绑定参考。点选角色、场景或道具。",
-            ),
-            need_ref: text(
-                "studio.need_ref",
-                "需要至少一个参考素材或视频提示词。",
-            ),
-            export_pick: text("studio.export_pick", "选用镜头"),
-            select_ready: text("studio.select_ready", "全选已生成"),
-            clear_pick: text("studio.clear_pick", "清空选择"),
-            raw_script: text("studio.raw_script", "故事原文"),
-            rewrite_script: text("studio.rewrite_script", "改写剧本"),
-            save_raw: text("studio.save_raw", "保存原文"),
-            skip_rewrite: text("studio.skip_rewrite", "直接使用原文"),
-            extract_characters: text("studio.extract_characters", "提取角色"),
-            extract_scenes: text("studio.extract_scenes", "提取场景"),
-            extract_props: text("studio.extract_props", "提取道具"),
-            extract_all: text("studio.extract_all", "提取全部"),
-            batch_characters: text("studio.batch_characters", "批量角色图"),
-            batch_scenes: text("studio.batch_scenes", "批量场景图"),
-            batch_props: text("studio.batch_props", "批量道具图"),
-            add_asset: text("studio.add_asset", "添加"),
-            delete_asset: text("studio.delete_asset", "删除"),
-            save_notes: text("studio.save_notes", "保存设定"),
-            notes_hint: text("studio.notes_hint", "样貌、妆造或场景说明"),
-            styling_default: text("studio.styling_default", "默认造型"),
-            styling_add: text("studio.styling_add", "新增造型卡"),
-            styling_name: text("studio.styling_name", "造型卡名称"),
-            voice_title: text("studio.voice_title", "角色音色"),
-            voice_upload: text("studio.voice_upload", "上传音色"),
-            voice_remove: text("studio.voice_remove", "移除音色"),
-            voice_play: text("studio.voice_play", "试听"),
-            voice_hint: text(
-                "studio.voice_hint",
-                "上传 mp3、wav、m4a 或 aac。分镜里用 #角色名 引用。",
-            ),
-            voice_insert: text("studio.voice_insert", "写入音色"),
-            save_shot: text("studio.save_shot", "保存这一镜"),
-            regen_prompt: text("studio.regen_prompt", "重写提示词"),
-            retry_failed: text("studio.retry_failed", "重试失败镜头"),
-            snapshots: text("studio.snapshots", "历史快照"),
-            snapshot_save: text("studio.snapshot_save", "保存当前快照"),
-            snapshot_restore: text("studio.snapshot_restore", "回滚到此版"),
-            snapshot_empty: text("studio.snapshot_empty", "还没有历史快照"),
-            export_srt: text("studio.export_srt", "SRT 字幕"),
-            export_ass: text("studio.export_ass", "ASS 字幕"),
-            export_jianying: text("studio.export_jianying", "导出剪映草稿"),
-            mark_complete: text("studio.mark_complete", "标为完成"),
-            shot_filter_ready: text("studio.shot_filter_ready", "已生成"),
-            name_hint: text("studio.name_hint", "名称"),
-            fill_sample: text("studio.fill_sample", "填入示例"),
-            styling_look: text("studio.styling_look", "造型说明"),
-            save_styling: text("studio.save_styling", "保存造型"),
-            look_hint: text("studio.look_hint", "妆造或光影"),
-            picture_save: text("studio.picture_save", "保存提示词"),
-            picture_regen: text("studio.picture_regen", "重写提示词"),
-            shot_story: text("studio.shot_story", "画面描述"),
-            shot_mood: text("studio.shot_mood", "氛围"),
-            batch_bind: text("studio.batch_bind", "批量绑定"),
-            batch_bind_apply: text("studio.batch_bind_apply", "应用到所选分镜"),
-            batch_prompts: text("studio.batch_prompts", "补齐提示词"),
-            select_all_shots: text("studio.select_all_shots", "全选分镜"),
-            select_missing: text("studio.select_missing", "未生成"),
-            clear_shots: text("studio.clear_shots", "清空勾选"),
-            styling_anchor_ready: text(
-                "studio.styling_anchor_ready",
-                "已用默认形象锁定五官，只替换妆造。",
-            ),
-            styling_anchor_pending: text(
-                "studio.styling_anchor_pending",
-                "先生成默认形象，造型卡会按同一张脸来画。",
-            ),
-            delete_take: text("studio.delete_take", "删除版本"),
-            delete_film: text("studio.delete", "删除"),
-            mark_active: text("studio.mark_active", "取消完成"),
-            bind_keep: text("studio.bind_keep", "场景保持"),
-            bind_clear_scene: text("studio.bind_clear_scene", "清除场景"),
-            bind_add: text("studio.bind_add", "加入"),
-            bind_remove: text("studio.bind_remove", "移出"),
-        }
-    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TierRow {
-    tier: flowy_agent::Model,
-    locked: bool,
-    unavailable: bool,
-    pro: bool,
-}
-
-const fn tier_key(tier: flowy_agent::Model) -> &'static str {
-    match tier {
-        flowy_agent::Model::Max => "max",
-        flowy_agent::Model::Standard => "standard",
-        flowy_agent::Model::Lite
-        | flowy_agent::Model::Flex
-        | flowy_agent::Model::Local => "lite",
-    }
-}
-
-fn parse_tier(id: &str) -> Option<flowy_agent::Model> {
-    match id {
-        "lite" => Some(flowy_agent::Model::Lite),
-        "standard" => Some(flowy_agent::Model::Standard),
-        "max" => Some(flowy_agent::Model::Max),
-        _ => None,
-    }
-}
-
-fn shelf_stamp(entries: &[OpusLibraryEntry]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for entry in entries {
-        entry.opus_id.hash(&mut hasher);
-        entry.creation_listed.hash(&mut hasher);
-        entry.library_listed.hash(&mut hasher);
-        entry.title.hash(&mut hasher);
-        entry.updated_unix_ms.hash(&mut hasher);
-        matches!(
-            entry.availability,
-            flowy_creation::OpusAvailability::MissingFolder
-        )
-        .hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-fn is_video_rel(rel: &str) -> bool {
-    std::path::Path::new(rel)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("mp4")
-                || ext.eq_ignore_ascii_case("webm")
-                || ext.eq_ignore_ascii_case("mov")
-        })
-}
-
-struct ScriptRef {
-    opus_id: String,
-    folder: String,
-    episode_id: String,
-    script_rel: String,
-    source_rel: Option<String>,
-}
-
-enum BrowseKind {
-    Image(String),
-    Styling(String),
-    Voice(String),
+fn run_blocking<T, F>(
+    runtime: Option<Arc<tokio::runtime::Runtime>>,
+    work: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let Some(runtime) = runtime else {
+        return work();
+    };
+    let handle = Arc::clone(&runtime);
+    runtime.block_on(async move {
+        handle
+            .spawn_blocking(work)
+            .await
+            .unwrap_or_else(|_| Err("video worker join failed".into()))
+    })
 }

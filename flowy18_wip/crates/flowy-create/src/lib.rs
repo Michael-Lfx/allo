@@ -1,16 +1,20 @@
-//! Creation studio surface.
+//! Video generation surface.
 //!
-//! This crate draws the shelf, the project home, and the four episode steps.
-//! It does not call the network and it does not start ffmpeg.
+//! Home composer, clip result, short-drama workspace, shot canvas, and TV.
+//! This crate does not call the network.
 
 mod decode;
 mod desk;
+mod look_covers;
+mod looks;
 mod model;
 
 pub use decode::{decode_image, decode_preview};
-pub use desk::{STUDIO_MODEL_MENU, StudioDesk};
+pub use desk::VideoDesk;
+pub use look_covers::look_cover_bytes;
+pub use looks::{LOOK_PRESETS, look_label, look_prompt};
 pub use model::{
-    AccountStrip, AssetCard, EpisodeCard, FilmCard, ModelChoice, ProjectCard,
-    SegmentCard, ShotBind, SnapshotCard, StudioAction, StudioLabels,
-    StudioPlace, StudioSnapshot, StudioStep, StylingCard, TakeCard, TaskCard,
+    AgentLine, CampaignCard, ClipView, DramaWorkflow, HomeTab, HubSkillCard,
+    RecentCard, ShotCard, SkillCard, TvCard, TvChannel, VideoAction,
+    VideoLabels, VideoMode, VideoPlace, VideoSnapshot, WorkspaceView,
 };

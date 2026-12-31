@@ -131,9 +131,19 @@ impl FlowyApp {
                     ctrl.handle_memory_dialog_close_request(scope, cx);
                 });
             }
-            "studio-model-menu" => {
-                self.creation
-                    .update(cx, |desk, cx| desk.close_model_menu(cx));
+            "studio-model-menu"
+            | "video-mode-menu"
+            | "video-prefs-menu"
+            | "video-workflow-menu"
+            | "video-skill-menu"
+            | "video-skill-create"
+            | "video-look-menu"
+            | "video-llm-menu"
+            | "video-image-menu"
+            | "video-video-menu" => {
+                self.creation.update(cx, |desk, cx| {
+                    desk.close_model_menu(cx);
+                });
             }
             "shell-pages-menu" => {
                 self.pages_open = false;
