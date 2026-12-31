@@ -1,3 +1,5 @@
+import {auditRome} from "../frontend/checks/rome-graph";
+import {verifyMapping} from "../frontend/checks/provenance";
 import ts from "typescript";
 import { readFileSync, existsSync, lstatSync } from "node:fs";
 import { resolve } from "node:path";
@@ -94,3 +96,10 @@ for(const [batch,entries] of Object.entries(files)){
 }
 console.log("Through",through,targets.size,"mappings,",failures.length,"failures");
 if(failures.length){console.error(failures.join("\n"));process.exitCode=1;}
+
+verifyMapping(files);
+if(through==="C8"){
+  const rows=auditRome();
+  console.log("Static relative graph",Object.fromEntries((["workspace","value","main"] as const).map(k=>[k,rows.filter(r=>r[k]).length])));
+  for(const row of rows)if(!row.value)console.log("Outside workspace value graph",row.batch,row.target);
+}

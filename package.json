@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p frontend/checks",
     "test:frontend": "bun test --path-ignore-patterns='**/frontend/rome/**' ./frontend/ ./flowy_apps/morning-brief/frontend/",
     "build:workspace-preview": "bun frontend/checks/candidate.ts",
+    "test:rome-corrections": "bun test ./frontend/checks/rome-graph.test.ts ./frontend/assistant-web/tests/corrections.test.tsx && node frontend/assistant-web/tests/correction-routes.mjs && node frontend/assistant-web/tests/offline-links.mjs && node frontend/assistant-web/tests/workspace-routes.mjs",
     "test:rome-kit": "node frontend/assistant-web/tests/rome-kit.mjs",
     "test:rome-shell": "node frontend/assistant-web/tests/identity.mjs --shell",
     "test:identity": "node frontend/assistant-web/tests/identity.mjs",

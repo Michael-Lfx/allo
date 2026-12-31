@@ -54,3 +54,12 @@ test("B1: allow local lazy imports, workspace public APIs and inert text", () =>
     const text = 'import("@tauri-apps/api")';
   `);
 });
+
+test("F05 unimplemented offline mutations must not resolve",()=>{
+  for (const source of [
+    "export async function rename() {}",
+    "const device={remove:async()=>undefined}",
+    "const install=()=>Promise.resolve()",
+    "const save=async()=>({ok:true})"
+  ]) expect(()=>checkSource("assistant-web","apps/lib/apps-offline.ts",source)).toThrow();
+});

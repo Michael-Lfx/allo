@@ -74,7 +74,7 @@ export const AI_TOOLS_REFETCH_MS = 30 * 60 * 1000;
 export function useAiToolsStatus<T = unknown>() {
   return useQuery<T | undefined>({
     queryKey: ["ai-tools", "status"],
-    queryFn: async () => undefined,
+    queryFn: async () => { throw new ApiError(501,"Unavailable offline","UNAVAILABLE") },
     enabled: false,
   });
 }
@@ -82,7 +82,7 @@ export function useAiToolsStatus<T = unknown>() {
 export function useApiProviders<T = unknown>() {
   return useQuery<T | undefined>({
     queryKey: ["ai-tools", "api-providers"],
-    queryFn: async () => undefined,
+    queryFn: async () => { throw new ApiError(501,"Unavailable offline","UNAVAILABLE") },
     enabled: false,
   });
 }

@@ -129,7 +129,25 @@ export function checkSource(layer: Layer, file: string, source: string) {
         throw Error("B1: import only controlled charts");
     }
   }
+  const offline=/-offline\.tsx?$/.test(file);
   function visit(node: ts.Node) {
+    if (offline && (ts.isFunctionDeclaration(node)||ts.isFunctionExpression(node)||
+        ts.isMethodDeclaration(node)||ts.isArrowFunction(node)) && node.body) {
+      const owner=node.name??(ts.isPropertyAssignment(node.parent)||ts.isVariableDeclaration(node.parent)
+        ? node.parent.name:undefined);
+      const name=owner?.getText(ast)??"";
+      const asyncFn=node.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword);
+      const body=ts.isBlock(node.body)?node.body.statements:undefined;
+      let value:ts.Node|undefined=body ? body.length===1 && ts.isReturnStatement(body[0])?
+        body[0].expression:undefined : node.body;
+      while(value && ts.isParenthesizedExpression(value))value=value.expression;
+      const empty=body?.length===0 || (value && ts.isIdentifier(value) && value.text==="undefined") ||
+        (body?.length===1 && ts.isReturnStatement(body[0]) && !value);
+      const resolved=value && ts.isCallExpression(value) && value.expression.getText(ast)==="Promise.resolve";
+      const ok=value && ts.isObjectLiteralExpression(value) && value.properties.some(p=>
+        ts.isPropertyAssignment(p)&&p.name.getText(ast)==="ok"&&p.initializer.kind===ts.SyntaxKind.TrueKeyword);
+      if ((asyncFn && (empty || ok)) || resolved) throw Error("F05 offline success "+file+" "+name);
+    }
     if (ts.isIdentifier(node) && node.text==="Worker" && !ts.isTypeReferenceNode(node.parent)
         && !ts.isTypeOfExpression(node.parent)) {
       const ctor = node.parent;
