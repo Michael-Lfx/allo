@@ -1,4 +1,5 @@
-import { ConnectionsPaBridge } from "./ConnectionsPaBridge";
+import type {ConnectionSummary} from "../backend-stubs";
+import { ServiceSummaries } from "./ConnectionsPaBridge";
 import { Measure, Section } from "@flowy/design-system";
 import { ListCollection } from "@flowy/design-system";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -60,24 +61,8 @@ export interface ConnectionsSectionProps {
   onFlash: (message: string) => void;
 }
 
-export function ConnectionsSection(props: Partial<ConnectionsSectionProps>) {
-  if (!props.kinds || !props.connections || !props.onRefresh || !props.onFlash) {
-    return <ConnectionsPaBridge />;
-  }
-  return (
-    <ConnectionsSectionFull
-      kinds={props.kinds}
-      connections={props.connections}
-      addByUrl={props.addByUrl}
-      loading={Boolean(props.loading)}
-      error={props.error ?? null}
-      onRefresh={props.onRefresh}
-      onFlash={props.onFlash}
-    />
-  );
-}
-
-function ConnectionsSectionFull({
+export function ConnectionsSection({
+  summaries,
   kinds,
   connections,
   addByUrl,
@@ -85,7 +70,7 @@ function ConnectionsSectionFull({
   error,
   onRefresh,
   onFlash,
-}: ConnectionsSectionProps) {
+}: ConnectionsSectionProps & {summaries:readonly ConnectionSummary[]|null}) {
   const { t } = useTranslation("settings");
 
   // Which detail is open (null = closed): a kind, or one account of a kind of
@@ -297,10 +282,10 @@ function ConnectionsSectionFull({
   };
 
   return (
-    <Measure className="space-y-6">
+    <Measure className="space-y-6" data-connections>
       <Section>
         {!loading && error ? (
-          <Alert variant="destructive">
+          <Alert data-connections-unavailable variant="destructive">
             <CircleAlert aria-hidden />
             <AlertTitle>{t("connections.errorTitle")}</AlertTitle>
             <AlertDescription>
@@ -386,6 +371,7 @@ function ConnectionsSectionFull({
           </div>
         )}
 
+        {!loading && <ServiceSummaries rows={summaries}/>}
         {selected ? (
           <ServicePane
             // Each opens fresh, never mid-confirmation.

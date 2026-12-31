@@ -97,7 +97,12 @@ try {
     assert.ok(box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 &&
       box.x + box.width <= viewport.width && box.y + box.height <= viewport.height);
     const menu = dialog.getByRole("navigation");
-    const tabs = menu.locator("[aria-current], button, a");
+    const tabs = menu.locator("a:not([href$='/team']):not([href$='/devices'])");
+    assert.equal(await menu.getByRole("link").count(),8);
+    await menu.locator("a[href$='/devices']").click();
+    await dialog.locator("footer").waitFor();
+    await menu.locator("a[href$='/team']").click();
+    await dialog.locator("[role=status]").first().waitFor();
     assert.equal(await tabs.count(),6);
     for (const [index,id] of [[2,"models"],[4,"advanced"],[5,"shortcuts"]]) {
       await tabs.nth(index).click();

@@ -1,3 +1,8 @@
+import type {SessionController} from "../../assistant-api/session";
+import {PaSettingsRows} from "./SettingsPaBridge";
+import {type UiScalePreference,LogOut} from "@flowy/design-system";
+import {useLocation,useNavigate} from "react-router-dom";
+import ConnectionDetailPage from "../../connections/ConnectionDetailPage";
 import { ProfileNames } from "../../components/profile-names";
 import { DevicesSection } from "./devices-section";
 import { TeamSection } from "./lib/settings-offline";
@@ -151,12 +156,15 @@ type TierModelMappings = Partial<
 
 export const TABS = [
   "General",
-  "Team",
+  "Account",
+  "Models",
   "Connections",
+  "Advanced",
+  "Shortcuts",
   "Devices",
+  "Team",
   "This Mac",
   "Favors",
-  "Advanced",
 ] as const;
 
 type Tab = (typeof TABS)[number];
@@ -185,59 +193,18 @@ export function normalizeTab(value: string | null): Tab | null {
 
 // ── Component ──────────────────────────────────────────
 
-export default function SettingsPage() {
-  const { t } = useTranslation("settings");
-  const params = useParams<{ tab?: string }>();
-  const macPermissions = desktopMacPermissions();
-  const normalizedTab = normalizeTab(params.tab ?? null);
-  const activeTab = normalizedTab ?? TABS[0];
-
-  // The shared /api/settings cache: the sidebar, chat and composer read the
-  // same one, so opening Settings does not read it again while it is fresh.
-  const settingsQuery = useSettings();
-  const invalidateSettings = useInvalidateSettings();
-  const patchSettings = usePatchSettings();
-  const settings = (settingsQuery.data ?? {}) as SettingsData;
-  // The sections take their first values from it, so a cached copy past its
-  // freshness waits for the read this visit starts; one still fresh shows at
-  // once. Later reads never put the page back to loading.
-  const [settled, setSettled] = useState(false);
-  if (!settled && settingsQuery.isSuccess && !settingsQuery.isFetching) setSettled(true);
-  const loading = !settled && !settingsQuery.isError;
-  const loadError =
-    !settled && settingsQuery.isError
-      ? settingsQuery.error.message || t("page.loadFailedFallback")
-      : null;
-  const connections = useSettingsConnections(activeTab === "Connections");
-  const [saving, setSaving] = useState(false);
-
-  // ── Helpers ──
-
-  async function saveSettings(patch: Record<string, unknown>) {
-    setSaving(true);
-    try {
-      const response = await offlineSettingsRequest("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      if (!response.ok) {
-        throw new Error(await getApiErrorMessage(response, t("page.saveFailedFallback")));
-      }
-      patchSettings(patch);
-      invalidateSettings();
-      toast.success(t("page.savedFlash"));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("page.saveFailedFallback"), {
-        action: {
-          label: t("page.retry"),
-          onClick: () => void saveSettings(patch),
-        },
-      });
-    } finally {
-      setSaving(false);
-    }
-  }
+export default function SettingsTabPage({app}:{app:SessionController}) {
+  const {t}=useTranslation("settings");
+  const navigate=useNavigate();
+  const {pathname}=useLocation();
+  const params={tab:pathname.split("/")[2]};
+  const macPermissions=desktopMacPermissions();
+  const normalizedTab=normalizeTab(params.tab??null);
+  const activeTab=normalizedTab??TABS[0];
+  const connections=useSettingsConnections(activeTab==="Connections" && !pathname.split("/")[3]);
+  if (app.phase!=="p1" && activeTab!=="General" && activeTab!=="Account")
+    return <Navigate to="/settings" replace/>;
+  if (activeTab==="Connections" && pathname.split("/")[3]) return <ConnectionDetailPage/>;
 
   // ── Render ──
 
@@ -257,19 +224,23 @@ export default function SettingsPage() {
 
   return (
     <Page>
-      {activeTab === "General" && <GeneralSection />}
+      {activeTab === "General" && <GeneralSection app={app} />}
+      {["Account","Models","Shortcuts"].includes(activeTab) && (
+        <Measure><Section className="gap-8"><PaSettingsRows app={app} path={pathname}/></Section></Measure>
+      )}
       {activeTab === "Team" && (
         <Measure>
-          <TeamSection />
+          <SettingsGroup title={t("tabs.Team")}><p role="status">{t("unavailable")}</p></SettingsGroup>
         </Measure>
       )}
       {activeTab === "Connections" && (
         <ConnectionsSection
+          summaries={connections.summaries}
           kinds={connections.kinds}
           connections={connections.connections}
           addByUrl={connections.addByUrl}
           loading={connections.loading}
-          error={connections.error}
+          error={connections.error?t("apps:services.unavailable"):null}
           onRefresh={connections.refresh}
           onFlash={(message) => toast.error(message)}
         />
@@ -289,15 +260,19 @@ export default function SettingsPage() {
           <FavorsSection />
         </Measure>
       )}
-      {activeTab === "Advanced" && (
-        <AdvancedSection
-          settings={loading || loadError ? null : settings}
-          loadError={loadError}
-          onRetry={() => void settingsQuery.refetch()}
-          onSave={saveSettings}
-          saving={saving}
-        />
-      )}
+      {activeTab === "Advanced" && <>
+        <PaSettingsRows app={app} path="/settings/advanced" />
+        <AdvancedSection settings={null} loadError={t("unavailable")}
+          onSave={async()=>{throw Error("UNAVAILABLE")}} saving={false}/>
+      </>}
+      <Measure>
+        <footer className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={()=>navigate("/usage")}>{t("usage:title")}</Button>
+          <Button variant="outline" disabled={app.view.busy} onClick={()=>void app.logout()}>
+            <LogOut />{t("logout")}
+          </Button>
+        </footer>
+      </Measure>
     </Page>
   );
 }
@@ -306,25 +281,16 @@ export default function SettingsPage() {
  * The General tab: the AI accounts Rome runs on, then how the dashboard looks
  * and, in the Mac app, its shortcuts.
  */
-function GeneralSection() {
+function GeneralSection({app}:{app:SessionController}) {
   const { t } = useTranslation("settings");
-  // Null until the settings are read: the account cards wait for it, so
-  // usage never flashes in for a guardian who turned it off.
-  const query = useSettings();
-  const settings = query.data as SettingsData | undefined;
-  const showUsage = settings
-    ? (settings.showAiToolUsage ?? true)
-    : awaitsFirstRead(query)
-      ? null
-      : false;
   return (
     <Measure>
       <Section className="gap-8">
-        <AiToolsPanel showRomeCredits showUsage={showUsage} />
-        <ProfileNames />
+
         <SettingsGroup title={t("appearance.title")}>
           <AppearanceRows />
         </SettingsGroup>
+        <PaSettingsRows app={app} path="/settings" />
         <ShortcutsGroup />
       </Section>
     </Measure>
@@ -338,9 +304,9 @@ function GeneralSection() {
  * Rows rather than stacked fields, because a guardian returns here to change
  * one setting at a time, and every row saves itself the moment it changes.
  */
-function AppearanceRows() {
+export function AppearanceRows() {
   const { t, i18n } = useTranslation("settings");
-  const { theme, setTheme, themes, preference, setPreference } = useTheme();
+  const { scale, onScale, theme, setTheme, themes, preference, setPreference } = useTheme();
   const uid = useId();
 
   const currentLang: SupportedLanguage = (SUPPORTED_LANGUAGES as readonly string[]).includes(
@@ -435,6 +401,26 @@ function AppearanceRows() {
         </FormRowControl>
       </FormRow>
 
+      <FormRow>
+        <FormRowIcon>
+          <Monitor />
+        </FormRowIcon>
+        <FormRowHeading>
+          <FormRowLabel htmlFor={uid + "-scale"}>{t("scale")}</FormRowLabel>
+        </FormRowHeading>
+        <FormRowControl>
+          <Select value={scale} onValueChange={(v) => onScale(v as UiScalePreference)}>
+            <SelectTrigger id={uid + "-scale"} aria-label={t("scale")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="end">
+              <SelectItem value="auto">{t("appearance.mode.system")}</SelectItem>
+              <SelectItem value="medium">{t("normal")}</SelectItem>
+              <SelectItem value="large">{t("large")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </FormRowControl>
+      </FormRow>
       <ChatListLayoutRow />
     </FormRows>
   );
@@ -913,7 +899,7 @@ function AdvancedSection({
   settings: SettingsData | null;
   /** Why the settings could not load. The other rows keep working, with what was typed in them. */
   loadError: string | null;
-  onRetry: () => void;
+  onRetry?: () => void;
   onSave: (p: Record<string, unknown>) => Promise<void>;
   saving: boolean;
 }) {
@@ -987,7 +973,7 @@ function PresentationModeRow() {
 /** Why the settings behind a row could not load, and how to ask again. */
 interface SettingsFailure {
   message: string;
-  onRetry: () => void;
+  onRetry?: () => void;
 }
 
 function SettingsToggleRow({
@@ -1025,7 +1011,7 @@ function SettingsToggleRow({
       </FormRowHeading>
       <FormRowControl>
         {failure ? (
-          <Button type="button" variant="outline" size="sm" onClick={failure.onRetry}>
+          <Button type="button" variant="outline" size="sm" disabled={!failure.onRetry} onClick={failure.onRetry}>
             {t("page.retry")}
           </Button>
         ) : checked === null ? (

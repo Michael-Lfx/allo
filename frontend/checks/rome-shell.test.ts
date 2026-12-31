@@ -25,7 +25,8 @@ test("V09 original selectors without cloud settings writes", () => {
   const dialog = active("shell/SettingsDialog.tsx");
   const bridge = active("shell/settings/SettingsPaBridge.tsx");
   const tabPage = active("shell/settings/SettingsTabPage.tsx");
-  expect(bridge.includes(snippet)).toBe(true);
+  expect(bridge).not.toContain("function AppearanceRows");
+  expect(dialog).toContain("<SettingsTabPage app={app}");
   expect(tabPage.includes(snippet)).toBe(true);
   expect(dialog).not.toMatch(/fetchJson|desktopMacPermissions/);
   expect(bridge).not.toMatch(/fetchJson|desktopMacPermissions/);

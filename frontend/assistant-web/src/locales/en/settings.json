@@ -29,6 +29,9 @@
     "save": "Save"
   },
   "tabs": {
+    "Account": "Account",
+    "Models": "Models",
+    "Shortcuts": "Shortcuts",
     "General": "General",
     "Team": "Team",
     "Connections": "Connections",

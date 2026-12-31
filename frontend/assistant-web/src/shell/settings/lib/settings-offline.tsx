@@ -1,3 +1,4 @@
+import {useBackendStubs} from "../../../backend-stubs";
 import { lazy as reactLazy, useCallback, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../../lib/fetch-json";
@@ -403,15 +404,22 @@ export function usePatchSettings() {
   return useCallback((_patch: SettingsMap) => {}, []);
 }
 
-export function useSettingsConnections(_enabled: boolean) {
-  const [view] = useState<ConnectionsView>({ kinds: [], connections: [] });
+export function useSettingsConnections(enabled: boolean) {
+  const backend=useBackendStubs();
+  const query=useQuery({
+    queryKey:["pa","connections"],
+    queryFn:()=>backend.listConnections(),
+    enabled,
+    retry:false,
+  });
+  // Summary rows do not authorize a connection or supply a setup ceremony.
+  const view:ConnectionsView={kinds:[],connections:[]};
   return {
-    kinds: view.kinds,
-    connections: view.connections,
-    addByUrl: view.addByUrl,
-    loading: false,
-    error: null as string | null,
-    refresh: async (_bg?: boolean) => view,
+    ...view,
+    summaries:query.data?.ok?query.data.data:null,
+    loading:query.isFetching,
+    error:query.data?.ok?null:"UNAVAILABLE",
+    refresh:async()=>{await query.refetch();return null},
   };
 }
 

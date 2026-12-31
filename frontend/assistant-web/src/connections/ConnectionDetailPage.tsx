@@ -1,3 +1,7 @@
+import {useMatch} from "react-router-dom";
+import {useTranslation} from "react-i18next";
+import {ServiceSummaries} from "./ConnectionsPaBridge";
+import {useSettingsConnections} from "../shell/settings/lib/settings-offline";
 import { useState } from "react";
 import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -43,7 +47,9 @@ function useConnections(language: string) {
 }
 
 export default function ConnectionDetailPage() {
-  const { serviceId } = useParams<{ serviceId: string }>();
+  const {t}=useTranslation("settings");
+  const serviceId=useMatch("/settings/connections/:serviceId")?.params.serviceId;
+  const summary=useSettingsConnections(true);
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
@@ -83,41 +89,29 @@ export default function ConnectionDetailPage() {
     if (route !== serviceId) navigate(`${BACK_TO_LIST}/${encodeURIComponent(route)}`);
   };
 
-  if (loading) {
+  if (loading || summary.loading) {
     return <DetailSkeleton />;
   }
 
-  if (connectionsQuery.isError) {
+  if (connectionsQuery.isError || !view) {
     return (
       <Page>
         <Measure>
-          <Alert variant="destructive">
-            <AlertTitle>Couldn&apos;t load this connection</AlertTitle>
-            <AlertDescription className="space-y-3">
-              <p>
-                {connectionsQuery.error instanceof Error
-                  ? connectionsQuery.error.message
-                  : "Failed to load connections."}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void connectionsQuery.refetch()}
-              >
-                Retry
+          {summary.error && <Alert variant="destructive">
+            <AlertTitle>{t("connections.errorTitle")}</AlertTitle>
+            <AlertDescription>
+              <p>{t("apps:services.unavailable")}</p>
+              <Button type="button" variant="outline" size="sm" onClick={()=>void summary.refresh()}>
+                {t("page.retry")}
               </Button>
             </AlertDescription>
-          </Alert>
+          </Alert>}
+          <ServiceSummaries rows={summary.summaries}/>
         </Measure>
       </Page>
     );
   }
 
-  // Unknown / unmatched route — back to the list.
-  if (!view) {
-    return <Navigate to={BACK_TO_LIST} replace />;
-  }
   // An older route opens the kind that holds it at the kind's own route,
   // keeping the query (GitHub's connect returns with one).
   const route = viewRoute(view);

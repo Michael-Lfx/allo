@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useMatch } from "react-router-dom";
 import { Button, Input, LayoutGrid } from "@flowy/design-system";
-import { useBackendStubs, type ConnectionSummary } from "../backend-stubs";
+import { type ConnectionSummary } from "../backend-stubs";
 import { GithubIcon } from "../components/brand-icons/github-icon";
 import { SlackIcon } from "../components/brand-icons/slack-icon";
 
@@ -17,28 +17,11 @@ function ServiceIcon({ id }: { id: string }) {
   return <Icon className="size-6 shrink-0" aria-hidden />;
 }
 
-export function ConnectionsPaBridge() {
+export function ServiceSummaries({rows}:{rows:readonly ConnectionSummary[]|null}) {
   const { t } = useTranslation("apps", { keyPrefix: "services" });
-  const backend = useBackendStubs();
   const id = useMatch("/settings/connections/:serviceId")?.params.serviceId;
-  const [rows, setRows] = useState<readonly ConnectionSummary[] | null>();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
-  useEffect(() => {
-    let current = true;
-    setRows(undefined);
-    void backend
-      .listConnections()
-      .then((result) => {
-        if (current) setRows(result.ok ? result.data : null);
-      })
-      .catch(() => {
-        if (current) setRows(null);
-      });
-    return () => {
-      current = false;
-    };
-  }, [backend]);
   const services = rows ?? (rows === null ? reference : []);
   const service = services.find((item) => item.serviceId === id);
   const account = rows?.find((item) => item.serviceId === id);
@@ -47,14 +30,6 @@ export function ConnectionsPaBridge() {
       (!category || item.category === category) &&
       item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   );
-  const status =
-    rows === undefined ? (
-      <p role="status">{t("loading")}</p>
-    ) : rows === null ? (
-      <p role="status" data-connections-unavailable className="text-muted-foreground">
-        {t("unavailable")}
-      </p>
-    ) : null;
   if (id)
     return (
       <div data-service-detail className="space-y-5 text-ui">
@@ -97,11 +72,11 @@ export function ConnectionsPaBridge() {
       </div>
     );
   return (
-    <div data-connections className="space-y-4 text-ui">
+    <div className="space-y-4 text-ui">
       <div className="flex flex-wrap gap-2">
         <Input
           type="search"
-          className="min-w-0 flex-1"
+          className="min-w-[min(100%,12rem)] flex-1"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t("search")}
@@ -121,7 +96,6 @@ export function ConnectionsPaBridge() {
           ))}
         </select>
       </div>
-      {status}
       <div className="grid gap-2 sm:grid-cols-2">
         {filtered.map((row) => (
           <Link

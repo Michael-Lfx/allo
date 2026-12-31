@@ -39,7 +39,7 @@ export function ChatListLayoutRow({value}: {value?:"chat_and_agent"|"agent_only"
           disabled
         >
           <SelectTrigger id={`${uid}-layout`} aria-label={t("appearance.chatList.title")}>
-            <SelectValue />
+            <SelectValue placeholder={t("unavailable")} />
           </SelectTrigger>
           <SelectContent position="popper" align="end">
             <SelectItem value="chat_and_agent">{t("appearance.chatList.chatAndAgent")}</SelectItem>

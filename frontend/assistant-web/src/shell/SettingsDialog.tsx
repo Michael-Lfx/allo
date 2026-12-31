@@ -1,9 +1,6 @@
-import { AppearanceRows, SettingsDialogPaBridge } from "./settings/SettingsPaBridge";
+import SettingsTabPage from "./settings/SettingsTabPage";
 import type { SessionController } from "../assistant-api/session";
-export { AppearanceRows };
-export function SettingsDialog({ app, close }: { app: SessionController; close: () => void }) {
-  return <SettingsDialogPaBridge app={app} close={close} />;
-}
+export {AppearanceRows} from "./settings/SettingsTabPage";
 import { isForSearch } from "../connections/search-field";
 import { Dialog, DialogTitle } from "@flowy/design-system";
 import { useDocumentTitle } from "../apps/lib/apps-offline";
@@ -13,7 +10,7 @@ import { IconButton } from "@flowy/design-system";
 import { ScrollArea } from "@flowy/design-system";
 import { cn } from "@flowy/design-system";
 import { ArrowLeft, X } from "@flowy/design-system";
-import { type ReactNode, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
 import { settingsMenuTabs, normalizeTab, TABS, tabToSlug } from "./settings/SettingsTabPage";
@@ -24,22 +21,21 @@ import "./settings-flat.css";
  * the section itself. Every `/settings` address opens here, so links and OAuth
  * returns need no change. `onClose` leaves Settings.
  */
-export default function RomeSettingsDialog({
-  onClose: close,
-  children,
-}: {
-  onClose: () => void;
-  children: ReactNode;
-}) {
+export function SettingsDialog({app,close}:{app:SessionController;close:()=>void}) {
   const { t } = useTranslation("settings");
   const { pathname } = useLocation();
   const activeSlug = pathname.split("/")[2] ?? tabToSlug(TABS[0]);
   // Focus starts on the section, so nothing wears a ring until the keyboard moves.
   const section = useRef<HTMLDivElement>(null);
   const [steps, setSteps] = useState<SettingsBackStep[]>([]);
+  const menu=useRef<HTMLElement>(null);
+  useLayoutEffect(()=>{
+    menu.current?.querySelector("[aria-current]")?.scrollIntoView({block:"nearest",inline:"nearest"});
+  },[activeSlug]);
   const step = steps.at(-1);
   const back = step?.back;
   const activeTab = normalizeTab(activeSlug);
+  const tabs=app.phase==="p1"?settingsMenuTabs():TABS.slice(0,2);
   useDocumentTitle([activeTab ? t(`tabs.${activeTab}` as const) : null, t("page.title")], "dialog");
 
   return (
@@ -48,6 +44,8 @@ export default function RomeSettingsDialog({
       onClose={close}
       size="lg"
       data-settings-flat=""
+      data-fills-viewport
+      aria-describedby={undefined}
       initialFocusRef={section}
       // Spread, since the kit's prop list leaves this out: in a drilled-in view,
       // Escape steps back one level rather than leaving Settings.
@@ -70,15 +68,15 @@ export default function RomeSettingsDialog({
         <DialogTitle className="flex h-8 items-center px-2 text-section">
           {t("page.title")}
         </DialogTitle>
-        <nav aria-label={t("page.title")} className="overflow-x-auto">
+        <nav ref={menu} aria-label={t("page.title")} className="overflow-x-auto">
           <ul className="flex gap-1 sm:flex-col">
-            {settingsMenuTabs().map((tab) => {
+            {tabs.map((tab) => {
               const slug = tabToSlug(tab);
               const active = slug === activeSlug;
               return (
                 <li key={tab}>
                   <Link
-                    to={`/settings/${slug}`}
+                    to={tab==="General"?"/settings":`/settings/${slug}`}
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex h-8 items-center rounded-8 px-2 text-ui whitespace-nowrap transition-colors duration-150",
@@ -119,7 +117,7 @@ export default function RomeSettingsDialog({
             )
           )}
         </div>
-        <ScrollArea
+        <ScrollArea key={pathname}
           className="min-h-0 flex-1"
           viewportRef={section}
           viewportProps={{ tabIndex: -1 }}
@@ -128,11 +126,11 @@ export default function RomeSettingsDialog({
             back && "[&>div>[data-slot=page]]:pt-0",
           )}
         >
-          <SettingsBackContext.Provider value={setSteps}>{children}</SettingsBackContext.Provider>
+          <SettingsBackContext.Provider value={setSteps}><SettingsTabPage app={app}/></SettingsBackContext.Provider>
         </ScrollArea>
       </div>
       <IconButton
-        label={t("common.close")}
+        label={t("common:shell.close")}
         size="sm"
         className="absolute top-7 right-4 -mr-[var(--control-action-offset-sm)] -translate-y-1/2 sm:right-5 lg:right-7"
         onClick={close}

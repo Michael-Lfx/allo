@@ -29,6 +29,9 @@
     "save": "保存"
   },
   "tabs": {
+    "Account": "账户",
+    "Models": "模型",
+    "Shortcuts": "快捷键",
     "General": "通用",
     "Team": "团队",
     "Connections": "连接",

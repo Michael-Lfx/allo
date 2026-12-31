@@ -6,6 +6,7 @@ import { TaskList } from "../tasks/TaskList";
 import { MemoryPage } from "../memory/MemoryPage";
 import RoutineDetailPage from "../routines/RoutineDetailPage";
 import RoutinesPage from "../routines/RoutinesPage";
+import ConnectAccountPage from "../connections/ConnectAccountPage";
 import { ViewedChats } from "./ChatSearchDialog";
 import type { Transcript } from "../assistant-api/transcript";
 import { useMemo, lazy, Suspense, useRef, useEffect, useSyncExternalStore } from "react";
@@ -96,7 +97,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           {app.briefPort && ["/apps", "/apps/:appId/*", "/app-details/:appId", "/full/apps/:appId/*",
             "/install-app/:handle/:slug?", "/remix-app"].map(path =>
             <Route key={path} path={path} element={<AppsPage/>}/>)}
-          {workspace && <Route path="/connect-account" element={<Navigate to="/settings/connections" replace/>}/>}
+          {workspace && <Route path="/connect-account" element={<ConnectAccountPage/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
           {workspace && <Route path="/assistants" element={<AssistantsPage/>}/>}
           {workspace && <Route path="/onboard" element={<OnboardPage/>}/>}

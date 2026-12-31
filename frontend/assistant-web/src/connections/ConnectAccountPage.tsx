@@ -118,7 +118,7 @@ export default function ConnectAccountPage() {
   }
 
   const askButton = (label: string, variant: "default" | "outline") => (
-    <Button type="button" variant={variant} disabled={asking} onClick={() => void ask()}>
+    <Button type="button" variant={variant} disabled title={t("unavailable")}>
       {asking ? t("connectAccount.asking") : label}
     </Button>
   );
@@ -128,7 +128,7 @@ export default function ConnectAccountPage() {
       <PageBody>
         <PageHeader title={t("connectAccount.title")} />
         <Measure className="space-y-2">
-          <p className="text-ui">{t("connectAccount.intro")}</p>
+          <p role="status" className="text-ui">{t("unavailable")}</p>
           <p className="text-ui text-muted-foreground">{t("connectAccount.discordNote")}</p>
         </Measure>
 

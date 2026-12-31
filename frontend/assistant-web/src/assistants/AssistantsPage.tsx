@@ -104,7 +104,7 @@ export function AssistantsPage() {
             <div className="space-y-2 p-4" aria-hidden>
               <Skeleton className="h-8 w-48" />
             </div>
-          ) : (assistants.error || !directory.data?.ok) && !assistants.data?.length ? (
+          ) : assistants.error && !assistants.data?.length ? (
             <div className="p-4">
               <Alert variant="destructive">
                 <CircleAlert aria-hidden="true" />
@@ -124,7 +124,7 @@ export function AssistantsPage() {
                 </Button>
               </EmptyState>
             </div>
-          ) : !assistant ? (
+          ) : !assistant && !directory.data?.ok ? null : !assistant ? (
             <div className="flex flex-1 items-center justify-center p-4">
               <EmptyState className="max-w-md">
                 <EmptyStateIcon>
@@ -471,7 +471,10 @@ function Directory({assistants,skills}:{
             category === "skills" ? (
               <p data-skills-unavailable>{t("noSkills")}</p>
             ) : (
-              <p data-assistants-unavailable>{t("noAssistants")}</p>
+              <Alert data-assistants-unavailable variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertDescription>{t("noAssistants")}</AlertDescription>
+              </Alert>
             )
           ) : !filtered?.length ? (
             <p>{t("empty")}</p>
