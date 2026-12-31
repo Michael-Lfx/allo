@@ -9,12 +9,15 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+  BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
 jobs:
-  backend:
+  web:
     runs-on: windows-latest
-    env:
-      RUSTUP_TOOLCHAIN: 1.100.0
-      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,10 +26,53 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
+      - id: verify
+        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA" web
+      - id: upload
+        if: steps.verify.outputs.digest != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowy-web-${{ github.sha }}
+          path: frontend/assistant-web/dist
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+      - name: Require verified web build
+        if: always()
+        env:
+          CHECKS: ${{ toJSON(steps.verify) }}
+          UPLOAD: ${{ toJSON(steps.upload) }}
+        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA" web --summary
+  workers:
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [workspace, package]
+    runs-on: windows-latest
+    env:
+      LANE: ${{ matrix.lane }}
+      WEB_DIGEST: ${{ needs.web.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - if: needs.web.outputs.artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.web.outputs.artifact }}
+          merge-multiple: true
+          path: frontend/assistant-web/dist
+      - if: needs.web.outputs.artifact != ''
+        run: bun install --frozen-lockfile
       - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
       - name: Verify checked-out candidate
         id: verify
-        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA"
+        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA" "$env:LANE"
       - name: Upload Windows executable
         id: upload
         if: steps.verify.outputs.exe != ''
@@ -40,4 +86,12 @@ jobs:
         env:
           CHECKS: ${{ toJSON(steps.verify) }}
           UPLOAD: ${{ toJSON(steps.upload) }}
-        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA" --summary
+        run: bun scripts/check-pa-backend.mjs "$env:BASE" "$env:GITHUB_SHA" "$env:LANE" --summary
+  backend:
+    if: always()
+    needs: [web, workers]
+    runs-on: windows-latest
+    steps:
+      - name: Require successful web, workspace and package checks
+        run: |
+          if ('${{ needs.web.result }}' -ne 'success' -or '${{ needs.workers.result }}' -ne 'success') { exit 1 }
