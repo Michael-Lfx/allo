@@ -205,6 +205,175 @@ impl Store {
             })
             .collect())
     }
+}
+
+pub(crate) enum ApprovalNoticeOutcome {
+    /// Notice inserted now or already durable for this exact `wait_id`.
+    Notified,
+    /// Stale, changed, cancelled or unauthorized; never execute or retry.
+    Ineligible,
+    /// Confirmed rolled back or failed before any write; safe backoff retry.
+    NotApplied,
+    /// Lock/commit outcome not confirmed; never auto-retry as a fresh write.
+    Unconfirmed,
+}
+
+fn approval_wait_current(
+    db: &Store,
+    task: &Task,
+    revision: u64,
+    attempt: u64,
+    wait_id: &str,
+) -> bool {
+    !task.archived
+        && !task.is_application()
+        && db.is_main_owned(task).unwrap_or(false)
+        && task.is_origin_here()
+        && task.status == "waiting"
+        && task.revision == revision
+        && task.review_attempt == attempt
+        && task.active_put_off().is_none()
+        && task
+            .waiting
+            .as_ref()
+            .is_some_and(|w| w.kind == "approval" && w.wait_id == wait_id)
+        && task.private_action.is_some()
+}
+
+impl Store {
+    /// Persist one safe approval-needed hint on Main with IPC `origin="notice"`,
+    /// strictly deduplicated by durable `wait_id` (never matching ordinary
+    /// application notices). Never exposes action details, fee, payload, or
+    /// private notes, and never decides approval or executes the action.
+    ///
+    /// Associated (no `self`) so a caller can never pass a locked `Store`
+    /// across the external authorization callback.
+    pub(crate) fn notify_approval_wait(
+        host: &crate::Inner,
+        task_id: &str,
+        revision: u64,
+        attempt: u64,
+        wait_id: &str,
+    ) -> ApprovalNoticeOutcome {
+        // 1. Snapshot the exact pending wait while briefly holding the lock.
+        let snapshot = {
+            let Ok(db) = host.store() else {
+                return ApprovalNoticeOutcome::Unconfirmed;
+            };
+            let Ok(task) = db.task(task_id) else {
+                return ApprovalNoticeOutcome::Ineligible;
+            };
+            if task.status == "unknown" {
+                return ApprovalNoticeOutcome::Unconfirmed;
+            }
+            if host.cancel.is_cancelled()
+                || !approval_wait_current(
+                    &db, &task, revision, attempt, wait_id,
+                )
+            {
+                return ApprovalNoticeOutcome::Ineligible;
+            }
+            task
+        };
+        // 2. Store lock is released: run only the read-only existing check.
+        let Some(pending) = snapshot.private_action.clone() else {
+            return ApprovalNoticeOutcome::Ineligible;
+        };
+        if !pending.authorization_active(host, &snapshot, wait_id)
+            || host.cancel.is_cancelled()
+        {
+            return ApprovalNoticeOutcome::Ineligible;
+        }
+        // 3. Re-acquire the lock and re-verify exact identity and state.
+        let Ok(mut db) = host.store() else {
+            return ApprovalNoticeOutcome::Unconfirmed;
+        };
+        let Ok(current) = db.task(task_id) else {
+            // Read failed before any write began: confirmed zero writes.
+            return ApprovalNoticeOutcome::NotApplied;
+        };
+        if current.status == "unknown" {
+            return ApprovalNoticeOutcome::Unconfirmed;
+        }
+        let same_wait = match (&current.waiting, &snapshot.waiting) {
+            (Some(a), Some(b)) => {
+                a.kind == b.kind
+                    && a.wait_id == b.wait_id
+                    && a.prompt == b.prompt
+                    && a.wait_id == wait_id
+            }
+            (None, None) => false,
+            _ => false,
+        };
+        if host.cancel.is_cancelled()
+            || current.id != snapshot.id
+            || current.source != snapshot.source
+            || current.revision != snapshot.revision
+            || current.review_attempt != snapshot.review_attempt
+            || current.private_action != snapshot.private_action
+            || !same_wait
+            || !approval_wait_current(&db, &current, revision, attempt, wait_id)
+        {
+            return ApprovalNoticeOutcome::Ineligible;
+        }
+
+        // 4. Idempotent publication in one transaction.
+        let Ok(tx) = db.db.transaction() else {
+            return ApprovalNoticeOutcome::NotApplied;
+        };
+        let existing: rusqlite::Result<Option<String>> = tx
+            .query_row(
+                "SELECT id FROM chat_message
+                 WHERE json_extract(body,'$.origin')='notice'
+                   AND json_extract(body,'$.wait_id')=?1
+                   AND json_extract(body,'$.notice_key') IS NULL LIMIT 1",
+                [wait_id],
+                |row| row.get(0),
+            )
+            .optional();
+        let Ok(existing) = existing else {
+            return if tx.rollback().is_ok() {
+                ApprovalNoticeOutcome::NotApplied
+            } else {
+                ApprovalNoticeOutcome::Unconfirmed
+            };
+        };
+        if existing.is_some() {
+            return ApprovalNoticeOutcome::Notified;
+        }
+        if host.cancel.is_cancelled() {
+            drop(tx);
+            return ApprovalNoticeOutcome::Ineligible;
+        }
+        let title: String = current
+            .title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        let text = format!(
+            "任务「{title}」有一项操作等待你审批。请在原任务中查看并处理；主聊文字不能授权，未经你在原任务批准不会执行。"
+        );
+        let mut msg = Message::publication(
+            Some(current.source.as_str()),
+            "notice",
+            &text,
+            vec![],
+        );
+        msg.wait_id = Some(wait_id.to_owned());
+        if insert(&tx, &msg).is_err() {
+            return if tx.rollback().is_ok() {
+                ApprovalNoticeOutcome::NotApplied
+            } else {
+                ApprovalNoticeOutcome::Unconfirmed
+            };
+        }
+        if tx.commit().is_ok() {
+            ApprovalNoticeOutcome::Notified
+        } else {
+            ApprovalNoticeOutcome::Unconfirmed
+        }
+    }
 
     pub(crate) fn forward_card(
         &mut self,

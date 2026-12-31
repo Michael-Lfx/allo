@@ -411,6 +411,7 @@ pub(super) fn unavailable(
         "无法确认指定文件的位置或读取权限。请重新指定文件，或直接上传资料。"
     };
     db.ask(&mut task, prompt)?;
+    super::concierge::notify_wait(host, &task);
     stop.cancel();
     Err("waiting for source".into())
 }

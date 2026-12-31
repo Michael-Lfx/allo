@@ -26,6 +26,19 @@ pub(super) fn schema() -> Value {
     })
 }
 
+/// Background Main event path: shares `Store::forward_card` verbatim dedup so
+/// manual `card_forward` and proactive forwarding emit at most one message per wait_id.
+pub(super) fn auto_forward(
+    db: &mut Store,
+    task: &crate::Task,
+    wait_id: &str,
+) -> Outcome<Option<()>> {
+    Ok(match db.forward_card(&task.source, wait_id, None)? {
+        CardForwardOutcome::Forwarded { .. } => Some(()),
+        CardForwardOutcome::Refused { .. } => None,
+    })
+}
+
 pub(super) fn forward(
     db: &mut Store,
     parent: &str,

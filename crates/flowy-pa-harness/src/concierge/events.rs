@@ -52,10 +52,8 @@ pub enum TaskChange {
     /// Progress text; gets 2s scheduling hint iff `has_link_hint` matches, else 60s.
     Progress(String),
     /// Waiting for explicit guardian approval (urgent: 2s, interrupts normal failure backoff).
-    #[cfg(test)]
     WaitingApproval,
     /// Waiting for guardian answer to a question (urgent: 2s, interrupts normal failure backoff).
-    #[cfg(test)]
     WaitingQuestion,
 }
 
@@ -64,7 +62,6 @@ impl TaskChange {
         match self {
             Self::Report => true,
             Self::Progress(_) => false,
-            #[cfg(test)]
             Self::WaitingApproval | Self::WaitingQuestion => true,
         }
     }
@@ -114,10 +111,8 @@ pub enum RowOutcome {
     /// Outbound side effect is unknown; never auto-retried, clears only this snapshot row.
     UncertainOutbound,
     /// Never started (confirmed zero effect); merges back before later changes with backoff.
-    #[cfg(test)]
     NotStarted,
     /// Failed and confirmed not applied; merges back before later changes with backoff.
-    #[cfg(test)]
     FailedNotApplied,
     /// Preempted by a takeover; waits 2s, then re-checks every 10s up to 5 min while still taken over.
     Superseded,
@@ -142,7 +137,6 @@ struct VersionEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RetryState {
     None,
-    #[cfg(test)]
     FailureBackoff {
         until_ms: u64,
         allow_urgent_interrupt: bool,
@@ -157,7 +151,6 @@ impl RetryState {
     fn retry_at_ms(self) -> Option<u64> {
         match self {
             Self::None => None,
-            #[cfg(test)]
             Self::FailureBackoff { until_ms, .. } => Some(until_ms),
             Self::Superseded { next_check_ms, .. } => Some(next_check_ms),
         }
@@ -167,7 +160,6 @@ impl RetryState {
         match self {
             Self::Superseded { since_ms, .. } => Some(since_ms),
             Self::None => None,
-            #[cfg(test)]
             Self::FailureBackoff { .. } => None,
         }
     }
@@ -221,10 +213,8 @@ struct InFlightRow {
     order_key: u64,
     since_ms: u64,
     changes: Vec<TaskChange>,
-    #[cfg(test)]
     was_urgent: bool,
     superseded_since_ms: Option<u64>,
-    #[cfg(test)]
     silenced: bool,
     settled: bool,
 }
@@ -243,10 +233,8 @@ struct SettledRowData {
     order_key: u64,
     since_ms: u64,
     changes: Vec<TaskChange>,
-    #[cfg(test)]
     was_urgent: bool,
     superseded_since_ms: Option<u64>,
-    #[cfg(test)]
     silenced: bool,
 }
 
@@ -262,8 +250,7 @@ pub struct TaskEventBatcher {
     pending: Vec<PendingRow>,
     in_flight: Option<InFlightBatch>,
     highest_versions: HashMap<String, VersionEntry>,
-    #[cfg(test)]
-    silenced_until: HashMap<String, u64>,
+    silenced_until: HashMap<String, (u64, TaskVersion)>,
     last_batch_started_at_ms: Option<u64>,
     next_batch_seq: u64,
     next_seq: u64,
@@ -281,7 +268,8 @@ impl TaskEventBatcher {
         change: TaskChange,
         now_ms: u64,
     ) {
-        let _ = self.record_inner(task_id.into(), version, change, now_ms);
+        let _ =
+            self.record_inner(task_id.into(), version, change, now_ms, true);
     }
 
     #[cfg(test)]
@@ -292,7 +280,8 @@ impl TaskEventBatcher {
         change: TaskChange,
         now_ms: u64,
     ) -> RecordOutcome {
-        match self.record_inner(task_id.into(), version, change, now_ms) {
+        match self.record_inner(task_id.into(), version, change, now_ms, false)
+        {
             0 => RecordOutcome::Accepted,
             1 => RecordOutcome::IgnoredStaleVersion,
             _ => RecordOutcome::IgnoredSilenced,
@@ -305,18 +294,23 @@ impl TaskEventBatcher {
         version: TaskVersion,
         change: TaskChange,
         now_ms: u64,
+        allow_newer: bool,
     ) -> u8 {
         if self.is_stale_version(&task_id, version) {
             return 1;
         }
-        #[cfg(test)]
-        if let Some(&until) = self.silenced_until.get(&task_id) {
+        if let Some(&(until, silenced_v)) = self.silenced_until.get(&task_id) {
             if now_ms < until {
-                self.advance_highest_version(&task_id, version);
-                self.prune_completed_versions(now_ms);
-                return 2;
+                if allow_newer && version > silenced_v {
+                    self.silenced_until.remove(&task_id);
+                } else {
+                    self.advance_highest_version(&task_id, version);
+                    self.prune_completed_versions(now_ms);
+                    return 2;
+                }
+            } else {
+                self.silenced_until.remove(&task_id);
             }
-            self.silenced_until.remove(&task_id);
         }
         self.advance_highest_version(&task_id, version);
 
@@ -330,10 +324,8 @@ impl TaskEventBatcher {
                 existing.changes.push(change);
                 existing.retry = RetryState::None;
             } else {
-                #[cfg(test)]
                 let incoming_urgent = change.is_urgent();
                 existing.push_unique(change);
-                #[cfg(test)]
                 if incoming_urgent
                     && matches!(
                         existing.retry,
@@ -363,7 +355,6 @@ impl TaskEventBatcher {
         0
     }
 
-    #[cfg(test)]
     pub fn silence<I, S>(&mut self, task_ids: I, now_ms: u64)
     where
         I: IntoIterator<Item = S>,
@@ -374,10 +365,18 @@ impl TaskEventBatcher {
         for task_id in task_ids {
             let id = task_id.as_ref();
             self.pending.retain(|row| row.task_id != id);
+            let sv = self
+                .highest_versions
+                .get(id)
+                .map_or(TaskVersion::new(0, 0), |e| e.version);
             self.silenced_until
                 .entry(id.to_owned())
-                .and_modify(|existing| *existing = (*existing).max(until))
-                .or_insert(until);
+                .and_modify(|existing| {
+                    if until > existing.0 {
+                        *existing = (until, sv);
+                    }
+                })
+                .or_insert((until, sv));
             if let Some(batch) = self.in_flight.as_mut() {
                 for row in &mut batch.rows {
                     if row.task_id == id {
@@ -426,7 +425,6 @@ impl TaskEventBatcher {
             RetryState::Superseded { next_check_ms, .. } => {
                 now_ms >= next_check_ms && !is_taken_over(&row.task_id)
             }
-            #[cfg(test)]
             RetryState::FailureBackoff { until_ms, .. } => now_ms >= until_ms,
             RetryState::None => row.due_at_ms() <= now_ms,
         })
@@ -481,7 +479,6 @@ impl TaskEventBatcher {
                 RetryState::Superseded { .. } => {
                     slots.push(TakeSlot::Hold(row));
                 }
-                #[cfg(test)]
                 RetryState::FailureBackoff { until_ms, .. } => {
                     if now_ms >= until_ms {
                         has_trigger = true;
@@ -521,7 +518,6 @@ impl TaskEventBatcher {
             match slot {
                 TakeSlot::Hold(row) => self.pending.push(row),
                 TakeSlot::TakeNow(row) | TakeSlot::Piggyback(row) => {
-                    #[cfg(test)]
                     let was_urgent = row.is_urgent();
                     let superseded_since_ms = row.retry.superseded_since_ms();
                     snapshot_rows.push(TaskEventRow {
@@ -537,10 +533,8 @@ impl TaskEventBatcher {
                         order_key: row.order_key,
                         since_ms: row.since_ms,
                         changes: row.changes,
-                        #[cfg(test)]
                         was_urgent,
                         superseded_since_ms,
-                        #[cfg(test)]
                         silenced: false,
                         settled: false,
                     });
@@ -668,10 +662,7 @@ impl TaskEventBatcher {
     }
 
     fn prune_expired_silences(&mut self, now_ms: u64) {
-        #[cfg(test)]
-        self.silenced_until.retain(|_, until| now_ms < *until);
-        #[cfg(not(test))]
-        let _ = now_ms;
+        self.silenced_until.retain(|_, (until, _)| now_ms < *until);
     }
 
     fn prune_completed_versions(&mut self, now_ms: u64) {
@@ -691,7 +682,6 @@ impl TaskEventBatcher {
                 }
             }
         }
-        #[cfg(test)]
         for task_id in self.silenced_until.keys() {
             active.insert(task_id.as_str());
         }
@@ -739,10 +729,8 @@ impl TaskEventBatcher {
             order_key: row.order_key,
             since_ms: row.since_ms,
             changes: std::mem::take(&mut row.changes),
-            #[cfg(test)]
             was_urgent: row.was_urgent,
             superseded_since_ms: row.superseded_since_ms,
-            #[cfg(test)]
             silenced: row.silenced,
         }
     }
@@ -759,7 +747,6 @@ impl TaskEventBatcher {
             | RowOutcome::UncertainOutbound => {
                 self.touch_version(&row.task_id);
             }
-            #[cfg(test)]
             RowOutcome::NotStarted | RowOutcome::FailedNotApplied => {
                 if row.silenced
                     || self.is_stale_version(&row.task_id, row.version)
@@ -784,7 +771,6 @@ impl TaskEventBatcher {
                 self.reinsert_merged_row(row, later, retry);
             }
             RowOutcome::Superseded => {
-                #[cfg(test)]
                 if row.silenced {
                     return;
                 }

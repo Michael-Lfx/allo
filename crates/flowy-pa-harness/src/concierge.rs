@@ -52,6 +52,37 @@ pub enum Turn {
         revision: u64,
         attempt: u64,
     },
+    Waiting {
+        task: String,
+        revision: u64,
+        attempt: u64,
+        wait_id: String,
+        approval: bool,
+    },
+    Archived {
+        task: String,
+    },
+}
+
+/// Notify the owning Main queue after a wait was durably persisted.
+pub(crate) fn notify_wait(host: &Inner, task: &Task) {
+    let Some(wait) = &task.waiting else { return };
+    if task.archived || task.is_application() || !task.is_origin_here() {
+        return;
+    }
+    let approval = task.private_action.is_some();
+    if (approval && wait.kind != "approval")
+        || (!approval && wait.kind != "information")
+    {
+        return;
+    }
+    let _ = host.incoming.send(Turn::Waiting {
+        task: task.id.clone(),
+        revision: task.revision,
+        attempt: task.review_attempt,
+        wait_id: wait.wait_id.clone(),
+        approval,
+    });
 }
 
 pub async fn listen(inner: Weak<Inner>, rx: UnboundedReceiver<Turn>) {
@@ -886,7 +917,13 @@ fn dispatch(
             return task_tools::read(host, args);
         }
         "chat_update" => {
-            return task_tools::update(&mut db, args);
+            let out = task_tools::update(&mut db, args)?;
+            if args["archived"] == true {
+                let _ = host.incoming.send(Turn::Archived {
+                    task: param(args, "chatId")?.into(),
+                });
+            }
+            return Ok(out);
         }
         "card_forward" => {
             return cards::forward(&mut db, parent, args);

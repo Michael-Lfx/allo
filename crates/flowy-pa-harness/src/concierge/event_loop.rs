@@ -4,11 +4,17 @@
 //! zero locks held across `.await` and no secondary scheduler.
 
 use super::{
-    Effects, Inner, Message, Turn,
-    events::{BatchId, RowOutcome, TaskChange, TaskEventBatcher, TaskVersion},
+    Effects, Inner, Message, Turn, cards,
+    events::{
+        BatchId, RowOutcome, TaskChange, TaskEventBatcher, TaskEventRow,
+        TaskVersion,
+    },
     finish_report, report, respond,
 };
-use crate::{chat::Store, live};
+use crate::{
+    chat::{Store, dialogue::ApprovalNoticeOutcome},
+    live,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -26,6 +32,8 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_SLEEP_MS: u64 = 86_400_000;
 const EXPIRED_RECHECK_MS: u64 = 1_000;
+
+const STORE_RETRY_MS: u64 = 1_000;
 
 #[derive(Clone, Debug)]
 pub(super) struct BatchProgress {
@@ -60,11 +68,20 @@ struct ActiveBatch {
     pending_progress: Vec<BatchProgress>,
 }
 
+#[derive(Clone)]
+struct WaitNotice {
+    version: TaskVersion,
+    wait_id: String,
+    approval: bool,
+}
+
 struct LoopState {
     origin: Instant,
     batcher: TaskEventBatcher,
     active_batch: Option<ActiveBatch>,
     progress_context: HashMap<String, BatchProgress>,
+    waits: HashMap<String, WaitNotice>,
+    store_retry_at_ms: Option<u64>,
 }
 
 impl LoopState {
@@ -74,6 +91,59 @@ impl LoopState {
             batcher: TaskEventBatcher::new(),
             active_batch: None,
             progress_context: HashMap::new(),
+            waits: HashMap::new(),
+            store_retry_at_ms: None,
+        }
+    }
+
+    fn defer_store_retry(&mut self) {
+        self.store_retry_at_ms =
+            Some(self.now_ms().saturating_add(STORE_RETRY_MS));
+    }
+
+    fn clear_wait(&mut self, task_id: &str, version: TaskVersion) {
+        if self
+            .waits
+            .get(task_id)
+            .is_some_and(|w| w.version <= version)
+        {
+            self.waits.remove(task_id);
+        }
+    }
+
+    fn clear_matching_wait(
+        &mut self,
+        task_id: &str,
+        version: TaskVersion,
+        wait_id: &str,
+    ) {
+        if self
+            .waits
+            .get(task_id)
+            .is_some_and(|w| w.version == version && w.wait_id == wait_id)
+        {
+            self.waits.remove(task_id);
+        }
+    }
+
+    fn finish_wait_row(
+        &mut self,
+        task_id: &str,
+        version: TaskVersion,
+        notice: Option<WaitNotice>,
+        outcome: RowOutcome,
+    ) {
+        if outcome == RowOutcome::FailedNotApplied {
+            if let Some(n) = notice
+                && self
+                    .waits
+                    .get(task_id)
+                    .is_none_or(|w| n.version >= w.version)
+            {
+                self.waits.insert(task_id.to_owned(), n);
+            }
+        } else if let Some(n) = notice {
+            self.clear_matching_wait(task_id, version, &n.wait_id);
         }
     }
 
@@ -159,6 +229,9 @@ fn next_eviction_deadline_ms(state: &LoopState) -> Option<u64> {
 }
 
 fn next_timer_ms(state: &LoopState) -> Option<u64> {
+    if let Some(retry_ms) = state.store_retry_at_ms {
+        return Some(retry_ms);
+    }
     if state.active_batch.is_some() {
         next_eviction_deadline_ms(state)
     } else {
@@ -167,7 +240,16 @@ fn next_timer_ms(state: &LoopState) -> Option<u64> {
 }
 
 fn on_timer(inner: &Weak<Inner>, state: &mut LoopState) -> bool {
+    state.store_retry_at_ms = None;
     if state.active_batch.is_some() {
+        let no_review = state
+            .active_batch
+            .as_ref()
+            .is_none_or(|b| b.current_report.is_none());
+        if no_review {
+            let now = state.now_ms();
+            return advance_batch(inner, state, now);
+        }
         let now = state.now_ms();
         maybe_cancel_expired_review_at(inner, state, now)
     } else {
@@ -181,6 +263,8 @@ fn maybe_cancel_expired_review_at(
     now: u64,
 ) -> bool {
     let Ok(host) = live(inner) else { return false };
+    let now_ms = state.now_ms();
+    let now = if now == 0 { now_ms } else { now };
     let Some(active) = state.active_batch.as_mut() else {
         return true;
     };
@@ -194,7 +278,11 @@ fn maybe_cancel_expired_review_at(
         return true;
     }
     let (still_current, target_ready) = {
-        let Ok(db) = host.store() else { return false };
+        let Ok(db) = host.store() else {
+            review.next_check_after_ms = now.saturating_add(EXPIRED_RECHECK_MS);
+            state.store_retry_at_ms = Some(now.saturating_add(STORE_RETRY_MS));
+            return true;
+        };
         let current = is_review_current(
             &db,
             &review.task_id,
@@ -364,6 +452,38 @@ pub(super) async fn listen(
                 );
                 state.reset_eviction_recheck();
             }
+            Turn::Archived { task } => {
+                let now = state.now_ms();
+                state.batcher.silence([task.as_str()], now);
+                state.waits.remove(&task);
+            }
+            Turn::Waiting {
+                task,
+                revision,
+                attempt,
+                wait_id,
+                approval,
+            } => {
+                let now = state.now_ms();
+                let version = TaskVersion::new(revision, attempt);
+                let change = if approval {
+                    TaskChange::WaitingApproval
+                } else {
+                    TaskChange::WaitingQuestion
+                };
+                state.batcher.push(task.clone(), version, change, now);
+                if state.waits.get(&task).is_none_or(|w| version >= w.version) {
+                    state.waits.insert(
+                        task,
+                        WaitNotice {
+                            version,
+                            wait_id,
+                            approval,
+                        },
+                    );
+                }
+                state.reset_eviction_recheck();
+            }
             Turn::Decision {
                 batch_id,
                 task,
@@ -402,6 +522,68 @@ pub(super) async fn listen(
     }
 }
 
+fn handle_approval_wait_row(
+    host: &Inner,
+    row: &TaskEventRow,
+    wait_id: &str,
+) -> RowOutcome {
+    // Approvals are handled only in the original task; Main gets a safe hint.
+    // Never holds the Store lock while `notify_approval_wait` checks grants.
+    use ApprovalNoticeOutcome as Out;
+    match Store::notify_approval_wait(
+        host,
+        &row.task_id,
+        row.version.revision,
+        row.version.review_attempt,
+        wait_id,
+    ) {
+        Out::Notified => RowOutcome::Succeeded,
+        Out::Ineligible => RowOutcome::Stopped,
+        Out::NotApplied => RowOutcome::FailedNotApplied,
+        Out::Unconfirmed => RowOutcome::UncertainOutbound,
+    }
+}
+
+fn handle_wait_row(
+    db: &mut Store,
+    waits: &HashMap<String, WaitNotice>,
+    row: &TaskEventRow,
+) -> RowOutcome {
+    let Some(w) = waits
+        .get(&row.task_id)
+        .filter(|w| w.version == row.version && !w.approval)
+    else {
+        return RowOutcome::Stopped;
+    };
+    let Ok(task) = db.task(&row.task_id) else {
+        return RowOutcome::Stopped;
+    };
+    if task.status == "unknown" {
+        return RowOutcome::UncertainOutbound;
+    }
+    let valid = !task.archived
+        && !task.is_application()
+        && task.is_origin_here()
+        && db.is_main_owned(&task).unwrap_or(false)
+        && task.status == "waiting"
+        && task.revision == row.version.revision
+        && task.review_attempt == row.version.review_attempt
+        && task.active_put_off().is_none()
+        && task.private_action.is_none()
+        && task
+            .forwardable_wait()
+            .is_some_and(|fw| fw.wait_id == w.wait_id);
+    if !valid {
+        return RowOutcome::Stopped;
+    }
+    match cards::auto_forward(db, &task, &w.wait_id) {
+        Ok(Some(())) => RowOutcome::Succeeded,
+        Ok(None) => RowOutcome::Stopped,
+        // Generic card_forward errors can include an unconfirmed commit.
+        Err(_) => RowOutcome::UncertainOutbound,
+    }
+}
+
 fn maybe_start_batch(inner: &Weak<Inner>, state: &mut LoopState) -> bool {
     if state.active_batch.is_some() {
         return true;
@@ -409,7 +591,10 @@ fn maybe_start_batch(inner: &Weak<Inner>, state: &mut LoopState) -> bool {
     let Ok(host) = live(inner) else { return false };
     let now = state.now_ms();
     let snapshot = {
-        let Ok(db) = host.store() else { return false };
+        let Ok(db) = host.store() else {
+            state.defer_store_retry();
+            return true;
+        };
         let queued_user = db.queued_input().unwrap_or(false);
         state.batcher.try_take(now, |task_id| {
             queued_user
@@ -426,28 +611,55 @@ fn maybe_start_batch(inner: &Weak<Inner>, state: &mut LoopState) -> bool {
     let mut immediate_settlements = Vec::new();
     let mut report_targets = VecDeque::new();
     let mut progress_items = Vec::new();
+    let mut approval_waits = Vec::new();
 
     {
-        let Ok(db) = host.store() else { return false };
+        let Ok(mut db) = host.store() else {
+            for row in snapshot.rows {
+                let _ = state.batcher.settle(
+                    snapshot.batch_id,
+                    &row.task_id,
+                    RowOutcome::NotStarted,
+                    now,
+                );
+            }
+            state.defer_store_retry();
+            return true;
+        };
         for row in snapshot.rows {
             let has_report = row
                 .changes
                 .iter()
                 .any(|change| matches!(change, TaskChange::Report));
+            let want_approval = row
+                .changes
+                .iter()
+                .any(|change| matches!(change, TaskChange::WaitingApproval));
+            let has_wait = want_approval
+                || row.changes.iter().any(|change| {
+                    matches!(change, TaskChange::WaitingQuestion)
+                });
             let Ok(task) = db.task(&row.task_id) else {
+                state.clear_wait(&row.task_id, row.version);
                 immediate_settlements.push((row.task_id, RowOutcome::Stopped));
                 continue;
             };
+            if task.archived {
+                state.batcher.silence([row.task_id.as_str()], now);
+            }
             if task.archived || task.is_application() {
+                state.clear_wait(&row.task_id, row.version);
                 immediate_settlements.push((row.task_id, RowOutcome::Stopped));
                 continue;
             }
             if task.status == "unknown" {
+                state.clear_wait(&row.task_id, row.version);
                 immediate_settlements
                     .push((row.task_id, RowOutcome::UncertainOutbound));
                 continue;
             }
             if has_report {
+                state.clear_wait(&row.task_id, row.version);
                 if task.status == "pending_report"
                     && task.revision == row.version.revision
                     && task.review_attempt == row.version.review_attempt
@@ -464,12 +676,52 @@ fn maybe_start_batch(inner: &Weak<Inner>, state: &mut LoopState) -> bool {
             }
             let changes: Vec<String> = row
                 .changes
-                .into_iter()
+                .iter()
                 .filter_map(|change| match change {
-                    TaskChange::Progress(text) => Some(text),
+                    TaskChange::Progress(text) => Some(text.clone()),
                     _ => None,
                 })
                 .collect();
+            if has_wait {
+                if want_approval {
+                    // Defer past the Store lock: approval hint checks call the
+                    // external read-only authorization callback. Keep identity
+                    // in `state.waits` until outcome is known.
+                    let notice = state
+                        .waits
+                        .get(&row.task_id)
+                        .filter(|w| w.version == row.version && w.approval)
+                        .cloned();
+                    let wait_id = notice.as_ref().map(|w| w.wait_id.clone());
+                    approval_waits.push((row, notice, wait_id, changes));
+                    continue;
+                }
+                let notice = state
+                    .waits
+                    .get(&row.task_id)
+                    .filter(|w| w.version == row.version && !w.approval)
+                    .cloned();
+                let outcome = handle_wait_row(&mut db, &state.waits, &row);
+                state.finish_wait_row(
+                    &row.task_id,
+                    row.version,
+                    notice,
+                    outcome,
+                );
+                if matches!(
+                    outcome,
+                    RowOutcome::FailedNotApplied
+                        | RowOutcome::UncertainOutbound
+                ) {
+                    immediate_settlements.push((row.task_id, outcome));
+                    continue;
+                }
+                if changes.is_empty() {
+                    immediate_settlements
+                        .push((row.task_id, RowOutcome::Succeeded));
+                    continue;
+                }
+            }
             if !changes.is_empty()
                 && task.revision == row.version.revision
                 && task.review_attempt == row.version.review_attempt
@@ -486,6 +738,51 @@ fn maybe_start_batch(inner: &Weak<Inner>, state: &mut LoopState) -> bool {
             } else {
                 immediate_settlements.push((row.task_id, RowOutcome::Stopped));
             }
+        }
+        state.waits.retain(|id, w| {
+            db.task(id).is_ok_and(|t| {
+                !t.archived
+                    && t.status == "waiting"
+                    && t.revision == w.version.revision
+                    && t.review_attempt == w.version.review_attempt
+            })
+        });
+    }
+
+    for (row, notice, wait_id, changes) in approval_waits {
+        let outcome = match wait_id {
+            Some(wait_id) => handle_approval_wait_row(&host, &row, &wait_id),
+            None => RowOutcome::Stopped,
+        };
+        state.finish_wait_row(&row.task_id, row.version, notice, outcome);
+        if matches!(
+            outcome,
+            RowOutcome::FailedNotApplied | RowOutcome::UncertainOutbound
+        ) {
+            immediate_settlements.push((row.task_id, outcome));
+            continue;
+        }
+        if changes.is_empty() {
+            immediate_settlements.push((row.task_id, RowOutcome::Succeeded));
+            continue;
+        }
+        let current =
+            host.store().ok().and_then(|db| db.task(&row.task_id).ok());
+        if current.is_some_and(|task| {
+            task.revision == row.version.revision
+                && task.review_attempt == row.version.review_attempt
+                && matches!(
+                    task.status.as_str(),
+                    "running" | "queued" | "waiting" | "pending_report"
+                )
+        }) {
+            progress_items.push(BatchProgress {
+                task_id: row.task_id,
+                version: row.version,
+                changes,
+            });
+        } else {
+            immediate_settlements.push((row.task_id, RowOutcome::Stopped));
         }
     }
 
@@ -548,7 +845,10 @@ fn advance_batch(inner: &Weak<Inner>, state: &mut LoopState, now: u64) -> bool {
         };
 
         let (eligible, invalid_outcome, live_progress, stale_progress_ids) = {
-            let Ok(db) = host.store() else { return false };
+            let Ok(db) = host.store() else {
+                state.defer_store_retry();
+                return true;
+            };
             match db.task(&target.task_id) {
                 Ok(task)
                     if !task.archived
@@ -987,6 +1287,7 @@ async fn handle_user(
 
 #[cfg(test)]
 mod tests {
+    use super::RowOutcome;
     use crate::{Harness, Snapshot};
     use rpi_agent::stream_fn;
     use rpi_ai::{
@@ -2410,5 +2711,201 @@ mod tests {
                 .any(|m| m.id == follow && m.status == "done")
         })
         .await;
+    }
+
+    #[test]
+    fn wait_identity_kept_only_for_failed_not_applied_and_newer_survives() {
+        use super::{LoopState, WaitNotice};
+        use crate::concierge::events::{
+            SHORT_DELAY_MS, TaskChange, TaskVersion,
+        };
+
+        let v1 = TaskVersion::new(1, 0);
+        let v2 = TaskVersion::new(2, 0);
+        let n1 = || WaitNotice {
+            version: v1,
+            wait_id: "w-old".into(),
+            approval: true,
+        };
+        let mut state = LoopState::new();
+
+        // Batch settles FailedNotApplied -> retry row stays, identity must stay.
+        state
+            .batcher
+            .push("task-1", v1, TaskChange::WaitingApproval, 0);
+        state.waits.insert("task-1".into(), n1());
+        let snap = state
+            .batcher
+            .try_take(SHORT_DELAY_MS, |_| false)
+            .expect("batch due");
+        state.batcher.settle(
+            snap.batch_id,
+            "task-1",
+            RowOutcome::FailedNotApplied,
+            SHORT_DELAY_MS,
+        );
+        state.finish_wait_row(
+            "task-1",
+            v1,
+            Some(n1()),
+            RowOutcome::FailedNotApplied,
+        );
+        assert_eq!(
+            state.waits.get("task-1").map(|w| w.wait_id.as_str()),
+            Some("w-old")
+        );
+        assert!(state.batcher.next_deadline_ms().is_some());
+
+        // Newer version in map is never overwritten or eaten by old row.
+        let n2 = WaitNotice {
+            version: v2,
+            wait_id: "w-new".into(),
+            approval: false,
+        };
+        state.waits.insert("task-1".into(), n2);
+        state.finish_wait_row(
+            "task-1",
+            v1,
+            Some(n1()),
+            RowOutcome::FailedNotApplied,
+        );
+        state.finish_wait_row("task-1", v1, Some(n1()), RowOutcome::Stopped);
+        state.clear_wait("task-1", v1);
+        assert_eq!(
+            state.waits.get("task-1").map(|w| w.wait_id.as_str()),
+            Some("w-new")
+        );
+
+        // Success / stop / uncertain all clean matching identity.
+        for outcome in [
+            RowOutcome::Succeeded,
+            RowOutcome::Stopped,
+            RowOutcome::UncertainOutbound,
+        ] {
+            state.waits.insert(
+                "task-1".into(),
+                WaitNotice {
+                    version: v2,
+                    wait_id: "w-new".into(),
+                    approval: false,
+                },
+            );
+            let current = state.waits.get("task-1").cloned();
+            state.finish_wait_row("task-1", v2, current, outcome);
+            assert!(!state.waits.contains_key("task-1"));
+        }
+
+        // Unavailable store defers timer into the future (no zero-wait spin).
+        let mut retry_state = LoopState::new();
+        retry_state.defer_store_retry();
+        let deadline = super::next_timer_ms(&retry_state)
+            .expect("retry deadline scheduled");
+        assert!(deadline > retry_state.now_ms());
+    }
+
+    #[tokio::test]
+    async fn question_forward_generic_err_is_uncertain_and_cleans_wait() {
+        use super::{LoopState, WaitNotice, handle_wait_row};
+        use crate::concierge::events::{TaskChange, TaskEventRow, TaskVersion};
+        use crate::{Task, Waiting};
+
+        let dir = tempfile::tempdir().unwrap();
+        let h = Harness::open(
+            dir.path(),
+            "h3-wait-err",
+            local_model(),
+            stream_fn(|_, _, _| panic!("unexpected model call")),
+        )
+        .unwrap();
+        let version = TaskVersion::new(1, 0);
+        let mut task = Task::first("missing-source", "预算核对", "核对预算");
+        task.status = "waiting".into();
+        task.waiting = Some(Waiting {
+            wait_id: "wq-1".into(),
+            kind: "information".into(),
+            prompt: "请确认预算上限是多少？".into(),
+        });
+        h.inner.store().unwrap().save(&task).unwrap();
+
+        let mut state = LoopState::new();
+        state.waits.insert(
+            task.id.clone(),
+            WaitNotice {
+                version,
+                wait_id: "wq-1".into(),
+                approval: false,
+            },
+        );
+        let row = TaskEventRow {
+            task_id: task.id.clone(),
+            version,
+            since_ms: 0,
+            changes: vec![TaskChange::WaitingQuestion],
+        };
+        let outcome = {
+            let mut db = h.inner.store().unwrap();
+            handle_wait_row(&mut db, &state.waits, &row)
+        };
+        assert_eq!(outcome, RowOutcome::UncertainOutbound);
+        let notice = state.waits.get(&task.id).cloned();
+        state.finish_wait_row(&task.id, version, notice, outcome);
+        assert!(!state.waits.contains_key(&task.id));
+        assert!(state.batcher.next_deadline_ms().is_none());
+        let snap = h.snapshot().unwrap();
+        assert!(snap.messages.iter().all(|m| m.origin != "forward"));
+        assert!(
+            snap.tasks
+                .iter()
+                .any(|t| t.id == task.id && t.status == "waiting")
+        );
+    }
+
+    #[tokio::test]
+    async fn question_forward_stopped_row_is_stopped_and_cleans_wait() {
+        use super::{LoopState, WaitNotice, handle_wait_row};
+        use crate::concierge::events::{TaskChange, TaskEventRow, TaskVersion};
+        use crate::{Task, Waiting};
+
+        let dir = tempfile::tempdir().unwrap();
+        let h = Harness::open(
+            dir.path(),
+            "h3-wait-stale",
+            local_model(),
+            stream_fn(|_, _, _| panic!("unexpected model call")),
+        )
+        .unwrap();
+        let version = TaskVersion::new(1, 0);
+        let mut task = Task::first("src-waiting", "预算核对", "核对预算");
+        task.status = "waiting".into();
+        task.waiting = Some(Waiting {
+            wait_id: "wq-old".into(),
+            kind: "information".into(),
+            prompt: "旧问题".into(),
+        });
+        task.status = "stopped".into();
+        let mut state = LoopState::new();
+        state.waits.insert(
+            task.id.clone(),
+            WaitNotice {
+                version,
+                wait_id: "wq-old".into(),
+                approval: false,
+            },
+        );
+        let row = TaskEventRow {
+            task_id: task.id.clone(),
+            version,
+            since_ms: 0,
+            changes: vec![TaskChange::WaitingQuestion],
+        };
+        let outcome = {
+            let mut db = h.inner.store().unwrap();
+            db.save(&task).unwrap();
+            handle_wait_row(&mut db, &state.waits, &row)
+        };
+        assert_eq!(outcome, RowOutcome::Stopped);
+        let notice = state.waits.get(&task.id).cloned();
+        state.finish_wait_row(&task.id, version, notice, outcome);
+        assert!(!state.waits.contains_key(&task.id));
     }
 }

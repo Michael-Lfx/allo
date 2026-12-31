@@ -32,6 +32,8 @@ use tokio::sync::Notify;
 mod cards;
 #[path = "task_tools/updates.rs"]
 mod updates;
+#[path = "task_tools/wait_events.rs"]
+mod wait_events;
 
 type ToolCap = (String, String, Value);
 

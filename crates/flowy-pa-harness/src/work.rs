@@ -874,6 +874,7 @@ fn execute_inner(
         let token = db.active.get(key).cloned().ok_or("no active task")?;
         db.ask(&mut task, &prompt)?;
         token.cancel();
+        super::concierge::notify_wait(host, &task);
         return Ok(json!({"status":"waiting"}).to_string());
     }
     let t = current_work(&*host.store()?, key, rev)?;

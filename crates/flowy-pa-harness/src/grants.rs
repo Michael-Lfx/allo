@@ -99,6 +99,21 @@ impl Pending {
             && self.request.revision == task.revision
     }
 
+    /// Read-only authorization probe for an existing pending approval wait.
+    /// Callers must release the store lock first and never execute here.
+    pub(crate) fn authorization_active(
+        &self,
+        host: &Inner,
+        task: &Task,
+        wait_id: &str,
+    ) -> bool {
+        !host.cancel.is_cancelled()
+            && self.request.wait_id == wait_id
+            && host.action.get().is_some_and(|grant| {
+                self.matches(task, grant) && (grant.authorize)(&self.request)
+            })
+    }
+
     pub(super) fn approve(
         &self,
         host: &Inner,
@@ -173,6 +188,7 @@ pub(super) fn propose(
     task.status = "waiting".into();
     db.save(&task)?;
     token.cancel();
+    super::concierge::notify_wait(host, &task);
     Ok(serde_json::json!({"status":"waiting"}).to_string())
 }
 
