@@ -1132,6 +1132,7 @@
     "readOnlyUnreachable": "这个对话的账号已不再连接，仍可阅读记录。"
   },
   "picker": {
+    "entries": "共 {{count}} 项",
     "title": "插入文本",
     "assistant": "助手",
     "task": "任务",

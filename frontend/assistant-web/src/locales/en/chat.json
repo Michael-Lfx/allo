@@ -1132,6 +1132,7 @@
     "readOnlyUnreachable": "This chat's account is no longer connected. You can still read it."
   },
   "picker": {
+    "entries": "{{count}} available",
     "title": "Insert text",
     "assistant": "Assistant",
     "task": "Task",

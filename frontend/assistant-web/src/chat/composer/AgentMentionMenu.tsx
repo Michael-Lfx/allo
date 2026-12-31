@@ -83,7 +83,7 @@ export const AgentMentionMenu = forwardRef<AgentMentionMenuHandle, AgentMentionM
     const filtered = useMemo(
       () =>
         toPickerGroups(filterAgentCatalog(localGroups ?? groups ?? [], query), (count) =>
-          t("agentMention.agentCount", { count }),
+          t(localGroups ? "picker.entries" : "agentMention.agentCount", { count }),
         ),
       [localGroups, groups, query, t],
     );
@@ -95,15 +95,15 @@ export const AgentMentionMenu = forwardRef<AgentMentionMenuHandle, AgentMentionM
         onOpenChange={onOpenChange}
         query={query}
         anchor={anchor}
-        title={t("agentMention.menuTitle")}
+        title={t(localGroups ? "picker.title" : "agentMention.menuTitle")}
         loading={!!listChatAgents && groups === null}
         loadingText={t("agentMention.loading")}
         acceptSingle={!!localGroups}
         error={localGroups || listChatAgents ? error : t("picker.noAssistants")}
         emptyText={
-          (localGroups ?? groups ?? []).length === 0 ? t("agentMention.empty") : t("agentMention.noMatch")
+          localGroups ? t("picker.empty") : (groups ?? []).length === 0 ? t("agentMention.empty") : t("agentMention.noMatch")
         }
-        pickGroupText={t("agentMention.pickApp")}
+        pickGroupText={t(localGroups ? "picker.title" : "agentMention.pickApp")}
         groups={filtered}
         getItemKey={(agent) => agent.name}
         renderItemLabel={(agent) => agent.localName ?? agent.name}

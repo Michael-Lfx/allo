@@ -42,13 +42,15 @@ try {
       await page.keyboard.press("Escape");
     }
     const composer = page.locator(".chat-page .composer");
-    if(process.env.ROME_CAPTURE){
+    {
       await input.fill("/");
       await page.locator("[data-skill-unavailable]").waitFor({timeout:2500});
       await capture(page,"slash-chat");
       await input.press("Escape");
       await input.fill("@");
       await page.getByRole("option").first().waitFor({timeout:2500});
+      assert.equal(await page.getByText("Insert text",{exact:true}).count(),1);
+      assert.equal(await page.getByText(/\d+ agents?$/).count(),0);
       await capture(page,"mention-chat");
       await input.press("Escape");
       await input.clear();

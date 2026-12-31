@@ -72,6 +72,22 @@ try {
       await go("/");
       await page.locator(".chat-page .composer").waitFor();
     }
+    for(const route of ["/install-app/morning-brief","/remix-app?listingId=morning-brief&version=1.2.3"]){
+      await go(route);
+      const cancel=page.getByRole("button",{name:/cancel/i}).first();
+      await cancel.waitFor({timeout:3000});
+      const content=await page.locator(".pa-route").innerText();
+      console.log(route,content);
+      assert.match(content,/unavailable|could not|not available|failed|offline|not configured/i);
+      const actions=await page.locator(".pa-route button:enabled").allTextContents();
+      assert.equal(actions.length,2);
+      assert.ok(actions.every(label=>/^(Retry|Cancel|No, cancel)$/.test(label)));
+      await cancel.click();
+      await page.locator("[data-apps-index]").waitFor();
+    }
+    await go("/full/apps/unknown");
+    await page.locator("[data-app-unavailable]").waitFor({timeout:3000});
+    assert.equal(await page.locator("iframe").count(),0);
     assert.deepEqual(errors,[]);
     await page.close();
   }
