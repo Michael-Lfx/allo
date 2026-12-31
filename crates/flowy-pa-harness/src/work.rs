@@ -747,30 +747,41 @@ const MAX_EDIT_REJECTIONS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EditMismatch {
-    OldStringNotFound,
-    OldStringNotUnique,
-    OverlappingEdits,
-    NoChange,
+    OldStringNotFound { edit_number: usize },
+    OldStringNotUnique { edit_number: usize },
+    OverlappingEdits { edit_number: Option<usize> },
+    NoChange { edit_number: Option<usize> },
 }
 
 impl EditMismatch {
     fn code(self) -> &'static str {
         match self {
-            Self::OldStringNotFound => "old_string_not_found",
-            Self::OldStringNotUnique => "old_string_not_unique",
-            Self::OverlappingEdits => "overlapping_edits",
-            Self::NoChange => "no_change",
+            Self::OldStringNotFound { .. } => "old_string_not_found",
+            Self::OldStringNotUnique { .. } => "old_string_not_unique",
+            Self::OverlappingEdits { .. } => "overlapping_edits",
+            Self::NoChange { .. } => "no_change",
+        }
+    }
+
+    fn edit_number(self) -> Option<usize> {
+        match self {
+            Self::OldStringNotFound { edit_number }
+            | Self::OldStringNotUnique { edit_number } => Some(edit_number),
+            Self::OverlappingEdits { edit_number }
+            | Self::NoChange { edit_number } => edit_number,
         }
     }
 
     fn message(self) -> &'static str {
         match self {
-            Self::OldStringNotFound => "old_string absent from editing base",
-            Self::OldStringNotUnique => {
+            Self::OldStringNotFound { .. } => {
+                "old_string absent from editing base"
+            }
+            Self::OldStringNotUnique { .. } => {
                 "old_string is ambiguous in editing base"
             }
-            Self::OverlappingEdits => "overlapping replacements",
-            Self::NoChange => "edits produced no change",
+            Self::OverlappingEdits { .. } => "overlapping replacements",
+            Self::NoChange { .. } => "edits produced no change",
         }
     }
 
@@ -788,25 +799,38 @@ impl EditMismatch {
             ""
         };
         let next = match self {
-            Self::OldStringNotFound => format!(
-                "No changes were applied and the editing base is unchanged. {reread}, then retry edit with a verbatim old_string copied from that text{fallback}. Never claim this edit succeeded."
+            Self::OldStringNotFound { edit_number } => format!(
+                "Edit #{edit_number} did not match the editing base. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} with a verbatim old_string copied from that text and retry edit{fallback}. Never claim this edit succeeded."
             ),
-            Self::OldStringNotUnique => format!(
-                "No changes were applied and the editing base is unchanged. {reread}, then quote a longer unique verbatim old_string (or set replace_all to true only when every occurrence refers to the same requested change). Never claim this edit succeeded."
+            Self::OldStringNotUnique { edit_number } => format!(
+                "Edit #{edit_number} matched more than once in the editing base. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} by quoting a longer unique verbatim old_string (or set replace_all to true only when every occurrence refers to the same requested change) and retry edit. Never claim this edit succeeded."
             ),
-            Self::OverlappingEdits => format!(
+            Self::OverlappingEdits {
+                edit_number: Some(edit_number),
+            } => format!(
+                "Edit #{edit_number} matched overlapping spans in the editing base. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} with disjoint non-overlapping verbatim old_string spans and retry edit. Never claim this edit succeeded."
+            ),
+            Self::OverlappingEdits { edit_number: None } => format!(
                 "No changes were applied and the editing base is unchanged. {reread}, then combine overlapping changes or quote disjoint non-overlapping verbatim old_string spans and retry edit. Never claim this edit succeeded."
             ),
-            Self::NoChange => format!(
-                "No changes were applied and the editing base is unchanged. {reread}, then supply a verbatim old_string that differs from new_string{fallback}. Never claim this edit succeeded."
+            Self::NoChange {
+                edit_number: Some(edit_number),
+            } => format!(
+                "Edit #{edit_number} leaves the text unchanged. No changes were applied and the editing base is unchanged. {reread}, then fix edit #{edit_number} so new_string differs from old_string and retry edit{fallback}. Never claim this edit succeeded."
+            ),
+            Self::NoChange { edit_number: None } => format!(
+                "The combined edits leave the text unchanged. No changes were applied and the editing base is unchanged. {reread}, then supply edits that produce a net change{fallback}. Never claim this edit succeeded."
             ),
         };
-        json!({
+        let mut body = json!({
             "applied": false,
             "error": self.code(),
             "next": next
-        })
-        .to_string()
+        });
+        if let Some(edit_number) = self.edit_number() {
+            body["edit_number"] = json!(edit_number);
+        }
+        body.to_string()
     }
 }
 
@@ -890,14 +914,19 @@ pub(super) fn replace_within_typed(
     }
     let mut spans = Vec::new();
     let mut first_mismatch = None;
-    for Change {
-        old_string: old,
-        new_string: new,
-        replace_all: all,
-    } in edits
+    for (
+        index,
+        Change {
+            old_string: old,
+            new_string: new,
+            replace_all: all,
+        },
+    ) in edits.into_iter().enumerate()
     {
+        let edit_number = index + 1;
         let Some(mut at) = text.find(old) else {
-            first_mismatch.get_or_insert(EditMismatch::OldStringNotFound);
+            first_mismatch
+                .get_or_insert(EditMismatch::OldStringNotFound { edit_number });
             continue;
         };
         let mut ambiguous = false;
@@ -905,7 +934,7 @@ pub(super) fn replace_within_typed(
             if spans.len() == EDIT_LIMIT {
                 return Err("too many replacements".into());
             }
-            spans.push((at, at + old.len(), new));
+            spans.push((at, at + old.len(), new, edit_number));
             // Advancing by one code point also detects self-overlap.
             let after =
                 at + old.chars().next().ok_or("empty old_string")?.len_utf8();
@@ -914,29 +943,51 @@ pub(super) fn replace_within_typed(
             };
             if !all {
                 ambiguous = true;
-                first_mismatch.get_or_insert(EditMismatch::OldStringNotUnique);
+                first_mismatch.get_or_insert(
+                    EditMismatch::OldStringNotUnique { edit_number },
+                );
                 break;
             }
             at = after + next;
         }
         if !ambiguous && old == new {
-            first_mismatch.get_or_insert(EditMismatch::NoChange);
+            first_mismatch.get_or_insert(EditMismatch::NoChange {
+                edit_number: Some(edit_number),
+            });
         }
     }
     if let Some(mismatch) = first_mismatch {
         return Err(EditError::Recoverable(mismatch));
     }
-    spans.sort_unstable_by_key(|s| s.0);
+    spans.sort_unstable_by_key(|s| (s.0, s.1, s.3));
     let mut removed = 0;
     let mut added = 0u64;
     let mut end = 0;
-    for &(start, stop, new) in &spans {
+    let mut end_edit = None;
+    let mut self_overlap: Option<usize> = None;
+    for &(start, stop, new, edit_number) in &spans {
         if start < end {
-            return Err(EditError::Recoverable(EditMismatch::OverlappingEdits));
+            if end_edit != Some(edit_number) {
+                return Err(EditError::Recoverable(
+                    EditMismatch::OverlappingEdits { edit_number: None },
+                ));
+            }
+            self_overlap =
+                Some(self_overlap.map_or(edit_number, |n| n.min(edit_number)));
         }
-        removed += stop - start;
-        added += new.len() as u64;
-        end = stop;
+        if stop > end {
+            end = stop;
+            end_edit = Some(edit_number);
+        }
+        if self_overlap.is_none() {
+            removed += stop - start;
+            added += new.len() as u64;
+        }
+    }
+    if let Some(edit_number) = self_overlap {
+        return Err(EditError::Recoverable(EditMismatch::OverlappingEdits {
+            edit_number: Some(edit_number),
+        }));
     }
     let size = (text.len() - removed) as u64 + added;
     if removed == text.len() || size > limit {
@@ -944,7 +995,7 @@ pub(super) fn replace_within_typed(
     }
     let mut result = String::with_capacity(size as usize);
     let mut cursor = 0;
-    for (start, end, new) in spans {
+    for (start, end, new, _) in spans {
         result.push_str(&text[cursor..start]);
         result.push_str(new);
         cursor = end;
@@ -954,7 +1005,9 @@ pub(super) fn replace_within_typed(
         return Err("invalid corrected document".into());
     }
     if result == text {
-        return Err(EditError::Recoverable(EditMismatch::NoChange));
+        return Err(EditError::Recoverable(EditMismatch::NoChange {
+            edit_number: None,
+        }));
     }
     Ok(result)
 }
@@ -1703,10 +1756,21 @@ mod tests {
         execute_inner(host, &a.id, 1, "write", &write, Some(&mut draft))
             .unwrap();
         for (args, expected) in [
-            (&missing, EditMismatch::OldStringNotFound),
-            (&ambiguous, EditMismatch::OldStringNotUnique),
-            (&overlapping, EditMismatch::OverlappingEdits),
-            (&no_change, EditMismatch::NoChange),
+            (&missing, EditMismatch::OldStringNotFound { edit_number: 1 }),
+            (
+                &ambiguous,
+                EditMismatch::OldStringNotUnique { edit_number: 1 },
+            ),
+            (
+                &overlapping,
+                EditMismatch::OverlappingEdits { edit_number: None },
+            ),
+            (
+                &no_change,
+                EditMismatch::NoChange {
+                    edit_number: Some(1),
+                },
+            ),
         ] {
             assert!(matches!(
                 execute_inner(host, &a.id, 1, "edit", args, Some(&mut draft)),
@@ -1716,6 +1780,10 @@ mod tests {
                 serde_json::from_str(&expected.receipt(true, false)).unwrap();
             assert_eq!(receipt["applied"], false);
             assert_eq!(receipt["error"], expected.code());
+            assert_eq!(
+                receipt.get("edit_number").and_then(Value::as_u64),
+                expected.edit_number().map(|n| n as u64)
+            );
             assert!(receipt.get("path").is_none());
             assert!(receipt.get("corrected").is_none());
             assert!(!receipt.to_string().contains("SECRET_BODY"));
@@ -1827,7 +1895,9 @@ mod tests {
             .insert(key.clone(), CancellationToken::new());
         assert!(matches!(
             execute_inner(host, &key, 2, "edit", &missing, None),
-            Err(EditError::Recoverable(EditMismatch::OldStringNotFound))
+            Err(EditError::Recoverable(EditMismatch::OldStringNotFound {
+                edit_number: 1
+            }))
         ));
         assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
         let valid = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"UPDATED"}]});
@@ -1839,6 +1909,101 @@ mod tests {
         execute_inner(host, &key, 2, "execute_action", &show, None).unwrap();
         assert!(matches!(
             execute_inner(host, &key, 2, "edit", &missing, None),
+            Err(EditError::Fatal(_))
+        ));
+    }
+
+    #[test]
+    fn edit_mismatch_reports_edit_number_only_when_determinable() {
+        let base = "SECRET_BODY\r\n9:00\r\n9:00\r\n";
+        for (text, args, expected) in [
+            (
+                base,
+                json!({"edits":[
+                    {"old_string":"SECRET_BODY","new_string":"OK"},
+                    {"old_string":"absent","new_string":"x"}
+                ]}),
+                EditMismatch::OldStringNotFound { edit_number: 2 },
+            ),
+            (
+                base,
+                json!({"edits":[
+                    {"old_string":"SECRET_BODY","new_string":"OK"},
+                    {"old_string":"9:00","new_string":"10:00"}
+                ]}),
+                EditMismatch::OldStringNotUnique { edit_number: 2 },
+            ),
+            (
+                base,
+                json!({"edits":[
+                    {"old_string":"SECRET_BODY","new_string":"OK"},
+                    {"old_string":"9:00\r\n9:00","new_string":"9:00\r\n9:00"}
+                ]}),
+                EditMismatch::NoChange {
+                    edit_number: Some(2),
+                },
+            ),
+            (
+                "xaaab",
+                json!({"edits":[
+                    {"old_string":"x","new_string":"X"},
+                    {"old_string":"aa","new_string":"y","replace_all":true}
+                ]}),
+                EditMismatch::OverlappingEdits {
+                    edit_number: Some(2),
+                },
+            ),
+            (
+                "aaab",
+                json!({"edits":[
+                    {"old_string":"aa","new_string":"x","replace_all":true},
+                    {"old_string":"aab","new_string":"y"}
+                ]}),
+                EditMismatch::OverlappingEdits { edit_number: None },
+            ),
+            (
+                "abc",
+                json!({"edits":[
+                    {"old_string":"a","new_string":"ab"},
+                    {"old_string":"b","new_string":""}
+                ]}),
+                EditMismatch::NoChange { edit_number: None },
+            ),
+        ] {
+            assert!(matches!(
+                replace_within_typed(text.into(), &args, assets::MAX_BYTES),
+                Err(EditError::Recoverable(got)) if got == expected
+            ));
+            let raw = expected.receipt(true, false);
+            let receipt: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(receipt["applied"], false);
+            assert_eq!(receipt["error"], expected.code());
+            let next = receipt["next"].as_str().unwrap();
+            match expected.edit_number() {
+                Some(n) => {
+                    assert_eq!(receipt["edit_number"], json!(n));
+                    assert!(next.contains(&format!("#{n}")), "{next}");
+                }
+                None => {
+                    assert!(receipt.get("edit_number").is_none());
+                    assert!(!next.contains('#'), "{next}");
+                }
+            }
+            assert!(!raw.contains("SECRET_BODY"));
+            assert!(!raw.contains("absent"));
+            assert!(!raw.contains("xaaab"));
+        }
+
+        let fatal_over_missing = json!({"edits":[
+            {"old_string":"absent","new_string":"a"},
+            {"old_string":"x","new_string":"y","replace_all":true}
+        ]});
+        assert!(matches!(
+            replace_within_typed(
+                format!("{}!", "x".repeat(EDIT_LIMIT + 1)),
+                &fatal_over_missing,
+                assets::MAX_BYTES,
+            ),
             Err(EditError::Fatal(_))
         ));
     }

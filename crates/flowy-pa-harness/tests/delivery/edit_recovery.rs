@@ -48,6 +48,7 @@ async fn first_draft_recovers_from_unmatched_and_ambiguous_edit_before_show() {
                     serde_json::from_str(&raw).expect("structured receipt");
                 assert_eq!(receipt["applied"], false);
                 assert_eq!(receipt["error"], "old_string_not_found");
+                assert_eq!(receipt["edit_number"], 1);
                 assert!(
                     receipt["next"]
                         .as_str()
@@ -56,6 +57,7 @@ async fn first_draft_recovers_from_unmatched_and_ambiguous_edit_before_show() {
                 assert!(receipt.get("path").is_none());
                 assert!(receipt.get("corrected").is_none());
                 assert!(!raw.contains(SENTINEL), "leaked draft text: {raw}");
+                assert!(!raw.contains("fts5.md"), "leaked path: {raw}");
                 assert!(
                     !raw.contains("不存在的原稿片段"),
                     "echoed old_string: {raw}"
@@ -84,6 +86,7 @@ async fn first_draft_recovers_from_unmatched_and_ambiguous_edit_before_show() {
                     serde_json::from_str(&raw).expect("structured receipt");
                 assert_eq!(receipt["applied"], false);
                 assert_eq!(receipt["error"], "old_string_not_unique");
+                assert_eq!(receipt["edit_number"], 1);
                 assert!(
                     receipt["next"]
                         .as_str()
@@ -92,6 +95,7 @@ async fn first_draft_recovers_from_unmatched_and_ambiguous_edit_before_show() {
                 assert!(receipt.get("path").is_none());
                 assert!(receipt.get("corrected").is_none());
                 assert!(!raw.contains(SENTINEL), "leaked draft text: {raw}");
+                assert!(!raw.contains("fts5.md"), "leaked path: {raw}");
                 assert!(!raw.contains("命中 0 条"), "echoed old_string: {raw}");
                 assert!(
                     context.tools.iter().any(|t| t.name == "write"),
@@ -140,6 +144,133 @@ async fn first_draft_recovers_from_unmatched_and_ambiguous_edit_before_show() {
 
     let recorded = rejections.lock().unwrap();
     assert_eq!(recorded.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn first_draft_multi_edit_reports_second_mismatch_index_and_recovers() {
+    let draft = format!(
+        "{MD}\r\n{SENTINEL}\r\n示例一：命中 0 条。\r\n示例二：命中 0 条。\r\n"
+    );
+    let expected = draft
+        .replacen("示例一：命中 0 条。", "示例一：命中 1 条。", 1)
+        .replacen("示例二：命中 0 条。", "示例二：命中 2 条。", 1);
+    assert_ne!(draft, expected);
+    let work_draft = draft.clone();
+    let work_expected = expected.clone();
+    let rejections = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let observed = Arc::clone(&rejections);
+
+    exercise_single(&expected, move |context| {
+        let Some(tool) = last_tool(context) else {
+            return make_file(None, "fts5.md", &work_draft);
+        };
+        match tool.tool_call_id.as_str() {
+            "write" => Content::tool_call(
+                "edit-batch-second-missing",
+                "edit",
+                json!({"edits": [
+                    {
+                        "old_string": "示例一：命中 0 条。",
+                        "new_string": "示例一：命中 1 条。"
+                    },
+                    {
+                        "old_string": "示例二：不存在的原稿片段",
+                        "new_string": "示例二：命中 2 条。"
+                    }
+                ]}),
+            ),
+            "edit-batch-second-missing" => {
+                let raw = Content::text_only(&tool.content, "");
+                let receipt: Value =
+                    serde_json::from_str(&raw).expect("structured receipt");
+                assert_eq!(receipt["applied"], false);
+                assert_eq!(receipt["error"], "old_string_not_found");
+                assert_eq!(receipt["edit_number"], 2);
+                let next = receipt["next"]
+                    .as_str()
+                    .expect("nonempty corrective guidance");
+                assert!(!next.trim().is_empty());
+                assert!(
+                    next.contains("#2"),
+                    "expected failing edit number in next: {next}"
+                );
+                assert!(receipt.get("path").is_none());
+                assert!(receipt.get("corrected").is_none());
+                assert!(!raw.contains(SENTINEL), "leaked draft text: {raw}");
+                assert!(!raw.contains("fts5.md"), "leaked path: {raw}");
+                assert!(
+                    !raw.contains("示例一：命中 0 条。"),
+                    "echoed first old_string: {raw}"
+                );
+                assert!(
+                    !raw.contains("示例一：命中 1 条。"),
+                    "echoed first new_string: {raw}"
+                );
+                assert!(
+                    !raw.contains("示例二：不存在的原稿片段"),
+                    "echoed second old_string: {raw}"
+                );
+                assert!(
+                    !raw.contains("示例二：命中 2 条。"),
+                    "echoed second new_string: {raw}"
+                );
+                assert!(
+                    context.tools.iter().any(|t| t.name == "write"),
+                    "rejected batch edit must not mark draft corrected"
+                );
+                observed.lock().unwrap().push(receipt);
+                Content::tool_call(
+                    "read-after-batch-missing",
+                    "read",
+                    json!({"name": "fts5.md"}),
+                )
+            }
+            "read-after-batch-missing" => {
+                assert_eq!(Content::text_only(&tool.content, ""), work_draft);
+                Content::tool_call(
+                    "edit-batch-valid",
+                    "edit",
+                    json!({"edits": [
+                        {
+                            "old_string": "示例一：命中 0 条。",
+                            "new_string": "示例一：命中 1 条。"
+                        },
+                        {
+                            "old_string": "示例二：命中 0 条。",
+                            "new_string": "示例二：命中 2 条。"
+                        }
+                    ]}),
+                )
+            }
+            "edit-batch-valid" => {
+                let receipt: Value = serde_json::from_str(&Content::text_only(
+                    &tool.content,
+                    "",
+                ))
+                .expect("valid edit receipt");
+                assert_eq!(receipt["path"], "fts5.md");
+                assert_eq!(receipt["corrected"], true);
+                assert!(receipt.get("applied").is_none());
+                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                make_file(Some("write"), "fts5.md", &work_expected)
+            }
+            "show" => {
+                let receipt: Value = serde_json::from_str(&Content::text_only(
+                    &tool.content,
+                    "",
+                ))
+                .expect("show receipt");
+                assert_eq!(receipt["status"], "ok");
+                assert_eq!(receipt["data"]["document"], work_expected);
+                Content::text(WORK_REPLY)
+            }
+            other => panic!("unexpected work step {other}"),
+        }
+    })
+    .await;
+
+    let recorded = rejections.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -194,8 +325,11 @@ async fn revision_edit_recovers_from_mismatch_without_writing_until_valid_edit()
                             .expect("structured receipt");
                         assert_eq!(receipt["applied"], false);
                         assert_eq!(receipt["error"], "old_string_not_found");
+                        assert_eq!(receipt["edit_number"], 1);
                         assert!(receipt.get("path").is_none());
                         assert!(!raw.contains(SENTINEL));
+                        assert!(!raw.contains("fts5.md"));
+                        assert!(!raw.contains("二版不存在的片段"));
                         Content::tool_call(
                             "rev-check-empty",
                             "read",
@@ -223,8 +357,10 @@ async fn revision_edit_recovers_from_mismatch_without_writing_until_valid_edit()
                             .expect("overlap receipt");
                         assert_eq!(receipt["applied"], false);
                         assert_eq!(receipt["error"], "overlapping_edits");
+                        assert!(receipt.get("edit_number").is_none());
                         assert!(receipt.get("path").is_none());
                         assert!(!raw.contains(SENTINEL));
+                        assert!(!raw.contains("fts5.md"));
                         Content::tool_call(
                             "rev-valid",
                             "edit",
