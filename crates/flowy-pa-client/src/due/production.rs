@@ -29,7 +29,7 @@ fn source_order(
     body: &str,
     sources: &[flowy_morning_brief::Source],
 ) -> Option<Vec<String>> {
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct TaskRef {
         task_id: String,
@@ -41,6 +41,11 @@ fn source_order(
     } else if !operation.starts_with("manual/") {
         return None;
     } else if let Ok(refs) = serde_json::from_str::<Vec<TaskRef>>(body) {
+        if serde_json::from_str::<serde_json::Value>(body).ok()?
+            != serde_json::to_value(&refs).ok()?
+        {
+            return None;
+        }
         refs.into_iter().map(|r| r.task_id).collect()
     } else {
         let ordered =
@@ -357,6 +362,7 @@ fn record_order_rejects_mutated_mixed_repeated_and_incomplete_sources() {
     );
     assert_eq!(order(json!(["a", "a"])), None);
     assert_eq!(order(json!(["a", "other"])), None);
+    assert_eq!(order(json!([["b"],{"taskId":"a"}])), None);
     for bad in [json!([a]), json!([b, b]), json!(["a", b])] {
         assert_eq!(order(bad), None);
     }

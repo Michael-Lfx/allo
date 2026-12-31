@@ -2668,6 +2668,27 @@ mod tests {
         ));
         assert!(!assets::exists(&host.root, &key, 2, name).unwrap());
         let mut revision = TurnDrafts::for_revision();
+        assert!(matches!(
+            revision.edit(host, &rev, &missing),
+            Err(EditError::Recoverable(_))
+        ));
+        assert!(revision.write(host, &rev, name, text).unwrap());
+        assert_eq!(revision.inspect(host, &rev, name).unwrap(), text);
+        let old_allowed = revision.source(host, &rev, name).is_ok();
+        let m = begin();
+        let mut mixed = TurnDrafts::default();
+        mixed.write(host, &m, name, text).unwrap();
+        let edits = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"SECRET_BODY"},{"old_string":"absent","new_string":"change"}]});
+        assert!(matches!(
+            mixed.edit(host, &m, &edits),
+            Err(EditError::Recoverable(_))
+        ));
+        mixed.inspect(host, &m, name).unwrap();
+        let mixed_allowed = mixed.source(host, &m, name).is_ok();
+        assert!(
+            !old_allowed && !mixed_allowed,
+            "old revision allowed={old_allowed}, mixed allowed={mixed_allowed}"
+        );
         let valid = json!({"edits":[{"old_string":"SECRET_BODY","new_string":"UPDATED"}]});
         execute_inner(host, &key, 2, "edit", &valid, &mut revision).unwrap();
         assert!(matches!(

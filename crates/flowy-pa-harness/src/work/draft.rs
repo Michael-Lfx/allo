@@ -12,6 +12,7 @@ pub(super) struct TurnDrafts {
     owner: Option<(String, u64)>,
     pub(super) project: crate::projects::Access,
     files: BTreeMap<String, WorkingFile>,
+    rejected_bases: BTreeMap<String, [u8; 32]>,
     attempts: std::collections::HashSet<String>,
     // None is a started copy with no verified receipt. A successful
     // binding allows reads of that same immutable copy, never a re-copy.
@@ -22,7 +23,6 @@ pub(super) struct TurnDrafts {
 struct WorkingFile {
     digest: [u8; 32],
     state: State,
-    unapplied_edit: bool,
 }
 
 #[derive(PartialEq)]
@@ -141,16 +141,18 @@ impl TurnDrafts {
     pub fn remember(&mut self, t: &Task, name: &str, text: &str) {
         self.owner.get_or_insert_with(|| (t.id.clone(), t.revision));
         let digest = Sha256::digest(text.as_bytes()).into();
-        let unapplied_edit = self
-            .files
+        if self
+            .rejected_bases
             .get(name)
-            .is_some_and(|file| file.unapplied_edit && file.digest == digest);
+            .is_some_and(|old| *old != digest)
+        {
+            self.rejected_bases.remove(name);
+        }
         self.files.insert(
             name.into(),
             WorkingFile {
                 digest,
                 state: State::Written,
-                unapplied_edit,
             },
         );
     }
@@ -243,7 +245,7 @@ impl TurnDrafts {
         t: &Task,
         name: &str,
     ) -> Outcome<String> {
-        if self.files.get(name).is_some_and(|f| f.unapplied_edit) {
+        if self.rejected_bases.contains_key(name) {
             return Err("a rejected edit has not been corrected".into());
         }
         if self
@@ -311,16 +313,24 @@ impl TurnDrafts {
         if let Some(map) = batch.as_object_mut() {
             map.remove("name");
         }
+        let digest = self.files.get(&name).map_or_else(
+            || Sha256::digest(base.as_bytes()).into(),
+            |file| file.digest,
+        );
         let changed = replace_within_typed(base, &batch, assets::MAX_BYTES);
         check(host, t)?;
-        if let Err(EditError::Recoverable(mismatch)) = &changed
-            && working
-        {
-            let file =
-                self.files.get_mut(&name).ok_or("missing working file")?;
-            file.state = State::NeedsInspection;
-            file.unapplied_edit |=
-                !matches!(mismatch, super::EditMismatch::NoChange { .. });
+        if let Err(EditError::Recoverable(mismatch)) = &changed {
+            if let Some(file) = self.files.get_mut(&name) {
+                file.state = State::NeedsInspection;
+            }
+            let redundant =
+                matches!(mismatch, super::EditMismatch::NoChange { .. })
+                    && batch["edits"].as_array().is_some_and(|edits| {
+                        edits.iter().all(|e| e["old_string"] == e["new_string"])
+                    });
+            if !redundant {
+                self.rejected_bases.insert(name.clone(), digest);
+            }
             Self::invalidate(host, t, &name)?;
         }
         let text = changed?;
