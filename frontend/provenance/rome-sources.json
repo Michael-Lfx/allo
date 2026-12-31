@@ -595,7 +595,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RomeShellLayout.tsx",
     "target": "frontend/assistant-web/src/shell/FlowyShellLayout.tsx",
-    "changes": "PA route and session lifecycle host for original RomeShellLayout. Delegate scale to ThemeProvider. Render SettingsDialog over the current PA location.",
+    "changes": "PA 会话、快捷键和背景路由装配，RomeShellLayout 负责外框。工作区验证见 correction-routes.mjs。",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -611,7 +611,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/Chat.tsx",
     "target": "frontend/assistant-web/src/chat/Chat.tsx",
-    "changes": "Mount an epoch-scoped transcript and composer",
+    "changes": "PA 消息、输入和设置弹窗，保留世代及草稿隔离，chat-workspace.mjs。",
     "tests": "frontend/assistant-web/tests/input.test.ts",
     "license": "MIT"
   },
@@ -619,7 +619,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatComposer.tsx",
     "target": "frontend/assistant-web/src/chat/ChatComposer.tsx",
-    "changes": "Preserve draft when reply writes are unavailable. Preserve PA drafts, one-shot intents and status banners with CircleAlert.",
+    "changes": "PA 输入队列和草稿绑定，复用 composer-hints 和 TaskListPane，按权限过滤，workspace-routes.mjs。",
     "tests": "frontend/assistant-web/tests/input.test.ts",
     "license": "MIT"
   },
@@ -739,23 +739,23 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/ApprovalCard.tsx",
     "target": "frontend/assistant-web/src/tasks/approval/ApprovalCard.tsx",
-    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "D 审批等待、历史及已受理分支，task-cards.mjs 核查卡片状态。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/SettledCard.tsx",
     "target": "frontend/assistant-web/src/chat/entries/SettledCard.tsx",
-    "changes": "Bind text-only questions to the PA wait identity. No external widget runtime. A folded intake remains read-only and never implies execution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "D 审批等待、历史及已受理分支，task-cards.mjs 核查卡片状态。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/free/FreeGrid.tsx",
     "target": "frontend/assistant-web/src/shell/FreeGrid.tsx",
-    "changes": "Main plus one selected independent task",
+    "changes": "保留主聊与单独任务并排规则，触屏只展示当前目标，见 matrix.mjs。",
     "tests": "frontend/assistant-web/tests/split-pane.test.ts",
     "license": "MIT"
   },
@@ -803,7 +803,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/outputs/OutputsPanel.tsx",
     "target": "frontend/assistant-web/src/files/OutputsPanel.tsx",
-    "changes": "Bind reports and latest actions to distinct public references. Use PA TaskLink on source matches.",
+    "changes": "单消息引用与全聊成果分离。Work 归属保护见 corrections.test.tsx。",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -851,7 +851,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx",
-    "changes": "PA period and balance projections. Activity and usage plot JSX isolated in Charts.tsx.",
+    "changes": "仅借用上游项目面板的展示结构。PA 月度余额、周期和趋势保留既有业务容器，正式图表出口为 Charts，usage-period.mjs。",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
   },
@@ -1211,7 +1211,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/quick-bar/ConciergeQuickBar.tsx",
     "target": "frontend/assistant-web/src/chat/ConciergeQuickBar.tsx",
-    "changes": "Show unavailable model and reasoning controls. Bind text availability, library and task selection",
+    "changes": "全量 PA 任务与原件抽屉共用入口，关闭后恢复触发器焦点，workspace-routes.mjs。",
     "tests": "frontend/assistant-web/tests/composer.test.ts",
     "license": "MIT"
   },
@@ -1459,7 +1459,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/TaskListPane.tsx",
     "target": "frontend/assistant-web/src/tasks/TaskListPane.tsx",
-    "changes": "Render PA snapshot groups in the original list, preserve quick access and search. Bind available controls to the revision-checked PA input queue and disable unsupported schedule writes.",
+    "changes": "A 快捷任务页脚打开原件抽屉，保留完整任务中心，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
@@ -1507,7 +1507,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/HistoryPanel.tsx",
     "target": "frontend/assistant-web/src/library/browser/BrowserPanel.tsx",
-    "changes": "PA asset selector and exact revisions with Rome HistoryPanel entries and sync/UnifiedDiffViewer.",
+    "changes": "PA 资产身份和读取。复用 HistoryEntries、UnifiedDiffViewer 和 SyncStatusPanel 的连接行，未模拟工作区路径。workspace-routes.mjs。",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -1515,7 +1515,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppsIndexPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppsPage.tsx",
-    "changes": "PA summary projection for AppsIndexPage and AppDetailPage, no executable URLs from catalog.",
+    "changes": "只提供 PA 目录摘要及内置晨报投影。AppsIndexPage 承担页面，见 correction-routes.mjs。",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -1547,7 +1547,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsTabPage.tsx",
     "target": "frontend/assistant-web/src/shell/settings/SettingsTabPage.tsx",
-    "changes": "Original sections and appearance controls with PA scale, account and sign-out callbacks.",
+    "changes": "原设置分区与本地外观，Models 中挂 AiToolsPanel，禁用供应商及密钥动作，settings-dialog.mjs。",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -1619,7 +1619,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/rome-input-dialog.tsx",
     "target": "frontend/assistant-web/src/components/rome-input-dialog.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
+    "changes": "B 侧栏重命名选中原标题，禁用提交，BG-009，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -1627,15 +1627,15 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/form-row-skeleton.tsx",
     "target": "frontend/assistant-web/src/components/form-row-skeleton.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "D 过渡期骨架，使用 correction-routes 等待内容替换，不能据此证明数据。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/inline-skeleton.tsx",
     "target": "frontend/assistant-web/src/components/inline-skeleton.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
+    "changes": "D 过渡期骨架，使用 correction-routes 等待内容替换，不能据此证明数据。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -1643,16 +1643,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/reveal-toggle.tsx",
     "target": "frontend/assistant-web/src/components/reveal-toggle.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-031 仅密钥服务授权后显示，correction-routes 证明离线入口禁用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/profile-names.tsx",
     "target": "frontend/assistant-web/src/components/profile-names.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "A 账户页展示已登录用户公开名称，settings-dialog。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1675,56 +1675,56 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/default-provider.tsx",
     "target": "frontend/assistant-web/src/components/default-provider.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-033 未收到供应商状态和权益，不推断已登录或额度。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/rome-credits-row.tsx",
     "target": "frontend/assistant-web/src/components/rome-credits-row.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-033 未收到供应商状态和权益，不推断已登录或额度。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/assistant-kind-icon.tsx",
     "target": "frontend/assistant-web/src/components/assistant-kind-icon.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-028 缺助手目录条目，不虚构类型。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/backend-unreachable.tsx",
     "target": "frontend/assistant-web/src/components/backend-unreachable.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-047 无全局探活或重试周期，局部 501 不能替代。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/brand-icons/ai-tool-icons.tsx",
     "target": "frontend/assistant-web/src/components/brand-icons/ai-tool-icons.tsx",
-    "changes": "Inline upstream public/provider-logos SVG assets for offline use",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "B 模型页两张供应商卡均禁用，settings-dialog，BG-033。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/brand-icons/connection-badges.tsx",
     "target": "frontend/assistant-web/src/components/brand-icons/connection-badges.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-015 无授权服务状态，只显示静态参考服务。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/brand-icons/connector-icon.tsx",
     "target": "frontend/assistant-web/src/components/brand-icons/connector-icon.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-015 无授权服务状态，只显示静态参考服务。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1739,8 +1739,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/brand-icons/google-icon.tsx",
     "target": "frontend/assistant-web/src/components/brand-icons/google-icon.tsx",
-    "changes": "Local design system, PA read-only settings and offline controls",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-015 无授权服务状态，只显示静态参考服务。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1763,8 +1763,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/video-poster.ts",
     "target": "frontend/assistant-web/src/chat/composer/video-poster.ts",
-    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-001 无受控视频或海报来源，禁止远端媒体请求。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1779,8 +1779,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/SkillCommandChip.tsx",
     "target": "frontend/assistant-web/src/chat/composer/SkillCommandChip.tsx",
-    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-003 未收到技能命令标识，斜杠菜单只展示不可用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1795,7 +1795,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/AgentMentionMenu.tsx",
     "target": "frontend/assistant-web/src/chat/composer/AgentMentionMenu.tsx",
-    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "changes": "任务和文件仅插入本地文本，不冒充助手，workspace-routes.mjs。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -1803,8 +1803,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/AgentMentionChip.tsx",
     "target": "frontend/assistant-web/src/chat/composer/AgentMentionChip.tsx",
-    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-043 缺授权 appId、agentName，当前 @ 只插入任务或文件文本。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1827,15 +1827,15 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/TaskRunsAt.tsx",
     "target": "frontend/assistant-web/src/chat/composer/TaskRunsAt.tsx",
-    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-049 任务快照没有实际 model、effort、depth。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/composer-hints.ts",
     "target": "frontend/assistant-web/src/chat/composer/composer-hints.ts",
-    "changes": "Preserve picker, composer chips and local helpers. Use PA catalog readers and offline assets only.",
+    "changes": "A 根据草稿、触屏、上传能力过滤提示，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -1899,8 +1899,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/reply/reply-draft-harness.tsx",
     "target": "frontend/assistant-web/src/chat/reply/reply-draft-harness.tsx",
-    "changes": "Use confirmed PA messages, mounted chat memory and offline Markdown. No remote or browser draft storage.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "F 测试宿主，只供隔离草稿测试，保留审计，不导入产品。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -1971,16 +1971,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/reply/comment-sources.ts",
     "target": "frontend/assistant-web/src/chat/reply/comment-sources.ts",
-    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-002 缺跨应用引用及选区持久化身份，本地草稿不代表回读。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/reply/app-quote.ts",
     "target": "frontend/assistant-web/src/chat/reply/app-quote.ts",
-    "changes": "Bind original reply controls to PA transcript IDs and memory-only drafts. No upstream write calls.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-002 缺跨应用引用及选区持久化身份，本地草稿不代表回读。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2019,16 +2019,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/reply/SentComment.tsx",
     "target": "frontend/assistant-web/src/chat/reply/SentComment.tsx",
-    "changes": "PA transcript read boundary and offline Markdown. No inferred automation or comment data.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-002 缺跨应用引用及选区持久化身份，本地草稿不代表回读。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/reply/SourceLabel.tsx",
     "target": "frontend/assistant-web/src/chat/reply/SourceLabel.tsx",
-    "changes": "PA transcript read boundary and offline Markdown. No inferred automation or comment data.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-048 消息 origin 不提供系统来源类型和名称。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2067,8 +2067,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/TurnActions.tsx",
     "target": "frontend/assistant-web/src/chat/TurnActions.tsx",
-    "changes": "Keep original action rows and popovers. Disable unbound feedback and branching, exclude public sharing.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "E PA 按消息使用 ConciergeMessageMeta，轮次合并会重复复制、回复、时间。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2083,8 +2083,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/TurnBranchButton.tsx",
     "target": "frontend/assistant-web/src/chat/TurnBranchButton.tsx",
-    "changes": "Keep original action rows and popovers. Disable unbound feedback and branching, exclude public sharing.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-040 无可分叉轮次标识与写入授权。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2099,16 +2099,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/TurnSummaryGroup.tsx",
     "target": "frontend/assistant-web/src/chat/TurnSummaryGroup.tsx",
-    "changes": "Use original display states with literal PA user text. Only OutputsPanel binds uploads. Allow local blob recap audio only.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺该轮经过授权的事件摘要和执行树。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/reply/ChainFocusLayer.tsx",
     "target": "frontend/assistant-web/src/chat/reply/ChainFocusLayer.tsx",
-    "changes": "Use loaded PA replyTo edges, local paging and PA transcript rendering. Keep first quote visible.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-002 缺跨应用引用及选区持久化身份，本地草稿不代表回读。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2131,40 +2131,40 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/ImagePreviewContent.tsx",
     "target": "frontend/assistant-web/src/chat/composer/ImagePreviewContent.tsx",
-    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-001 受控图片待交付，不能从正文生成媒体地址。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/VideoPreviewContent.tsx",
     "target": "frontend/assistant-web/src/chat/composer/VideoPreviewContent.tsx",
-    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-001 无受控视频或海报来源，禁止远端媒体请求。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatImage.tsx",
     "target": "frontend/assistant-web/src/chat/ChatImage.tsx",
-    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-001 无可解码的受控图片内容，资产哈希不能作 URL。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/ChatPictureSet.tsx",
     "target": "frontend/assistant-web/src/chat/ChatPictureSet.tsx",
-    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-001 缺同轮图片列表、尺寸和受控缩略图。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/PictureWindow.tsx",
     "target": "frontend/assistant-web/src/chat/PictureWindow.tsx",
-    "changes": "Use DS zoom and local blob previews only. No URL loading, Electron or shared-file requests.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-001 无独立图片窗口和受控源，灯箱仅测试合成图。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2195,8 +2195,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/composer/WorkspaceContextChips.tsx",
     "target": "frontend/assistant-web/src/chat/composer/WorkspaceContextChips.tsx",
-    "changes": "Preserve menus and context chips. No account catalog, effort setting or page capture inferred.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-043 缺下轮会注入的项目、选区、应用 placement。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2235,8 +2235,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/VoiceCallHeader.tsx",
     "target": "frontend/assistant-web/src/chat/VoiceCallHeader.tsx",
-    "changes": "Voice UI and text handling only. No microphone access, live call or dictation service provided by PA.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-004 无实时通话、时长及挂断句柄。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2275,64 +2275,64 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/link-preview/LinkPreview.tsx",
     "target": "frontend/assistant-web/src/chat/link-preview/LinkPreview.tsx",
-    "changes": "Use copy-only Markdown links. Cards require matching supplied metadata and never request an external image.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-041 无受信摘要或封面，保持完整地址可复制。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/secret-names.ts",
     "target": "frontend/assistant-web/src/tasks/approval/secret-names.ts",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-044 缺密钥授权等待类型与脱敏信息。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ThinkingBlock.tsx",
     "target": "frontend/assistant-web/src/chat/entries/ThinkingBlock.tsx",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ToolUseBlock.tsx",
     "target": "frontend/assistant-web/src/chat/entries/ToolUseBlock.tsx",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺脱敏参数块。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ToolResultBlock.tsx",
     "target": "frontend/assistant-web/src/chat/entries/ToolResultBlock.tsx",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺结果块和对应调用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/TurnRecapView.tsx",
     "target": "frontend/assistant-web/src/chat/entries/TurnRecapView.tsx",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺权威轮次回顾。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/TraceJsonView.tsx",
     "target": "frontend/assistant-web/src/chat/entries/TraceJsonView.tsx",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺已脱敏的结构化载荷。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/TracePayload.tsx",
     "target": "frontend/assistant-web/src/chat/entries/TracePayload.tsx",
-    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "受控图片只允许本地媒体数据，复用 Radix 灯箱，offline-links.mjs。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2355,32 +2355,32 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/ApprovalPreviewBody.tsx",
     "target": "frontend/assistant-web/src/tasks/approval/ApprovalPreviewBody.tsx",
-    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "D 审批等待、历史及已受理分支，task-cards.mjs 核查卡片状态。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/SecretAccessCard.tsx",
     "target": "frontend/assistant-web/src/tasks/approval/SecretAccessCard.tsx",
-    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "C BG-044 缺密钥授权等待类型与脱敏信息。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/derive-card-status.ts",
     "target": "frontend/assistant-web/src/tasks/approval/derive-card-status.ts",
-    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "D 审批等待、历史及已受理分支，task-cards.mjs 核查卡片状态。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/use-approval-card.ts",
     "target": "frontend/assistant-web/src/tasks/approval/use-approval-card.ts",
-    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "D 审批等待、历史及已受理分支，task-cards.mjs 核查卡片状态。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2395,32 +2395,32 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/agent-trace/ActionExecutionTree.tsx",
     "target": "frontend/assistant-web/src/chat/trace/ActionExecutionTree.tsx",
-    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/agent-trace/CollapsedTraceSummary.tsx",
     "target": "frontend/assistant-web/src/chat/trace/CollapsedTraceSummary.tsx",
-    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/agent-trace/CollapsibleTraceRow.tsx",
     "target": "frontend/assistant-web/src/chat/trace/CollapsibleTraceRow.tsx",
-    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/agent-trace/TraceRunRow.tsx",
     "target": "frontend/assistant-web/src/chat/trace/TraceRunRow.tsx",
-    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2435,8 +2435,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/UsageSummaryView.tsx",
     "target": "frontend/assistant-web/src/chat/entries/UsageSummaryView.tsx",
-    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 task-cards.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2451,24 +2451,24 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ToolCallView.tsx",
     "target": "frontend/assistant-web/src/chat/entries/ToolCallView.tsx",
-    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺调用 ID 和工具名。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/SubagentCallView.tsx",
     "target": "frontend/assistant-web/src/chat/entries/SubagentCallView.tsx",
-    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺子代理起止与状态。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/AgentCallView.tsx",
     "target": "frontend/assistant-web/src/chat/entries/AgentCallView.tsx",
-    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺代理运行及父轮次。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2483,8 +2483,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/live-task-cards.tsx",
     "target": "frontend/assistant-web/src/chat/entries/live-task-cards.tsx",
-    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺实时事件和任务卡关联键。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2499,16 +2499,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/DelegatedSubagentGroup.tsx",
     "target": "frontend/assistant-web/src/chat/DelegatedSubagentGroup.tsx",
-    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺委派树与子代理顺序。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/LiveTurnActivity.tsx",
     "target": "frontend/assistant-web/src/chat/LiveTurnActivity.tsx",
-    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-021 缺权威轨迹负载，offline-links 仅单测合成图片。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2523,47 +2523,47 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/AiToolsCard.tsx",
     "target": "frontend/assistant-web/src/chat/entries/AiToolsCard.tsx",
-    "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-044 无供应商授权等待卡。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/ConnectCard.tsx",
     "target": "frontend/assistant-web/src/chat/entries/ConnectCard.tsx",
-    "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-044 无连接授权卡和一次性确认上下文。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/RoutineDraftCard.tsx",
     "target": "frontend/assistant-web/src/chat/entries/RoutineDraftCard.tsx",
-    "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-044 缺待确认周期草案与绑定 waitId。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/task-list-words.ts",
     "target": "frontend/assistant-web/src/tasks/task-list-words.ts",
-    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "E 任务辅助类型或文案，使用 PA 权威状态，任务入口见 workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/tasks.ts",
     "target": "frontend/assistant-web/src/tasks/tasks.ts",
-    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "E 任务辅助类型或文案，使用 PA 权威状态，任务入口见 workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/TopicChatArchiveDialog.tsx",
     "target": "frontend/assistant-web/src/shell/TopicChatArchiveDialog.tsx",
-    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
+    "changes": "B 缺 follows 和 openTasks，禁止迁移或停止，BG-009，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -2571,7 +2571,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/TopicChatDeleteDialog.tsx",
     "target": "frontend/assistant-web/src/shell/TopicChatDeleteDialog.tsx",
-    "changes": "Use public snapshots scoped to the current chat, disable confirmation when absent. Keep local Intl schedule and relative time formatting.",
+    "changes": "B 无删除授权，保持取消及禁用确认，BG-006D，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
@@ -2603,8 +2603,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/quick-bar/ChatMemoryLayer.tsx",
     "target": "frontend/assistant-web/src/chat/quick-bar/ChatMemoryLayer.tsx",
-    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-022 未提供记忆读取与保存，workspace-routes 仅验证不可用和本地草稿。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2619,8 +2619,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/concierge/quick-bar/memory-text.ts",
     "target": "frontend/assistant-web/src/chat/quick-bar/memory-text.ts",
-    "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-022 未提供记忆读取与保存，workspace-routes 仅验证不可用和本地草稿。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2659,40 +2659,40 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/docx-preview-pane.tsx",
     "target": "frontend/assistant-web/src/files/docx-preview-pane.tsx",
-    "changes": "Use PA text-only Office views, inert local actions and DOM selection. No archive, external resource or Monaco execution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "E BG-DOC 仅可消费受控文本投影，禁止执行 Office 原件。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/spreadsheet-preview-pane.tsx",
     "target": "frontend/assistant-web/src/files/spreadsheet-preview-pane.tsx",
-    "changes": "Use PA text-only Office views, inert local actions and DOM selection. No archive, external resource or Monaco execution.",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "E BG-DOC 仅可消费受控文本投影，禁止执行 Office 原件。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/files-pane.tsx",
     "target": "frontend/assistant-web/src/library/files-pane.tsx",
-    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-024 路径型文件树辅助依赖，PA 资产操作不能使用项目路径菜单。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/ContextMenu.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/ContextMenu.tsx",
-    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-024 路径型文件树辅助依赖，PA 资产操作不能使用项目路径菜单。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useContextMenuActions.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useContextMenuActions.ts",
-    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
-    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "changes": "C BG-024 路径型文件树辅助依赖，PA 资产操作不能使用项目路径菜单。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 rome-components.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -2771,55 +2771,55 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/Shell.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/Shell.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无项目根与可编辑文件系统。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/Sidebar.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/Sidebar.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 缺授权目录层级，不能将任务冒充文件夹。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/Tree.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/Tree.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无目录节点、父路径与展开加载。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/Content.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/Content.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 路径选择不同于 PA 版本引用，沿用 FileView。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/Dialogs.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/Dialogs.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无创建、冲突解决及删除授权。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/MoveDialog.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/MoveDialog.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无目标目录和移动契约。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/HistoryPanel.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/HistoryPanel.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
+    "changes": "A 复用 HistoryEntries，显示已加载版本及 SHA，非 Git 历史，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/file-browser.test.ts",
     "license": "MIT"
   },
@@ -2827,152 +2827,152 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/SearchResults.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/SearchResults.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无路径命中与定位游标。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/FolderPanelTabBar.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/FolderPanelTabBar.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 没有已选择目录及其面板。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/UploadProgress.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/UploadProgress.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 上传仅有状态，无 loaded、total 或上传阶段。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/PreviewNeedsReload.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/PreviewNeedsReload.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无文件系统变更版本信号。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser-page.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/file-browser-page.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 没有 apiBasePath、logicalRootPath 与目录读取接口。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/store/context.tsx",
     "target": "frontend/assistant-web/src/library/file-browser/store/context.tsx",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 HistoryPanel 同模块引用文件树 store，无授权根，不挂 Provider。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/store/create.ts",
     "target": "frontend/assistant-web/src/library/file-browser/store/create.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 HistoryPanel 同模块引用文件树 store，无授权根，不挂 Provider。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/store/types.ts",
     "target": "frontend/assistant-web/src/library/file-browser/store/types.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 HistoryPanel 同模块引用文件树 store，无授权根，不挂 Provider。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/store/utils.ts",
     "target": "frontend/assistant-web/src/library/file-browser/store/utils.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 HistoryPanel 同模块引用文件树 store，无授权根，不挂 Provider。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useAutoSaveOrchestration.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useAutoSaveOrchestration.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 只读成果无保存回调。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useBeforeUnloadGuard.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useBeforeUnloadGuard.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 只读阅读器无未保存文件。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useDocumentLinkInterceptor.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useDocumentLinkInterceptor.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无目录内文档路由，offline-links 单独拦截外跳。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useExternalSelection.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useExternalSelection.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无来自项目宿主的路径选区。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useFileBrowserWatch.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useFileBrowserWatch.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无 watch 事件流与授权路径。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/usePageHideKeepalive.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/usePageHideKeepalive.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 无允许的离页保存通道。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/usePersistedSidebarWidth.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/usePersistedSidebarWidth.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 没有真实树侧栏，不能新增持久键。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useResolvedSelection.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useResolvedSelection.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 不能把路径解析为授权资产版本。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useSelectionChangeBroadcast.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useSelectionChangeBroadcast.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 没有消费路径多选的宿主。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/hooks/useUrlSelectionSync.ts",
     "target": "frontend/assistant-web/src/library/file-browser/hooks/useUrlSelectionSync.ts",
-    "changes": "原样迁入文件浏览器原件，zustand 改由本地 vanilla store 承接，剥离 fetch/XHR/SSE/motion 并保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/file-browser.test.ts",
+    "changes": "C BG-024 禁止将私有文件路径写入 URL。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 file-browser.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3091,39 +3091,39 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/sync/ChangedFilesDialog.tsx",
     "target": "frontend/assistant-web/src/library/sync/ChangedFilesDialog.tsx",
-    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "changes": "C BG-025 缺远端差异清单与恢复权限。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 sync-panel.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/sync/NewFolderSyncSection.tsx",
     "target": "frontend/assistant-web/src/library/sync/NewFolderSyncSection.tsx",
-    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "changes": "C BG-025 新建文件夹与同步目标均不可用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 sync-panel.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/sync/source-icon.tsx",
     "target": "frontend/assistant-web/src/library/sync/source-icon.tsx",
-    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "changes": "C BG-025 缺已核实的同步服务来源。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 sync-panel.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/sync/SourceConnect.tsx",
     "target": "frontend/assistant-web/src/library/sync/SourceConnect.tsx",
-    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
-    "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
+    "changes": "C BG-025 缺来源列表、授权目标及连接操作。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 sync-panel.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/sync/SyncStatusPanel.tsx",
     "target": "frontend/assistant-web/src/library/sync/SyncStatusPanel.tsx",
-    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "changes": "B 复用 ConnectionRow，未授权时禁用连接，BG-025，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
     "license": "MIT"
   },
@@ -3131,7 +3131,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/sync/UnifiedDiffViewer.tsx",
     "target": "frontend/assistant-web/src/library/sync/UnifiedDiffViewer.tsx",
-    "changes": "原样迁入同步状态、差异查看器与变更对话框原件，通过离线 sync-api 保持 PA 只读边界。",
+    "changes": "A 同任务同名版本生成受限文本差异，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/sync-panel.test.ts",
     "license": "MIT"
   },
@@ -3155,8 +3155,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RecentAppsRail.tsx",
     "target": "frontend/assistant-web/src/shell/RecentAppsRail.tsx",
-    "changes": "C6a 1:1 source port using design-system exports",
-    "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
+    "changes": "C BG-046 缺最近访问顺序和未读记录，不能按内置清单推测。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 sidebar-recent.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3259,7 +3259,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppsIndexPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppsIndexPage.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "A 应用目录、搜索与晨报详情，workspace-routes 和 correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3267,7 +3267,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppDetailPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppDetailPage.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "A 应用目录、搜索与晨报详情，workspace-routes 和 correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3275,7 +3275,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppFullPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppFullPage.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "B 未知应用走原件错误态，无 iframe，BG-026，workspace-routes 和 correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3283,7 +3283,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppEmbeddedPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppEmbeddedPage.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "B 未知应用走原件错误态，无 iframe，BG-026，workspace-routes 和 correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3291,7 +3291,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppInstallConfirmPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppInstallConfirmPage.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "B 原件直达确认与商店抽屉，禁止安装及 Remix，BG-026，correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3299,7 +3299,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppRemixConfirmPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppRemixConfirmPage.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "B 原件直达确认与商店抽屉，禁止安装及 Remix，BG-026，correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3307,7 +3307,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/AppInstallConfirm.tsx",
     "target": "frontend/assistant-web/src/apps/components/AppInstallConfirm.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "B 原件直达确认与商店抽屉，禁止安装及 Remix，BG-026，correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3315,7 +3315,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/AppStoreRemixConfirm.tsx",
     "target": "frontend/assistant-web/src/apps/components/AppStoreRemixConfirm.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "B 原件直达确认与商店抽屉，禁止安装及 Remix，BG-026，correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3323,7 +3323,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/AppStoreSheet.tsx",
     "target": "frontend/assistant-web/src/apps/components/AppStoreSheet.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "商店抽屉与两个原始确认弹窗共用本地路由，移除 iframe、消息监听和外跳，correction-routes.mjs。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3331,40 +3331,40 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/app-access-panel.tsx",
     "target": "frontend/assistant-web/src/apps/components/app-access-panel.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
-    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "changes": "C BG-026 无受信应用清单与公开访问授权。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 apps-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/app-action-menu.tsx",
     "target": "frontend/assistant-web/src/apps/components/app-action-menu.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
-    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "changes": "C BG-046 无桌面宿主，offline-links 合成菜单验证禁用，非产品挂载。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 apps-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/app-actions-fab.tsx",
     "target": "frontend/assistant-web/src/apps/components/app-actions-fab.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
-    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "changes": "C BG-026 没有可嵌入的已安装应用实例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 apps-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/app-ask-rome.tsx",
     "target": "frontend/assistant-web/src/apps/components/app-ask-rome.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
-    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "changes": "C BG-026 缺应用会话、选区和聊天入口授权。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 apps-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/app-chat-button.tsx",
     "target": "frontend/assistant-web/src/apps/components/app-chat-button.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
-    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "changes": "C BG-026 缺应用会话、选区和聊天入口授权。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 apps-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3379,7 +3379,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/app-remix-dialog.tsx",
     "target": "frontend/assistant-web/src/apps/components/app-remix-dialog.tsx",
-    "changes": "C6b 1:1 source port with offline fail-closed app store/lifecycle adapters",
+    "changes": "C BG-026 无可 Remix 的已安装版本或所有者，保留输入但无提交。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/apps-center.test.ts",
     "license": "MIT"
   },
@@ -3387,8 +3387,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/vault-pin-input.tsx",
     "target": "frontend/assistant-web/src/shell/settings/vault-pin-input.tsx",
-    "changes": "C7 1:1 source port for app-keys-section and settings",
-    "tests": "frontend/assistant-web/tests/apps-center.test.ts",
+    "changes": "C BG-031 仅密钥服务授权后显示，correction-routes 证明离线入口禁用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 apps-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3419,7 +3419,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/ConnectionDetailPage.tsx",
     "target": "frontend/assistant-web/src/connections/ConnectionDetailPage.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "changes": "B GitHub 详情只读且连接禁用，BG-015，workspace-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/connections-center.test.ts",
     "license": "MIT"
   },
@@ -3427,7 +3427,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/ConnectAccountPage.tsx",
     "target": "frontend/assistant-web/src/connections/ConnectAccountPage.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
+    "changes": "B 直达 /connect-account 禁止取码，BG-015，correction-routes。静态消费与观察范围见 ROME-CONSUMERS.md。",
     "tests": "frontend/assistant-web/tests/connections-center.test.ts",
     "license": "MIT"
   },
@@ -3435,88 +3435,88 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/access-kept-warning.ts",
     "target": "frontend/assistant-web/src/connections/access-kept-warning.ts",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/account-actions.tsx",
     "target": "frontend/assistant-web/src/connections/account-actions.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/account-blocks.tsx",
     "target": "frontend/assistant-web/src/connections/account-blocks.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/added-service.tsx",
     "target": "frontend/assistant-web/src/connections/added-service.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/address-form.tsx",
     "target": "frontend/assistant-web/src/connections/address-form.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/chat-rules-section.tsx",
     "target": "frontend/assistant-web/src/connections/chat-rules-section.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-032 缺可授权空间和规则版本。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/community-trust.tsx",
     "target": "frontend/assistant-web/src/connections/community-trust.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/detail-pane.tsx",
     "target": "frontend/assistant-web/src/connections/detail-pane.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/discord-servers.tsx",
     "target": "frontend/assistant-web/src/connections/discord-servers.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-032 缺可授权空间和规则版本。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/other-account-notice.ts",
     "target": "frontend/assistant-web/src/connections/other-account-notice.ts",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/page-after-connect.ts",
     "target": "frontend/assistant-web/src/connections/page-after-connect.ts",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3531,56 +3531,56 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/service-page.tsx",
     "target": "frontend/assistant-web/src/connections/service-page.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/setting-text.tsx",
     "target": "frontend/assistant-web/src/connections/setting-text.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/spaces.tsx",
     "target": "frontend/assistant-web/src/connections/spaces.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-032 缺可授权空间和规则版本。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/tile-connect.tsx",
     "target": "frontend/assistant-web/src/connections/tile-connect.tsx",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/connections/use-install-step.ts",
     "target": "frontend/assistant-web/src/connections/use-install-step.ts",
-    "changes": "C6c 1:1 source port with offline fail-closed connections adapters",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/setup/setup-renderer.tsx",
     "target": "frontend/assistant-web/src/onboard/setup-renderer.tsx",
-    "changes": "C8 1:1 source port used by C6c tile-connect and onboarding",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/setup/use-setup.ts",
     "target": "frontend/assistant-web/src/onboard/use-setup.ts",
-    "changes": "C8 1:1 source port used by C6c tile-connect and onboarding",
-    "tests": "frontend/assistant-web/tests/connections-center.test.ts",
+    "changes": "C BG-015 缺账户、服务详情或 Setup 状态，offline-links 只提供合成跳转反例。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 connections-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3619,16 +3619,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsPage.tsx",
     "target": "frontend/assistant-web/src/shell/settings/SettingsPage.tsx",
-    "changes": "C7 settings index redirect page",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "E 原件仅重定向，PA /settings 保留背景并直接打开 General。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/ai-tools-panel.tsx",
     "target": "frontend/assistant-web/src/shell/settings/ai-tools-panel.tsx",
-    "changes": "C7 AI tools and custom provider credentials panel adapted to offline mutations",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "B 模型页两张供应商卡均禁用，settings-dialog，BG-033。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3643,8 +3643,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/computer-use-grant-hint.tsx",
     "target": "frontend/assistant-web/src/shell/settings/computer-use-grant-hint.tsx",
-    "changes": "C7 computer-use macOS grant hint callout",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-034 缺宿主授权状态，不提示虚假操作路径。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3683,56 +3683,56 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/upgrade-dialog.tsx",
     "target": "frontend/assistant-web/src/shell/settings/upgrade-dialog.tsx",
-    "changes": "C7 system upgrade confirmation dialog",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-027 无已核实的可升级目标。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/upgrade-countdown-banner.tsx",
     "target": "frontend/assistant-web/src/shell/settings/upgrade-countdown-banner.tsx",
-    "changes": "C7 scheduled upgrade countdown banner",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-027 无升级排期与服务器时钟。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/upgrade-whats-new.tsx",
     "target": "frontend/assistant-web/src/shell/settings/upgrade-whats-new.tsx",
-    "changes": "C7 release notes highlights accordion",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-027 无已安装版本与更新说明。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/voice-conversation-rows.tsx",
     "target": "frontend/assistant-web/src/shell/settings/voice-conversation-rows.tsx",
-    "changes": "C7 voice conversation voice and speed rows adapted to offline preview",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-004 正式语音状态缺失，offline-links 合成麦克风拒绝，settings-dialog 验证禁用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/voice-conversation-return-bar.tsx",
     "target": "frontend/assistant-web/src/shell/settings/voice-conversation-return-bar.tsx",
-    "changes": "C7 floating voice conversation return bar",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-004 无实时通话、时长及挂断句柄。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/voice-input-row.tsx",
     "target": "frontend/assistant-web/src/shell/settings/voice-input-row.tsx",
-    "changes": "C7 voice input microphone and recognition status row",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-004 正式语音状态缺失，offline-links 合成麦克风拒绝，settings-dialog 验证禁用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/voice-terms-row.tsx",
     "target": "frontend/assistant-web/src/shell/settings/voice-terms-row.tsx",
-    "changes": "C7 custom voice vocabulary terms row",
-    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "changes": "C BG-004 正式语音状态缺失，offline-links 合成麦克风拒绝，settings-dialog 验证禁用。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 settings-center.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
@@ -3747,7 +3747,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsDialog.tsx",
     "target": "frontend/assistant-web/src/shell/settings/SettingsPaBridge.tsx",
-    "changes": "PA-only account, model, shortcut and unavailable rows. No dialog or appearance copy.",
+    "changes": "复用原设置分组样式，仅呈现 PA 账户、权限、快捷键和不可用行。settings-dialog.mjs。",
     "tests": "frontend/assistant-web/tests/settings-center.test.ts",
     "license": "MIT"
   },
@@ -3787,23 +3787,23 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/sessions-format.ts",
     "target": "frontend/assistant-web/src/sessions/sessions-format.ts",
-    "changes": "C8 1:1 source port of sessions formatting helpers",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "changes": "C BG-045 缺正式统计分桶，offline-links 合成折线与 Tooltip 验证。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 c8-pages.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SessionsTrendChart.tsx",
     "target": "frontend/assistant-web/src/sessions/SessionsTrendChart.tsx",
-    "changes": "Original series, formatted ticks and tooltip. Typed ActivityTrend renders the plot in Charts.tsx.",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "changes": "C BG-045 缺正式统计分桶，offline-links 合成折线与 Tooltip 验证。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 c8-pages.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SessionsTrendChart.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/Charts.tsx",
-    "changes": "Extract the original activity plot beside PA usage bars, with typed data and callbacks only. No chart primitives exported.",
+    "changes": "活动图取自 SessionsTrendChart。柱图与指标来自 PA ProjectDashboard。只导出有类型的展示组件，见 offline-links.mjs 和 usage-period.mjs。",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
   },
@@ -3827,16 +3827,16 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/ProjectsPage.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/ProjectsPage.tsx",
-    "changes": "C8 1:1 source port of projects workspace page",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "changes": "C BG-037 缺授权项目根，不能替代用量容器。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 c8-pages.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/project-selector.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/project-selector.tsx",
-    "changes": "C8 1:1 source port of project and device folder selector",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "changes": "C BG-038 缺设备列表、授权根和当前项目。静态消费与观察范围见 ROME-CONSUMERS.md。 专项 c8-pages.test.ts 只作相关回归。",
+    "tests": "frontend/checks/rome-graph.test.ts",
     "license": "MIT"
   },
   {

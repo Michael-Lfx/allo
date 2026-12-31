@@ -1,3 +1,4 @@
+import {startCoverage,saveCoverage} from "./capture.mjs";
 import {capture} from "./capture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -25,6 +26,7 @@ try {
       errors.push(url.origin);
       return route.abort();
     });
+    await startCoverage(page);
     await page.goto(origin + "/tests/preview.html");
     await page.fill("#email", "example@example.invalid");
     await page.click("button[type=submit]");
@@ -40,9 +42,12 @@ try {
       await page.locator("[data-" + kind + "-unavailable]").waitFor({timeout: 2500});
       await capture(page,"quick-"+kind);
       await page.keyboard.press("Escape");
+      await page.locator("[data-"+kind+"-unavailable]").waitFor({state:"hidden"});
+      await page.locator("[data-quick-layer]").waitFor({state:"detached"});
     }
     const composer = page.locator(".chat-page .composer");
     {
+      await input.click();
       await input.fill("/");
       await page.locator("[data-skill-unavailable]").waitFor({timeout:2500});
       await capture(page,"slash-chat");
@@ -255,6 +260,7 @@ try {
     assert.equal(await memory.getByLabel("Content").inputValue(), "");
     assert.deepEqual(errors, []);
     console.log("Task, routine, memory and output routes passed", {hasTouch});
+    await saveCoverage(page,"workspace-routes");
     await page.close();
   }
 } finally {

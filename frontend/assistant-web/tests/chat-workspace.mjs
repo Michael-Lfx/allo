@@ -1,3 +1,4 @@
+import {startCoverage,saveCoverage} from "./capture.mjs";
 import {capture} from "./capture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -32,6 +33,7 @@ try {
         writeText: async text => { window.copies.push(text); },
       }});
     });
+    await startCoverage(page);
     await page.goto(origin + "/tests/preview.html");
     await page.fill("#email", "example@example.invalid");
     await page.click("button[type=submit]");
@@ -194,6 +196,7 @@ try {
     await reader.locator("svg text").first().waitFor();
     assert.deepEqual(errors, []);
     console.log("V03/V04 empty chat, Shiki highlight, inert Markdown and copy isolation passed", {hasTouch});
+    await saveCoverage(page,"chat-workspace");
     await page.close();
   }
 } finally {

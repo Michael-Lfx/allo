@@ -15,9 +15,19 @@ function truth(node:ts.Expression):boolean|undefined {
     if(v!==undefined)return !v;
   }
 }
+function terminates(node:ts.Statement):boolean {
+  if(ts.isReturnStatement(node)||ts.isThrowStatement(node))return true;
+  if(ts.isBlock(node))return node.statements.some(terminates);
+  if(!ts.isIfStatement(node))return false;
+  const condition=truth(node.expression);
+  return (condition===false || terminates(node.thenStatement)) &&
+    (condition===true || !!node.elseStatement && terminates(node.elseStatement));
+}
+
+// A single forwarding JSX tag does not establish a page body, even under an alias.
 // Ignore constant-dead branches, nested functions and statements after return.
 type Tag=ts.JsxOpeningElement|ts.JsxSelfClosingElement;
-function liveJsx(node:ts.Node,accept:(tag:Tag)=>boolean=tag=>!/(?:Bridge|Navigate)$/.test(tag.tagName.getText())):boolean {
+function liveJsx(node:ts.Node,accept:(tag:Tag)=>boolean=tag=>ts.isJsxOpeningElement(tag)||/^[a-z]/.test(tag.tagName.getText())):boolean {
   const live=(child:ts.Node)=>liveJsx(child,accept);
   if(ts.isJsxElement(node))return accept(node.openingElement)||node.children.some(live);
   if(ts.isJsxSelfClosingElement(node))return accept(node);
@@ -26,7 +36,7 @@ function liveJsx(node:ts.Node,accept:(tag:Tag)=>boolean=tag=>!/(?:Bridge|Navigat
   if(ts.isBlock(node)){
     for(const child of node.statements){
       if(live(child))return true;
-      if(ts.isReturnStatement(child)||ts.isThrowStatement(child))break;
+      if(terminates(child))break;
     }
     return false;
   }
@@ -157,7 +167,7 @@ export function auditRome(root="frontend/assistant-web/src",enforce=true){
   }
   const rows=Object.entries(mappings).flatMap(([batch,entries])=>Object.values(entries).map(target=>({
     batch,target,workspace:all.has(target),value:values.has(target),main:main.has(target),
-    consumer:values.get(target)??"",incoming:[...graph.edges].filter(([,e])=>e.some(v=>!v.typeOnly&&v.target===target)).map(([k])=>k),
+    consumer:values.get(target)??"",incoming:[...graph.edges].filter(([file,e])=>values.has(file)&&e.some(v=>!v.typeOnly&&v.target===target)).map(([k])=>k),
   })));
   return rows;
 }

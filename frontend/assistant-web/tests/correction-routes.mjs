@@ -1,3 +1,4 @@
+import {startCoverage,saveCoverage} from "./capture.mjs";
 import {mkdir} from "node:fs/promises";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -27,6 +28,7 @@ try {
       errors.push(url.origin);
       return route.abort();
     });
+    await startCoverage(page);
     await page.goto(origin + "/tests/preview.html");
     await page.fill("#email", "example@example.invalid");
     await page.click("button[type=submit]");
@@ -96,6 +98,11 @@ try {
       await cancel.click();
       await page.locator("[data-apps-index]").waitFor();
     }
+    await go("/connect-account");
+    const code=page.getByRole("button",{name:"Get a code",exact:true});
+    await code.waitFor({timeout:3000});
+    assert.ok(await code.isDisabled());
+    assert.ok(await page.getByText("Unavailable",{exact:true}).count());
     await go("/settings/advanced");
     const advanced=page.getByRole("dialog");
     const stores=advanced.getByRole("button",{name:/Open (App keys|Vault)/});
@@ -107,6 +114,7 @@ try {
     await page.locator("[data-app-unavailable]").waitFor({timeout:3000});
     assert.equal(await page.locator("iframe").count(),0);
     assert.deepEqual(errors,[]);
+    await saveCoverage(page,"correction-routes");
     await page.close();
   }
   assert.deepEqual(failed,[]);
