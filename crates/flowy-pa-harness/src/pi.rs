@@ -820,6 +820,16 @@ pub async fn run(
         return Err("truncated write was not completed".into());
     }
     if let Some(name) = prompt.completion {
+        if matches!(messages.last(),Some(AgentMessage::Assistant(last)) if last.stop_reason==StopReason::Stop && last.error_message.is_none())
+        {
+            // A completed inference with no proposal is a known failure.
+            // Discard any private prose. Never publish it as a result.
+            return Ok(Reply {
+                text: String::new(),
+                staged_summary: false,
+                messages,
+            });
+        }
         let Some(AgentMessage::ToolResult(result)) = messages.last() else {
             return Err("missing structured reply".into());
         };

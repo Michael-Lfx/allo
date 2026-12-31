@@ -201,3 +201,55 @@ async fn one_private_work_links_a_published_brief_to_its_own_call_after_reopen()
         closed_snapshot(root).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn queued_app_work_loses_authority_before_first_inference() {
+    use crate::due::{BriefWork, WorkInput, WorkResult};
+    let root = tempfile::tempdir().unwrap();
+    let (_auth, _listener, gateway, _) = local_gateway();
+    let (model, stream) = fixture::sample();
+    let h = Harness::open(root.path(), "local", model.clone(), stream).unwrap();
+    let w = WorkspaceWork::bind(&h, gateway).unwrap();
+    let settings = h.app_store("due").unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+    let slot = std::sync::Mutex::new(Some(tx));
+    h.register_work_resolver(std::sync::Arc::new(move |_, _, _| {
+        settings.transaction(|tx| {
+            tx.put("brief/enabled", "0")?;
+            tx.put("brief/revision", "1")
+        })?;
+        let n = seen.clone();
+        let lifetime = slot.lock().unwrap().take().expect("no new route");
+        Ok((
+            model.clone(),
+            rpi_agent::stream_fn(move |m, _, _| {
+                let _active = &lifetime;
+                n.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                fixture::reply(m, rpi_ai::Content::text("[\"a\"]"), None)
+            }),
+        ))
+    }))
+    .unwrap();
+    let input = WorkInput {
+        operation: "manual/guard".into(),
+        grant: w.current().unwrap(),
+        sources: vec![flowy_morning_brief::Source {
+            task_id: "a".into(),
+            revision: 1,
+            wait_id: "question".into(),
+            prompt: "confirm?".into(),
+        }],
+    };
+    assert_eq!(w.start(input).await, WorkResult::Pending);
+    // Private work is excluded from snapshots. Wait for its resolved stream to drop.
+    assert!(
+        timeout(Duration::from_secs(4), rx.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!crate::due::enabled(&h).unwrap());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Acquire), 0);
+}

@@ -292,8 +292,8 @@ fn invalidate_stale(
     run: &mut Run,
     visible: &[Source],
 ) -> Result<(), String> {
-    if matches!(&run.state, State::Ready(_)) {
-        for source in &run.sources {
+    if let State::Ready(draft) = &run.state {
+        for source in &draft.sources {
             if !current(rows, op, source, visible)? {
                 run.state = State::Silent(Silence::SourcesChanged);
                 break;
@@ -493,4 +493,75 @@ fn linked_work(
         .map_err(|_| "invalid published brief")?;
     Ok((stored == brief && matches_history(rows, &brief)?)
         .then_some((task, revision)))
+}
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+    use std::cell::RefCell;
+    #[derive(Default)]
+    struct Rows(RefCell<std::collections::HashMap<String, String>>);
+    impl Records for Rows {
+        fn get(&self, k: &str) -> Result<Option<String>, String> {
+            Ok(self.0.borrow().get(k).cloned())
+        }
+        fn put(&self, k: &str, v: &str) -> Result<(), String> {
+            self.0.borrow_mut().insert(k.into(), v.into());
+            Ok(())
+        }
+        fn list(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: usize,
+        ) -> Result<Vec<(String, String)>, String> {
+            assert!(self.0.borrow().is_empty());
+            Ok(vec![])
+        }
+    }
+    #[test]
+    fn removed_unselected_question_does_not_silence_selected_item() {
+        let op = Operation::Daily {
+            schedule_id: "daily".into(),
+            day: "2027-01-01".into(),
+        };
+        let grant = Grant {
+            owner: "active".into(),
+            generation: "1".into(),
+        };
+        let rows = Rows::default();
+        let src = ["a", "b"].map(|id| Source {
+            task_id: id.into(),
+            revision: 1,
+            wait_id: id.into(),
+            prompt: "Confirm?".into(),
+        });
+        assert!(matches!(
+            begin(&rows, &op, &grant, &src).unwrap(),
+            Step::Start(_)
+        ));
+        let choices: serde_json::Value = serde_json::from_str(
+            &super::super::publication::candidates(&op.key().unwrap(), &src)
+                .unwrap(),
+        )
+        .unwrap();
+        let proposal=serde_json::json!({"items":[{"id":"a","fingerprint":choices[0]["fingerprint"]}],"text":"[pending](item:1)"}).to_string();
+        let state = finish(
+            &rows,
+            &op,
+            &grant,
+            &src[..1],
+            WorkResult::Proposed {
+                task_id: "private".into(),
+                revision: 1,
+                proposal,
+            },
+        )
+        .unwrap();
+        assert!(matches!(state, State::Ready(_)), "{state:?}");
+        assert_eq!(
+            before_publish(&rows, &op, &grant, &[]).unwrap(),
+            State::Silent(Silence::SourcesChanged)
+        );
+    }
 }

@@ -360,6 +360,8 @@ pub struct Store {
     db: Connection,
     private_changes: Cell<u64>,
     pub active: HashMap<String, CancellationToken>,
+    pub(super) application_grants:
+        HashMap<String, std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     _lock: std::fs::File,
 }
 
@@ -410,6 +412,7 @@ impl Store {
             db,
             private_changes: Cell::new(0),
             active: HashMap::new(),
+            application_grants: HashMap::new(),
             _lock: lock,
         }))
     }
@@ -457,6 +460,7 @@ impl Store {
             db,
             private_changes: Cell::new(0),
             active: HashMap::new(),
+            application_grants: HashMap::new(),
             _lock: lock,
         })
     }

@@ -148,6 +148,7 @@ pub async fn drive(weak: Weak<Inner>, key: String, signal: CancellationToken) {
         && let Ok(mut db) = host.store()
     {
         db.active.remove(&key);
+        db.application_grants.remove(&key);
         super::concierge::launch(&host, &mut db);
     }
 }
@@ -264,6 +265,20 @@ async fn run(
         let turn = WorkTurn::new(&task);
         if task.is_application() {
             let request = task.application_request()?;
+            let allowed =
+                live(weak)?.store()?.application_grants.get(key).cloned();
+            if !allowed.is_some_and(|permit| permit()) {
+                let host = live(weak)?;
+                let db = host.store()?;
+                let mut current = db.task(key)?;
+                if current.status == "queued"
+                    && current.revision == task.revision
+                {
+                    current.status = "failed".into();
+                    db.save(&current)?;
+                }
+                return Ok(());
+            }
             live(weak)?.store()?.take_turn(
                 &task,
                 &turn.id,

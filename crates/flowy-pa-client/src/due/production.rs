@@ -145,7 +145,57 @@ impl WorkspaceWork {
         }
         let mut structured = request.completion.is_some();
         let saved = if start {
-            self.store.start_work(&request).map(Some)
+            let settings = self.settings.clone();
+            let gateway = self.gateway.clone();
+            let generation = self.generation.clone();
+            let expected = current.clone();
+            let schedule = if let Some(tail) =
+                request.operation.strip_prefix("daily/")
+            {
+                let Some((id, _)) = tail.split_once('/') else {
+                    return WorkResult::Failed;
+                };
+                let key = format!("plan/{id}");
+                let Ok(Some(value)) = settings.transaction(|tx| tx.get(&key))
+                else {
+                    return WorkResult::Failed;
+                };
+                let Ok(saved) =
+                    serde_json::from_str::<super::schedule::Schedule>(&value)
+                else {
+                    return WorkResult::Failed;
+                };
+                if saved.plan.id != id
+                    || saved.plan.mode != super::schedule::Mode::Active
+                    || saved.plan.purpose
+                        != super::schedule::Purpose::DailyBrief
+                {
+                    return WorkResult::Failed;
+                }
+                Some((key, value))
+            } else {
+                None
+            };
+            let permit = std::sync::Arc::new(move || {
+                !gateway.is_revoked()
+                    && gateway.owner() == expected.owner
+                    && settings
+                        .transaction(|tx| {
+                            let (enabled, rev) = super::read_settings(tx)?;
+                            if !enabled
+                                || format!("{generation}-{rev}")
+                                    != expected.generation
+                            {
+                                return Ok(false);
+                            }
+                            if let Some((key, value)) = &schedule {
+                                return Ok(tx.get(key)?.as_ref() == Some(value));
+                            }
+                            Ok(true)
+                        })
+                        .unwrap_or(false)
+            });
+            self.store.start_authorized_work(&request, permit).map(Some)
         } else {
             // Resolve pre-upgrade reservations by their original input
             // only. A lookup never starts or replays an earlier request.

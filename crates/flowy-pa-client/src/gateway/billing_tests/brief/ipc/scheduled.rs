@@ -269,3 +269,38 @@ async fn first_daily_trigger_uses_current_payer_after_switch_and_lost_alert() {
     }
     assert_eq!(alerts.0.lock().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn completed_inference_without_publication_is_a_terminal_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    waiting_task(root).await;
+    let id = uuid::Uuid::now_v7().to_string();
+    create_plan(root, &id).await;
+    let (gateway, listener, _) = payer(root).await;
+    let h = open_account_harness(&gateway, root, &Handle::current()).unwrap();
+    let work = WorkspaceWork::bind(&h, gateway.clone()).unwrap();
+    let plan = schedule::load(&h, &id).unwrap();
+    let now = DUE.parse().unwrap();
+    let alerts = LostReceipt::default();
+    let tick = || schedule::check(&h, &work, &alerts, &plan, now, now);
+    assert_eq!(tick().await.unwrap(), Check::Pending);
+    let (socket, _, _) = receive(&listener).await;
+    let data = json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]});
+    respond(socket, 200, &format!("data: {data}\n\ndata: [DONE]\n\n"));
+    let effect = timeout(Duration::from_secs(3), async {
+        loop {
+            let e = tick().await.unwrap();
+            if e != Check::Pending {
+                return e;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("explicit refusal stayed pending");
+    assert_eq!(effect, Check::Recorded(Effect::Failed));
+    assert_eq!(tick().await.unwrap(), Check::Idle);
+    assert_eq!(gateway.requests(), 1);
+    assert!(alerts.0.lock().unwrap().is_empty());
+}

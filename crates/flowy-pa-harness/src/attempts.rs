@@ -96,7 +96,19 @@ impl Harness {
     pub fn attempt_guard(&self) -> AttemptGuard {
         let weak = Arc::downgrade(&self.inner);
         Arc::new(move |session| {
-            live(&weak)?.store()?.active_attempt(source(session)?)?;
+            let host = live(&weak)?;
+            let input = source(session)?;
+            let check = {
+                let db = host.store()?;
+                let key = db.active_attempt(input)?;
+                db.application_grants.get(key).cloned()
+            };
+            if let Some(current) = check {
+                if !current() {
+                    return Err("application grant expired".into());
+                }
+                host.store()?.active_attempt(input)?;
+            }
             Ok(())
         })
     }
