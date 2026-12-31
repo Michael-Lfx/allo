@@ -3,6 +3,7 @@ import { QuickOutputList } from "../files/outputs/QuickOutputList";
 import { useEffect } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { BrainCircuit, FolderOpen, Button, Input } from "@flowy/design-system";
+import { FilesPane } from "../library/files-pane";
 import { useBackendStubs, type MemoryItem, type StubResult } from "../backend-stubs";
 import { MemoryFileSheet } from "../memory/MemoryFileSheet";
 import { ChatMemoryLayer } from "./quick-bar/ChatMemoryLayer";
@@ -189,7 +190,10 @@ export function Memories({compact = false}: {compact?: boolean}) {
         <h2 className="flex items-center gap-2 font-medium"><BrainCircuit className="size-4" />{t("title")}</h2>
         {!compact && <Button variant="outline" onClick={() => setEditing(null)}>{t("new")}</Button>}
       </div>
-      {rows && rows.length > 0 && <>
+      {!compact && rows && rows.length > 0 && <FilesPane rootLabel={t("title")} searchPlaceholder={t("search")}
+        rows={rows.map(row => ({id:row.memoryId, name:row.title, path:row.path, text:row.content}))}
+        onSelect={setEditing} />}
+      {compact && rows && rows.length > 0 && <>
         <Input type="search" aria-label={t("search")} placeholder={t("search")} value={query}
           onChange={e => setQuery(e.target.value)} />
         <div className="flex flex-wrap gap-1">
@@ -203,7 +207,7 @@ export function Memories({compact = false}: {compact?: boolean}) {
       </>}
       {!filtered?.length && <p role="status" data-memory-unavailable={rows === null || undefined}
         className="text-muted-foreground">{t(rows === null ? "unavailable" : rows ? "empty" : "loading")}</p>}
-      {filtered?.map(row => (
+      {compact && filtered?.map(row => (
         <button key={row.memoryId} type="button" onClick={() => setEditing(row.memoryId)}
           className="block w-full rounded-8 p-2 text-left hover:bg-surface-hover">
           <strong className="block truncate">{row.title}</strong>

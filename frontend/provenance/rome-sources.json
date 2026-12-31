@@ -771,24 +771,24 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-preview.tsx",
     "target": "frontend/assistant-web/src/files/FilePreview.tsx",
-    "changes": "W0 offline diagrams and inert URL copy. Rome Markdown, delimited and sandboxed preview layouts with PA passive rendering. Use files:view.noRowsToPreview.",
-    "tests": "frontend/assistant-web/tests/file-preview.test.ts",
+    "changes": "Bind previews and file chips to PA versioned text reads. Keep inert Markdown, Shiki, static HTML and table limits. Do not use external URLs or shared downloads.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/FileView.tsx",
     "target": "frontend/assistant-web/src/files/FileView.tsx",
-    "changes": "Remove path operations and editor. Show exact revision or scoped error. Use FileDetail inside existing dialog with the kit header spacing and file-specific scrolling.",
-    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "changes": "Preserve the embedded file header and detail with PA versioned reads and focus restoration. Disable file writes, history and external download.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/FileChip.tsx",
     "target": "frontend/assistant-web/src/files/FileChip.tsx",
-    "changes": "Open controlled IDs only. Keep versioned button and remove download fallback.",
-    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "changes": "Bind previews and file chips to PA versioned text reads. Keep inert Markdown, Shiki, static HTML and table limits. Do not use external URLs or shared downloads.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -1411,8 +1411,8 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-detail.tsx",
     "target": "frontend/assistant-web/src/files/file-detail.tsx",
-    "changes": "Use PA title, exact revision and existing close action only.",
-    "tests": "frontend/assistant-web/tests/files.test.ts",
+    "changes": "Bind previews and file chips to PA versioned text reads. Keep inert Markdown, Shiki, static HTML and table limits. Do not use external URLs or shared downloads.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -2636,6 +2636,70 @@
     "source": "packages/web/src/components/concierge/DraftWorkingFolders.tsx",
     "target": "frontend/assistant-web/src/chat/DraftWorkingFolders.tsx",
     "changes": "Use PA memory and working-folder records, keep drafts local, disable unsupported device or storage actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-actions.tsx",
+    "target": "frontend/assistant-web/src/files/file-actions.tsx",
+    "changes": "Use PA text-only Office views, inert local actions and DOM selection. No archive, external resource or Monaco execution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-ask-rome.tsx",
+    "target": "frontend/assistant-web/src/files/file-ask-rome.tsx",
+    "changes": "Use PA text-only Office views, inert local actions and DOM selection. No archive, external resource or Monaco execution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/docx-preview-pane.tsx",
+    "target": "frontend/assistant-web/src/files/docx-preview-pane.tsx",
+    "changes": "Use PA text-only Office views, inert local actions and DOM selection. No archive, external resource or Monaco execution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/spreadsheet-preview-pane.tsx",
+    "target": "frontend/assistant-web/src/files/spreadsheet-preview-pane.tsx",
+    "changes": "Use PA text-only Office views, inert local actions and DOM selection. No archive, external resource or Monaco execution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/files-pane.tsx",
+    "target": "frontend/assistant-web/src/library/files-pane.tsx",
+    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/ContextMenu.tsx",
+    "target": "frontend/assistant-web/src/library/file-browser/ContextMenu.tsx",
+    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/file-browser/hooks/useContextMenuActions.ts",
+    "target": "frontend/assistant-web/src/library/file-browser/hooks/useContextMenuActions.ts",
+    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-long-press-menu.ts",
+    "target": "frontend/assistant-web/src/hooks/use-long-press-menu.ts",
+    "changes": "保留原件列表、网格、面包屑与触屏菜单，改用 PA 只读投影和组件内导航，禁用未公开的文件操作。",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   }

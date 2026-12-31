@@ -194,3 +194,22 @@ C5 chat/quick-bar/memory-text.ts 10/10 match=100.0% length=100.0%
 C5 chat/quick-bar/use-working-folders.ts 82/106 match=67.1% length=77.4%
 C5 chat/DraftWorkingFolders.tsx 78/152 match=85.9% length=51.3%
 ```
+
+## C5b · 文件预览与附件（#881，作者自测）
+
+- 首败见本地 `.scratch/c5/preview-red.log` 与 `.scratch/c5b/red.log`，分别缺少选区引用与目录面板。原输入复跑 20 项通过。记忆页可切换列表与网格、搜索和逐级返回，文件按 ID 选择。触屏菜单依赖提前迁入 C5d 两项，禁用无公开接口的写入和下载。
+- Office 只展示 PA 返回的文本，表格至多显示 200 行、50 列，不执行公式或加载二进制包，不还原原始排版。保留 2 MiB 解码、HTML 沙箱和逐版本读取。未修改单消息成果和 FileStore。
+- 前端 259 通过、2 跳过。类型、来源、离线构建、工作区预览、桌面与触屏路由和聊天、LIB01 同名版本与焦点、224 项 DOM、#893 模拟与受控 Rust 回归通过。日志在 `.scratch/c5b/`。全量累计 138/246，C5 仍有 40 项未通过，全量仍有 108 项。待非作者复核。
+
+```text
+C5 files/FileView.tsx 229/315 match=70.7% length=72.7%
+C5 files/FilePreview.tsx 170/252 match=71.8% length=67.5%
+C5 files/FileChip.tsx 42/53 match=66.7% length=79.2%
+C5 files/file-actions.tsx 78/88 match=89.7% length=88.6%
+C5 files/file-ask-rome.tsx 219/271 match=97.7% length=80.8%
+C5 library/files-pane.tsx 444/492 match=84.0% length=90.2%
+C5 files/docx-preview-pane.tsx 237/284 match=90.7% length=83.5%
+C5 files/spreadsheet-preview-pane.tsx 148/170 match=89.2% length=87.1%
+C5 library/file-browser/ContextMenu.tsx 395/392 match=90.9% length=100.8%
+C5 library/file-browser/hooks/useContextMenuActions.ts 60/67 match=81.7% length=89.6%
+```

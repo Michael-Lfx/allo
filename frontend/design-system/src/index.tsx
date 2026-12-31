@@ -73,3 +73,5 @@ export {
 
 export { default as Zoom, Controlled as ControlledZoom, type ControlledProps } from "react-medium-image-zoom";
 export { Tile } from "./components/tile";
+export * from "./components/context-menu";
+export { Dialog as DialogPrimitive };

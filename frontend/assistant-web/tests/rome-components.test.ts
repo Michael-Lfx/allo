@@ -249,3 +249,41 @@ test("C5 working folders only allow one known removal without replacements", asy
   expect(removedFolderId([a,b], [a,b])).toBeNull();
   expect(removedFolderId([a,a], [a])).toBeNull();
 });
+
+test("C5b file quotes and text-only Office previews preserve boundaries", async () => {
+  const {quotedFileOf, selectedLines} = await import("../src/files/file-ask-rome");
+  expect(quotedFileOf("https://example.invalid/file")).toBeNull();
+  expect(quotedFileOf("/memory/../private")).toBeNull();
+  expect(quotedFileOf("/memory/a.md")).toEqual({path:"/memory/a.md",name:"a.md"});
+  expect(selectedLines("\r\nabc\ndef\n", 3)).toEqual({start:4,end:5});
+  const {getDocxPreviewPageScale} = await import("../src/files/docx-preview-pane");
+  expect(getDocxPreviewPageScale(800, 400)).toBe(0.5);
+  const {readSpreadsheetPreview} = await import("../src/files/spreadsheet-preview-pane");
+  const text = Array.from({length:201}, () => Array(51).fill("=A1").join("\t")).join("\n");
+  const [sheet] = readSpreadsheetPreview(text, "notes.xlsx");
+  expect(sheet.rows.length).toBe(200);
+  expect(sheet.rows[0].length).toBe(50);
+  expect(sheet.rows[0][0]).toBe("=A1");
+  expect(sheet.totalRows).toBe(201);
+  expect(sheet.totalColumns).toBe(51);
+  expect(() => readSpreadsheetPreview("PK\x03\x04", "data.xlsx")).toThrow();
+});
+
+test("C5b folder navigation preserves distinct file IDs and read-only actions", async () => {
+  const { paneNodes } = await import("../src/library/files-pane");
+  const rows = ["1","2"].map(id => ({id, name:"Notes", path:"a/b.md", text:"draft"}));
+  expect(paneNodes(rows, "", "").map(n => n.path)).toEqual(["/a"]);
+  expect(paneNodes(rows, "/a", "").map(n => n.id)).toEqual(["1","2"]);
+  expect(paneNodes(rows, "", "DRAFT").map(n => n.id)).toEqual(["1","2"]);
+  expect(paneNodes(rows, "/ab", "")).toEqual([]);
+  const { getFileActionMenuEntries } = await import("../src/library/file-browser/ContextMenu");
+  const { useContextMenuActions } = await import("../src/library/file-browser/hooks/useContextMenuActions");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const html = renderToStaticMarkup(createElement(function ReadOnlyMenu(){
+    const actions = useContextMenuActions({rootLabel:"Root",getPathKind:() => "directory"});
+    const entries = getFileActionMenuEntries({kind:"directory", path:"a", paths:["a"], actions});
+    return entries.filter(e => e.type === "action" && !e.disabled).map(e => e.key).join(",");
+  }));
+  expect(html).toBe("copy-path");
+});

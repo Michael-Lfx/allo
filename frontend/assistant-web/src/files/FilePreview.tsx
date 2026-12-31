@@ -1,139 +1,195 @@
-import { useState } from "react";
-import { Button } from "@flowy/design-system";
-import { useCopyFeedback } from "../chat/use-copy-feedback";
+// One preview for a file, by the kind the server gives it (`describeFile`):
+// the projects viewer and a chat's Outputs tab both draw files with it.
+// docs/domains/chats.md#outputs
+
+import { type ReactNode, Suspense, useMemo, useState, lazy as lazyPreview } from "react";
 import { useTranslation } from "react-i18next";
-import { Markdown } from "@flowy/design-system/markdown";
-import { isDesktopEnvironment } from "@flowy/desktop-bridge";
 import type { Reading } from "../assistant-api/files";
 import { format, staticHtml, table } from "../reader/static";
+import { isDesktopEnvironment } from "@flowy/desktop-bridge";
+import { TextReader } from "./file-detail";
+import {
+  FileAskRome,
+  FrameAskRome,
+  type QuotedFile,
+} from "./file-ask-rome";
+const DocxPreviewPane = lazyPreview(() =>
+  import("./docx-preview-pane").then((module) => ({
+    default: module.DocxPreviewPane,
+  })),
+);
 
-export function FilePreview({file}:{file:Reading}) {
-  const {t}=useTranslation();
-  const {text,name,type}=file;
-  const kind=format(name,type);
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  // v1 carries bounded text only. Never decode embedded archives or infer
-  // document markup from an Office file name or a conflicting HTML MIME.
-  const macro = /^(docm|xlsm|dotm|xltm|xlsb)$/.test(ext) || /macroenabled/i.test(type);
-  const office = /^(docx|xlsx)$/.test(ext) || /officedocument\.(wordprocessingml|spreadsheetml)/i.test(type);
-  if (macro || office) {
-    const readable = !macro && !!text.trim() && !text.startsWith("PK\x03\x04") &&
-      !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text);
-    return (
-      <div className="h-full overflow-auto bg-surface p-4 md:p-6">
-        <p role="status" className="mb-4 text-ui text-muted-foreground">
-          {t(readable ? "files:view.documentText" : "files:view.documentUnavailable")}
-        </p>
-        {readable && <pre data-document-text className="whitespace-pre-wrap wrap-anywhere">{text}</pre>}
-      </div>
-    );
-  }
-  if (kind === "md" || kind === "text" || (kind === "unsupported" && codeExtensions.has(ext))) {
-    return <TextReader key={name + ":" + file.revision} text={text} markdown={kind === "md"} extension={ext} />;
-  }
+const SpreadsheetPreviewPane = lazyPreview(() =>
+  import("./spreadsheet-preview-pane").then((module) => ({
+    default: module.SpreadsheetPreviewPane,
+  })),
+);
 
-  if (kind === "csv" || kind === "tsv") {
-    let delimitedRows: string[][];
-    try {
-      delimitedRows = table(text, kind === "csv" ? "," : "\t");
-    } catch {
-      return <pre>{text}</pre>;
-    }
-    return (
-      <div className="h-full overflow-auto bg-surface p-4 md:p-6">
-        {delimitedRows.length === 0 ? (
-          <p className="text-ui text-muted-foreground">{t("files:view.noRowsToPreview")}</p>
-        ) : (
-          <table className="min-w-full border-collapse text-left text-ui">
-            <thead className="sticky top-0 bg-surface-muted">
-              <tr>{delimitedRows[0].map((cell,i)=>
-                <th key={i} scope="col" className="border border-border px-3 py-2 align-top whitespace-pre text-foreground">{cell}</th>
-              )}</tr>
-            </thead>
-            <tbody>
-              {delimitedRows.slice(1).map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {row.map((cell, cellIndex) => (
-                      <td
-                        key={cellIndex}
-                        className="border border-border px-3 py-2 align-top whitespace-pre text-foreground"
-                      >
-                        {cell}
-                      </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-    );
-  }
+export interface FilePreviewProps {
+  file: Reading;
+  /** What a file with no preview shows. */
+  fallback?: ReactNode;
+  /**
+   * The file as a comment on text selected in it names it. Where a chat beside
+   * the preview takes comments (`FileAskRomeContext`), such a selection offers
+   * Ask Rome (docs/domains/chats.md#comment). Absent, it offers none.
+   */
+  quoted?: QuotedFile | null;
+}
 
-  if (kind === "html") {
-    // Rust already extracted inert text. Only the development preview uses a sandbox.
-    if (import.meta.env.PROD || isDesktopEnvironment()) return <pre>{text}</pre>;
-    return (
-      <div className="h-full bg-surface-muted p-4">
-        <iframe
-          title={name}
-          sandbox=""
-          referrerPolicy="no-referrer"
-          srcDoc={staticHtml(text)}
-          className="h-full w-full rounded-12 border border-border bg-white shadow-1"
-        />
-      </div>
-    );
-  }
-
-
+/**
+ * Fills its parent's height; a host gives it one. Text selected in it offers
+ * Ask Rome where `quoted` names the file: its own text, and the page an HTML
+ * file draws without running. A source the host draws in an editor reads its
+ * own selection (`EditorAskRome`).
+ */
+export function FilePreview(props: FilePreviewProps) {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
+  const { quoted } = props;
   return (
-    <div className="flex h-full items-center justify-center bg-surface p-6">
-      <div className="max-w-md text-center">
-        <h3 className="text-section text-foreground">
-          {t(kind === "image" ? "files.image" : "files.UNSUPPORTED")}
-        </h3>
+    <>
+      {/* Lays out nothing: the preview fills its host as it did without it. */}
+      <div ref={setRoot} className="contents">
+        <FilePreviewContent {...props} frameRef={setFrame} />
       </div>
-    </div>
+      {quoted ? <FileAskRome file={quoted} root={root} /> : null}
+      {quoted && frame ? <FrameAskRome file={quoted} frame={frame} /> : null}
+    </>
   );
 }
 
-const codeExtensions = new Set("js jsx ts tsx css py rs java cpp c go sh sql json yaml yml xml toml".split(" "));
+function FilePreviewContent({
+  file,
+  fallback,
+  quoted,
+  frameRef,
+}: FilePreviewProps & { frameRef: (frame: HTMLIFrameElement | null) => void }) {
+  const { t } = useTranslation("files");
+  const {name:title, type, text} = file;
+  const ext = title.split(".").pop()?.toLowerCase() ?? "";
+  const kind = format(title, type);
+  const macro = /^(docm|xlsm|dotm|xltm|xlsb)$/.test(ext) || /macroenabled/i.test(type);
+  const docx = ext === "docx" || /officedocument\.wordprocessingml/i.test(type);
+  const spreadsheet = ext === "xlsx" || /officedocument\.spreadsheetml/i.test(type);
+  const textPreviewKind = kind === "csv" || kind === "tsv" ? "delimited" : kind;
+  const delimitedRows = useMemo(
+    () => {
+      if (textPreviewKind !== "delimited" || macro || docx || spreadsheet) return [];
+      try { return table(text, kind === "tsv" ? "\t" : ","); }
+      catch { return null; }
+    },
+    [text, textPreviewKind, kind, macro, docx, spreadsheet],
+  );
+  if (macro || ((docx || spreadsheet) && (!text.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)))) {
+    return <p role="status">{t("view.documentUnavailable")}</p>;
+  }
+  const projected = <pre data-document-text className="whitespace-pre-wrap wrap-anywhere">{text}</pre>;
+  if (!docx && !spreadsheet) {
+    if (kind === "md" || kind === "text" || (kind === "unsupported" && /^(js|jsx|ts|tsx|css|py|rs|java|cpp|c|go|sh|sql|json|yaml|yml|xml|toml)$/.test(ext))) {
+      return <TextReader key={title + file.revision} text={text} markdown={kind === "md"} extension={ext} />;
+    }
+    if (!delimitedRows) return <pre>{text}</pre>;
+    if (textPreviewKind === "delimited") {
+      return (
+        <div className="h-full overflow-auto bg-surface p-4 md:p-6">
+          {delimitedRows.length === 0 ? (
+            <p className="text-ui text-muted-foreground">{t("view.noRowsToPreview")}</p>
+          ) : (
+            <table className="min-w-full border-collapse text-left text-ui">
+              <thead className="sticky top-0 bg-surface-muted">
+                <tr>{delimitedRows[0].map((cell, i) => <th key={i} scope="col" className="border border-border px-3 py-2 align-top whitespace-pre text-foreground">{cell}</th>)}</tr>
+              </thead>
+              <tbody>
+                {delimitedRows.slice(1).map((row, rowIndex) => (
+                  <tr key={rowIndex}>
+                    {row.map((cell, cellIndex) => {
+                      return (
+                        <td
+                          key={cellIndex}
+                          className="border border-border px-3 py-2 align-top text-foreground"
+                        >
+                          {cell}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      );
+    }
 
-function TextReader({ text, markdown, extension }: { text: string; markdown: boolean; extension: string }) {
-  const { t } = useTranslation();
-  const { copy, copiedText } = useCopyFeedback();
-  const [source, setSource] = useState(false);
-  const language = markdown ? "markdown" : codeExtensions.has(extension) ? extension : null;
-  // A source file can itself contain closing fences. Fall back to escaped
-  // plain text when highlighting would create an oversized document.
-  let code: string | undefined;
-  if (language && (!markdown || source) && text.length <= 131072) {
-    let size = 3;
-    for (const match of text.matchAll(/~{3,}/g)) size = Math.max(size, match[0].length + 1);
-    if (size < 100) {
-      const fence = "~".repeat(size);
-      code = fence + language + "\n" + text + "\n" + fence;
+    if (textPreviewKind === "html") {
+      if (import.meta.env.PROD || isDesktopEnvironment()) return <pre>{text}</pre>;
+      try {
+        const safe = staticHtml(text);
+        return (
+          <div className="h-full bg-surface-muted p-4">
+            <iframe
+              ref={frameRef}
+              srcDoc={safe}
+              title={title}
+              sandbox="" referrerPolicy="no-referrer"
+              className="h-full w-full rounded-12 border border-border bg-white shadow-1"
+            />
+          </div>
+        );
+      } catch {
+        return (
+          <div className="flex h-full items-center justify-center bg-surface p-6">
+            <div className="max-w-md text-center">
+              <h3 className="text-section text-foreground">{t("view.htmlPreviewFailedTitle")}</h3>
+              <p className="mt-2 text-ui text-muted-foreground">
+                {t("view.htmlPreviewFailedDescription")}
+              </p>
+            </div>
+          </div>
+        );
+      }
     }
   }
+
+  if (docx) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center bg-surface p-6">
+            {projected}
+            <p className="text-ui text-subtle-foreground">{t("view.loadingDocument")}</p>
+          </div>
+        }
+      >
+        <DocxPreviewPane text={text} title={title} />
+      </Suspense>
+    );
+  }
+
+  if (spreadsheet) {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-full items-center justify-center bg-surface p-6">
+            {projected}
+            <p className="text-ui text-subtle-foreground">{t("view.loadingSpreadsheet")}</p>
+          </div>
+        }
+      >
+        <SpreadsheetPreviewPane text={text} size={null} title={title} />
+      </Suspense>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 justify-end gap-2 border-b border-border px-3 py-1">
-        {markdown && <Button size="xs" variant="ghost" data-toggle-source aria-pressed={source}
-          onClick={() => setSource(!source)}>{t(source ? "files.preview" : "files:pane.source")}</Button>}
-        <Button size="xs" variant="ghost" data-copy-source onClick={() => void copy(text)}>
-          {t(copiedText === text ? "message.copied" : "files:view.copy")}
-        </Button>
+    fallback ?? (
+      <div className="flex h-full items-center justify-center bg-surface p-6">
+        <div className="max-w-md text-center">
+          <h3 className="text-section text-foreground">{t("view.unsupportedTitle")}</h3>
+          <p className="mt-2 text-ui text-muted-foreground">{t("view.unsupportedDescription")}</p>
+        </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto bg-surface p-4 md:p-6">
-        {markdown && !source ? (
-          <Markdown className="text-foreground" complete inert allowMermaid copyUrlLabel={t("chat:markdown.copyUrl")} controls={false}>
-            {text}
-          </Markdown>
-        ) : code ? (
-          <Markdown complete inert lineNumbers controls={false}>{code}</Markdown>
-        ) : <pre>{text}</pre>}
-      </div>
-    </div>
+    )
   );
 }
