@@ -660,7 +660,7 @@ fn main_tools(
         ),
         (
             "chat_start",
-            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, except when passing model: then brief must copy that task's clause verbatim with its task label and goal after removing only the model directive such as '请用 <id>'/'用 <id>'/'use <id>', allowing natural whitespace or ending punctuation). Normally the task runs while you keep talking. Pass optional model ONLY when present in schema and uniquely, explicitly named by exact ID for THIS task in the current user message (never with schedule). When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), ONLY the schedule is saved on the original task in schedule-wait state: it is NOT started, NOT executed, and NOT authorized, and still needs separate independent execution authorization before any paid run. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
+            "Start one independent task chat for a complete goal. Write brief as a complete self-contained summary of that goal (it need not equal a sentence verbatim, except when passing model: then brief must copy that task's clause verbatim with its task label and goal after removing only the model directive such as '请用 <id>'/'用 <id>'/'use <id>', allowing natural whitespace or ending punctuation). Normally the task runs while you keep talking. Pass optional model ONLY when present in schema and uniquely, explicitly named by exact ID for THIS task in the current user message (never with schedule). When optional schedule {at, tzid?, days?, brief?, report?} is passed (local HH:MM at required, IANA tzid or null for floating, mon..sun days, no cron), the schedule is saved on the original task without starting a run. A paid run requires independent host confirmation. Only executionAuthorized=true proves that approval. After success call say to confirm what was recorded, then end your turn. Do not wait, read back, or poll.",
             &["title", "brief"],
         ),
         (
@@ -990,6 +990,24 @@ fn main_action(
                 .lock()
                 .map_err(|_| "task receipt unavailable")?
                 .insert(param(&result, "id")?.to_owned());
+            if matches!(name, "chat_start" | "chat_update")
+                && args["schedule"].is_object()
+                && result["executionAuthorized"] == false
+                && super::schedules::confirm_saved(
+                    &host,
+                    param(&result, "id")?,
+                    result["existing"] != true,
+                )
+            {
+                result["executionAuthorized"] = json!(true);
+                result["note"] = json!(
+                    "The host separately confirmed this exact schedule for the current login. Nothing ran now."
+                );
+                result["next"] = json!(
+                    "Tell the guardian the saved schedule and that future runs were approved for this login. Do not claim a result."
+                );
+                return Ok(result.to_string());
+            }
             if let Some(files) = args["upload_ids"].as_array() {
                 result["uploads_selected"] = json!(files.len());
                 if args["uploads_unrelated"] == true {
@@ -1296,6 +1314,9 @@ fn scheduled_start_receipt(
         receipt["schedule"] = view;
     }
     receipt["scheduleSaved"] = json!(true);
+    if deduped {
+        receipt["existing"] = json!(true);
+    }
     receipt["executionAuthorized"] = json!(false);
     receipt["note"] = json!(
         "Saved schedule only; task is waiting for schedule and still requires separate independent execution authorization. No run started and no payment is authorized. With when_it_matters, Main reviews every authorized run and may stay silent in main chat only for completed no-change plain-text reply_in_chat runs (never file deliverables, waits, approvals, or format changes)."

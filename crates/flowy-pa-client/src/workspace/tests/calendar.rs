@@ -60,15 +60,22 @@ async fn morning_grant_wait_rechecks_the_plan_before_paid_work() {
         h.register_work_resolver(Arc::new(move |_, _, _| {
             jobs.fetch_add(1, Ordering::SeqCst);
             let calls = calls.clone();
-            let result = json!([source]).to_string();
+            let result=source.clone();
             Ok((
                 crate::fixture::sample().0,
                 rpi_agent::stream_fn(move |m, c, _| {
-                    assert!(c.tools.is_empty());
+                    assert_eq!(c.tools.len(),1);
+                    assert_eq!(c.tools[0].name,"brief_publish");
+                    let Some(rpi_ai::Message::User(message))=c.messages.last() else{panic!("expected candidates")};
+                    let rpi_ai::UserContent::Text(body)=&message.content else{panic!("expected text")};
+                    let choices:serde_json::Value=serde_json::from_str(body).unwrap();
+                    let item=&choices[0];
+                    assert_eq!(item["id"],result);
+                    let args=json!({"text":"请查看[尚未答复的问题](item:1)。","items":[{"id":result,"fingerprint":item["fingerprint"]}]});
                     calls.fetch_add(1, Ordering::SeqCst);
                     crate::fixture::reply(
                         m,
-                        rpi_ai::Content::text(result.clone()),
+                        rpi_ai::Content::tool_call("publish","brief_publish",args),
                         None,
                     )
                 }),
@@ -1408,4 +1415,119 @@ async fn recurring_task_rechecks_auth_across_catalog_wait_and_prevents_concurren
             .len(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn installing_the_desktop_check_prompt_does_not_reenter_session_lock() {
+    let (root, _listener, gateway, _) = local_gateway();
+    let path = root.path().join("check-prompt");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    assert!(pa.on_watch_confirm(|_, _, _| panic!("attaching must not prompt")));
+    let (m, s) = crate::fixture::sample();
+    let h = Harness::open(&path, OWNER, m, s).unwrap();
+    let (sent, done) = std::sync::mpsc::channel();
+    let rt = tokio::runtime::Handle::current();
+    let gate = pa.gate.clone();
+    let worker = std::thread::spawn(move || {
+        let _rt = rt.enter();
+        let result =
+            gate.install(epoch.as_str().unwrap(), || Running::bind(gateway, h));
+        let _ = sent.send(result.is_ok());
+    });
+    assert_eq!(done.recv_timeout(Duration::from_secs(3)), Ok(true));
+    worker.join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn schedule_saved_in_main_uses_the_installed_host_for_independent_consent()
+ {
+    use rpi_ai::{Content, Message};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for approve in [false, true] {
+        let (root, _listener, gateway, _) = local_gateway();
+        let path = root.path().join("consent");
+        let account = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (pa, epoch) =
+            super::catalog::signed_in(&path, &account, true).await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let recorded = count.clone();
+        assert!(pa.on_watch_confirm(move |_, target, details| {
+            assert!(target.contains("周期任务"));
+            assert!(
+                details.contains("巡检")
+                    && details.contains("09:00")
+                    && details.contains("UTC")
+            );
+            recorded.fetch_add(1, Ordering::SeqCst);
+            approve
+        }));
+        let stream = rpi_agent::stream_fn(move |m, c, _| {
+            let action = match c.messages.last() {
+                Some(Message::ToolResult(t)) if t.tool_name == "chat_start" => {
+                    let body: serde_json::Value = serde_json::from_str(
+                        &Content::text_only(&t.content, ""),
+                    )
+                    .unwrap();
+                    assert_eq!(body["executionAuthorized"], approve, "{body}");
+                    Content::tool_call(
+                        "ack",
+                        "say",
+                        serde_json::json!({"text":"已保存"}),
+                    )
+                }
+                Some(Message::ToolResult(_)) => Content::text(""),
+                _ => Content::tool_call(
+                    "new",
+                    "chat_start",
+                    serde_json::json!({"title":"巡检","brief":"检查本地资料","schedule":{"at":"09:00","tzid":"UTC","brief":"巡检"}}),
+                ),
+            };
+            crate::fixture::reply(m, action, None)
+        });
+        let h = Harness::open(&path, OWNER, crate::fixture::sample().0, stream)
+            .unwrap();
+        let running = pa
+            .gate
+            .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
+            .unwrap_or_else(|_| panic!("bind"));
+        let h = &running.harness;
+        let key = h.submit("每天 UTC 09:00 巡检本地资料").unwrap();
+        for _ in 0..200 {
+            if h.snapshot()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|m| m.id == key && m.status == "done")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let snap = h.snapshot().unwrap();
+        assert_eq!(snap.tasks.len(), 1);
+        assert_eq!(snap.tasks[0].status, "paused");
+        assert_eq!(snap.tasks[0].received, 0);
+        assert_eq!(snap.messages[0].status, "done");
+        let due = || {
+            h.due_authorized_tasks(
+                fixed_ts("2100-04-06T09:00:00Z"),
+                &utc_zone(),
+            )
+            .unwrap()
+        };
+        assert_eq!(due().len(), usize::from(approve));
+        h.set_task_schedule(
+            &snap.tasks[0].id,
+            Some(&daily_spec("08:00", "new")),
+            true,
+            fixed_ts("2100-04-06T07:00:00Z"),
+            &utc_zone(),
+        )
+        .unwrap();
+        assert!(due().is_empty(), "edited policy borrowed previous grant");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_no_account_request(&account);
+    }
 }

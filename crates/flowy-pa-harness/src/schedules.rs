@@ -205,6 +205,64 @@ pub(crate) fn is_run_authorized(
         .is_some_and(|fresh| grant_digest(&fresh) == expected_digest)
 }
 
+pub(crate) type ScheduleConfirmation =
+    Box<dyn Fn(&ScheduleAuthScope, &str) -> bool + Send + Sync>;
+
+impl Harness {
+    // Trusted host prompt, only after Main saves a concrete schedule. The
+    // observer never invokes this callback, even when the grant has expired.
+    pub fn register_schedule_confirmation(
+        &self,
+        ask: impl Fn(&ScheduleAuthScope, &str) -> bool + Send + Sync + 'static,
+    ) -> Outcome<()> {
+        self.inner
+            .confirm_schedule
+            .set(Box::new(ask))
+            .map_err(|_| "confirmation already installed".into())
+    }
+}
+pub(crate) fn confirm_saved(
+    host: &super::Inner,
+    id: &str,
+    created: bool,
+) -> bool {
+    let Some(verify) = host.schedules.get() else {
+        return false;
+    };
+    let Some(ask) = host.confirm_schedule.get() else {
+        return false;
+    };
+    let snapshot = || {
+        let db = host.store().ok()?;
+        let task = db.task(id).ok()?;
+        if task.archived
+            || task.status != "paused"
+            || !task.schedule()?.awaiting_schedule
+            || !db.is_main_owned(&task).ok()?
+        {
+            return None;
+        }
+        let scope = ScheduleAuthScope {
+            task_id: id.into(),
+            schedule_version: task.schedule_policy_version()?,
+        };
+        let mut view = task.schedule_view(Timestamp::now(), true).ok()??;
+        view.as_object_mut()?.remove("nextRunAt");
+        let details = serde_json::json!({"title":task.title,"revision":task.revision,"every":view,"task":task.requests.first()?.brief});
+        Some((scope, details.to_string()))
+    };
+    let Some((scope, details)) = snapshot() else {
+        return false;
+    };
+    if host.cancel.is_cancelled() {
+        return false;
+    }
+    let approved = || validated_grant(verify(&scope), &scope).is_some();
+    if !approved() && (!created || !ask(&scope, &details) || !approved()) {
+        return false;
+    }
+    !host.cancel.is_cancelled() && snapshot() == Some((scope, details))
+}
 impl Harness {
     /// Install the trusted host recurring-schedule authorizer once for this
     /// workspace lifetime. Never callable or replaceable by the model.

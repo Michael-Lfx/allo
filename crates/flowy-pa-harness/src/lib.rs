@@ -86,6 +86,7 @@ struct Inner {
     skills: std::sync::OnceLock<SkillResolver>,
     wakes: std::sync::OnceLock<wake::Host>,
     reminders: std::sync::OnceLock<ReminderResolver>,
+    confirm_schedule: std::sync::OnceLock<schedules::ScheduleConfirmation>,
     schedules: std::sync::OnceLock<ScheduleAuthorizer>,
     resolve_work: std::sync::OnceLock<WorkRouting>,
     #[cfg(feature = "capture-acceptance")]
@@ -204,6 +205,7 @@ impl Harness {
             skills: Default::default(),
             wakes: std::sync::OnceLock::new(),
             reminders: std::sync::OnceLock::new(),
+            confirm_schedule: Default::default(),
             schedules: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
