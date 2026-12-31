@@ -103,6 +103,8 @@ export function validateReleaseProductProfiles(workflowText) {
   requireStepArgs(problems, blocks, 'artifacts to GitHub Release', [
     "if: needs.release-context.outputs.publish_github == 'true'",
   ]);
+  requireText(problems, workflowText, 'finalize-github-release:', 'GitHub draft publication job');
+  requireText(problems, workflowText, 'scripts/finalize-github-release.sh', 'GitHub draft publication script');
 
   for (const hardcoded of ['Contents/MacOS/Flowy', '--binary Flowy']) {
     if (workflowText.includes(hardcoded)) {
@@ -199,6 +201,28 @@ export function validatePeladnclawEndpoints(root = ROOT) {
   return problems;
 }
 
+export function validateGithubReleaseScripts(root = ROOT) {
+  const problems = [];
+  const publishPath = join(root, 'scripts/publish-github-ota.sh');
+  const finalizePath = join(root, 'scripts/finalize-github-release.sh');
+  if (!existsSync(publishPath)) problems.push('scripts/publish-github-ota.sh: missing');
+  if (!existsSync(finalizePath)) problems.push('scripts/finalize-github-release.sh: missing');
+  if (problems.length) return problems;
+
+  const publish = readFileSync(publishPath, 'utf8');
+  const finalize = readFileSync(finalizePath, 'utf8');
+  if (!publish.includes('gh release create') || !publish.includes('--draft')) {
+    problems.push('scripts/publish-github-ota.sh must create a draft GitHub Release');
+  }
+  if (publish.includes('--draft=false') || publish.includes('gh release edit')) {
+    problems.push('scripts/publish-github-ota.sh must not publish the GitHub Release');
+  }
+  if (!finalize.includes('--draft=false')) {
+    problems.push('scripts/finalize-github-release.sh must publish the draft GitHub Release');
+  }
+  return problems;
+}
+
 export function validateCheckedInReleaseProfiles(root = ROOT) {
   const workflowPath = join(root, WORKFLOW);
   const problems = [];
@@ -208,6 +232,7 @@ export function validateCheckedInReleaseProfiles(root = ROOT) {
   }
   return problems.concat(
     validateReleaseProductProfiles(readFileSync(workflowPath, 'utf8')),
+    validateGithubReleaseScripts(root),
     validateUnibuddyInstallerBitmaps(root),
     validatePeladnclawInstallerBitmaps(root),
     validatePeladnclawEndpoints(root),

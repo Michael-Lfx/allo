@@ -5,6 +5,11 @@ at a high level rather than a complete commit log.
 
 ## Unreleased
 
+## v1.7.9 - 2026-12-31
+
+- Short-drama image generation with Seedream 5.0 Flash no longer sends group-image parameters that the model rejects.
+- The Windows desktop prepares a verified Python, Node.js, and document runtime in stages. Agents can run approved scripts in that managed environment, and nine document, design, and writing Skills ship with Flowy.
+
 ## v1.7.8 - 2026-12-31
 
 - Short-drama image generation with Seedream 5.0 Flash no longer sends group-image parameters that the model rejects.

@@ -7,6 +7,7 @@ import {
   ROOT,
   WORKFLOW,
   validateReleaseProductProfiles,
+  validateGithubReleaseScripts,
   validateUnibuddyInstallerBitmaps,
   validatePeladnclawInstallerBitmaps,
   validatePeladnclawEndpoints,
@@ -17,6 +18,16 @@ const workflow = readFileSync(`${ROOT}/${WORKFLOW}`, 'utf8');
 describe('release product profile contract', () => {
   test('the checked-in workflow keeps all products isolated', () => {
     expect(validateReleaseProductProfiles(workflow)).toEqual([]);
+  });
+
+  test('GitHub Releases stay draft until every platform asset is uploaded', () => {
+    expect(validateGithubReleaseScripts(ROOT)).toEqual([]);
+    expect(workflow.includes('scripts/finalize-github-release.sh')).toBe(true);
+  });
+
+  test('missing GitHub draft publication job fails', () => {
+    const changed = workflow.replace('  finalize-github-release:\n', '  finalize-github-release-disabled:\n');
+    expect(validateReleaseProductProfiles(changed).some((item) => item.includes('GitHub draft publication job'))).toBe(true);
   });
 
   test('missing UniBuddy tag trigger fails', () => {

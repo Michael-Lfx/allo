@@ -297,7 +297,7 @@ Tag version must match `[workspace.package].version` on that commit.
 release-context
      ├─ build-ui ────────────────────────────────────────┐
      ├─ build-windows (matrix: x64 ∥ arm64) ─────────────► publish-windows ─┐
-     ├─ build-macos (matrix: arm64 ∥ intel) ► merge-macos ► publish-macos ──┼─► release-status
+     ├─ build-macos (matrix: arm64 ∥ intel) ► merge-macos ► publish-macos ──┼─► finalize-github-release ─► release-status
      └─ build-linux ─────────────────────────────────────► publish-linux ───┘
 ```
 
@@ -311,8 +311,12 @@ release-context
   2. `--manifest-only` (`latest.json` + `channel.yml` + `history/vX.Y.Z.json`)
   3. verify that host
   For the Flowy profile only, `scripts/publish-github-ota.sh` then appends
-  updater assets to the GitHub Release for the tag. UniBuddy skips these steps.
-- **release-status** fails unless all three publishes succeeded.
+  updater assets to a **draft** GitHub Release for the tag. UniBuddy skips these steps.
+- **finalize-github-release** publishes that draft only after Windows, macOS, and
+  Linux uploads succeed. GitHub immutable releases cannot accept assets after
+  publication, so platform jobs must not publish the Release themselves.
+- **release-status** fails unless all three publishes and the GitHub finalize
+  step succeeded.
 
 ### Secrets
 
@@ -320,8 +324,9 @@ release-context
 - `MODELSCOPE_CN_TOKEN`: CN uploads (`MODELSCOPE_TOKEN` is a CN-only fallback)
 - `MODELSCOPE_AI_TOKEN`: AI uploads
 - `GITHUB_TOKEN`: provided by Actions for Flowy Release upload. The workflow
-  defaults to `contents: read`; only the three shared publish jobs request
-  `contents: write`, and their GitHub steps are gated to the Flowy profile.
+  defaults to `contents: read`; the three shared publish jobs and
+  `finalize-github-release` request `contents: write`, and their GitHub steps
+  are gated to the Flowy profile.
 
 ### Ops
 

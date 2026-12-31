@@ -1040,11 +1040,44 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  finalize-github-release:
+    name: Publish GitHub Release
+    needs: [release-context, publish-windows, publish-macos, publish-linux]
+    if: always() && needs.release-context.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.release-context.outputs.tag }}
+
+      - name: Publish draft GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISH_GITHUB: ${{ needs.release-context.outputs.publish_github }}
+          WINDOWS: ${{ needs.publish-windows.result }}
+          MACOS: ${{ needs.publish-macos.result }}
+          LINUX: ${{ needs.publish-linux.result }}
+        run: |
+          if [[ "$PUBLISH_GITHUB" != "true" ]]; then
+            echo "Skipping GitHub Release publication for this product profile"
+            exit 0
+          fi
+          for result in "$WINDOWS" "$MACOS" "$LINUX"; do
+            if [[ "$result" != "success" ]]; then
+              echo "Refusing to publish GitHub Release because a platform publish did not succeed" >&2
+              exit 1
+            fi
+          done
+          bash scripts/finalize-github-release.sh "${{ needs.release-context.outputs.tag }}"
+
   release-status:
     name: Release gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [publish-windows, publish-macos, publish-linux]
+    needs: [publish-windows, publish-macos, publish-linux, finalize-github-release]
     if: always()
     steps:
       - name: Require all platform publishes
@@ -1052,6 +1085,7 @@ jobs:
           WINDOWS: ${{ needs.publish-windows.result }}
           MACOS: ${{ needs.publish-macos.result }}
           LINUX: ${{ needs.publish-linux.result }}
+          GITHUB: ${{ needs.finalize-github-release.result }}
         run: |
           {
             echo "### ModelScope release gate"
@@ -1061,9 +1095,10 @@ jobs:
             echo "| windows | \`$WINDOWS\` |"
             echo "| macos | \`$MACOS\` |"
             echo "| linux | \`$LINUX\` |"
+            echo "| github | \`$GITHUB\` |"
           } >> "$GITHUB_STEP_SUMMARY"
           ok=1
-          for result in "$WINDOWS" "$MACOS" "$LINUX"; do
+          for result in "$WINDOWS" "$MACOS" "$LINUX" "$GITHUB"; do
             if [[ "$result" != "success" ]]; then
               ok=0
             fi
