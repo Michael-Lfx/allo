@@ -70,12 +70,6 @@ impl Applications {
             .iter()
             .map(|action| action.name)
             .collect::<Vec<_>>();
-        let fields: serde_json::Map<_, _> = self
-            .actions
-            .iter()
-            .flat_map(|a| a.optional_strings)
-            .map(|name| (name.to_string(), json!({"type":"string"})))
-            .collect();
         // Give the first model request the same granted descriptions and
         // per-action parameters as discovery. An enum alone hides their purpose.
         let catalog = Value::Array(
@@ -88,7 +82,6 @@ impl Applications {
             "Execute one matching action with its declared arguments in json_args. Pass {{}} when none are needed. Never repeat a write. Available actions\n{catalog}"
         );
         specs[3].2["properties"]["action_name"]["enum"] = json!(names);
-        specs[3].2["properties"]["json_args"] = json!({"type":"object","properties":fields,"additionalProperties":false});
         let port = Arc::new(self);
         specs
             .into_iter()

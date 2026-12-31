@@ -15,8 +15,9 @@ const PATH: &str =
     "Exact filename returned by write or edit in this task's working folder.";
 
 pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
-    let mut args = schema(&["path"]);
-    args["properties"]["path"]["description"] = json!(PATH);
+    // The wire contract is independent of the set of currently granted
+    // actions. Only the selected action validates its own object fields.
+    let args = json!({"type":"object","description":"Object arguments to pass to the action.","additionalProperties":true});
     let mut specs = [
         (
             "list_actions",
@@ -48,8 +49,6 @@ pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
     if let Some(name) = action {
         specs[3].1 = "Stage a local file with core:show_file, or propose the named protected action. Only the user can approve it. Supply exact target, content and fee.";
         specs[3].2["properties"]["action_name"]["enum"] = json!([SHOW, name]);
-        specs[3].2["properties"]["json_args"] =
-            json!({"oneOf":[args,schema(&["target","content","fee"])]});
     }
     specs
 }

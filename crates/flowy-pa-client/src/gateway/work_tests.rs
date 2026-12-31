@@ -1037,3 +1037,73 @@ async fn delegated_inference_uses_parent_route_and_accounting_with_distinct_turn
         &format!("{parent}0/child/{}", uuid::Uuid::now_v7())
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn action_arguments_are_objects_on_both_pi_wire_requests() {
+    let root = tempfile::tempdir().unwrap();
+    let (_auth, listener, gateway, models) = local_gateway();
+    *gateway.0.routes.lock().unwrap() = models;
+    listener.set_nonblocking(true).unwrap();
+    let h = crate::client::open_account_harness(
+        &gateway,
+        root.path(),
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    h.register_applications(Arc::new(|_| {
+        Some(flowy_pa_harness::Applications {
+            revision: 1,
+            actions: vec![flowy_pa_harness::ApplicationAction {
+                name: "notes:read",
+                description: "read note",
+                writes: false,
+                optional_strings: &["subject"],
+            }],
+            current: Arc::new(|| true),
+            execute: Arc::new(|_, _, _| {
+                panic!("schema capture must not run an action")
+            }),
+        })
+    }))
+    .unwrap();
+    h.submit("independent task").unwrap();
+    let (first, _, main) = receive(&listener).await;
+    delegate(first, "task-A");
+    let mut work = None;
+    for _ in 0..2 {
+        let (socket, _, body) = receive(&listener).await;
+        if body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "write")
+        {
+            work = Some(body);
+        }
+        respond(socket, 200, DONE);
+    }
+    let work = work.unwrap();
+    for (role, body) in [("work", &work), ("main", &main)] {
+        let tools = body["tools"].as_array().unwrap();
+        let actions: Vec<_> = tools
+            .iter()
+            .filter(|t| t["function"]["name"] == "execute_action")
+            .collect();
+        assert_eq!(actions.len(), 1);
+        let p = &actions[0]["function"]["parameters"]["properties"];
+        assert!(
+            p["action_name"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n == "notes:read")
+        );
+        let args = &p["json_args"];
+        assert_eq!(args["type"], "object", "{role} JSON argument type");
+        assert_eq!(
+            args["additionalProperties"], true,
+            "{role} defers validation to the selected action"
+        );
+        assert!(args.get("oneOf").is_none());
+    }
+}

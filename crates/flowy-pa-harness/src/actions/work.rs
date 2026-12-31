@@ -51,18 +51,10 @@ pub(crate) fn install(
     tools: &mut Vec<Arc<dyn AgentTool>>,
 ) {
     let mut catalog = super::tools(None);
-    let read_args: serde_json::Map<_, _> = apps
-        .actions
-        .iter()
-        .flat_map(|a| a.optional_strings)
-        .map(|field| (field.to_string(), json!({"type":"string"})))
-        .collect();
-    let read_schema = json!({"type":"object","properties":read_args,"additionalProperties":false});
     let reads: Vec<_> = apps.actions.iter().map(|a| a.name).collect();
     let summaries: Vec<_> = apps.actions.iter().map(|a| a.summary()).collect();
     let exec = &mut catalog[3];
     exec.2["properties"]["action_name"]["enum"] = json!(reads);
-    exec.2["properties"]["json_args"] = read_schema.clone();
     for (name, description, parameters) in catalog {
         let index = tools.iter().position(|t| t.schema().name == name);
         let local = index.map(|i| tools[i].clone());
@@ -77,8 +69,13 @@ pub(crate) fn install(
             }
         };
         if name == "execute_action" {
+            let local_help = if local.is_some() {
+                schema.description.as_str()
+            } else {
+                "Execute one available action with object arguments in json_args."
+            };
             schema.description = format!(
-                "Execute one available action with its declared arguments. Read-only applications: {}",
+                "{local_help} Read-only applications: {}",
                 json!(summaries)
             );
             if local.is_some() {
@@ -88,12 +85,6 @@ pub(crate) fn install(
                     .as_array_mut()
                     .unwrap()
                     .extend(reads.iter().map(|s| json!(s)));
-                let args = &mut props["json_args"];
-                if let Some(branches) = args["oneOf"].as_array_mut() {
-                    branches.push(read_schema.clone());
-                } else {
-                    *args = json!({"oneOf":[args,read_schema]});
-                }
                 schema.parameters = params.into();
             }
         }

@@ -227,6 +227,34 @@ impl AgentTool for LocalTool {
         }
         reminders::validate(&self.schema.name, &args)
             .map_err(AgentError::Tool)?;
+        if self.schema.name == "execute_action"
+            && matches!(&self.call, Handler::Local(_))
+            && let Some(names) = self.schema.parameters.as_value()["properties"]
+                ["action_name"]["enum"]
+                .as_array()
+        {
+            let fields: &[&str] = if args["action_name"] == crate::actions::SHOW
+            {
+                &["path"]
+            } else {
+                &["target", "content", "fee"]
+            };
+            if args.as_object().is_none_or(|o| o.len() != 2)
+                || !names.contains(&args["action_name"])
+                || args["json_args"].as_object().is_none_or(|o| {
+                    o.len() != fields.len()
+                        || fields.iter().any(|k| {
+                            o.get(*k)
+                                .and_then(Value::as_str)
+                                .is_none_or(|s| s.trim().is_empty())
+                        })
+                })
+            {
+                return Err(AgentError::Tool(
+                    "invalid local action arguments".into(),
+                ));
+            }
+        }
         if let Handler::Application(actions, _) = &self.call {
             actions
                 .validate(&self.schema.name, &args)

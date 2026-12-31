@@ -1753,6 +1753,21 @@ mod tests {
             tool.schema().parameters.as_value()["properties"]["action_name"]["enum"],
             json!(["core:show_file", "brief:read"])
         );
+        for (action, params) in [
+            ("core:show_file", json!({})),
+            ("core:show_file", json!({"path":"file.md","other":true})),
+            ("brief:read", json!({"path":"file.md"})),
+            ("brief:read", json!([])),
+            ("other", json!({"target":"t","content":"c","fee":"f"})),
+        ] {
+            assert!(
+                tool.prepare_arguments(
+                    json!({"action_name":action,"json_args":params})
+                )
+                .is_err()
+            );
+        }
+        assert!(tool.prepare_arguments(json!({"action_name":"core:show_file","json_args":{"path":"file.md"}})).is_ok());
         let run = |s| {
             tool.execute(
                 "call",
