@@ -147,9 +147,9 @@ export default function AppFullPage() {
     return (
       <main className="min-h-dvh bg-app-canvas pb-safe pt-safe">
         <div className="p-8">
-          <Alert variant="destructive" className="mx-auto max-w-xl rounded-16 p-6">
+          <Alert data-app-unavailable variant="destructive" className="mx-auto max-w-xl rounded-16 p-6">
             <AlertTitle className="text-title">{t("full.failedTitle")}</AlertTitle>
-            <AlertDescription className="mt-2">{error}</AlertDescription>
+            <AlertDescription className="mt-2">{t("disabled")}</AlertDescription>
           </Alert>
         </div>
       </main>

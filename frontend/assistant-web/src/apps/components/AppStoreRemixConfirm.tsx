@@ -90,7 +90,7 @@ export function AppStoreRemixConfirm({ intent, onConfirm, onCancel, inDialog = f
           <Button onClick={() => setAttempt((value) => value + 1)}>{t("listing.retry")}</Button>
         ) : (
           <Button
-            disabled={!detail}
+            disabled title={t("disabled")}
             onClick={() => {
               if (!detail || confirmed.current) return;
               confirmed.current = true;

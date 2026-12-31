@@ -150,7 +150,7 @@ export function useAppLifecycle(
   _apps: InstalledAppCard[] | null,
   _options?: { checkUpdates?: boolean; probeUpdates?: boolean; onUninstalled?: (id: string) => void },
 ): AppLifecycle {
-  const noop = useCallback(() => {}, []);
+  const unavailable = useCallback(() => {throw new ApiError(501,"Unavailable offline","UNAVAILABLE")}, []);
   return useMemo(
     () => ({
       lifecycleBusy: false,
@@ -160,16 +160,16 @@ export function useAppLifecycle(
       actingLabelFor: () => null,
       freshCandidate: () => undefined,
       upgradeTargets: [],
-      toggle: noop,
-      upgrade: noop,
-      upgradeAll: noop,
-      requestUninstall: noop,
-      requestPublish: noop,
-      requestAccess: noop,
-      chatWithApp: noop,
+      toggle: unavailable,
+      upgrade: unavailable,
+      upgradeAll: unavailable,
+      requestUninstall: unavailable,
+      requestPublish: unavailable,
+      requestAccess: unavailable,
+      chatWithApp: unavailable,
       dialogs: null,
     }),
-    [noop],
+    [unavailable],
   );
 }
 

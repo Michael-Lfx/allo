@@ -271,7 +271,7 @@ export function AppInstallConfirm({
         <Button
           type="button"
           onClick={() => void handleInstall()}
-          disabled={installing}
+          disabled title={t("disabled")}
           aria-label={installing ? t("install.installing") : undefined}
         >
           {installing ? (

@@ -1,0 +1,69 @@
+import {mkdir} from "node:fs/promises";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { createServer } from "vite";
+
+const { chromium } = createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT);
+const server = await createServer({
+  root: "frontend/assistant-web",
+  server: { host: "127.0.0.1", port: 32906, strictPort: true, hmr: false },
+});
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.B1_HEADLESS });
+const failed=[];
+await mkdir(".scratch/redo/routes",{recursive:true});
+try {
+  const origin = new URL(server.resolvedUrls.local[0]).origin;
+  for (const hasTouch of [false, true]) {
+    const page = await browser.newPage({
+      hasTouch, locale: "en", viewport: { width: hasTouch ? 360 : 1280, height: 800 },
+    });
+    page.setDefaultTimeout(15000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin === origin) return route.continue();
+      errors.push(url.origin);
+      return route.abort();
+    });
+    await page.goto(origin + "/tests/preview.html");
+    await page.fill("#email", "example@example.invalid");
+    await page.click("button[type=submit]");
+    await page.fill("#otp", "000000");
+    await page.click("button[type=submit]");
+    await page.getByRole("heading", { name: "What should we get done?" }).waitFor();
+    const go = path => page.evaluate(path => { location.hash = path; }, path);
+    for(const [route,selector] of Object.entries({
+      "/settings":"[role=dialog] nav.overflow-x-auto > ul.flex a[href*=devices]",
+      "/settings/connections":"[role=dialog] .space-y-6 [role=alert] button",
+      "/assistants":"[class~='@container/chat'].bg-chat-canvas > .relative.flex [role=alert]",
+      "/sessions":"[data-safe-area-scroll].pb-safe.overflow-auto",
+      "/apps":"input.h-9.pl-8.pr-8",
+      "/onboard":"main.bg-surface-muted > .max-w-xl > .rounded-12.shadow-1",
+    })){
+      await go(route);
+      await page.waitForFunction(path=>location.hash==="#"+path,route);
+      try {await page.locator(selector).first().waitFor({timeout:1800});}
+      catch {failed.push([hasTouch,route,selector]);}
+      if(route==="/apps"){
+        const grid=page.locator("[data-apps-index]");
+        await grid.locator("input").fill("unmatchedzz");
+        await grid.locator('a[href="#/apps/morning-brief"]').waitFor({state:"detached"});
+        await grid.locator("input").clear();
+        await grid.locator('a[href="#/apps/morning-brief"]').waitFor();
+        assert.ok(await grid.locator("button:disabled").count()>=3);
+      }
+      await page.screenshot({path:".scratch/redo/routes/"+(hasTouch?360:1280)+route.replaceAll("/","-")+".png"});
+      console.log(route,hasTouch,await page.locator("body").innerText().then(t=>t.slice(-190)));
+      await go("/");
+      await page.locator(".chat-page .composer").waitFor();
+    }
+    assert.deepEqual(errors,[]);
+    await page.close();
+  }
+  assert.deepEqual(failed,[]);
+} finally {
+  await browser.close();
+  await server.close();
+}

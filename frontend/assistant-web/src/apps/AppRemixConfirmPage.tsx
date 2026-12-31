@@ -18,15 +18,7 @@ export default function AppRemixConfirmPage() {
           <AppStoreRemixConfirm
             intent={intent}
             onCancel={cancel}
-            onConfirm={(pin) => {
-              navigate("/chat", {
-                replace: true,
-                state: {
-                  skill: APP_REMIX_SKILL,
-                  draft: remixSourceDraft(pin, t),
-                },
-              });
-            }}
+            onConfirm={()=>{throw Error("UNAVAILABLE")}}
           />
         ) : (
           <div className="flex flex-col gap-4">

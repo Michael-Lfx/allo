@@ -1,3 +1,5 @@
+import {useAppDirectory} from "./AppsPage";
+import {Sun,LayoutGrid} from "@flowy/design-system";
 import { Download, Ellipsis, Pin, Plus, Search, Store, X } from "@flowy/design-system";
 import { Spinner } from "@flowy/design-system";
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
@@ -246,15 +248,14 @@ function TileStatusDot({ tone }: { tone: "update" | "error" }) {
 interface GhostTileProps {
   icon: ReactNode;
   label: string;
-  onClick: () => void;
 }
 
-function GhostTile({ icon, label, onClick }: GhostTileProps) {
+function GhostTile({ icon, label }: GhostTileProps) {
   return (
     <button
       type="button"
-      onClick={onClick}
-      className="flex select-none flex-col items-center rounded-12 px-0 py-3 transition-colors sm:p-3 hover:bg-surface-muted outline-1 outline-offset-0 outline-transparent focus-visible:outline-solid focus-visible:outline-ring/50"
+      disabled
+      className="flex select-none flex-col items-center rounded-12 disabled:cursor-not-allowed disabled:opacity-50 px-0 py-3 transition-colors sm:p-3 hover:bg-surface-muted outline-1 outline-offset-0 outline-transparent focus-visible:outline-solid focus-visible:outline-ring/50"
     >
       <span
         aria-hidden
@@ -295,6 +296,7 @@ export default function AppsIndexPage() {
   const { t } = useTranslation("apps");
   const { t: tCommon } = useTranslation("common");
   const navigate = useNavigate();
+  const directory=useAppDirectory();
   const { apps, error: appsError, awaitsFirst } = useAppsList();
   const invalidateApps = useInvalidateApps();
   const lifecycle = useAppLifecycle(apps);
@@ -354,10 +356,12 @@ export default function AppsIndexPage() {
   const visibleMyApps = visibleApps?.filter((app) => app.origin === "local") ?? [];
   const visibleStoreApps = visibleApps?.filter((app) => app.origin === "appstore") ?? [];
   const visibleBuiltinApps = visibleApps?.filter((app) => app.origin === "builtin") ?? [];
-  const resultCount = visibleBuiltins.length + (visibleApps?.length ?? 0);
+  const summaries=[directory.brief,...directory.external].filter(row=>
+    [row.name,row.summary,row.appId].some(value=>value.toLocaleLowerCase().includes(normalizedQuery)));
+  const resultCount = summaries.length + visibleBuiltins.length + (visibleApps?.length ?? 0);
   // Only an empty *after the list has loaded* counts as "no matches"; a pending
   // load keeps showing skeletons even when a query is active.
-  const noMatches = isSearching && visibleApps !== null && resultCount === 0;
+  const noMatches = !directory.loading && isSearching && visibleApps !== null && resultCount === 0;
 
   const renderBuiltinTile = (entry: (typeof APP_NAV)[number]) => {
     const label = tCommon(entry.labelKey);
@@ -461,12 +465,6 @@ export default function AppsIndexPage() {
   const showBuiltinSection =
     apps === null || !isSearching || visibleBuiltins.length + visibleBuiltinApps.length > 0;
 
-  // The "New app" ghost tile hands off to the chat composer with a seeded
-  // draft — app creation is an agent task (app_management create), not a
-  // dashboard form.
-  const startNewAppDraft = () =>
-    navigate("/chat", { state: { draft: t("sections.my.newAppDraft") } });
-
   const tileGridClass =
     "grid grid-cols-4 gap-x-2 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(7rem,1fr))]";
 
@@ -526,7 +524,7 @@ export default function AppsIndexPage() {
         <Download data-icon="inline-start" className="h-3.5 w-3.5" aria-hidden />
         {lifecycle.bulkUpgradePending ? t("installed.updateAllUpdating") : t("installed.updateAll")}
       </Button>
-      <Button type="button" variant="ghost" size="sm" onClick={() => setStoreOpen(true)}>
+      <Button type="button" variant="ghost" size="sm" disabled title={t("disabled")}>
         {t("header.appStore")}
       </Button>
     </>
@@ -543,7 +541,7 @@ export default function AppsIndexPage() {
           docs/ui/layouts.md. The actions here are two buttons that may wrap, so
           the header keeps the default `start` alignment rather than the `end`
           a lone view switch takes. */}
-      <Page>
+      <Page data-apps-index>
         {inTitlebar ? (
           <SlotContent name={TITLEBAR_SLOT}>
             <h1 className="min-w-0 flex-1 truncate text-ui text-foreground">{t("header.title")}</h1>
@@ -607,6 +605,11 @@ export default function AppsIndexPage() {
           ) : null}
         </ListToolbar>
 
+        <div className="flex flex-wrap items-center gap-3 text-ui">
+          <Link to="/settings/connections" className="underline">{t("connections")}</Link>
+          {directory.unavailable && <p role="status" data-apps-unavailable>{t("unavailable")}</p>}
+          {directory.loading && <progress aria-label={t("loading")}/>}
+        </div>
         {loadError ? (
           <p className="rounded-8 bg-destructive-bg px-4 py-3 text-ui text-destructive-fg">
             {loadError}
@@ -628,6 +631,22 @@ export default function AppsIndexPage() {
           </EmptyState>
         ) : (
           <div className="flex flex-col gap-6" aria-busy={awaitsFirst}>
+            {summaries.length>0 && <Section aria-label={t("title")}>
+              <SectionHeader title={t("title")} count={summaries.length}/>
+              <div className={tileGridClass}>
+                {summaries.map(row=>{
+                  const detail="/app-details/"+encodeURIComponent(row.appId);
+                  const builtin=row===directory.brief;
+                  return <div key={row.appId} className="flex min-w-0 flex-col items-center">
+                    <AppTile name={row.name} ariaLabel={row.name}
+                      clickTarget={{type:"link",href:builtin?"/apps/morning-brief":detail}}
+                      menuLabel={t("details")} menu={null}
+                      icon={<TileIcon kind="builtin" size="lg" displayName={row.name} BuiltinIcon={builtin?Sun:LayoutGrid}/>}/>
+                    <Link className="text-aux underline" to={detail}>{t("details")}</Link>
+                  </div>;
+                })}
+              </div>
+            </Section>}
             {showMySection ? (
               <Section aria-label={t("sections.my.title")}>
                 <SectionHeader title={t("sections.my.title")} count={myAppsCount} />
@@ -640,7 +659,6 @@ export default function AppsIndexPage() {
                     <GhostTile
                       icon={<Plus className="h-6 w-6 sm:h-7 sm:w-7" />}
                       label={t("sections.my.newApp")}
-                      onClick={startNewAppDraft}
                     />
                   )}
                 </div>
@@ -658,7 +676,6 @@ export default function AppsIndexPage() {
                     <GhostTile
                       icon={<Store className="h-6 w-6 sm:h-7 sm:w-7" />}
                       label={t("sections.appstore.browseStore")}
-                      onClick={() => setStoreOpen(true)}
                     />
                   )}
                 </div>

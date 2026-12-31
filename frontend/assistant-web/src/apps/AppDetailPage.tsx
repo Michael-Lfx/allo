@@ -1,3 +1,5 @@
+import {useAppDirectory} from "./AppsPage";
+import {Sun,LayoutGrid} from "@flowy/design-system";
 import { ArrowLeft, ExternalLink, GitFork, MessageSquare, TriangleAlert } from "@flowy/design-system";
 import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -123,6 +125,9 @@ export default function AppDetailPage() {
   // Agent only does not list, so there it is not offered.
   const offersAgentChats = useChatListLayout() === "chat_and_agent";
   const { appId = "" } = useParams();
+  const directory=useAppDirectory();
+  const summary=[directory.brief,...directory.external].find(row=>row.appId===appId);
+  const builtin=summary===directory.brief;
   const [remixOpen, setRemixOpen] = useState(false);
   const enabledSwitchId = useId();
   const manageHeadingId = useId();
@@ -450,6 +455,27 @@ export default function AppDetailPage() {
   ) : null;
 
   const renderBody = () => {
+    if(summary && !app) return <>
+      <PageHeader ref={headerHeight.measure} className="gap-x-6 gap-y-5">
+        {backLink}
+        <div className="flex min-w-0 flex-1 basis-96 flex-col items-start gap-4 sm:flex-row">
+          <TileIcon kind="builtin" size="lg" displayName={summary.name} BuiltinIcon={builtin?Sun:LayoutGrid}/>
+          <PageHeading className="min-w-0 flex-1 gap-2">
+            <PageTitle>{summary.name}</PageTitle>
+            <PageDescription className="mt-1 max-w-3xl text-pretty">{summary.summary}</PageDescription>
+          </PageHeading>
+        </div>
+        <PageActions className="flex flex-wrap gap-2">
+          {builtin ? <>
+            <Link className="rounded-8 bg-primary px-4 py-2 text-primary-foreground" to="/apps/morning-brief">{t("open")}</Link>
+            <Link className="rounded-8 border border-border px-4 py-2" to="/full/apps/morning-brief">{t("pa.full")}</Link>
+          </> : <Button disabled>{t("enable")}</Button>}
+        </PageActions>
+      </PageHeader>
+      <Panel title={t("permissions")}><p className="text-ui">{t(builtin?"briefAccess":"noAccess")}</p></Panel>
+      <p role="status" className="text-muted-foreground">{t("disabled")}</p>
+    </>;
+    if(directory.loading && !app)return <progress aria-label={t("loading")}/>;
     if (apps === null) {
       // A hard list failure with no cached data is terminal, not loading —
       // the banner already explains it, so don't shimmer forever.
@@ -616,7 +642,7 @@ export default function AppDetailPage() {
   };
 
   return (
-    <Page>
+    <Page data-app-details>
       {renderBody()}
 
       {lifecycle.dialogs}

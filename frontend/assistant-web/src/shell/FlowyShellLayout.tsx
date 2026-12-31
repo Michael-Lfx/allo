@@ -1,7 +1,12 @@
 import { SessionsPage } from "../sessions/SessionsPage";
 import { OnboardPage } from "../onboard/OnboardPage";
 import { AssistantsPage } from "../assistants/AssistantsPage";
-import { AppsPage } from "../apps/AppsPage";
+import AppsIndexPage from "../apps/AppsIndexPage";
+import AppDetailPage from "../apps/AppDetailPage";
+import AppFullPage from "../apps/AppFullPage";
+import AppEmbeddedPage from "../apps/AppEmbeddedPage";
+import AppInstallConfirmPage from "../apps/AppInstallConfirmPage";
+import AppRemixConfirmPage from "../apps/AppRemixConfirmPage";
 import { TaskList } from "../tasks/TaskList";
 import { MemoryPage } from "../memory/MemoryPage";
 import RoutineDetailPage from "../routines/RoutineDetailPage";
@@ -94,9 +99,12 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           </PageShell>}/>
           {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
           {app.briefPort && <Route path="/full/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
-          {app.briefPort && ["/apps", "/apps/:appId/*", "/app-details/:appId", "/full/apps/:appId/*",
-            "/install-app/:handle/:slug?", "/remix-app"].map(path =>
-            <Route key={path} path={path} element={<AppsPage/>}/>)}
+          {app.briefPort && <Route path="/apps" element={<AppsIndexPage/>}/>}
+          {app.briefPort && <Route path="/app-details/:appId" element={<AppDetailPage/>}/>}
+          {app.briefPort && <Route path="/full/apps/:appId/*" element={<AppFullPage/>}/>}
+          {app.briefPort && <Route path="/apps/:appId/*" element={<AppEmbeddedPage/>}/>}
+          {app.briefPort && <Route path="/install-app/:handle/:slug?" element={<AppInstallConfirmPage/>}/>}
+          {app.briefPort && <Route path="/remix-app" element={<AppRemixConfirmPage/>}/>}
           {workspace && <Route path="/connect-account" element={<ConnectAccountPage/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
           {workspace && <Route path="/assistants" element={<AssistantsPage/>}/>}
