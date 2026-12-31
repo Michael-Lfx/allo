@@ -10,9 +10,11 @@ mod intake;
 mod locations;
 mod projects;
 pub use projects::{ProjectOpener, ProjectTarget, ProjectView};
+mod children;
 mod pi;
 mod schedules;
 mod skills;
+pub use children::DelegationGrant;
 pub use skills::{Skill, SkillResolver, SkillRole};
 mod work;
 
@@ -78,6 +80,7 @@ struct Inner {
     projects: std::sync::OnceLock<ProjectOpener>,
     task_files: std::sync::OnceLock<TaskFileReader>,
     applications: std::sync::OnceLock<ApplicationResolver>,
+    delegation: std::sync::OnceLock<children::Authority>,
     skills: std::sync::OnceLock<SkillResolver>,
     reminders: std::sync::OnceLock<ReminderResolver>,
     schedules: std::sync::OnceLock<ScheduleAuthorizer>,
@@ -193,6 +196,7 @@ impl Harness {
             projects: Default::default(),
             task_files: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
+            delegation: Default::default(),
             skills: Default::default(),
             reminders: std::sync::OnceLock::new(),
             schedules: std::sync::OnceLock::new(),

@@ -136,6 +136,8 @@ pub struct Task {
     pub(super) project: Option<super::ProjectTarget>,
     #[serde(default, skip_serializing)]
     pub(super) plan: Option<(u64, serde_json::Value)>,
+    #[serde(default, skip_serializing)]
+    pub(super) children: Vec<crate::children::Session>,
     #[serde(default)]
     pub pending_input: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,6 +216,7 @@ impl Task {
             location: None,
             project: None,
             plan: None,
+            children: Vec::new(),
             pending_input: None,
             progress: None,
             review_attempt: 0,
@@ -1111,6 +1114,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if let Some(op) = &t.private_action {
         body["private_action"] = serde_json::to_value(op).map_err(err)?;
+    }
+    if !t.children.is_empty() {
+        body["children"] = serde_json::to_value(&t.children).map_err(err)?;
     }
     if t.needs_selection {
         body["needs_selection"] = serde_json::Value::Bool(true);

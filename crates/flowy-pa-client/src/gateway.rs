@@ -363,6 +363,19 @@ struct Turn {
 
 // Never refund a transport failure. Keep all probe evidence; a long-running
 // desktop binding retains only the most recent attempts, not a lifetime quota.
+fn matches_work_session(target: &str, id: &str) -> bool {
+    if target == id {
+        return true;
+    }
+    id.strip_prefix(target)
+        .and_then(|s| s.strip_prefix("/child/"))
+        .is_some_and(|suffix| {
+            uuid::Uuid::parse_str(suffix).is_ok_and(|v| {
+                v.get_version_num() == 7 && v.to_string() == suffix
+            })
+        })
+}
+
 fn reserve(
     turns: &Mutex<Turns>,
     request_limit: Option<usize>,
@@ -863,9 +876,10 @@ impl Gateway {
             let gateway = gateway.clone();
             let matched = requested == &model
                 && match target.as_deref() {
-                    Some(target) => {
-                        options.session_id.as_deref() == Some(target)
-                    }
+                    Some(target) => options
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|id| matches_work_session(target, id)),
                     None => options
                         .session_id
                         .as_deref()
@@ -881,7 +895,9 @@ impl Gateway {
             let run = options
                 .session_id
                 .clone()
-                .map(|id| (id, options.signal.clone()));
+                // Child contexts keep their own Pi identity. Accounting,
+                // cancellation and routing always use the bound parent turn.
+                .map(|id| (target.clone().unwrap_or(id), options.signal.clone()));
             let tokens = options.max_tokens.unwrap_or(ceiling).min(ceiling);
             let mut actual = model.id.clone();
             tokio::spawn(async move {

@@ -34,7 +34,36 @@ struct LocalTool {
     call: Handler,
 }
 
+type ChildCall = Arc<
+    dyn Fn(
+            String,
+            Value,
+            CancellationToken,
+        ) -> BoxFuture<'static, Result<String, String>>
+        + Send
+        + Sync,
+>;
+pub(super) fn child_tool(
+    name: &str,
+    description: &str,
+    call: ChildCall,
+) -> Arc<dyn AgentTool> {
+    let parameters = serde_json::json!({"type":"object","properties":{
+        "prompt":{"type":"string","minLength":1,"description":"Task for the subagent"},
+        "resumeSessionId":{"type":"string","minLength":1,"description":"Explicit child session ID to resume. Omit to start a fresh session."}},
+        "required":["prompt"],"additionalProperties":false});
+    Arc::new(LocalTool {
+        schema: Tool {
+            name: name.to_owned(),
+            description: description.into(),
+            parameters: parameters.into(),
+            constrained_sampling: None,
+        },
+        call: Handler::Child(call),
+    })
+}
 enum Handler {
+    Child(ChildCall),
     Local(IdentifiedCall),
     Application(Arc<super::Applications>, Arc<super::concierge::Effects>),
     Web {
@@ -290,6 +319,14 @@ impl AgentTool for LocalTool {
                 response
             }
             Handler::Local(call) => call(id, params),
+            Handler::Child(call) => {
+                let response =
+                    call(id.to_owned(), params, signal.clone()).await;
+                if signal.is_cancelled() {
+                    return Err(AgentError::Abort);
+                }
+                response
+            }
             Handler::Application(actions, effects) => {
                 let response = signal
                     .run_until_cancelled(actions.invoke(

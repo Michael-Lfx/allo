@@ -2,7 +2,7 @@
 //! active session on each lookup and has no authority to execute actions.
 use super::*;
 use crate::due::BriefWork;
-use flowy_pa_harness::{Skill, SkillRole};
+use flowy_pa_harness::Skill;
 
 const ROUTINE: Skill = Skill {
     name: "assistant:routine-from-chat",
@@ -33,28 +33,39 @@ impl Workspace {
         gate: &Arc<SessionGate>,
         running: &Arc<Running>,
     ) -> Result<(), Failure> {
+        let session = Arc::downgrade(gate);
+        let active = Arc::downgrade(running);
+        running
+            .harness
+            .register_delegation(Arc::new(move || {
+                let (Some(gate), Some(running)) =
+                    (session.upgrade(), active.upgrade())
+                else {
+                    return false;
+                };
+                gate.background(&running).is_ok()
+                    && running.work.current().is_some()
+            }))
+            .map_err(|_| Failure::Unavailable)?;
         let weak = Arc::downgrade(gate);
         let owner = Arc::downgrade(running);
         running
             .harness
-            .register_skills(Arc::new(move |role| {
+            .register_skills(Arc::new(move |_role| {
                 let gate = weak.upgrade()?;
                 let running = owner.upgrade()?;
                 gate.background(&running).ok()?;
                 let mut skills = Vec::new();
-                if matches!(
-                    role,
-                    SkillRole::Main | SkillRole::Work | SkillRole::Assistant
-                ) {
-                    if running.work.reminder_grant().is_some() {
-                        skills.push(ROUTINE);
-                    }
-                    if running.work.current().is_some()
-                        && crate::due::settings(&running.harness)
-                            .is_ok_and(|(enabled, _)| enabled)
-                    {
-                        skills.push(BRIEF);
-                    }
+                // These installed skills are readable by all five agent roles.
+                // Tool permissions still come from the individual role.
+                if running.work.reminder_grant().is_some() {
+                    skills.push(ROUTINE);
+                }
+                if running.work.current().is_some()
+                    && crate::due::settings(&running.harness)
+                        .is_ok_and(|(enabled, _)| enabled)
+                {
+                    skills.push(BRIEF);
                 }
                 Some(skills)
             }))

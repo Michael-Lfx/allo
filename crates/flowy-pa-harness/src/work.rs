@@ -430,6 +430,9 @@ async fn run(
                 (false, false) => None,
             };
         }
+        super::children::install(
+            weak, &task, &turn.id, &model, &stream, &mut tools,
+        );
         if !has_previous
             && task.location.is_none()
             && task.revision_base.is_none()

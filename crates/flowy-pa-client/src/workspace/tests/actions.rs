@@ -216,3 +216,130 @@ async fn actual_main_turn_can_find_read_and_invoke_an_enabled_application() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_delegates_to_a_read_only_explorer_and_resumes_only_by_id() {
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("child");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let (model, _) = crate::fixture::sample();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream = stream_fn(move |m, c, opts| {
+        let session = opts.session_id.clone().unwrap_or_default();
+        let names = c.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        let result = match c.messages.last() {
+            Some(Message::ToolResult(r)) => Some((
+                r.tool_call_id.as_str(),
+                serde_json::from_str::<Value>(&Content::text_only(
+                    &r.content, "",
+                ))
+                .unwrap_or(Value::Null),
+            )),
+            _ => None,
+        };
+        let call = if session.starts_with("chat/") {
+            if result.is_none() {
+                Content::tool_call(
+                    "delegate",
+                    "chat_start",
+                    json!({"title":"look","brief":"Explore a private working document."}),
+                )
+            } else {
+                Content::text("done")
+            }
+        } else if session.contains("/child/") {
+            let seen = serde_json::to_string(&c.messages)
+                .unwrap()
+                .contains("FIRST FINDING");
+            tx.send(json!({"type":"child","session":session,"names":names,"seen":seen})).unwrap();
+            Content::text(if seen {
+                "SECOND FINDING"
+            } else {
+                "FIRST FINDING"
+            })
+        } else if session.starts_with("work/") {
+            let explore = format!(
+                "sa_{:.16}",
+                format!("{:x}", Sha256::digest("assistant:explore"))
+            );
+            match result {
+                None => {
+                    tx.send(json!({"type":"work","session":session,"tools":names,"explore":explore})).unwrap();
+                    Content::tool_call(
+                        "fresh",
+                        &explore,
+                        json!({"prompt":"inspect"}),
+                    )
+                }
+                Some(("fresh", reply)) => {
+                    tx.send(json!({"type":"reply","data":reply})).unwrap();
+                    Content::tool_call(
+                        "resume",
+                        &explore,
+                        json!({"prompt":"continue","resumeSessionId":reply["sessionId"]}),
+                    )
+                }
+                Some(("resume", reply)) => {
+                    tx.send(json!({"type":"result","data":reply})).unwrap();
+                    Content::text("complete")
+                }
+                _ => Content::text("unexpected"),
+            }
+        } else {
+            Content::text("done")
+        };
+        crate::fixture::reply(m, call, None)
+    });
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || {
+            let h = Harness::open(&path, OWNER, model, stream)
+                .map_err(|_| Failure::Unavailable)?;
+            Running::bind(gateway, h)
+        })
+        .unwrap_or_else(|_| panic!("session binding"));
+    running
+        .harness
+        .submit_once(&key(), "Explore a private working document.")
+        .unwrap();
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(6), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let root = next(&mut rx).await;
+    assert_eq!(root["type"], "work");
+    assert!(
+        root["tools"].as_array().unwrap().contains(&root["explore"]),
+        "exploration tool absent: {root}"
+    );
+    let child = next(&mut rx).await;
+    assert_eq!(child["type"], "child");
+    let names = child["names"].as_array().unwrap();
+    assert!(
+        names.contains(&json!("list_skills")),
+        "child cannot discover available skills"
+    );
+    assert!(names.contains(&json!("read")) && names.contains(&json!("Grep")));
+    assert!(!names.iter().any(|n| matches!(
+        n.as_str(),
+        Some(
+            "edit"
+                | "write"
+                | "TodoWrite"
+                | "progress_report"
+                | "execute_action"
+        )
+    ) || n.as_str().unwrap().starts_with("sa_")));
+    let receipt = next(&mut rx).await;
+    assert_eq!(receipt["data"]["output"], "FIRST FINDING");
+    let second = next(&mut rx).await;
+    assert_eq!(second["session"], child["session"]);
+    assert_eq!(second["seen"], true);
+    let result = next(&mut rx).await;
+    assert_eq!(result["data"]["sessionId"], receipt["data"]["sessionId"]);
+    assert_eq!(result["data"]["output"], "SECOND FINDING");
+    assert_eq!(running.gateway.requests(), 0);
+}

@@ -100,11 +100,26 @@ impl WorkTurn {
         };
         let turn = self.clone();
         let owner = inner.clone();
+        let mut next_tools = tools(inner, &next, false, None);
+        crate::skills::install(
+            inner,
+            crate::SkillRole::Work,
+            Some((key, next.revision)),
+            &mut next_tools,
+        );
+        crate::children::install(
+            inner,
+            &next,
+            &self.id,
+            original,
+            &stream,
+            &mut next_tools,
+        );
         Some(pi::Update {
             text: next.requests.last()?.brief.clone(),
             stream,
             session: format!("work/{key}/{}", next.revision),
-            tools: tools(inner, &next, false, None),
+            tools: next_tools,
             take: Box::new(move || {
                 let host = live(&owner)?;
                 let mut db = host.store()?;
