@@ -500,7 +500,9 @@ async fn run_two_goals(conflicting: bool) {
     let ack = data(w.pa.pa_input_submit(request(&w.epoch, ask)).await.unwrap());
     assert_eq!(ack["intake"], "accepted");
     let view = data(
-        snapshot(&w.pa, &w.epoch, |v| {
+        // A waiting card can start a batch just before the other Work
+        // reports, leaving a ten-second gap before the next batch.
+        snapshot_within(&w.pa, &w.epoch, Duration::from_secs(20), |v| {
             v["tasks"].as_array().is_some_and(|rows| {
                 rows.len() == 2
                     && rows.iter().all(|r| {
