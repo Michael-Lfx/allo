@@ -422,6 +422,29 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
 
     assert_common_and_suffix(&doc0.system, DOC_DELIVERY_HEAD);
     assert_common_and_suffix(&chat0.system, CHAT_DELIVERY_HEAD);
+    let ex = [
+        "runnable examples",
+        "stated initial conditions",
+        "in the order shown",
+        "undeclared parameters",
+        "execution",
+        "static checks",
+    ];
+    let ok = |s: &str| ex.iter().all(|c| s.contains(c));
+    assert!(
+        ok(&doc0.system),
+        "doc Work lacks reproducible-example rules"
+    );
+    assert!(!ok(&chat0.system), "chat Work must not get example rules");
+    assert!(
+        turns
+            .iter()
+            .filter(|t| t.session.starts_with("chat/"))
+            .all(|t| !ok(&t.system))
+    );
+    assert!(!ok(
+        "Static checks verify runnable examples in the order shown."
+    ));
     assert!(doc0.system.contains("Requested depth: quick"));
     assert!(chat0.system.contains("Requested depth: deep"));
     assert!(doc0.system.contains("core:show_file"));

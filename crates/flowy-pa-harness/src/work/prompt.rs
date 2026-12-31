@@ -147,6 +147,7 @@ fn tool_and_depth_section(
         } else if can_write && !notes.has_previous {
             out.push_str("\n\nNo prior document is available. Use `write` to create the first document from the brief and all updates together. Do not look for a file or claim the rest is unchanged. If asked to preserve the rest, explain in the final answer that there was no earlier copy to compare.");
         }
+        out.push_str("\n\nWhen the user asks for directly runnable examples, trace each one step by step from the stated initial conditions in the order shown, provide all necessary inputs, and do not rely on undeclared parameters, hidden setup steps, or external state. Fix any issue before staging, clearly distinguish static checks from real execution, and do not require extra execution.");
     }
     if notes.feedback_count > 0 {
         out.push_str(&format!(
