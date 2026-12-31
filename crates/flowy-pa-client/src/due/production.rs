@@ -22,36 +22,43 @@ pub struct WorkspaceWork {
     generation: String,
 }
 
-// Only the permutation crosses into publication. Work may return the IDs
-// or reorder the original records, but it cannot supply any source content.
+// A ranking can select and order existing tasks, never supply new content.
+// Legacy scheduled results retain the original ID-only contract.
 fn source_order(
     operation: &str,
     body: &str,
     sources: &[flowy_morning_brief::Source],
 ) -> Option<Vec<String>> {
-    if let Ok(ids) = serde_json::from_str::<Vec<String>>(body) {
-        return Some(ids);
-    }
-    if !operation.starts_with("manual/") {
-        return None;
-    }
-    let ordered =
-        serde_json::from_str::<Vec<flowy_morning_brief::Source>>(body).ok()?;
-    if ordered.len() != sources.len()
-        || serde_json::from_str::<serde_json::Value>(body).ok()?
-            != serde_json::to_value(&ordered).ok()?
-    {
-        return None;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct TaskRef {
+        task_id: String,
     }
     let mut remaining: std::collections::HashMap<_, _> =
         sources.iter().map(|s| (s.task_id.as_str(), s)).collect();
-    ordered
-        .into_iter()
-        .map(|item| {
-            let source = remaining.remove(item.task_id.as_str())?;
-            (item == *source).then_some(item.task_id)
-        })
-        .collect()
+    let ids = if let Ok(ids) = serde_json::from_str::<Vec<String>>(body) {
+        ids
+    } else if !operation.starts_with("manual/") {
+        return None;
+    } else if let Ok(refs) = serde_json::from_str::<Vec<TaskRef>>(body) {
+        refs.into_iter().map(|r| r.task_id).collect()
+    } else {
+        let ordered =
+            serde_json::from_str::<Vec<flowy_morning_brief::Source>>(body)
+                .ok()?;
+        if serde_json::from_str::<serde_json::Value>(body).ok()?
+            != serde_json::to_value(&ordered).ok()?
+            || ordered.iter().any(|item| {
+                remaining.get(item.task_id.as_str()).copied() != Some(item)
+            })
+        {
+            return None;
+        }
+        ordered.into_iter().map(|item| item.task_id).collect()
+    };
+    (ids.len() == sources.len()
+        && ids.iter().all(|id| remaining.remove(id.as_str()).is_some()))
+    .then_some(ids)
 }
 
 impl WorkspaceWork {
@@ -328,7 +335,28 @@ fn record_order_rejects_mutated_mixed_repeated_and_incomplete_sources() {
         Some(vec!["a".into(), "b".into()])
     );
     assert_eq!(order(json!([b, a])), Some(vec!["b".into(), "a".into()]));
-    assert_eq!(order(json!(["b", "a"])), order(json!([b, a])));
+    let ids = json!(["b", "a"]);
+    assert_eq!(order(ids.clone()), order(json!([b, a])));
+    assert_eq!(order(json!([{"taskId":"b"},{"taskId":"a"}])), order(ids));
+    assert_eq!(order(json!([{"taskId":"b"},{"taskId":"b"}])), None);
+    assert_eq!(
+        order(json!([{"taskId":"a","revision":2},{"taskId":"b"}])),
+        None
+    );
+    assert_eq!(
+        order(json!([{"taskId":"a","waitId":null},{"taskId":"b"}])),
+        None
+    );
+    assert_eq!(
+        source_order(
+            "daily/alarm/date",
+            r#"[{"taskId":"b"},{"taskId":"a"}]"#,
+            &sources
+        ),
+        None
+    );
+    assert_eq!(order(json!(["a", "a"])), None);
+    assert_eq!(order(json!(["a", "other"])), None);
     for bad in [json!([a]), json!([b, b]), json!(["a", b])] {
         assert_eq!(order(bad), None);
     }
