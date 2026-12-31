@@ -5,7 +5,7 @@ use glob::{MatchOptions, Pattern};
 use regex::RegexBuilder;
 use serde_json::json;
 
-pub(super) fn schema(content: bool) -> Value {
+pub(crate) fn schema(content: bool) -> Value {
     let mut spec = json!({"type":"object","required":["pattern"],"additionalProperties":false,
         "properties":{"pattern":{"type":"string","minLength":1,"maxLength":1024}}});
     if content {

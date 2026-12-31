@@ -42,6 +42,19 @@ impl Drop for Running {
 }
 
 impl Running {
+    pub(crate) fn wire_memory(self: &Arc<Self>) -> Result<(), Failure> {
+        let active = Arc::downgrade(self);
+        self.harness
+            .register_personal_memory(
+                self.gateway.owner().to_owned(),
+                Arc::new(move || {
+                    active.upgrade().is_some_and(|r| !r.gateway.is_revoked())
+                }),
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(())
+    }
+
     pub(crate) fn open(gateway: Gateway, root: &Path) -> Result<Self, Failure> {
         let harness = open_account_harness(&gateway, root, &Handle::current())
             .map_err(|_| Failure::Unavailable)?;

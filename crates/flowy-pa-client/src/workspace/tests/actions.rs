@@ -343,3 +343,101 @@ async fn work_delegates_to_a_read_only_explorer_and_resumes_only_by_id() {
     assert_eq!(result["data"]["output"], "SECOND FINDING");
     assert_eq!(running.gateway.requests(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn main_writes_reads_and_edits_scoped_memory_without_delivering_a_file() {
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("mem");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let (model, _) = crate::fixture::sample();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream = stream_fn(move |m, c, _| {
+        let path = "memory/chats/main.md";
+        let message = match c.messages.last() {
+            Some(Message::ToolResult(r)) => {
+                let body = Content::text_only(&r.content, "");
+                tx.send((r.tool_call_id.clone(), body)).unwrap();
+                match r.tool_call_id.as_str() {
+                    "create" => Content::tool_call(
+                        "inspect",
+                        "Read",
+                        json!({"file_path":path}),
+                    ),
+                    "inspect" => Content::tool_call(
+                        "correct",
+                        "Edit",
+                        json!({"file_path":path,"old_string":"Mondays","new_string":"Fridays"}),
+                    ),
+                    "correct" => Content::tool_call(
+                        "names",
+                        "Glob",
+                        json!({"pattern":"memory/chats/*.md"}),
+                    ),
+                    "names" => Content::tool_call(
+                        "hits",
+                        "Grep",
+                        json!({"pattern":"Fridays","path":"memory/chats","output_mode":"content"}),
+                    ),
+                    "hits" => Content::tool_call(
+                        "confirm",
+                        "say",
+                        json!({"text":"Saved Fridays."}),
+                    ),
+                    _ => Content::text("done"),
+                }
+            }
+            _ => {
+                tx.send((
+                    "tools".to_string(),
+                    json!(
+                        c.tools
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect::<Vec<_>>()
+                    )
+                    .to_string(),
+                ))
+                .unwrap();
+                Content::tool_call(
+                    "create",
+                    "Write",
+                    json!({"file_path":path,"content":"# Main\nMondays"}),
+                )
+            }
+        };
+        crate::fixture::reply(m, message, None)
+    });
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || {
+            let h = Harness::open(&path, OWNER, model, stream)
+                .map_err(|_| Failure::Unavailable)?;
+            Running::bind(gateway, h)
+        })
+        .unwrap_or_else(|_| panic!("binding"));
+    running
+        .harness
+        .submit_once(&key(), "Remember Fridays here instead of Mondays.")
+        .unwrap();
+    for (step, expected) in [
+        ("tools", "Write"),
+        ("create", "memory/chats/main.md"),
+        ("inspect", "Mondays"),
+        ("correct", "memory/chats/main.md"),
+        ("names", "main.md"),
+        ("hits", "Fridays"),
+    ] {
+        let (id, result) =
+            tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(id, step);
+        assert!(result.contains(expected), "{step}: {result}");
+    }
+    let snapshot = running.harness.snapshot().unwrap();
+    assert!(snapshot.tasks.is_empty());
+    assert!(snapshot.messages.iter().all(|m| m.assets.is_empty()));
+    assert_eq!(running.gateway.requests(), 0);
+}
