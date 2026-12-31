@@ -40,7 +40,7 @@ try {
     if(page.url()!==origin+"/tests/preview.html")attempts.push(kind+" navigation");
     await context.close();
   }
-  const imagePage=await browser.newPage();
+  const imagePage=await browser.newPage({locale:"en"});
   await imagePage.goto(server.resolvedUrls.local[0]+"tests/preview.html");
   await imagePage.locator("#email").waitFor();
   await imagePage.evaluate(async()=>{(await import("/tests/offline-links-entry.mjs")).preview()});
@@ -53,6 +53,19 @@ try {
   await imagePage.keyboard.press("Escape");
   await modal.waitFor({state:"hidden",timeout:2000});
   await imagePage.waitForFunction(()=>document.activeElement===document.querySelector("#lightbox button"),null,{timeout:2000});
+  imagePage.on("pageerror",error=>attempts.push(error.message));
+  await imagePage.evaluate(async()=>{(await import("/tests/offline-links-entry.mjs")).offlineControls()});
+  await modal.getByText("Probe",{exact:true}).waitFor({timeout:3000});
+  const active=await modal.locator("button[data-variant]:enabled:not([aria-label=Close])").allTextContents();
+  console.log("R05 active app writes",active);
+  assert.deepEqual(active,[]);
+  for(const key of ["installed.addToDesktop","installed.useWithShareShortcut"])
+    assert.equal(await modal.getByText(key,{exact:true}).count(),0);
+  assert.equal(await modal.locator('a[href="/app-details/probe"]').count(),1);
+  await modal.getByRole("button",{name:"Close"}).click();
+  await imagePage.getByRole("button",{name:"Show microphones"}).click({timeout:2500});
+  await imagePage.locator("#controls [aria-live]").getByText("Unavailable",{exact:true}).or(
+    imagePage.locator("#controls [aria-live]",{hasText:"Unavailable"})).first().waitFor({timeout:2500});
   await imagePage.close();
   assert.deepEqual(attempts,[]);
 } finally {

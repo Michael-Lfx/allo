@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { existsSync, readFileSync } from "node:fs";
-import { useDeviceManage, revealMicrophones } from "../src/shell/settings/lib/settings-offline";
+import { useKeepApiProvider, usePatchSettings, useSystemUpgrade, useDeviceManage, revealMicrophones } from "../src/shell/settings/lib/settings-offline";
 import { addAppToDesktop, assignShareShortcut } from "../src/apps/lib/apps-offline";
 import { useTeamSlack } from "../src/connections/lib/connections-offline";
 import { SetupRenderer } from "../src/onboard/setup-renderer";
@@ -63,4 +63,17 @@ test("R03 aggregate cannot promote a foreign latest asset",()=>{
   const latest={taskId:"task-b",parentId:"parent-b",assetId:"asset-b",revision:"2",
     name:"B-only.txt",mediaType:"text/plain",sha256:"1".repeat(64)};
   expect(projectOutputs([],[{taskId:"task-a",title:"A",latest}],null)).toEqual([]);
+});
+
+test("R05 synchronous offline settings mutations cannot report success",()=>{
+  const calls:Array<()=>void>=[];
+  function Controls(){
+    const keep=useKeepApiProvider(), patch=usePatchSettings(), system=useSystemUpgrade();
+    calls.push(()=>keep(null),()=>patch({}),()=>system.upgrade("next"));
+    return null;
+  }
+  renderToStaticMarkup(<Controls/>);
+  expect(calls.map(call=>{
+    try {call();return 200;} catch(error){return (error as {status:number}).status;}
+  })).toEqual([501,501,501]);
 });

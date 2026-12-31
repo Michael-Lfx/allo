@@ -107,6 +107,7 @@ export interface UpgradeTarget {
 }
 
 export interface AppLifecycle {
+  canWrite: boolean;
   lifecycleBusy: boolean;
   accessBusy: boolean;
   bulkUpgradePending: boolean;
@@ -153,6 +154,7 @@ export function useAppLifecycle(
   const unavailable = useCallback(() => {throw new ApiError(501,"Unavailable offline","UNAVAILABLE")}, []);
   return useMemo(
     () => ({
+      canWrite: false,
       lifecycleBusy: false,
       accessBusy: false,
       bulkUpgradePending: false,

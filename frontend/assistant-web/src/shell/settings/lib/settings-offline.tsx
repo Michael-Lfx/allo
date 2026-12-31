@@ -87,8 +87,12 @@ export function useApiProviders<T = unknown>() {
   });
 }
 
+function rejectOfflineWrite():never {
+  throw new ApiError(501, "Unavailable offline", "UNAVAILABLE");
+}
+
 export function useKeepApiProvider<C extends { env?: unknown } = { env?: unknown }>() {
-  return useCallback((_providerIdOrConfig: string | C | null, _config?: C) => {}, []);
+  return useCallback((_providerIdOrConfig: string | C | null, _config?: C) => rejectOfflineWrite(), []);
 }
 
 export function useRomeCredits(_enabled: boolean) {
@@ -401,7 +405,7 @@ export function useInvalidateSettings() {
 }
 
 export function usePatchSettings() {
-  return useCallback((_patch: SettingsMap) => {}, []);
+  return useCallback((_patch: SettingsMap) => rejectOfflineWrite(), []);
 }
 
 export function useSettingsConnections(enabled: boolean) {
@@ -443,19 +447,19 @@ export interface SystemUpgrade {
 }
 
 export function useSystemUpgrade(_options?: unknown): SystemUpgrade {
-  const noop = useCallback(() => {}, []);
+  const [error,setError]=useState<string|null>(null);
   return useMemo(
     () => ({
-      upgrade: noop,
+      upgrade: rejectOfflineWrite,
       pending: false,
       targetConflict: false,
-      error: null,
-      reset: noop,
+      error,
+      reset: () => setError(null),
       restartingTo: null,
       restartTimedOut: false,
       upgradedTo: null,
     }),
-    [noop],
+    [error],
   );
 }
 

@@ -46,6 +46,14 @@ try {
       await page.waitForFunction(path=>location.hash==="#"+path,route);
       try {await page.locator(selector).first().waitFor({timeout:1800});}
       catch {failed.push([hasTouch,route,selector]);}
+      if(route==="/settings"){
+        await page.locator(selector).first().click();
+        const devices=page.getByRole("dialog");
+        await devices.getByText(/Device status is unavailable/).waitFor({timeout:3000});
+        assert.equal(await devices.getByRole("button",{name:/remove device|rename device/i}).count(),0);
+        await go("/settings");
+        await page.locator(selector).first().waitFor();
+      }
       if(route==="/apps"){
         const grid=page.locator("[data-apps-index]");
         await grid.locator("input").fill("unmatchedzz");

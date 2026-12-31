@@ -30,3 +30,21 @@ export function preview(){
   image.getContext("2d").fillRect(0,0,80,60);
   createRoot(node).render(h(TraceImageView,{src:image.toDataURL()}));
 }
+
+import {VoiceInputRow} from "../src/shell/settings/voice-input-row";
+import {AppActionSheet,getAppActionMenuEntries} from "../src/apps/components/app-action-menu";
+import {useAppLifecycle} from "../src/apps/lib/apps-offline";
+export function offlineControls(){
+  const node=document.body.appendChild(document.createElement("div"));
+  node.id="controls";
+  function Controls(){
+    const lifecycle=useAppLifecycle(null);
+    const app={id:"probe",version:"1",displayName:"Probe",hasFrontend:true,href:"/apps/probe",
+      acceptsSharedText:true,canToggle:true,canRemix:true,canUninstall:true,canPublish:true,canManagePublicAccess:true};
+    const entries=getAppActionMenuEntries({app,lifecycle,t:key=>key,disabled:false,pin:{}});
+    return h(AppActionSheet,{app,entries,open:true,closeLabel:"Close",onClose:()=>root.render(
+      h(VoiceInputRow,{failed:false,info:{available:true,place:"local"}}))});
+  }
+  const root=createRoot(node);
+  root.render(h(MemoryRouter,null,h(Controls)));
+}

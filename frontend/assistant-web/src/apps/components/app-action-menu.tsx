@@ -237,7 +237,8 @@ export function getAppActionMenuEntries({
       });
     }
   }
-  return entries;
+  return entries.map(entry => entry.type === "action" && !lifecycle.canWrite
+    ? {...entry, disabled:true} : entry);
 }
 
 // Fine-pointer renderer: Radix menu items inside a DropdownMenuContent. The
