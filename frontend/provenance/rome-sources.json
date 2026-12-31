@@ -601,9 +601,9 @@
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/pages/SettingsTabPage.tsx",
+    "source": "packages/web/src/pages/SettingsDialog.tsx",
     "target": "frontend/assistant-web/src/shell/SettingsDialog.tsx",
-    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. Consume shared local theme and scale preferences. Close to the preserved backdrop.",
+    "changes": "Original dialog, active tabs, Escape/back stack and PA backdrop. See correction-routes.mjs and settings-dialog.mjs.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -851,7 +851,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx",
-    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only. Reuse table, numeric cell alignment, segmented metric switch, legend, pending-period placeholders and percentage bars.",
+    "changes": "PA period and balance projections. Activity and usage plot JSX isolated in Charts.tsx.",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
   },
@@ -1507,7 +1507,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/file-browser/HistoryPanel.tsx",
     "target": "frontend/assistant-web/src/library/browser/BrowserPanel.tsx",
-    "changes": "PA library groups and revision comparison using controlled text reads, sync status via stub",
+    "changes": "PA asset selector and exact revisions with Rome HistoryPanel entries and sync/UnifiedDiffViewer.",
     "tests": "frontend/assistant-web/tests/files.test.ts",
     "license": "MIT"
   },
@@ -1515,7 +1515,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AppsIndexPage.tsx",
     "target": "frontend/assistant-web/src/apps/AppsPage.tsx",
-    "changes": "Local app catalog and registered morning brief, unavailable dynamic app management",
+    "changes": "PA summary projection for AppsIndexPage and AppDetailPage, no executable URLs from catalog.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -1539,7 +1539,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/ConnectionsSection.tsx",
     "target": "frontend/assistant-web/src/connections/ConnectionsSection.tsx",
-    "changes": "PA settings route, service directory and unavailable authorization states",
+    "changes": "Original service list and failure/retry UI. PA summaries cannot start a setup ceremony.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -1547,7 +1547,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsTabPage.tsx",
     "target": "frontend/assistant-web/src/shell/settings/SettingsTabPage.tsx",
-    "changes": "PA main chat permissions, local shortcuts and explicit unavailable voice and host controls",
+    "changes": "Original sections and appearance controls with PA scale, account and sign-out callbacks.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -3163,7 +3163,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RecentChats.tsx",
     "target": "frontend/assistant-web/src/shell/RecentChatsPaBridge.tsx",
-    "changes": "PA task/channel bridge extracted from RecentChats to keep Rome source intact",
+    "changes": "PA snapshot rows and unavailable topic actions. New topic button belongs to RecentChats.",
     "tests": "frontend/assistant-web/tests/sidebar-recent.test.ts",
     "license": "MIT"
   },
@@ -3587,7 +3587,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/ConnectionsSection.tsx",
     "target": "frontend/assistant-web/src/connections/ConnectionsPaBridge.tsx",
-    "changes": "PA offline connections directory bridge preserving workspace-routes contract",
+    "changes": "Read-only service summaries and reference cards within the original section and detail error state.",
     "tests": "frontend/assistant-web/tests/connections-center.test.ts",
     "license": "MIT"
   },
@@ -3747,7 +3747,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsDialog.tsx",
     "target": "frontend/assistant-web/src/shell/settings/SettingsPaBridge.tsx",
-    "changes": "C7 PA settings dialog and tab page bridge preserving existing PA settings semantics",
+    "changes": "PA-only account, model, shortcut and unavailable rows. No dialog or appearance copy.",
     "tests": "frontend/assistant-web/tests/settings-center.test.ts",
     "license": "MIT"
   },
@@ -3795,7 +3795,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SessionsTrendChart.tsx",
     "target": "frontend/assistant-web/src/sessions/SessionsTrendChart.tsx",
-    "changes": "C8 1:1 source port of sessions trend chart reusing usage-dashboard Recharts",
+    "changes": "Original series, formatted ticks and tooltip. Typed ActivityTrend renders the plot in Charts.tsx.",
     "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
     "license": "MIT"
   },

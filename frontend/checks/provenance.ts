@@ -1,15 +1,35 @@
 import { join, relative, resolve } from "node:path";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import mapping from "../../scripts/rome-files.json";
+import {createHash} from "node:crypto";
 import { packages } from "./boundaries";
 
 const pin = "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b";
 type Entry = Record<"sha"|"source"|"target"|"changes"|"tests"|"license", string>;
 
+const sources = new Map<string,string>(Object.values(mapping).flatMap(batch=>Object.entries(batch).map(
+  ([source,target])=>["frontend/assistant-web/src/"+target,"packages/web/src/"+source] as const)));
+
+export function verifyMapping(value:unknown=mapping) {
+  // Independent fingerprint of the ordered 246 pairs at ede58e432, including source paths.
+  const digest=createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  if (digest!=="d48ff56ede58846a21d331ad8d6f9653bca36bf85456a08e33d86187e13f50ca")
+    throw Error("F03 required Rome mapping changed");
+}
+export function verifyInventory(entries:Entry[],files:string[]){
+  verifyMapping();
+  verify(entries,files);
+  const registered=new Set(entries.map(e=>e.target));
+  for(const target of sources.keys()) if(!registered.has(target))throw Error("W09 unregistered mapping "+target);
+}
+
 export function verify(entries: Entry[], files: string[]) {
   const pending = new Set(files);
   if (pending.size !== files.length) throw Error("W09 duplicate scanned file");
   for (const row of entries) {
-    if (row.sha !== pin || row.license !== "MIT" || !row.changes.trim() ||
+    if (sources.has(row.target) && sources.get(row.target)!==row.source)
+      throw Error("W09 wrong upstream "+row.target);
+    if (!existsSync(join("frontend/rome",row.source)) || row.sha !== pin || row.license !== "MIT" || !row.changes.trim() ||
         !/^packages\/(ui|web|web-content|rome-node-ui)\/src\/(?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)+$/.test(row.source) ||
         !/^frontend\/(checks|assistant-web\/tests)\/[\w-]+\.test\.ts$/.test(row.tests) || !existsSync(row.tests) ||
         !pending.delete(row.target)) throw Error("W09 invalid or duplicate source for " + row.target);
@@ -74,7 +94,7 @@ export function scanSources(root = process.cwd()) {
 
 if (import.meta.main) {
   const entries: Entry[] = JSON.parse(readFileSync("frontend/provenance/rome-sources.json", "utf8"));
-  verify(entries, scanSources());
+  verifyInventory(entries, scanSources());
   const markdown = [
     "# Rome 迁入明细", "", "上游 " + pin, "",
     "| 来源 | 目标 | 改动 | 测试 | 许可 |", "|---|---|---|---|---|",

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { verify } from "./provenance";
+import { verify, verifyMapping, verifyInventory } from "./provenance";
 const row = {
   sha: "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b", source: "packages/ui/src/button.tsx",
   target: "frontend/design-system/src/components/button.tsx", changes: "local imports",
@@ -36,4 +36,25 @@ test("W09 discovers unregistered files even outside known feature folders", () =
   } finally {
     rmSync(root, {recursive:true, force:true});
   }
+});
+
+import mapping from "../../scripts/rome-files.json";
+import entries from "../provenance/rome-sources.json";
+
+test("R11 verify mapped source as well as presence",()=>{
+  const target="frontend/assistant-web/src/shell/SettingsDialog.tsx";
+  const registered=entries.find(e=>e.target===target)!;
+  expect(registered.source).toBe("packages/web/src/pages/SettingsDialog.tsx");
+  expect(()=>verify([{...registered,source:"packages/web/src/pages/SettingsTabPage.tsx"}],[target])).toThrow();
+  expect(()=>verify([{...row,source:"packages/ui/src/nonexistent.tsx"}],[row.target])).toThrow();
+});
+
+test("F03 deleting or substituting a required mapping is rejected",()=>{
+  const changed=structuredClone(mapping);
+  const key=Object.keys(changed.C1)[0] as keyof typeof changed.C1;
+  Reflect.deleteProperty(changed.C1,key);
+  expect(()=>verifyMapping(changed)).toThrow("F03");
+  changed.C1[key]="another.tsx";
+  expect(()=>verifyMapping(changed)).toThrow("F03");
+  expect(()=>verifyInventory([row],[row.target])).toThrow("unregistered mapping");
 });
