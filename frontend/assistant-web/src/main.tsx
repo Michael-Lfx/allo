@@ -3,12 +3,13 @@ import { LoginPage } from "./auth/LoginPage";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { InfoDialog, Moon, Sun } from "@flowy/design-system";
-import { isDesktopEnvironment } from "@flowy/desktop-bridge";
+import { desktop, isDesktopEnvironment, type Port } from "@flowy/desktop-bridge";
 import "@flowy/design-system/styles.css";
 import "./shell.css";
 
 import { useTranslation } from "react-i18next";
 import "./i18n";
+import { mount } from "./mount";
 
 function App() {
   const { theme, setTheme, resolved, setPreference } = useTheme();
@@ -40,4 +41,29 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<StrictMode><ThemeProvider><App /></ThemeProvider></StrictMode>);
+export function startEntry(
+  node: HTMLElement,
+  options: {
+    isDesktop?: boolean;
+    port?: Port;
+    mountDesktop?: (target: HTMLElement, port: Port) => () => void;
+    mountLocked?: (target: HTMLElement) => () => void;
+  } = {},
+) {
+  const {
+    isDesktop = isDesktopEnvironment(),
+    port = desktop,
+    mountDesktop = (target, ipc) => mount(target, ipc),
+    mountLocked = (target) => {
+      const root = createRoot(target);
+      root.render(<StrictMode><ThemeProvider><App /></ThemeProvider></StrictMode>);
+      return () => root.unmount();
+    },
+  } = options;
+  return isDesktop ? mountDesktop(node, port) : mountLocked(node);
+}
+
+const rootElement = typeof document !== "undefined" ? document.getElementById("root") : null;
+if (rootElement) {
+  startEntry(rootElement);
+}

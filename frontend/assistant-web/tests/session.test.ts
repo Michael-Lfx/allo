@@ -628,3 +628,62 @@ test("W5 loaded message search never opens chats or retains results across sign-
   expect(loadedMessages(app,viewed)).toEqual([]);
   app.stop();
 });
+test("L1 invalid email rejection reports invalidEmail and stays on email step",async()=>{
+  const {app,replies,calls}=harness();
+  replies.pa_session_get=()=>guest;
+  replies.pa_login_begin=()=>({...stale,code:"INVALID_INPUT",action:"edit"});
+  await app.start();
+  await app.begin("not-an-email");
+  expect(app.view.error).toBe("invalidEmail");
+  expect(app.view.challengeId).toBeUndefined();
+  expect(app.view.session?.state).toBe("signedOut");
+  expect(calls).toEqual(["pa-changed","pa_session_get","pa_login_begin"]);
+  app.stop();
+});
+
+test("desktop entry wires mount with desktop bridge while browser stays locked",async()=>{
+  const mod=await import("../src/main");
+  const startEntry=(mod as Record<string,unknown>).startEntry as (
+    node:HTMLElement,
+    options?:{
+      isDesktop?:boolean;
+      port?:Port;
+      mountDesktop?:(target:HTMLElement,port:Port)=>()=>void;
+      mountLocked?:(target:HTMLElement)=>()=>void;
+    },
+  )=>()=>void;
+  expect(typeof startEntry).toBe("function");
+  const fakeNode={} as HTMLElement;
+  const {port}=harness();
+  const mounted:string[]=[];
+  const stopDesktop=startEntry(fakeNode,{
+    isDesktop:true,
+    port,
+    mountDesktop:(target,ipc)=>{
+      expect(target).toBe(fakeNode);
+      expect(ipc).toBe(port);
+      mounted.push("desktop");
+      return ()=>mounted.push("desktop-stop");
+    },
+    mountLocked:()=>{
+      mounted.push("locked");
+      return ()=>mounted.push("locked-stop");
+    },
+  });
+  stopDesktop();
+  const stopWeb=startEntry(fakeNode,{
+    isDesktop:false,
+    port,
+    mountDesktop:()=>{
+      mounted.push("desktop");
+      return ()=>mounted.push("desktop-stop");
+    },
+    mountLocked:(target)=>{
+      expect(target).toBe(fakeNode);
+      mounted.push("locked");
+      return ()=>mounted.push("locked-stop");
+    },
+  });
+  stopWeb();
+  expect(mounted).toEqual(["desktop","desktop-stop","locked","locked-stop"]);
+});

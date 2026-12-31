@@ -34,7 +34,7 @@ export function LoginPage({ app }: { app?: SessionController }) {
         }}
       >
         <FieldGroup>
-          <Field data-invalid={error === "invalid" || undefined}>
+          <Field data-invalid={error === "invalid" || error === "invalidEmail" || undefined}>
             {challengeId ? (
               <>
                 <FieldLabel htmlFor="otp">{t("login.code")}</FieldLabel>
@@ -85,7 +85,13 @@ export function LoginPage({ app }: { app?: SessionController }) {
           </Field>
           {error && (
             <AuthError>
-              {t(error === "invalid" ? "login.invalid" : "login.errorFallback")}
+              {t(
+                error === "invalid"
+                  ? "login.invalid"
+                  : error === "invalidEmail"
+                    ? "login.invalidEmail"
+                    : "login.errorFallback",
+              )}
             </AuthError>
           )}
           <Button
