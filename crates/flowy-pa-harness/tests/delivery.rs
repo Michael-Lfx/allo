@@ -32,6 +32,9 @@ mod edit_recovery;
 #[path = "delivery/event_batch.rs"]
 mod event_batch;
 
+#[path = "delivery/staged_summary.rs"]
+mod staged_summary;
+
 const OWNER: &str = "local-test";
 const RESEARCH: &str = "帮我调研 SQLite FTS5 全文检索的使用方式、优缺点和适用场景，整理成一份 Markdown 文档，附官方资料链接，完成后发给我。";
 const MD: &str = "# SQLite FTS5\n\n用 CREATE VIRTUAL TABLE notes USING fts5(body); 创建全文索引，写入笔记后用 MATCH 检索。适合本地笔记的关键词和短语搜索。优点是无需额外服务，代价是索引占用空间且更新需要维护。\n\n[官方资料](https://www.sqlite.org/fts5.html)";

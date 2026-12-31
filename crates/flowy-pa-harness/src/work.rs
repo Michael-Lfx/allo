@@ -4,6 +4,7 @@ use super::{
     concierge::{param, schema},
     live, pi,
 };
+use regex::Regex;
 use rpi_agent::AgentTool;
 use serde_json::{Value, json};
 mod draft;
@@ -13,7 +14,7 @@ mod turn;
 use crate::chat::turn::Landing;
 use draft::FirstDraft;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, LazyLock, Mutex, Weak,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio_util::sync::CancellationToken;
@@ -21,6 +22,59 @@ use turn::WorkTurn;
 
 const MILESTONES: [&str; 2] = ["plan_set", "phase_done"];
 const MILESTONE_MAX_CHARS: usize = 300;
+const DSML_MARK: &str = r"[|｜]{1,2}DSML[|｜]{1,2}[ \t]*";
+const DSML_ATTRS: &str = concat!(
+    r#"(?:\s+[^<>\s"'=/]+(?:\s*=\s*(?:"[^<>"]*"|'[^<>']*'|[^<>\s"'/]+))?)*"#,
+    r#"\s+name\s*=\s*(?:"[^<>"]*\S[^<>"]*"|'[^<>']*\S[^<>']*')"#,
+    r#"(?:\s+[^<>\s"'=/]+(?:\s*=\s*(?:"[^<>"]*"|'[^<>']*'|[^<>\s"'/]+))?)*\s*"#,
+);
+
+static DSML_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+    let (m, a) = (DSML_MARK, DSML_ATTRS);
+    let pattern = format!(
+        r"(?s)\A(?:<{m}function_calls[ \t]*>.*?</{m}function_calls[ \t]*>|<{m}calls[ \t]*>.*?</{m}calls[ \t]*>|<{m}tool_calls[ \t]*>.*?</{m}tool_calls[ \t]*>|<{m}invoke{a}(?:/\s*>|>.*?</{m}invoke[ \t]*>))"
+    );
+    Regex::new(&pattern).expect("valid DSML block regex")
+});
+
+static DSML_INVOKE: LazyLock<Regex> = LazyLock::new(|| {
+    let (m, a) = (DSML_MARK, DSML_ATTRS);
+    let pattern = format!(
+        r"(?s)<(?:{m})?invoke{a}(?:/\s*>|>.*?(?:</(?:{m})?invoke[ \t]*>|<(?:{m})?parameter{a}(?:/\s*)?>))"
+    );
+    Regex::new(&pattern).expect("valid DSML invoke regex")
+});
+
+// Conservatively identify a whole-message forged DSML tool-call envelope emitted
+// during the dedicated toolless staged-summary turn. Never parse, execute, or
+// forward its contents, and never reject normal prose or prose with code examples.
+fn is_forged_dsml_tool_markup(text: &str) -> bool {
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some(block) = DSML_BLOCK.find(rest) else {
+            return false;
+        };
+        if !DSML_INVOKE.is_match(block.as_str()) {
+            return false;
+        }
+        rest = rest[block.end()..].trim_start();
+    }
+    true
+}
+
+fn invalid_staged_summary_report(staged: &[Asset]) -> String {
+    let files = staged
+        .iter()
+        .map(|asset| asset.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "No valid verification summary was produced for the staged file ({files}). The toolless post-staging summary turn emitted only unexecuted pseudo tool-call markup, which was ignored: no tool ran after staging and the staged file was not modified. Verification against all request requirements is missing; the original task still needs to inspect the staged draft, fix any missing items or defects before staging, and provide a plain natural-language verification summary."
+    )
+}
 
 fn draft_for_edit<'a>(
     task: &'a Task,
@@ -419,7 +473,16 @@ async fn run(
                     result.revision = current.revision;
                     result.turn = Some(turn.id.clone());
                 }
-                current.report = Some(reply.text);
+                let report = if current.chat_reply.is_none()
+                    && !current.staged.is_empty()
+                    && reply.staged_summary
+                    && is_forged_dsml_tool_markup(&reply.text)
+                {
+                    invalid_staged_summary_report(&current.staged)
+                } else {
+                    reply.text
+                };
+                current.report = Some(report);
                 current.status = "pending_report".into();
                 db.save(&current)?;
                 host.incoming
@@ -841,9 +904,9 @@ pub(super) fn replace_within_typed(
 
 fn receipt(name: &str, editable: bool) -> Value {
     let next = if editable {
-        "Check your draft against the source and the data in your own examples, including claimed results and exceptions. If inconsistent, correct the actual errors with edit against the latest text. Never repeat a change. Then use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
+        "Check every requirement from all inputs item by item against your draft, as well as the source and the data in your own examples, including claimed results and exceptions. If anything is missing or inconsistent, correct the actual errors with edit against the latest text before staging. Never repeat a change. Then use execute_action with action_name core:show_file and json_args.path set to this path (staging clears all tools for this revision). Do not write it again."
     } else {
-        "The document exists. Use execute_action with action_name core:show_file and json_args.path set to this path. Do not write it again."
+        "The document exists. Verify every requirement from all inputs against it before staging, then use execute_action with action_name core:show_file and json_args.path set to this path (staging clears all tools; afterwards list any remaining omission or defect in plain natural language only, never pseudo tool markup). Do not write it again."
     };
     json!({"path":name, "next":next})
 }
@@ -2032,5 +2095,113 @@ mod tests {
             );
         }
         drop(h);
+    }
+
+    #[test]
+    fn forged_dsml_detector_matches_whole_envelope_and_preserves_normal_and_example_text()
+     {
+        let forged_cases = [
+            concat!(
+                "<｜｜DSML｜｜ calls>\n",
+                "<｜｜DSML｜｜ invoke name=\"edit\">\n",
+                "<｜｜DSML｜｜ parameter name=\"edits\" string=\"false\">",
+                "[{\"old_string\":\"| A | B |\",\"new_string\":\"| A | B | C |\"}]",
+                "</｜｜DSML｜｜ parameter>\n",
+                "</｜｜DSML｜｜ invoke>\n",
+                "</｜｜DSML｜｜ calls>"
+            ),
+            concat!(
+                "  <｜DSML｜function_calls>\n",
+                "<｜DSML｜invoke name=\"edit\">\n",
+                "<｜DSML｜parameter name=\"edits\" string=\"false\">",
+                "[{\"old_string\":\"<tr><td>1</td></tr>\",\"new_string\":\"<tr><td>2</td></tr>\"}]",
+                "</｜DSML｜parameter>\n",
+                "</｜DSML｜invoke>\n",
+                "</｜DSML｜function_calls>\n"
+            ),
+            concat!(
+                "<|DSML|function_calls>",
+                "<|DSML|invoke name='write'>",
+                "<|DSML|parameter name='name' string='true'>out.md</|DSML|parameter>",
+                "</|DSML|invoke>",
+                "</|DSML|function_calls>"
+            ),
+            concat!(
+                "<｜｜DSML｜｜ calls>\n",
+                "<invoke name=\"edit\">\n",
+                "<parameter name=\"edits\">[{\"old_string\":\"x\",\"new_string\":\"y\"}]</parameter>\n",
+                "</invoke>\n",
+                "</｜｜DSML｜｜ calls>"
+            ),
+            concat!(
+                "<｜DSML｜invoke name=\"edit\">",
+                "<｜DSML｜parameter name=\"edits\">[]</｜DSML｜parameter>",
+                "</｜DSML｜invoke>"
+            ),
+            concat!(
+                "<｜DSML｜calls><｜DSML｜invoke name=\"a\"></｜DSML｜invoke></｜DSML｜calls>\n",
+                "<｜DSML｜calls><｜DSML｜invoke name=\"b\"/></｜DSML｜calls>"
+            ),
+            "<｜DSML｜invoke name=\"edit\" />",
+        ];
+        for forged in forged_cases {
+            assert!(
+                is_forged_dsml_tool_markup(forged),
+                "expected forged DSML match for:\n{forged}"
+            );
+        }
+
+        let allowed_cases = [
+            "",
+            "   \n\t ",
+            "已暂存 table.md，核对后发现缺少“负责人”列，因暂存后无工具未修改，需原任务补齐。",
+            concat!(
+                "已暂存 guide.md，文档包含示例：\n```xml\n",
+                "<｜DSML｜calls>\n",
+                "<｜DSML｜invoke name=\"edit\">\n",
+                "<｜DSML｜parameter name=\"edits\">[]</｜DSML｜parameter>\n",
+                "</｜DSML｜invoke>\n",
+                "</｜DSML｜calls>\n",
+                "```\n全部四项要求均已核对完成。"
+            ),
+            "已暂存 doc.md，对比了 DSML 与 `<invoke name=\"edit\"><parameter name=\"edits\">[]</parameter></invoke>` 写法，核对无误。",
+            "<calls><invoke name=\"edit\"><parameter name=\"edits\">[]</parameter></invoke></calls>",
+            concat!(
+                "<｜DSML｜calls><｜DSML｜invoke name=\"a\"></｜DSML｜invoke></｜DSML｜calls>\n",
+                "以上为示例片段，其余内容已核对完成。\n",
+                "<｜DSML｜calls><｜DSML｜invoke name=\"b\"></｜DSML｜invoke></｜DSML｜calls>"
+            ),
+            "<｜DSML｜calls>只是示例说明，没有工具调用</｜DSML｜calls>",
+            "<｜DSML｜calls><｜DSML｜invoke name=\"\"></｜DSML｜invoke></｜DSML｜calls>",
+            "<｜DSML｜calls><｜DSML｜invoke name=\"a\"></｜DSML｜invoke></｜DSML｜function_calls>",
+            "<｜DSML｜calls><｜DSML｜invoke filename=\"edit\"></｜DSML｜invoke></｜DSML｜calls>",
+            concat!(
+                "<｜DSML｜calls><｜DSML｜calls><｜DSML｜invoke name=\"a\"/></｜DSML｜calls>\n",
+                "解释文字\n",
+                "</｜DSML｜calls>"
+            ),
+        ];
+        for allowed in allowed_cases {
+            assert!(
+                !is_forged_dsml_tool_markup(allowed),
+                "false positive on:\n{allowed}"
+            );
+        }
+
+        let staged = [Asset {
+            id: crate::id(),
+            task: crate::id(),
+            revision: 1,
+            name: "table.md".into(),
+            sha256: "abc".into(),
+        }];
+        let notice = invalid_staged_summary_report(&staged);
+        assert!(notice.contains("table.md"));
+        assert!(notice.contains("No valid verification summary"));
+        assert!(notice.contains("not modified"));
+        assert!(notice.contains("original task"));
+        assert!(!notice.contains("DSML"));
+        assert!(!notice.contains("<invoke"));
+        assert!(!notice.contains("<parameter"));
     }
 }

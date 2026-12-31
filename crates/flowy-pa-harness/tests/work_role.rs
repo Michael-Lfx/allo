@@ -425,6 +425,22 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
     assert!(doc0.system.contains("Requested depth: quick"));
     assert!(chat0.system.contains("Requested depth: deep"));
     assert!(doc0.system.contains("core:show_file"));
+    assert!(
+        doc0.system
+            .contains("item by item against the finished draft")
+            && doc0
+                .system
+                .contains("Fix any missing item or defect before staging")
+            && doc0.system.contains("XML/DSML tool markup")
+    );
+    assert!(!chat0.system.contains("XML/DSML"));
+    let doc_sealed = turns
+        .iter()
+        .find(|t| t.session == format!("work/{doc_id}/1") && t.tools.is_empty())
+        .expect("sealed staged summary turn");
+    assert!(doc_sealed.system.contains("No tools are available"));
+    assert!(doc_sealed.system.contains("plain natural language"));
+    assert!(doc_sealed.system.contains("XML/DSML"));
     assert!(chat0.user_text.contains(CHAT_GOAL));
     assert!(doc0.user_text.contains(DOC_GOAL));
 
@@ -777,6 +793,8 @@ async fn selected_model_web_capabilities_and_protected_action_shape_prompt() {
         assert_eq!(sys.len(), 3, "write, show, sealed summary calls");
         assert_common_and_suffix(&sys[0], DOC_DELIVERY_HEAD);
         assert!(sys[2].contains("No tools are available"));
+        assert!(sys[2].contains("You cannot edit, rewrite, or re-stage"));
+        assert!(sys[2].contains("XML/DSML"));
     }
 
     // Search-only web and protected action shape guidance from real tools.
