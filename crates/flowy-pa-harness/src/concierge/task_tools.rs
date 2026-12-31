@@ -6,9 +6,11 @@ use crate::{
     Inner, Outcome, Task,
     chat::{
         Store, dialogue,
-        task_meta::{self, ListBucket, PutOff},
+        schedule::TaskPatch,
+        task_meta::{self, ListBucket},
     },
 };
+use jiff::{Timestamp, tz::TimeZone};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -103,11 +105,12 @@ pub(super) fn update_schema() -> Value {
 
 /// Build one Main-visible task record. Includes Main-private `note` (never
 /// present in public `Snapshot` or Work/Report prompts) and suppresses any
-/// unreviewed `pending_report` output.
+/// unreviewed `pending_report` output. `brief` is gated by `with_brief`.
 pub(super) fn main_row(
     task: &Task,
     delivered_preview: Option<String>,
-) -> Value {
+    with_brief: bool,
+) -> Outcome<Value> {
     let mut row = summary(task);
     row["state"] = json!(task_meta::list_bucket(task).as_str());
     row["archived"] = json!(task.archived);
@@ -137,7 +140,10 @@ pub(super) fn main_row(
     if let Some(ended_at) = &task.ended_at {
         row["ended_at"] = json!(ended_at);
     }
-    row
+    if let Some(schedule) = task.schedule_view(Timestamp::now(), with_brief)? {
+        row["schedule"] = schedule;
+    }
+    Ok(row)
 }
 
 fn optional_bool(obj: &Map<String, Value>, key: &str) -> Outcome<bool> {
@@ -235,11 +241,11 @@ pub(super) fn list(db: &Store, args: &Value) -> Outcome<String> {
     for (_, _, task) in &matched {
         if preview_ids.contains(&task.id) {
             let preview = db.delivered_preview(task)?;
-            rows.push(main_row(task, preview));
+            rows.push(main_row(task, preview, false)?);
         } else {
             // Listed without a preview; never bypass via summary.report or
             // expose unreviewed drafts, and skip preview body scans.
-            let mut row = main_row(task, None);
+            let mut row = main_row(task, None, false)?;
             row["report"] = Value::Null;
             rows.push(row);
         }
@@ -296,7 +302,7 @@ pub(super) fn read(host: &Arc<Inner>, args: &Value) -> Outcome<String> {
     let messages = db.read_dialogue(&t, last, from)?;
     drop(db);
 
-    let mut result = main_row(&t, preview);
+    let mut result = main_row(&t, preview, true)?;
     if let Some(wait) = t.forwardable_wait() {
         result["waiting"]["cardId"] = json!(wait.wait_id);
     }
@@ -367,77 +373,145 @@ pub(super) fn update(db: &mut Store, args: &Value) -> Outcome<String> {
         return Err("cannot set putOff and archived=true together".into());
     }
 
-    let mut t = db.task(key)?;
-    if !db.is_main_owned(&t)? {
-        return Err("unknown task".into());
-    }
-    let wait_id = if put_off_flag {
-        if t.archived || t.status != "waiting" {
-            return Err(
-                "putOff requires the task to be waiting for the user's answer"
-                    .into(),
-            );
-        }
-        Some(
-            t.waiting
-                .as_ref()
-                .map(|w| w.wait_id.clone())
-                .ok_or("putOff requires an active wait on this task")?,
-        )
-    } else {
-        None
+    let patch = TaskPatch {
+        name: new_name,
+        note: new_note,
+        archived: new_archived,
+        put_off: if put_off_flag {
+            Some(put_off_until)
+        } else {
+            None
+        },
+        ..TaskPatch::default()
     };
-
-    // All validation passed. Apply only the requested fields atomically.
-    let mut dirty = false;
-    let mut cancel_active = false;
-    if let Some(name) = new_name {
-        if t.initial_title.is_none() && name != t.title {
-            t.initial_title = Some(t.title.clone());
-        }
-        t.title = name;
-        t.title_version = t.title_version.saturating_add(1);
-        dirty = true;
-    }
-    if let Some(note) = new_note {
-        t.private_note = note;
-        t.note_version = t.note_version.saturating_add(1);
-        dirty = true;
-    }
-    if let Some(flag) = new_archived {
-        if flag {
-            if !task_meta::is_ended_status(&t.status) && t.status != "unknown" {
-                t.stop(false);
-            } else if t.status == "unknown" {
-                t.waiting = None;
-                t.put_off = None;
-            }
-            t.archived = true;
-            t.archived_version = t.archived_version.saturating_add(1);
-            cancel_active = true;
-            dirty = true;
-        } else if t.archived {
-            t.archived = false;
-            t.archived_version = t.archived_version.saturating_add(1);
-            dirty = true;
-        }
-    }
-    if let Some(wait_id) = wait_id {
-        t.put_off = Some(PutOff {
-            wait_id,
-            until: put_off_until,
-        });
-        t.put_off_version = t.put_off_version.saturating_add(1);
-        dirty = true;
-    }
-
-    if dirty {
-        db.save(&t)?;
-        t = db.task(key)?;
-    }
-    if cancel_active && let Some(cancel) = db.active.get(key) {
-        cancel.cancel();
-    }
+    let local_tz = TimeZone::try_system().unwrap_or_else(|_| TimeZone::UTC);
+    let t = db.apply_task_patch(key, patch, Timestamp::now(), &local_tz)?;
     let preview = db.delivered_preview(&t)?;
-    Ok(main_row(&t, preview).to_string())
+    Ok(main_row(&t, preview, false)?.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::schedule::{ScheduleChange, ScheduleInput};
+    const SECRET: &str = "私密周期指令-NEVER-LEAK-A4C1";
+
+    fn ts(raw: &str) -> Timestamp {
+        raw.parse().unwrap()
+    }
+
+    fn done_task(store: &Store, title: &str) -> Task {
+        let mut t = Task::first(&crate::id(), title, "委托");
+        t.status = "done".into();
+        t.received = 1;
+        store.save(&t).unwrap();
+        store.task(&t.id).unwrap()
+    }
+
+    fn sched(store: &mut Store, id: &str, v: Value) -> Task {
+        let s = ScheduleChange::Set(ScheduleInput::parse(&v).unwrap());
+        let p = TaskPatch {
+            schedule: Some(s),
+            ..Default::default()
+        };
+        let now = ts("2026-04-06T08:00:00Z");
+        store.apply_task_patch(id, p, now, &TimeZone::UTC).unwrap()
+    }
+
+    #[test]
+    fn schedule_view_reads_store_and_never_leaks_brief_in_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let base = done_task(&store, "日报");
+        let id = base.id.as_str();
+        let plain = done_task(&store, "普通");
+        let input = json!({"at": "9:00", "tzid": "UTC", "days": ["wed", "mon"],
+            "brief": SECRET, "report": "when_it_matters"});
+        let t = sched(&mut store, id, input);
+        let now = ts("2026-04-06T08:00:00Z");
+        let v = t.schedule_view(now, false).unwrap().unwrap();
+        let want = json!({"at": "09:00", "tzid": "UTC", "days": ["mon", "wed"],
+            "report": "when_it_matters", "nextRunAt": "2026-04-06T09:00:00.000Z"});
+        assert_eq!(v, want);
+        let sr = main_row(&t, None, true).unwrap();
+        assert_eq!(sr["schedule"]["brief"], SECRET);
+
+        // Projection reads current persisted Store state, not a stale handle.
+        sched(&mut store, id, json!({"at": "10:30"}));
+        let app0 = done_task(&store, "应用任务");
+        let mut app = sched(&mut store, &app0.id, json!({"at": "08:00"}));
+        app.source = "app/x".into();
+        store.save(&app).unwrap();
+        let listed = list(&store, &json!({"includeEnded": true})).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&listed).unwrap();
+        let row = rows.iter().find(|r| r["id"] == json!(t.id)).unwrap();
+        assert_eq!(row["schedule"]["at"], "10:30");
+        assert!(row["schedule"].get("brief").is_none());
+        let plain_row =
+            rows.iter().find(|r| r["id"] == json!(plain.id)).unwrap();
+        assert!(plain_row.get("schedule").is_none());
+        assert!(!listed.contains(SECRET) && !listed.contains(&app.id));
+        let snap = serde_json::to_string(&store.snapshot().unwrap()).unwrap();
+        assert!(!snap.contains(SECRET));
+        let bad = json!({"chatId": app.id, "name": "越权改名"});
+        assert!(update(&mut store, &bad).is_err());
+        assert_eq!(store.task(&app.id).unwrap().title, "应用任务");
+    }
+
+    #[test]
+    fn update_patch_atomic_wait_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let base = done_task(&store, "原任务名");
+        let input = json!({"at": "09:00", "tzid": "UTC", "brief": SECRET});
+        let t = sched(&mut store, &base.id, input);
+        let before = store.task(&t.id).unwrap();
+        let bad_cases = [
+            json!({"chatId": t.id, "name": "坏名", "note": "坏注", "putOff": true}),
+            json!({"chatId": t.id, "name": "坏名", "schedule": null}),
+            json!({"chatId": t.id, "schedule": {"at": "10:00"}}),
+            json!({"chatId": t.id, "putOff": false}),
+            json!({"chatId": t.id, "putOffUntil": "2099-01-01T00:00:00Z"}),
+        ];
+        for bad in &bad_cases {
+            assert!(update(&mut store, bad).is_err());
+        }
+        let after = store.task(&t.id).unwrap();
+        assert_eq!(after.title, "原任务名");
+        assert!(after.private_note.is_none());
+        assert_eq!(after.title_version, before.title_version);
+        assert_eq!(after.note_version, before.note_version);
+        assert_eq!(after.schedule_version(), before.schedule_version());
+
+        let mut w = done_task(&store, "待答");
+        let wait_id = crate::id();
+        w.status = "waiting".into();
+        w.waiting = Some(crate::Waiting {
+            wait_id: wait_id.clone(),
+            kind: "information".into(),
+            prompt: "确认?".into(),
+        });
+        store.save(&w).unwrap();
+        let args = json!({"chatId": w.id, "name": "已改名", "note": "私注",
+            "putOff": true, "putOffUntil": "2099-12-31T18:00:00+08:00"});
+        let out = update(&mut store, &args).unwrap();
+        let row: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(row["title"], "已改名");
+        assert_eq!(row["note"], "私注");
+        assert_eq!(row["putOff"], true);
+        assert_eq!(row["putOffWaitId"], json!(wait_id));
+        assert!(row.get("messages").is_none() && row.get("schedule").is_none());
+        let saved_w = store.task(&w.id).unwrap();
+        assert_eq!(saved_w.put_off.unwrap().wait_id, wait_id);
+
+        let token = tokio_util::sync::CancellationToken::new();
+        store.active.insert(t.id.clone(), token.clone());
+        let arch = json!({"chatId": t.id, "archived": true});
+        assert!(update(&mut store, &arch).is_ok());
+        assert!(token.is_cancelled());
+        update(&mut store, &json!({"chatId": t.id, "archived": false}))
+            .unwrap();
+        let unarchived = store.task(&t.id).unwrap();
+        assert!(!unarchived.archived && unarchived.schedule().is_none());
+    }
 }

@@ -9,6 +9,7 @@ mod grants;
 mod intake;
 mod locations;
 mod pi;
+mod schedules;
 mod work;
 
 pub use actions::application::{
@@ -33,6 +34,10 @@ pub use intake::{
 };
 pub use locations::{FileEvidence, NamedFile, TaskFileReader};
 pub use pi::MAX_REQUESTS;
+pub use schedules::{
+    DueTask, ScheduleAuthScope, ScheduleAuthorizer, ScheduleGrant,
+    ScheduleRejection, ScheduledDispatch, TaskScheduleSpec,
+};
 
 use rpi_agent::StreamFn;
 use rpi_ai::Model;
@@ -69,6 +74,7 @@ struct Inner {
     task_files: std::sync::OnceLock<TaskFileReader>,
     applications: std::sync::OnceLock<ApplicationResolver>,
     reminders: std::sync::OnceLock<ReminderResolver>,
+    schedules: std::sync::OnceLock<ScheduleAuthorizer>,
     resolve_work: std::sync::OnceLock<WorkResolver>,
     #[cfg(feature = "capture-acceptance")]
     capture: Mutex<Option<DispatchTap>>,
@@ -181,6 +187,7 @@ impl Harness {
             task_files: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
             reminders: std::sync::OnceLock::new(),
+            schedules: std::sync::OnceLock::new(),
             resolve_work: std::sync::OnceLock::new(),
             #[cfg(feature = "capture-acceptance")]
             capture: Mutex::new(None),

@@ -507,3 +507,827 @@ async fn saved_alert_records_system_acceptance_separately_from_delivery() {
         assert_eq!(note.text, "回复今天的确认邮件");
     }
 }
+
+fn utc_zone() -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::get("UTC").unwrap()
+}
+
+fn fixed_ts(raw: &str) -> Timestamp {
+    raw.parse().unwrap()
+}
+
+fn daily_spec(at: &str, brief: &str) -> flowy_pa_harness::TaskScheduleSpec {
+    flowy_pa_harness::TaskScheduleSpec {
+        at: at.into(),
+        tzid: Some("UTC".into()),
+        days: None,
+        brief: Some(brief.into()),
+        report: Some("when_it_matters".into()),
+    }
+}
+
+fn assert_no_account_request(account: &TcpListener) {
+    account.set_nonblocking(true).unwrap();
+    let err = account.accept().unwrap_err();
+    account.set_nonblocking(false).unwrap();
+    assert_eq!(
+        err.kind(),
+        std::io::ErrorKind::WouldBlock,
+        "unexpected account/catalog network call"
+    );
+}
+
+async fn wait_task_state(
+    h: &Harness,
+    task_id: &str,
+    status: &str,
+    min_revision: u64,
+) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = h
+                .snapshot()
+                .unwrap()
+                .tasks
+                .into_iter()
+                .find(|t| t.id == task_id)
+                && t.status == status
+                && t.revision >= min_revision
+                && (status != "done" || t.received == t.revision)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("task {task_id} did not reach {status} rev>={min_revision}")
+    });
+}
+
+async fn wait_due_ready(h: &Harness, at: Timestamp, tz: &jiff::tz::TimeZone) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !h.due_authorized_tasks(at, tz).unwrap().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("task did not become ready for next scheduled run");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recurring_task_requires_explicit_grant_and_runs_once_per_local_day() {
+    use crate::workspace::{
+        calendar::tick_recurring_tasks,
+        plans::reminders::authorize_task_schedule,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("recurring");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let (model, stream) = crate::fixture::sample();
+    let h = Harness::open(&path, OWNER, model, stream).unwrap();
+    let work_calls = Arc::new(AtomicUsize::new(0));
+    let calls = work_calls.clone();
+    h.register_work_resolver(Arc::new(move |_, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::fixture::sample())
+    }))
+    .unwrap();
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
+        .unwrap_or_else(|_| panic!("failed to bind"));
+    let h = &running.harness;
+    let utc = utc_zone();
+
+    // Create one completed Main-owned task.
+    h.submit("SQLite").unwrap();
+    let tid =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(t) =
+                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
+                        t.status == "done" && t.received == t.revision
+                    })
+                {
+                    break t.id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(work_calls.load(Ordering::SeqCst), 1);
+    let initial_user_msgs = h
+        .snapshot()
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|m| m.origin == "user")
+        .count();
+    assert_eq!(initial_user_msgs, 1);
+
+    // Morning brief is enabled by default, yet MUST NOT authorize recurring tasks.
+    assert!(crate::due::enabled(h).unwrap());
+    let v1 = h
+        .set_task_schedule(
+            &tid,
+            Some(&daily_spec("09:00", "绝密周期巡检指令")),
+            false,
+            fixed_ts("2100-04-06T08:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    assert_eq!(v1, 1);
+
+    // Unauthorized task: zero catalog fetch, zero dispatch.
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        tick_recurring_tasks(
+            &gate,
+            &active,
+            fixed_ts("2100-04-06T09:00:00Z"),
+            &utc_run,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(count, 0);
+    assert_no_account_request(&account);
+    assert_eq!(work_calls.load(Ordering::SeqCst), 1);
+
+    // Explicitly authorize this task + version; disabling morning brief must NOT block it.
+    let grant = authorize_task_schedule(&pa.gate, &running, &tid, v1)
+        .unwrap_or_else(|_| panic!("failed to authorize recurring schedule"));
+    assert!(!format!("{grant:?}").contains("test-auth-key"));
+    assert!(!format!("{grant:?}").contains("local-workspace"));
+    crate::due::set_enabled(h, false).unwrap();
+
+    // Not yet due: zero catalog fetch, zero dispatch.
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    let before = tokio::task::spawn_blocking(move || {
+        tick_recurring_tasks(
+            &gate,
+            &active,
+            fixed_ts("2100-04-06T08:59:59Z"),
+            &utc_run,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(before, 0);
+    assert_no_account_request(&account);
+
+    // Due on Day 1: single fresh catalog check, single wake on SAME original task.
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    let day1 = tokio::task::spawn_blocking(move || {
+        tick_recurring_tasks(
+            &gate,
+            &active,
+            fixed_ts("2100-04-06T09:00:00Z"),
+            &utc_run,
+        )
+    });
+    super::catalog::catalog_reply(
+        account_request(&account).await.unwrap(),
+        Some(1),
+    );
+    assert_eq!(day1.await.unwrap().unwrap(), 1);
+    wait_task_state(h, &tid, "done", 2).await;
+    assert_eq!(work_calls.load(Ordering::SeqCst), 2);
+    let snap = h.snapshot().unwrap();
+    assert_eq!(snap.tasks.len(), 1);
+    assert_eq!(snap.tasks[0].requests.len(), 1);
+    assert_eq!(
+        snap.messages.iter().filter(|m| m.origin == "user").count(),
+        initial_user_msgs
+    );
+    assert!(
+        !serde_json::to_string(&snap)
+            .unwrap()
+            .contains("绝密周期巡检指令")
+    );
+
+    // Same local day later: zero catalog fetch, zero second run.
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-06T12:00:00Z"),
+                &utc_run,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap(),
+        0
+    );
+    assert_no_account_request(&account);
+
+    // Offline gap (04-07..04-09): before 04-10 09:00 must NOT replay missed days.
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-10T08:30:00Z"),
+                &utc_run,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap(),
+        0
+    );
+    assert_no_account_request(&account);
+
+    // Due on 04-10 under the same policy version: runs once for 04-10.
+    wait_due_ready(h, fixed_ts("2100-04-10T10:30:00Z"), &utc).await;
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    let day_gap = tokio::task::spawn_blocking(move || {
+        tick_recurring_tasks(
+            &gate,
+            &active,
+            fixed_ts("2100-04-10T10:30:00Z"),
+            &utc_run,
+        )
+    });
+    super::catalog::catalog_reply(
+        account_request(&account).await.unwrap(),
+        Some(1),
+    );
+    assert_eq!(day_gap.await.unwrap().unwrap(), 1);
+    wait_task_state(h, &tid, "done", 3).await;
+    assert_eq!(work_calls.load(Ordering::SeqCst), 3);
+
+    // Editing the schedule bumps policy_version and invalidates the old v1 grant.
+    let v_new = h
+        .set_task_schedule(
+            &tid,
+            Some(&daily_spec("09:00", "修改后的周期指令")),
+            false,
+            fixed_ts("2100-04-10T12:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    assert!(v_new > v1);
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-11T09:00:00Z"),
+                &utc_run,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap(),
+        0
+    );
+    assert_no_account_request(&account);
+    assert_eq!(work_calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recurring_task_distinguishes_schedule_wait_from_manual_pause_and_blocks_inactive_states()
+ {
+    use crate::workspace::{
+        calendar::tick_recurring_tasks,
+        plans::reminders::authorize_task_schedule,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("states");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let (model, stream) = crate::fixture::controlled(Some(hold.clone()), None);
+    let h = Harness::open(&path, OWNER, model, stream).unwrap();
+    let work_calls = Arc::new(AtomicUsize::new(0));
+    let calls = work_calls.clone();
+    let hold_work = hold.clone();
+    h.register_work_resolver(Arc::new(move |_, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::fixture::controlled(Some(hold_work.clone()), None))
+    }))
+    .unwrap();
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
+        .unwrap_or_else(|_| panic!("failed to bind"));
+    let h = &running.harness;
+    let utc = utc_zone();
+
+    // 1. Waiting-for-schedule task keeps IPC state "paused" and wakes when due + authorized.
+    h.submit("SQLite").unwrap();
+    let wait_tid =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(t) =
+                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
+                        t.status == "done" && t.received == t.revision
+                    })
+                {
+                    break t.id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    let wait_ver = h
+        .set_task_schedule(
+            &wait_tid,
+            Some(&daily_spec("09:00", "等待计划首轮")),
+            true,
+            fixed_ts("2100-04-06T08:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    let ipc_view = data(
+        pa.pa_snapshot_get(request(&epoch, json!({})))
+            .await
+            .unwrap(),
+    );
+    let wait_row = ipc_view["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["taskId"] == wait_tid)
+        .unwrap();
+    assert_eq!(wait_row["state"], "paused");
+    authorize_task_schedule(&pa.gate, &running, &wait_tid, wait_ver)
+        .unwrap_or_else(|_| panic!("authorize wait_tid failed"));
+
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    let wake = tokio::task::spawn_blocking(move || {
+        tick_recurring_tasks(
+            &gate,
+            &active,
+            fixed_ts("2100-04-06T09:00:00Z"),
+            &utc_run,
+        )
+    });
+    super::catalog::catalog_reply(
+        account_request(&account).await.unwrap(),
+        Some(1),
+    );
+    assert_eq!(wake.await.unwrap().unwrap(), 1);
+    wait_task_state(h, &wait_tid, "done", 2).await;
+    wait_due_ready(h, fixed_ts("2100-04-07T09:00:00Z"), &utc).await;
+
+    // 2. Manually paused task MUST NEVER wake (nor be flipped to schedule-wait) and triggers 0 catalog calls.
+    h.submit("受控改稿").unwrap();
+    let paused_tid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = h
+                .snapshot()
+                .unwrap()
+                .tasks
+                .into_iter()
+                .find(|t| t.id != wait_tid && t.status == "running")
+            {
+                break t.id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    data(
+        pa.pa_input_submit(request(
+            &epoch,
+            json!({
+                "inputId": key(),
+                "taskId": paused_tid,
+                "expectedRevision": "1",
+                "kind": "pause",
+                "text": "",
+                "uploadIds": [],
+                "waitId": null
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    wait_task_state(h, &paused_tid, "paused", 1).await;
+    hold.notify_waiters();
+    assert!(
+        h.set_task_schedule(
+            &paused_tid,
+            Some(&daily_spec("09:00", "手动暂停不可强转")),
+            true,
+            fixed_ts("2100-04-06T08:00:00Z"),
+            &utc,
+        )
+        .is_err()
+    );
+    let paused_ver = h
+        .set_task_schedule(
+            &paused_tid,
+            Some(&daily_spec("09:00", "手动暂停计划")),
+            false,
+            fixed_ts("2100-04-06T08:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    authorize_task_schedule(&pa.gate, &running, &paused_tid, paused_ver)
+        .unwrap_or_else(|_| panic!("authorize paused_tid failed"));
+
+    // 3. Waiting-for-question task MUST NEVER wake and triggers 0 catalog calls.
+    h.submit("受控询问").unwrap();
+    let question_tid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = h
+                .snapshot()
+                .unwrap()
+                .tasks
+                .into_iter()
+                .find(|t| t.status == "waiting")
+            {
+                break t.id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let question_ver = h
+        .set_task_schedule(
+            &question_tid,
+            Some(&daily_spec("09:00", "提问中不可唤醒")),
+            false,
+            fixed_ts("2100-04-06T08:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    authorize_task_schedule(&pa.gate, &running, &question_tid, question_ver)
+        .unwrap_or_else(|_| panic!("authorize question_tid failed"));
+
+    // 4. Stopping a scheduled task clears its schedule and blocks re-scheduling.
+    let stop_ver = h
+        .set_task_schedule(
+            &wait_tid,
+            Some(&daily_spec("09:00", "待停用周期任务")),
+            true,
+            fixed_ts("2100-04-06T12:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    authorize_task_schedule(&pa.gate, &running, &wait_tid, stop_ver)
+        .unwrap_or_else(|_| panic!("authorize stop target failed"));
+    data(
+        pa.pa_input_submit(request(
+            &epoch,
+            json!({
+                "inputId": key(),
+                "taskId": wait_tid,
+                "expectedRevision": "2",
+                "kind": "stop",
+                "text": "",
+                "uploadIds": [],
+                "waitId": null
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    wait_task_state(h, &wait_tid, "stopped", 2).await;
+    assert!(
+        h.set_task_schedule(
+            &wait_tid,
+            Some(&daily_spec("09:00", "已停不可再设")),
+            false,
+            fixed_ts("2100-04-06T12:05:00Z"),
+            &utc,
+        )
+        .is_err()
+    );
+
+    let calls_before = work_calls.load(Ordering::SeqCst);
+    let gate = pa.gate.clone();
+    let active = running.clone();
+    let utc_run = utc.clone();
+    let blocked = tokio::task::spawn_blocking(move || {
+        tick_recurring_tasks(
+            &gate,
+            &active,
+            fixed_ts("2100-04-07T09:00:00Z"),
+            &utc_run,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(blocked, 0);
+    assert_no_account_request(&account);
+    assert_eq!(work_calls.load(Ordering::SeqCst), calls_before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recurring_task_rechecks_auth_across_catalog_wait_and_prevents_concurrent_replay()
+ {
+    use crate::workspace::{
+        calendar::tick_recurring_tasks,
+        plans::reminders::{authorize_task_schedule, revoke_task_schedule},
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let utc = utc_zone();
+
+    // Part 1: revoke / edit / logout / denied catalog mid-flight -> zero dispatch.
+    for case in ["revoke", "edit", "logout", "denied_catalog"] {
+        let (root, _stub, gateway, _) = local_gateway();
+        let path = root.path().join(case);
+        let account = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (pa, epoch) =
+            super::catalog::signed_in(&path, &account, true).await;
+        let (model, stream) = crate::fixture::sample();
+        let h = Harness::open(&path, OWNER, model, stream).unwrap();
+        let work_calls = Arc::new(AtomicUsize::new(0));
+        let calls = work_calls.clone();
+        h.register_work_resolver(Arc::new(move |_, _, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::fixture::sample())
+        }))
+        .unwrap();
+        let running = pa
+            .gate
+            .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
+            .unwrap_or_else(|_| panic!("failed to bind {case}"));
+        let h = &running.harness;
+        h.submit("SQLite").unwrap();
+        let tid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(t) =
+                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
+                        t.status == "done" && t.received == t.revision
+                    })
+                {
+                    break t.id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let ver = h
+            .set_task_schedule(
+                &tid,
+                Some(&daily_spec("09:00", "中途失效检验")),
+                false,
+                fixed_ts("2100-04-06T08:00:00Z"),
+                &utc,
+            )
+            .unwrap();
+        authorize_task_schedule(&pa.gate, &running, &tid, ver)
+            .unwrap_or_else(|_| panic!("authorize failed for {case}"));
+
+        let gate = pa.gate.clone();
+        let active = running.clone();
+        let utc_run = utc.clone();
+        let tick = tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-06T09:00:00Z"),
+                &utc_run,
+            )
+        });
+        let held = account_request(&account).await.unwrap();
+        let tier = match case {
+            "revoke" => {
+                revoke_task_schedule(&running, &tid)
+                    .unwrap_or_else(|_| panic!("revoke failed"));
+                Some(1)
+            }
+            "edit" => {
+                h.set_task_schedule(
+                    &tid,
+                    Some(&daily_spec("10:00", "中途篡改计划")),
+                    false,
+                    fixed_ts("2100-04-06T08:30:00Z"),
+                    &utc,
+                )
+                .unwrap();
+                Some(1)
+            }
+            "logout" => {
+                data(pa.pa_logout(request(&epoch, json!({}))).await.unwrap());
+                Some(1)
+            }
+            "denied_catalog" => Some(0),
+            _ => unreachable!(),
+        };
+        super::catalog::catalog_reply(held, tier);
+        assert_eq!(tick.await.unwrap().unwrap(), 0, "{case}");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(work_calls.load(Ordering::SeqCst), 1, "{case}");
+        assert_eq!(h.snapshot().unwrap().tasks[0].revision, 1, "{case}");
+    }
+
+    // Part 2: hidden window + concurrent ticks -> at most 1 dispatch; re-login
+    // creates a new login generation so the prior grant cannot carry over.
+    let (root, _stub, gateway, _) = local_gateway();
+    let path = root.path().join("concurrent");
+    let account = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (pa, epoch) = super::catalog::signed_in(&path, &account, true).await;
+    let (model, stream) = crate::fixture::sample();
+    let h = Harness::open(&path, OWNER, model, stream).unwrap();
+    let work_calls = Arc::new(AtomicUsize::new(0));
+    let calls = work_calls.clone();
+    h.register_work_resolver(Arc::new(move |_, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(crate::fixture::sample())
+    }))
+    .unwrap();
+    let running = pa
+        .gate
+        .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
+        .unwrap_or_else(|_| panic!("failed to bind concurrent"));
+    let h = &running.harness;
+    h.submit("SQLite").unwrap();
+    let tid =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(t) =
+                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
+                        t.status == "done" && t.received == t.revision
+                    })
+                {
+                    break t.id;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    let ver = h
+        .set_task_schedule(
+            &tid,
+            Some(&daily_spec("09:00", "并发不重发")),
+            false,
+            fixed_ts("2100-04-06T08:00:00Z"),
+            &utc,
+        )
+        .unwrap();
+    authorize_task_schedule(&pa.gate, &running, &tid, ver)
+        .unwrap_or_else(|_| panic!("authorize concurrent failed"));
+
+    // Window hidden: background session keeps working, concurrent ticks claim once.
+    pa.window_closed();
+    assert!(pa.gate.visible_epoch().is_none());
+
+    let done = Arc::new(AtomicBool::new(false));
+    let done_ref = done.clone();
+    let server = account.try_clone().unwrap();
+    let responder = tokio::task::spawn_blocking(move || {
+        server.set_nonblocking(true).unwrap();
+        while !done_ref.load(Ordering::Acquire) {
+            match server.accept() {
+                Ok((sock, _)) => {
+                    sock.set_nonblocking(false).unwrap();
+                    sock.set_read_timeout(Some(Duration::from_secs(4)))
+                        .unwrap();
+                    flowy_http::test_support::drain_request(&sock).unwrap();
+                    super::catalog::catalog_reply(sock, Some(1));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let t1 = {
+        let gate = pa.gate.clone();
+        let active = running.clone();
+        let utc_run = utc.clone();
+        tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-06T09:00:00Z"),
+                &utc_run,
+            )
+        })
+    };
+    let t2 = {
+        let gate = pa.gate.clone();
+        let active = running.clone();
+        let utc_run = utc.clone();
+        tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-06T09:00:00Z"),
+                &utc_run,
+            )
+        })
+    };
+    let (r1, r2) = (t1.await.unwrap().unwrap(), t2.await.unwrap().unwrap());
+    done.store(true, Ordering::Release);
+    responder.await.unwrap();
+    assert_eq!(r1 + r2, 1);
+    wait_task_state(h, &tid, "done", 2).await;
+    assert_eq!(work_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(h.snapshot().unwrap().tasks[0].requests.len(), 1);
+
+    // Log out and re-login (new generation) on the same DB: old grant MUST NOT carry over.
+    let reopen_epoch = confirm(&pa, &account).await;
+    data(
+        pa.pa_logout(request(&reopen_epoch, json!({})))
+            .await
+            .unwrap(),
+    );
+    drop(running);
+
+    pa.gate
+        .store
+        .save(&Session {
+            access_token: "test-auth-key".into(),
+            email: "test@example.test".into(),
+            user_id: Some(1),
+            display_name: "Synthetic".into(),
+        })
+        .unwrap();
+    let fresh_epoch = confirm(&pa, &account).await;
+    let (_root2, _stub2, gateway2, _) = local_gateway();
+    let h2 = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (m, s) = crate::fixture::sample();
+            if let Ok(opened) = Harness::open(&path, OWNER, m, s) {
+                break opened;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let running2 = pa
+        .gate
+        .install(fresh_epoch.as_str().unwrap(), || {
+            Running::bind(gateway2, h2)
+        })
+        .unwrap_or_else(|_| panic!("failed to rebind"));
+    let gate = pa.gate.clone();
+    let active = running2.clone();
+    let utc_run = utc.clone();
+    assert_eq!(
+        tokio::task::spawn_blocking(move || {
+            tick_recurring_tasks(
+                &gate,
+                &active,
+                fixed_ts("2100-04-07T09:00:00Z"),
+                &utc_run,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap(),
+        0
+    );
+    assert_no_account_request(&account);
+    // Re-authorizing under the new login generation re-enables screening.
+    authorize_task_schedule(&pa.gate, &running2, &tid, ver)
+        .unwrap_or_else(|_| panic!("re-authorize failed"));
+    assert_eq!(
+        running2
+            .harness
+            .due_authorized_tasks(fixed_ts("2100-04-07T09:00:00Z"), &utc)
+            .unwrap()
+            .len(),
+        1
+    );
+}

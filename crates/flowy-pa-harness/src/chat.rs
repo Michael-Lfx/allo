@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) mod application;
 pub(super) mod dialogue;
 pub(super) mod reply;
+pub(super) mod schedule;
 mod task_attempts;
 pub(super) mod task_meta;
 pub(super) mod turn;
@@ -169,6 +170,12 @@ pub struct Task {
     pub(super) archived_version: u64,
     #[serde(default, skip_serializing)]
     pub(super) put_off_version: u64,
+    #[serde(default, skip_serializing)]
+    pub(super) schedule: Option<schedule::TaskSchedule>,
+    #[serde(default, skip_serializing)]
+    pub(super) schedule_version: u64,
+    #[serde(default, skip_serializing)]
+    pub(super) scheduled_run: Option<schedule::ScheduledRun>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -224,6 +231,9 @@ impl Task {
             note_version: 0,
             archived_version: 0,
             put_off_version: 0,
+            schedule: None,
+            schedule_version: 0,
+            scheduled_run: None,
         }
     }
     pub(super) fn initial_title(&self) -> &str {
@@ -256,6 +266,9 @@ impl Task {
         if self.private_action.take().is_some() {
             self.waiting = None;
             self.status = "paused".into();
+            if let Some(sched) = self.schedule.as_mut() {
+                sched.awaiting_schedule = false;
+            }
         }
         self.put_off = None;
         self.advance_revision();
@@ -280,6 +293,16 @@ impl Task {
         self.private_action = None;
         self.progress = None;
         self.put_off = None;
+        self.scheduled_run = None;
+        if !paused && self.schedule.take().is_some() {
+            self.schedule_version = self.schedule_version.saturating_add(1);
+        } else if paused
+            && let Some(sched) = self.schedule.as_mut()
+            && sched.awaiting_schedule
+        {
+            sched.awaiting_schedule = false;
+            self.schedule_version = self.schedule_version.saturating_add(1);
+        }
     }
     pub(super) fn advance_revision(&mut self) {
         match self.staged.as_slice() {
@@ -296,6 +319,7 @@ impl Task {
             reply.turn = None;
         }
         self.staged.clear();
+        self.scheduled_run = None;
         self.revision += 1;
     }
 
@@ -413,17 +437,7 @@ impl Store {
     }
 
     pub(super) fn message(&self, id: &str) -> Outcome<Option<Message>> {
-        let raw = self
-            .db
-            .query_row(
-                "SELECT body FROM chat_message WHERE id=?",
-                [id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(err)?;
-        raw.map(|s| serde_json::from_str(&s).map_err(err))
-            .transpose()
+        message_in(&self.db, id)
     }
 
     pub(super) fn has_task(&self, id: &str) -> Outcome<bool> {
@@ -617,20 +631,7 @@ impl Store {
     }
 
     pub(super) fn is_main_owned(&self, task: &Task) -> Outcome<bool> {
-        if task.is_application()
-            || task
-                .origin_chat
-                .as_deref()
-                .is_some_and(|origin| origin.starts_with("app/"))
-        {
-            return Ok(false);
-        }
-        if let Some(source) = self.message(&task.source)?
-            && (!source.is_input() || source.task_id.is_some())
-        {
-            return Ok(false);
-        }
-        Ok(true)
+        is_main_owned_in(&self.db, task)
     }
 
     pub(super) fn task_ended_at_ms(&self, task: &Task) -> Outcome<Option<i64>> {
@@ -908,6 +909,34 @@ impl Store {
     }
 }
 
+fn message_in(db: &Connection, id: &str) -> Outcome<Option<Message>> {
+    let raw = db
+        .query_row("SELECT body FROM chat_message WHERE id=?", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(err)?;
+    raw.map(|s| serde_json::from_str(&s).map_err(err))
+        .transpose()
+}
+
+fn is_main_owned_in(db: &Connection, task: &Task) -> Outcome<bool> {
+    if task.is_application()
+        || task
+            .origin_chat
+            .as_deref()
+            .is_some_and(|origin| origin.starts_with("app/"))
+    {
+        return Ok(false);
+    }
+    if let Some(source) = message_in(db, &task.source)?
+        && (!source.is_input() || source.task_id.is_some())
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 fn insert(db: &Connection, m: &Message) -> Outcome<()> {
     db.execute(
         "INSERT INTO chat_message VALUES(?,?,json_set(?,'$.created_at',strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
@@ -935,6 +964,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     let archived_version = t.archived_version;
     let mut put_off = t.put_off.clone();
     let mut put_off_version = t.put_off_version;
+    let mut schedule = t.schedule.clone();
+    let mut schedule_version = t.schedule_version;
+    let mut scheduled_run = t.scheduled_run.clone();
     let mut origin_chat = t.origin_chat.clone();
     let mut ended_at = t.ended_at.clone();
 
@@ -962,6 +994,16 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
             put_off = prev.put_off.clone();
             put_off_version = prev.put_off_version;
         }
+        if schedule_version < prev.schedule_version {
+            schedule = prev.schedule.clone();
+            schedule_version = prev.schedule_version;
+        }
+        if scheduled_run.is_none()
+            && let Some(run) = prev.scheduled_run()
+            && run.revision == t.revision
+        {
+            scheduled_run = Some(run.clone());
+        }
         if origin_chat.is_none() {
             origin_chat = prev.origin_chat.clone();
         }
@@ -983,6 +1025,38 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
         )
     {
         return Err("cannot activate archived task".into());
+    }
+
+    let prev_schedule_version =
+        existing.as_ref().map_or(0, |prev| prev.schedule_version);
+    if archived || t.status == "stopped" {
+        let adding_schedule = t.schedule.is_some()
+            && (existing.is_none()
+                || t.schedule_version > prev_schedule_version
+                || (t.schedule_version == prev_schedule_version
+                    && existing
+                        .as_ref()
+                        .is_some_and(|prev| prev.schedule.is_none())));
+        if adding_schedule {
+            return Err("cannot schedule a stopped or archived task".into());
+        }
+        if schedule.is_some() {
+            schedule = None;
+            schedule_version = schedule_version.saturating_add(1);
+        }
+    }
+    if archived
+        || t.status == "stopped"
+        || scheduled_run
+            .as_ref()
+            .is_some_and(|run| !run.matches_revision(t.revision))
+    {
+        scheduled_run = None;
+    }
+    if t.status != "paused"
+        && let Some(sched) = schedule.as_mut()
+    {
+        sched.awaiting_schedule = false;
     }
 
     // Bind putOff strictly to the active wait_id; any other status or new wait clears it.
@@ -1018,6 +1092,12 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     if let Some(po) = &put_off {
         body["put_off"] = serde_json::to_value(po).map_err(err)?;
     }
+    if let Some(sched) = &schedule {
+        body["schedule"] = serde_json::to_value(sched).map_err(err)?;
+    }
+    if let Some(run) = &scheduled_run {
+        body["scheduled_run"] = serde_json::to_value(run).map_err(err)?;
+    }
     if let Some(ts) = &ended_at {
         body["ended_at"] = serde_json::Value::String(ts.clone());
     }
@@ -1036,6 +1116,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if put_off_version > 0 {
         body["put_off_version"] = serde_json::Value::from(put_off_version);
+    }
+    if schedule_version > 0 {
+        body["schedule_version"] = serde_json::Value::from(schedule_version);
     }
     if t.status == "queued" {
         // A revision to a queued task keeps its place. Resuming older work

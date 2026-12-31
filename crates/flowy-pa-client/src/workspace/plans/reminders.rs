@@ -1,7 +1,7 @@
 //! One reminder session per Main input. Selection expires with this turn.
 use super::*;
 use crate::due::{BriefWork, schedule::reminders};
-use flowy_pa_harness::{ReminderRequest, Reminders};
+use flowy_pa_harness::{ReminderRequest, Reminders, ScheduleGrant};
 use jiff::tz::TimeZone;
 
 #[cfg(test)]
@@ -59,6 +59,139 @@ pub(in crate::workspace) fn wire(
                 }),
             })
         }))
+        .map_err(|_| Failure::Unavailable)?;
+    wire_task_schedules(gate, running)
+}
+
+const TASK_SCHEDULE_GRANT_NS: &str = "task-schedule-grant";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredTaskScheduleGrant {
+    owner: String,
+    generation: String,
+    task_id: String,
+    schedule_version: u64,
+}
+
+fn task_grant_key(task_id: &str) -> String {
+    format!("grant/{task_id}")
+}
+
+fn live_login_grant(
+    gate: &SessionGate,
+    running: &Running,
+) -> Option<crate::due::Grant> {
+    let active = gate.background(running).ok()?;
+    let expected_owner = active
+        .user_id
+        .filter(|id| *id > 0)
+        .map(crate::gateway::owner_key)?;
+    let login = running.work.reminder_grant()?;
+    if login.owner != expected_owner || login.generation.trim().is_empty() {
+        return None;
+    }
+    Some(login)
+}
+
+/// Install a fail-closed recurring-task authorizer bound to the current
+/// account, login generation, task, and schedule policy version. Never
+/// inherits morning-brief settings or treats default login as paid consent.
+fn wire_task_schedules(
+    gate: &Arc<SessionGate>,
+    running: &Arc<Running>,
+) -> Result<(), Failure> {
+    let weak = Arc::downgrade(gate);
+    let binding = Arc::downgrade(running);
+    let grants = running
+        .harness
+        .app_store(TASK_SCHEDULE_GRANT_NS)
+        .map_err(|_| Failure::Unavailable)?;
+    running
+        .harness
+        .register_schedule_authorizer(Arc::new(move |scope| {
+            if scope.task_id.trim().is_empty() || scope.schedule_version == 0 {
+                return None;
+            }
+            let host = binding.upgrade()?;
+            let session = weak.upgrade()?;
+            let login = live_login_grant(&session, &host)?;
+            let key = task_grant_key(&scope.task_id);
+            let raw = grants.transaction(|tx| tx.get(&key)).ok().flatten()?;
+            let saved =
+                serde_json::from_str::<Option<StoredTaskScheduleGrant>>(&raw)
+                    .ok()
+                    .flatten()?;
+            if saved.owner != login.owner
+                || saved.generation != login.generation
+                || saved.task_id != scope.task_id
+                || saved.schedule_version != scope.schedule_version
+            {
+                return None;
+            }
+            if live_login_grant(&session, &host).as_ref() != Some(&login) {
+                return None;
+            }
+            Some(ScheduleGrant {
+                owner: login.owner,
+                generation: login.generation,
+                task_id: scope.task_id.clone(),
+                schedule_version: scope.schedule_version,
+            })
+        }))
+        .map_err(|_| Failure::Unavailable)
+}
+
+#[cfg(test)]
+pub(in crate::workspace) fn authorize_task_schedule(
+    gate: &SessionGate,
+    running: &Running,
+    task_id: &str,
+    schedule_version: u64,
+) -> Result<ScheduleGrant, Failure> {
+    if task_id.trim().is_empty() || schedule_version == 0 {
+        return Err(Failure::InvalidInput);
+    }
+    let login = live_login_grant(gate, running).ok_or(Failure::AuthRequired)?;
+    let record = StoredTaskScheduleGrant {
+        owner: login.owner.clone(),
+        generation: login.generation.clone(),
+        task_id: task_id.to_owned(),
+        schedule_version,
+    };
+    let encoded = serde_json::to_string(&Some(&record))
+        .map_err(|_| Failure::Unavailable)?;
+    let key = task_grant_key(task_id);
+    running
+        .harness
+        .app_store(TASK_SCHEDULE_GRANT_NS)
+        .map_err(|_| Failure::Unavailable)?
+        .transaction(|tx| tx.put(&key, &encoded))
+        .map_err(|_| Failure::Unavailable)?;
+    if live_login_grant(gate, running).as_ref() != Some(&login) {
+        return Err(Failure::AuthRequired);
+    }
+    Ok(ScheduleGrant {
+        owner: record.owner,
+        generation: record.generation,
+        task_id: record.task_id,
+        schedule_version: record.schedule_version,
+    })
+}
+
+#[cfg(test)]
+pub(in crate::workspace) fn revoke_task_schedule(
+    running: &Running,
+    task_id: &str,
+) -> Result<(), Failure> {
+    if task_id.trim().is_empty() {
+        return Err(Failure::InvalidInput);
+    }
+    let key = task_grant_key(task_id);
+    running
+        .harness
+        .app_store(TASK_SCHEDULE_GRANT_NS)
+        .map_err(|_| Failure::Unavailable)?
+        .transaction(|tx| tx.put(&key, "null"))
         .map_err(|_| Failure::Unavailable)
 }
 
