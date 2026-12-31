@@ -1,3 +1,4 @@
+import {useTaskList} from "../tasks/TaskListPane";
 import { useReplyDraft } from "./reply/reply-draft";
 import { ChatEdgeBlur } from "./ChatEdgeBlur";
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -28,6 +29,7 @@ export function ChatComposer(props: ChatComposerProps) {
 function TargetComposer({ app, chat, queue }: ChatComposerProps) {
   const { t } = useTranslation();
   const { taskId } = chat;
+  const tasks=useTaskList(taskId===null?app.view.snapshot?.mainChatId??null:null,app);
   const reply = useReplyDraft();
   const attempt = useSyncExternalStore(queue.subscribe, () => queue.get(taskId));
   const [text, setText] = useState(() => app.drafts.get(taskId) ?? "");
@@ -196,7 +198,8 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
             {tray}
           </ConciergeComposer>
         )}
-        {taskId === null && <ConciergeQuickBar chat={chat} app={app} onOpenTasks={() => { location.hash = "/tasks"; }} />}
+        {taskId === null && <ConciergeQuickBar chat={chat} app={app} onOpenTasks={app.view.snapshot?.mainChatId?tasks.open:undefined} />}
+        {tasks.sheet}
       </div>
     </div>
   );

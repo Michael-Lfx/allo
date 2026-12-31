@@ -1,13 +1,23 @@
+import type {ReactNode} from "react";
 import { useTranslation } from "react-i18next";
 import { useFileBrowserStore } from "./store/context";
 
 export function HistoryPanel() {
-  const { t } = useTranslation("files");
   const history = useFileBrowserStore((s) => s.ui.history);
   const loadingHistory = useFileBrowserStore((s) => s.ui.loadingHistory);
 
+  return <HistoryEntries history={history} loadingHistory={loadingHistory}/>;
+}
+
+export function HistoryEntries({history,loadingHistory=false,embedded=false}:{
+  history:readonly {hash:string;id?:string;message:ReactNode;date?:string|null}[];
+  loadingHistory?:boolean;
+  embedded?:boolean;
+}) {
+  const { t } = useTranslation("files");
   return (
-    <div className="hidden w-80 flex-shrink-0 overflow-y-auto border-l border-border bg-surface-muted p-4 @min-[1024px]/fb:block">
+    <div className={embedded?"overflow-y-auto rounded-8 bg-surface-muted p-4":
+      "hidden w-80 flex-shrink-0 overflow-y-auto border-l border-border bg-surface-muted p-4 @min-[1024px]/fb:block"}>
       <h3 className="mb-3 text-section text-muted-foreground">{t("history.heading")}</h3>
       {loadingHistory ? (
         <p className="text-ui text-subtle-foreground">{t("history.loading")}</p>
@@ -16,7 +26,7 @@ export function HistoryPanel() {
       ) : (
         <div className="space-y-2">
           {history.map((entry) => (
-            <div key={entry.hash} className="rounded-8 border border-border bg-surface p-3">
+            <div key={entry.id??entry.hash} className="rounded-8 border border-border bg-surface p-3">
               <div className="text-ui text-foreground">{entry.message}</div>
               <div className="mt-1 flex items-center gap-2 text-aux text-subtle-foreground">
                 <span className="font-mono">{entry.hash.slice(0, 7)}</span>

@@ -1,3 +1,5 @@
+import {HistoryEntries} from "../file-browser/HistoryPanel";
+import {UnifiedDiffViewer} from "../sync/UnifiedDiffViewer";
 import { AssetPreview, type PreviewAsset } from "../../files/OutputsPanel";
 import { useContext, useRef } from "react";
 import { useEffect, useState } from "react";
@@ -30,7 +32,7 @@ function SyncStatusPanel() {
 }
 
 // One contiguous hunk. Keep comparison linear even when both files are unrelated.
-function UnifiedDiffViewer({pair}: {pair: [string,string]}) {
+function VersionComparison({pair,path}: {pair: [string,string];path:string}) {
   const {t} = useTranslation("files", {keyPrefix: "browser"});
   if (pair[0] === pair[1]) return <p>{t("identical")}</p>;
   if (pair[0].length + pair[1].length > 262144) return <p>{t("limit")}</p>;
@@ -42,13 +44,12 @@ function UnifiedDiffViewer({pair}: {pair: [string,string]}) {
   const removed = a.slice(start,a.length-tail);
   const added = b.slice(start,b.length-tail);
   const offset = (n:number) => (n ? start+1 : start) + "," + n;
-  return (
-    <pre data-diff className="max-h-80 overflow-auto rounded-8 bg-muted p-3 text-aux">
-      {"@@ -" + offset(removed.length) + " +" + offset(added.length) + " @@\n"}
-      <del className="block text-destructive-fg no-underline">{removed.map(line => "-" + line + "\n").join("")}</del>
-      <ins className="block text-success-fg no-underline">{added.map(line => "+" + line + "\n").join("")}</ins>
-    </pre>
-  );
+  const patch=[
+    "@@ -" + offset(removed.length) + " +" + offset(added.length) + " @@",
+    ...removed.map(line => "-" + line),
+    ...added.map(line => "+" + line),
+  ].join("\n");
+  return <div data-diff><UnifiedDiffViewer diff={{path,patch}}/></div>;
 }
 
 export async function compareRevisions(preview:PreviewAsset, a:Asset, b:Asset):Promise<[string,string]|undefined> {
@@ -58,7 +59,7 @@ export async function compareRevisions(preview:PreviewAsset, a:Asset, b:Asset):P
   if (left && right) return [left.text,right.text];
 }
 
-function HistoryPanel({asset, items, files, close}: {
+function VersionControls({asset, items, files, close}: {
   asset: Asset; items: LibraryItem[]; files: FileStore; close: () => void;
 }) {
   const {t} = useTranslation("files", {keyPrefix: "browser"});
@@ -81,13 +82,12 @@ function HistoryPanel({asset, items, files, close}: {
   }
   return (
     <div data-file-history className="space-y-3">
-      <h3 className="font-medium">{t("history")}</h3>
       <p className="text-aux text-muted-foreground">{t("scope")}</p>
-      {versions.map(ref => (
-        <div key={JSON.stringify([ref.parentId,ref.assetId])}>
-          <FileChip files={files} item={ref} onOpen={close} />
-        </div>
-      ))}
+      <HistoryEntries embedded history={versions.map(ref=>({
+        id:JSON.stringify([ref.parentId,ref.assetId,ref.revision,ref.sha256]),
+        hash:ref.sha256,
+        message:<FileChip files={files} item={ref} onOpen={close}/>,
+      }))}/>
       {versions.length > 1 && <div className="flex flex-wrap items-center gap-2">
         {[before,after].map((index,i) => (
           <select key={i} className="rounded-8 border border-border bg-background p-2"
@@ -100,7 +100,7 @@ function HistoryPanel({asset, items, files, close}: {
           BigInt(versions[before].revision) >= BigInt(versions[after].revision)}
           onClick={() => void compare()}>{t("compare")}</Button>
       </div>}
-      {diff && (typeof diff === "string" ? <p role="status">{t(diff)}</p> : <UnifiedDiffViewer pair={diff} />)}
+      {diff && (typeof diff === "string" ? <p role="status">{t(diff)}</p> : <VersionComparison path={asset.name} pair={diff} />)}
     </div>
   );
 }
@@ -130,7 +130,7 @@ export function BrowserPanel({items, files, drafts, selected, close}: {
             <dt>{t("size")}</dt><dd>—</dd>
             <dt>{t("modified")}</dt><dd>—</dd>
           </dl>
-          {"assetId" in ref && <HistoryPanel asset={ref} items={items} files={files} close={close} />}
+          {"assetId" in ref && <VersionControls asset={ref} items={items} files={files} close={close} />}
         </> : <>
           <div data-library-tree className="space-y-2">
             {[...groups].map(([task,rows]) => (
