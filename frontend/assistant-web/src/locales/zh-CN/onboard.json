@@ -86,6 +86,7 @@
     }
   },
   "title": "设置 Flowy PA",
+  "accountUnavailable": "你已登录。当前无法创建本地账户。",
   "welcome": "你的工作区",
   "appearance": "语言与外观",
   "ready": "开始对话",

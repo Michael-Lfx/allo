@@ -60,5 +60,11 @@
   "trend": "Sessions by last update (UTC)",
   "unavailable": "Session history is unavailable.",
   "empty": "No matching sessions",
-  "search": "Search sessions"
+  "search": "Search sessions",
+  "overview": "Overview",
+  "day": "24 hours",
+  "filter": "Filter",
+  "type": "Type",
+  "source": "Source",
+  "clear": "Clear filters"
 }

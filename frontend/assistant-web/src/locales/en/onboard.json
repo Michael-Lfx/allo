@@ -86,6 +86,7 @@
     }
   },
   "title": "Set up Flowy PA",
+  "accountUnavailable": "You are signed in. Local account creation is unavailable.",
   "welcome": "Your workspace",
   "appearance": "Language and appearance",
   "ready": "Start a conversation",

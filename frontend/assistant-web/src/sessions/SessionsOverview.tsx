@@ -225,7 +225,7 @@ export function SessionsOverview({
 }) {
   if (error && !data) {
     return (
-      <Alert variant="destructive" className="mx-5 mt-5">
+      <Alert data-activity-unavailable variant="destructive" className="mx-5 mt-5">
         <AlertCircle />
         <AlertDescription>{error}</AlertDescription>
       </Alert>

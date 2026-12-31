@@ -1555,7 +1555,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AssistantsPage.tsx",
     "target": "frontend/assistant-web/src/assistants/AssistantsPage.tsx",
-    "changes": "Read-only assistant and skill directories scoped to PA",
+    "changes": "Mount Rome chat frame with PA directory and skill filters. No inferred agent identities.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -1563,7 +1563,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SessionsPage.tsx",
     "target": "frontend/assistant-web/src/sessions/SessionsPage.tsx",
-    "changes": "List and count sessions by UTC last update with unavailable states",
+    "changes": "Mount Rome overview and list routes. Show PA summaries separately from unavailable metrics.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -1571,7 +1571,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/OnboardPage.tsx",
     "target": "frontend/assistant-web/src/onboard/OnboardPage.tsx",
-    "changes": "Post-login guide and local preferences without account creation",
+    "changes": "Use Rome account fields disabled inside the local PA appearance wizard. No credential submission.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -3762,24 +3762,8 @@
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/AssistantsPage.tsx",
-    "target": "frontend/assistant-web/src/assistants/AssistantsPaBridge.tsx",
-    "changes": "C8 PA assistants directory bridge preserving existing PA assistants view",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
-    "license": "MIT"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/pages/AssistantsPage.tsx",
     "target": "frontend/assistant-web/src/assistants/lib/assistants-offline.tsx",
     "changes": "C8 offline fail-closed adapters and types for assistants page",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
-    "license": "MIT"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/pages/SessionsPage.tsx",
-    "target": "frontend/assistant-web/src/sessions/SessionsPaBridge.tsx",
-    "changes": "C8 PA sessions activity bridge preserving existing PA sessions view",
     "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
     "license": "MIT"
   },
@@ -3828,14 +3812,6 @@
     "source": "packages/web/src/pages/SessionsOverview.tsx",
     "target": "frontend/assistant-web/src/sessions/SessionsOverview.tsx",
     "changes": "C8 1:1 source port of sessions overview metrics panel",
-    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
-    "license": "MIT"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/pages/OnboardPage.tsx",
-    "target": "frontend/assistant-web/src/onboard/OnboardPaBridge.tsx",
-    "changes": "C8 PA onboarding guide bridge preserving existing post-login onboarding view",
     "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
     "license": "MIT"
   },

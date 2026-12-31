@@ -214,42 +214,17 @@ export function modelDisplayName(model: string | null | undefined): string {
   return model.replace(/[-_]+/g, " ");
 }
 
-const EMPTY_STATS: RomeSessionStats = {
-  runCount: 0,
-  usage: {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    totalTokens: 0,
-    costUsd: null,
-    costedRunCount: 0,
-  },
-  outcomes: { completed: 0, interrupted: 0, error: 0, unknown: 0 },
-};
-
+// BG-029 has no Rome session facets, cost buckets or time boundary.
 export async function listRomeSessions(
-  options: ListRomeSessionsOptions = {},
-): Promise<RomeSessionsPageResult> {
-  return {
-    sessions: [],
-    total: 0,
-    offset: options.offset ?? 0,
-    limit: options.limit ?? 50,
-    nextOffset: null,
-    facets: { types: [], platforms: [] },
-  };
+  _options: ListRomeSessionsOptions = {},
+): Promise<RomeSessionsPageResult | {unavailable:true;sessions:[]}> {
+  return {unavailable:true,sessions:[]};
 }
 
 export async function getSessionMetrics(
-  options: SessionMetricsOptions,
-): Promise<SessionMetricsResponse> {
-  const now = new Date().toISOString();
-  return {
-    scope: { from: null, to: now, timeZone: options.timeZone ?? "UTC" },
-    totals: { ...EMPTY_STATS, sessionCount: 0 },
-    projections: [],
-  };
+  _options: SessionMetricsOptions,
+): Promise<SessionMetricsResponse | {unavailable:true;projections:[]}> {
+  return {unavailable:true,projections:[]};
 }
 
 export async function getRomeSession(_sessionId: string): Promise<RomeSessionDetail | null> {

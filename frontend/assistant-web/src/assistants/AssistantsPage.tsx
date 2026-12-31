@@ -1,4 +1,5 @@
-export { AssistantsPaBridge as AssistantsPage } from "./AssistantsPaBridge";
+import { Input, SegmentedControl } from "@flowy/design-system";
+import { useBackendStubs } from "../backend-stubs";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
@@ -52,15 +53,26 @@ const MESSAGES_KEY = "assistant-messages";
  * assistants, so the guardian reads these chats now and then rather than
  * watching them.
  */
-export function RomeAssistantsPage() {
+export function AssistantsPage() {
   const { t } = useTranslation("common");
   const [params, setParams] = useSearchParams();
+  const backend=useBackendStubs();
+  const directory=useQuery({
+    queryKey:[ASSISTANTS_KEY,"directory"],
+    queryFn:()=>backend.listAssistants(),
+    retry:false,
+  });
+  const skills=useQuery({
+    queryKey:[ASSISTANTS_KEY,"skills"],
+    queryFn:()=>backend.listSlashSkills(),
+    retry:false,
+  });
+  // PA summaries have no agent account, message scope or activity timestamp.
+  // They can populate the directory but never identify a conversation.
   const assistants = useQuery({
     queryKey: [ASSISTANTS_KEY],
-    queryFn: ({ signal }) => listAssistants(signal),
-    // Keeps the switcher's last-message times and order current while a
-    // chat is open.
-    refetchInterval: LIST_POLL_MS,
+    queryFn: ({signal})=>listAssistants(signal),
+    retry:false,
   });
   // The list comes newest chat first, so with no choice made the page opens on
   // the chat that moved last. A choice that names nobody listed opens nothing
@@ -84,18 +96,22 @@ export function RomeAssistantsPage() {
     <div className="flex h-[var(--rome-mobile-content-height)] min-h-0 flex-col overflow-hidden md:h-[var(--rome-viewport-height)]">
       <div className="@container/chat relative flex h-full overflow-hidden bg-chat-canvas [--background:var(--chat-canvas)]">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {assistants.isPending ? (
+          <div className="shrink-0 overflow-auto p-4">
+            <Directory assistants={directory.data?.ok?directory.data.data:directory.isPending?undefined:null}
+              skills={skills.data?.ok?skills.data.data:skills.isPending?undefined:null}/>
+          </div>
+          {assistants.isPending || directory.isPending ? (
             <div className="space-y-2 p-4" aria-hidden>
               <Skeleton className="h-8 w-48" />
             </div>
-          ) : assistants.error && !assistants.data?.length ? (
+          ) : (assistants.error || !directory.data?.ok) && !assistants.data?.length ? (
             <div className="p-4">
               <Alert variant="destructive">
                 <CircleAlert aria-hidden="true" />
                 <AlertDescription>{t("assistants.loadFailed")}</AlertDescription>
               </Alert>
             </div>
-          ) : !assistant && chosen !== null && assistants.data.length > 0 ? (
+          ) : !assistant && chosen !== null && assistants.data?.length ? (
             <div className="flex flex-1 items-center justify-center p-4">
               <EmptyState className="max-w-md">
                 <EmptyStateIcon>
@@ -124,7 +140,7 @@ export function RomeAssistantsPage() {
               // carries over to the next one.
               key={assistant.agentId}
               assistant={assistant}
-              assistants={assistants.data}
+              assistants={assistants.data??[]}
               onSwitch={(agentId) => setParams({ [ASSISTANT_PARAM]: agentId })}
             />
           )}
@@ -405,4 +421,94 @@ function newestFirst(messages: readonly Message[]): Message[] {
     .sort((a, b) => b.timestamp - a.timestamp);
 }
 
-export default RomeAssistantsPage;
+export default AssistantsPage;
+
+
+type Category = "builtin" | "custom" | "skills";
+function Directory({assistants,skills}:{
+  assistants:readonly import("../backend-stubs").AssistantSummary[] | null | undefined;
+  skills:readonly import("../backend-stubs").SlashSkillSummary[] | null | undefined;
+}){
+  const { t } = useTranslation("settings", { keyPrefix: "directory" });
+  const [category, setCategory] = useState<Category>("builtin");
+  const [query, setQuery] = useState("");
+  const rows =
+    category === "skills"
+      ? skills
+      : assistants?.filter((row) => row.builtin === (category === "builtin")) ?? assistants;
+  const filtered = rows?.filter((row) =>
+    ("name" in row
+      ? [row.name, row.summary, ...row.skills]
+      : [row.title, row.command, row.description, row.group]
+    ).some((text) => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())),
+  );
+  return (
+        <div data-directory className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="max-w-full overflow-x-auto">
+              <SegmentedControl<Category>
+                aria-label={t("title")}
+                value={category}
+                onValueChange={setCategory}
+                options={(["builtin", "custom", "skills"] as const).map((value) => ({
+                  value,
+                  label: t(value),
+                }))}
+              />
+            </div>
+            <Input
+              type="search"
+              className="max-w-xs"
+              aria-label={t("search")}
+              placeholder={t("search")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          {rows === undefined ? (
+            <progress aria-label={t("title")} />
+          ) : rows === null ? (
+            category === "skills" ? (
+              <p data-skills-unavailable>{t("noSkills")}</p>
+            ) : (
+              <p data-assistants-unavailable>{t("noAssistants")}</p>
+            )
+          ) : !filtered?.length ? (
+            <p>{t("empty")}</p>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {filtered.map((row) =>
+                "name" in row ? (
+                  <article
+                    key={row.assistantId}
+                    className="space-y-3 rounded-12 border border-border p-4 wrap-anywhere"
+                  >
+                    <h2 className="text-section">{row.name}</h2>
+                    <p>{row.summary}</p>
+                    <details>
+                      <summary>{t("skills")}</summary>
+                      <ul>
+                        {row.skills.map((id) => (
+                          <li key={id}>{skills?.find((s) => s.id === id)?.title ?? id}</li>
+                        ))}
+                      </ul>
+                      <p className="text-aux text-muted-foreground">{t("locked")}</p>
+                    </details>
+                  </article>
+                ) : (
+                  <article
+                    key={row.id}
+                    className="space-y-2 rounded-12 border border-border p-4 wrap-anywhere"
+                  >
+                    <code>{row.command}</code>
+                    <h2 className="text-section">{row.title}</h2>
+                    <p>{row.description}</p>
+                    <small>{row.group}</small>
+                  </article>
+                ),
+              )}
+            </div>
+          )}
+        </div>
+  );
+}

@@ -60,5 +60,11 @@
   "trend": "按最后更新时间统计会话（UTC）",
   "unavailable": "会话历史暂不可用。",
   "empty": "无匹配会话",
-  "search": "搜索会话"
+  "search": "搜索会话",
+  "overview": "概览",
+  "day": "24 小时",
+  "filter": "筛选",
+  "type": "类型",
+  "source": "来源",
+  "clear": "清除筛选"
 }

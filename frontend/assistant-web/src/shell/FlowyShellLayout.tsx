@@ -100,7 +100,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
           {workspace && <Route path="/assistants" element={<AssistantsPage/>}/>}
           {workspace && <Route path="/onboard" element={<OnboardPage/>}/>}
-          {workspace && <Route path="/sessions" element={<SessionsPage/>}/>}
+          {workspace && <Route path="/sessions/*" element={<SessionsPage/>}/>}
           {workspace && <Route path="/tasks" element={<PageShell><PageBody>
             <section data-task-center className="space-y-5">
               <PageHeader title={t("tasks")} />

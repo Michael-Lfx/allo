@@ -1,4 +1,5 @@
-export { SessionsPaBridge as SessionsPage } from "./SessionsPaBridge";
+import { useTranslation } from "react-i18next";
+import { useBackendStubs,type SessionActivitySummary } from "../backend-stubs";
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -145,7 +146,11 @@ function useRomeSessions(options: ListRomeSessionsOptions, enabled: boolean) {
     setError(null);
     listRomeSessions(options)
       .then((result) => {
-        if (!cancelled) setData(result);
+        if (cancelled) return;
+        if ("unavailable" in result) {
+          setData(null);
+          setError("UNAVAILABLE");
+        } else setData(result);
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load sessions");
@@ -177,7 +182,11 @@ function useSessionMetrics(options: Parameters<typeof getSessionMetrics>[0], ena
     setError(null);
     getSessionMetrics(options)
       .then((result) => {
-        if (!cancelled) setData(result);
+        if (cancelled) return;
+        if ("unavailable" in result) {
+          setData(null);
+          setError("UNAVAILABLE");
+        } else setData(result);
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load usage");
@@ -256,6 +265,7 @@ function SessionsListFrame({
   const Frame = fullMode ? "main" : "div";
   return (
     <Frame
+      data-activity
       data-safe-area-bounded
       className={`flex min-h-0 flex-col overflow-hidden ${sessionsViewportClass(fullMode)}`}
     >
@@ -286,9 +296,10 @@ function useActivityBase(): string {
 function ActivityViewSwitch({ view }: { view: ActivityView }) {
   const navigate = useNavigate();
   const base = useActivityBase();
+  const {t}=useTranslation("activity");
   return (
     <SegmentedControl
-      aria-label="Activity view"
+      aria-label={t("title")}
       size="sm"
       value={view}
       onValueChange={(value) => {
@@ -296,8 +307,8 @@ function ActivityViewSwitch({ view }: { view: ActivityView }) {
         navigate(value === "overview" ? base : `${base}/all`);
       }}
       options={[
-        { value: "overview", label: "Overview" },
-        { value: "sessions", label: "Sessions" },
+        { value: "overview", label: t("overview") },
+        { value: "sessions", label: t("sessions") },
       ]}
     />
   );
@@ -412,6 +423,28 @@ function SessionsIndexPage({
     }),
     [agentName, model, owner, project, range, source, timeZone, type],
   );
+  const {t}=useTranslation("activity");
+  const backend=useBackendStubs();
+  const [summary,setSummary]=useState<readonly SessionActivitySummary[]>();
+  const [refresh,setRefresh]=useState(0);
+  useEffect(()=>{
+    let current=true;
+    setSummary(undefined);
+    if(range==="24h")return;
+    const period=range==="7d"?"week":range==="30d"?"month":"all";
+    void backend.listSessions({period}).then(result=>{
+      if(current && result.ok)setSummary(result.data);
+    }).catch(()=>{if(current)setSummary(undefined)});
+    return ()=>{current=false};
+  },[backend,range,refresh]);
+  const matches=summary?.filter(row=>row.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const summaryRows=matches && <ul className="divide-y divide-border px-5">
+    {matches.map(row=><li key={row.sessionId} className="flex flex-wrap justify-between gap-2 py-3 wrap-anywhere">
+      <span>{row.title}</span><time dateTime={row.updatedAt}>{row.updatedAt}</time>
+      <span>{t("turnCount")} {row.turnCount} · {t("toolCount")} {row.toolCount}</span>
+    </li>)}
+    {!matches.length && <li>{t("empty")}</li>}
+  </ul>;
   const inventory = useRomeSessions(options, view === "sessions");
   const metrics = useSessionMetrics(metricsOptions, view === "overview");
   const recentInventory = useRomeSessions(recentOptions, view === "overview");
@@ -662,15 +695,15 @@ function SessionsIndexPage({
   const viewSwitch = <ActivityViewSwitch view={view} />;
   const rangeItems = (
     <>
-      <SelectItem value="24h">24 hours</SelectItem>
-      <SelectItem value="7d">7 days</SelectItem>
-      <SelectItem value="30d">30 days</SelectItem>
-      <SelectItem value="all">All time</SelectItem>
+      <SelectItem value="24h">{t("day")}</SelectItem>
+      <SelectItem value="7d">{t("week")}</SelectItem>
+      <SelectItem value="30d">{t("month")}</SelectItem>
+      <SelectItem value="all">{t("all")}</SelectItem>
     </>
   );
   const rangeSelect = (
     <Select value={range} onValueChange={(value) => setRange(value as SessionsRange)}>
-      <SelectTrigger aria-label="Time range" className="w-32">
+      <SelectTrigger aria-label={t("period")} className="w-32">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>{rangeItems}</SelectContent>
@@ -682,13 +715,14 @@ function SessionsIndexPage({
     <Button
       variant="outline"
       onClick={() => {
+        setRefresh(n=>n+1);
         metrics.refresh();
         recentInventory.refresh();
       }}
       disabled={overviewRefreshing}
     >
       <RefreshCw data-icon="inline-start" className={overviewRefreshing ? "animate-spin" : ""} />
-      Refresh
+      {t("refresh")}
     </Button>
   );
 
@@ -697,10 +731,10 @@ function SessionsIndexPage({
       <TooltipProvider delayDuration={150}>
         <SessionsListFrame
           fullMode={fullMode}
-          header={<ActivityHeader title="Sessions" viewSwitch={viewSwitch} />}
+          header={<ActivityHeader title={t("sessions")} viewSwitch={viewSwitch} />}
         >
           <Page>
-            <ListToolbar aria-label="Filter sessions">
+            <ListToolbar aria-label={t("filter")}>
               {/* Search leads and grows: it is the only text control here, and the
                 one the reader reaches for first. */}
               <div className="relative min-w-48 flex-1 sm:max-w-sm">
@@ -708,7 +742,7 @@ function SessionsIndexPage({
                 <Input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search title, App, Agent, context, or ID"
+                  placeholder={t("search")}
                   className="pl-8"
                 />
               </div>
@@ -717,7 +751,7 @@ function SessionsIndexPage({
                 rather than joining the two behind the Filter control. */}
               <Select value={range} onValueChange={(value) => setRange(value as SessionsRange)}>
                 <ToolbarButton asChild>
-                  <SelectTrigger aria-label="Time range" className="w-32">
+                  <SelectTrigger aria-label={t("period")} className="w-32">
                     <SelectValue />
                   </SelectTrigger>
                 </ToolbarButton>
@@ -730,9 +764,9 @@ function SessionsIndexPage({
               <Popover open={filterOpen} onOpenChange={setFilterOpen}>
                 <ToolbarButton asChild>
                   <PopoverTrigger asChild>
-                    <Button variant="outline">
+                    <Button disabled={!data} variant="outline">
                       <ListFilter data-icon="inline-start" aria-hidden />
-                      Filter
+                      {t("filter")}
                       {popoverFilterCount > 0 ? (
                         <Badge variant="muted" shape="pill">
                           {popoverFilterCount}
@@ -743,7 +777,7 @@ function SessionsIndexPage({
                 </ToolbarButton>
                 <PopoverContent align="start">
                   <Field>
-                    <FieldLabel htmlFor={typeFieldId}>Type</FieldLabel>
+                    <FieldLabel htmlFor={typeFieldId}>{t("type")}</FieldLabel>
                     <Select
                       value={type ?? ALL}
                       onValueChange={(value) =>
@@ -811,7 +845,7 @@ function SessionsIndexPage({
                       setFilterOpen(false);
                     }}
                   >
-                    Clear filters
+                    {t("clear")}
                   </Button>
                 </PopoverContent>
               </Popover>
@@ -823,7 +857,7 @@ function SessionsIndexPage({
                   <ToolbarButton asChild>
                     <TooltipTrigger asChild>
                       <IconButton
-                        label="Refresh"
+                        label={t("refresh")}
                         // The kit's own `title` and a Radix tooltip would both
                         // fire on hover; the page already carries a tooltip
                         // provider, so the native one stands down.
@@ -834,7 +868,7 @@ function SessionsIndexPage({
                       />
                     </TooltipTrigger>
                   </ToolbarButton>
-                  <TooltipContent>Refresh</TooltipContent>
+                  <TooltipContent>{t("refresh")}</TooltipContent>
                 </Tooltip>
               </div>
             </ListToolbar>
@@ -864,9 +898,10 @@ function SessionsIndexPage({
             <ListCollection className="flex flex-col gap-3">
               {error ? (
                 <div className="rounded-12 border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui text-destructive">
-                  {error}
+                  <span data-activity-unavailable>{t("unavailable")}</span>
                 </div>
               ) : null}
+              {error ? summaryRows : <>
               {/* Order lives on the column headers here, so the toolbar carries no
                 sort control of its own. */}
               <div className="hidden md:block">
@@ -981,8 +1016,9 @@ function SessionsIndexPage({
                   ))
                 )}
               </div>
+              </>}
             </ListCollection>
-            <ListFooter>
+            {data && <ListFooter>
               <span className="text-aux text-muted-foreground">
                 {data
                   ? `Showing ${data.total === 0 ? 0 : data.offset + 1}-${data.offset + sessions.length} of ${data.total}`
@@ -1004,7 +1040,7 @@ function SessionsIndexPage({
                   Next
                 </Button>
               </div>
-            </ListFooter>
+            </ListFooter>}
           </Page>
         </SessionsListFrame>
       </TooltipProvider>
@@ -1018,7 +1054,7 @@ function SessionsIndexPage({
           fullMode={fullMode}
           header={
             <ActivityHeader
-              title="Overview"
+              title={t("overview")}
               viewSwitch={viewSwitch}
               actions={
                 <>
@@ -1043,7 +1079,7 @@ function SessionsIndexPage({
         >
           <SessionsOverview
             data={metrics.data}
-            error={metrics.error}
+            error={metrics.error?t("unavailable"):null}
             loading={metrics.loading}
             metric={metric}
             trendBy={trendBy}
@@ -1064,6 +1100,7 @@ function SessionsIndexPage({
               navigate("all", { relative: "path" });
             }}
           />
+          {summaryRows}
         </SessionsListFrame>
       </TooltipProvider>
     </WidgetHostContext.Provider>
@@ -1281,6 +1318,7 @@ function SessionDetailPage({ sessionId }: { sessionId: string }) {
 
   return (
     <main
+      data-activity
       data-safe-area-bounded
       className={`flex min-h-0 flex-col overflow-hidden ${sessionsViewportClass(fullMode)}`}
     >
@@ -1381,7 +1419,7 @@ function SessionDetailPage({ sessionId }: { sessionId: string }) {
   );
 }
 
-export default function RomeSessionsPage() {
+export function SessionsPage() {
   const state = useSessionsExplorerState();
   return (
     <Routes>
