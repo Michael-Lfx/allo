@@ -10,6 +10,7 @@ import { Library } from "../library/Library";
 import { RomeShellLayout } from "./RomeShellLayout";
 import { PageShell, PageHeader, PageBody } from "./PageShell";
 import { FreeGrid } from "./FreeGrid";
+import { useSettingsBackdrop } from "../hooks/use-settings-backdrop";
 import { SettingsDialog } from "./SettingsDialog";
 
 const MorningBrief = lazy(async()=>({default:(await import("@flowy/morning-brief")).MorningBriefApp}));
@@ -37,6 +38,7 @@ function BriefPage({app,epoch}:{app:SessionController;epoch:string}) {
 export function FlowyShellLayout({app}:{app:SessionController}) {
   const {t,i18n} = useTranslation();
   const navigate = useNavigate();
+  const { settingsOpen, backdrop, close } = useSettingsBackdrop();
   const read = () => app.view;
   const {session} = useSyncExternalStore(app.subscribe,read,read);
   useEffect(()=>{
@@ -67,7 +69,7 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
       <div className="pa-route min-w-0 flex-1 overflow-auto">
         <FileContext.Provider value={app}>
         {files && <FileView files={files}/>}
-        <Routes>
+        <Routes location={backdrop}>
           <Route path="/" element={workspace?<FreeGrid app={app}/>:<PageShell>
             <PageBody>
               <PageHeader title={session.profile.displayName} description={t("accountOnly")}/>
@@ -79,11 +81,11 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
           </PageShell>}/>
           {app.briefPort && <Route path="/apps/morning-brief" element={<BriefPage app={app} epoch={session.epoch}/>}/>}
           <Route path="/usage" element={<ProjectDashboard app={app}/>}/>
-          <Route path="/settings/*" element={<SettingsDialog app={app}/>}/>
           {workspace && <Route path="/library" element={<Library app={app}/>}/>}
           <Route path="/login" element={<Navigate to="/" replace/>}/>
           <Route path="*" element={<Navigate to="/" replace/>}/>
         </Routes>
+        {settingsOpen && <SettingsDialog app={app} close={close}/>}
         </FileContext.Provider>
       </div>
     </RomeShellLayout>

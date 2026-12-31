@@ -171,6 +171,10 @@ P5 [文件、成果、资料库与任务工作区](ROME-REBUILD.md#p5-文件成�
 
 P5 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome file views, library and task workspace (#881)`。
 
+P6 [用量、登录、设置与全量收口](ROME-REBUILD.md#p6-用量登录设置与全量收口)已完成隔离预览改造。P1–P6 的 181 个执行起点均已逐行登记。按本轮安排暂缓合入、正式工作区联调和独立复核，最后一轮 DOM 矩阵按要求在 42/224 时停止，P6 尚未正式签收。
+
+P6 的 [提交记录](ROME-REBUILD.md#提交索引) 对应 `feat(frontend): align Rome usage, login and settings overlays (#881)`。
+
 ## 六、分层测试策略、六维 1:1 验收与工程红线
 
 ### 6.1 测试分层执行（业务测试每批常绿，绝不拖延）

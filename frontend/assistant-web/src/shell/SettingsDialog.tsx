@@ -12,10 +12,9 @@ import {Dialog, DialogTitle, IconButton, ScrollArea, X, cn, Page, Measure, Secti
 import { useTheme } from "../hooks/use-theme";
 import type { ThemePreference } from "../lib/theme";
 
-export function SettingsDialog({app}:{app:SessionController}) {
+export function SettingsDialog({app, close}:{app:SessionController; close:()=>void}) {
   const {t}=useTranslation("settings");
   const navigate=useNavigate();
-  const close=()=>navigate("/",{replace:true});
   const profile=app.view.session?.profile;
   const section = useRef<HTMLDivElement>(null);
   const [account, setAccount] = useState(false);

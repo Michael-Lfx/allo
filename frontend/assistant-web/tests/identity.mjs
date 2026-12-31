@@ -54,6 +54,9 @@ for(const early of [true,false]){
    assert.ok(await email.evaluate(node=>node.getBoundingClientRect().right<=innerWidth));
    if(shell){
      const language=page.getByRole("combobox",{name:"语言"});
+     await page.setViewportSize({width:360,height:320});
+     assert.ok(await language.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight), "language visible in short login window");
+     await page.setViewportSize({width:early?360:1280,height:820});
      await language.click();
      await page.getByRole("option",{name:"English"}).click();
      await page.getByRole("combobox",{name:"Language"}).click();

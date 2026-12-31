@@ -1,7 +1,7 @@
 import {useContext,useEffect,useId,useState} from "react";
 import {useNavigate} from "react-router-dom";
 import {useTranslation} from "react-i18next";
-import {Button} from "@flowy/design-system";
+import {Button, Skeleton, Table, TableBody, TableRow, TableHeader, TableCell, TableHead} from "@flowy/design-system";
 import {BarChart,Bar,Cell,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import type {SessionController} from "../assistant-api/session";
 import {DetailContext,useUsageDetail,full,type Period,type Usage} from "./model";
@@ -33,6 +33,24 @@ const AUXILIARY_CHART_TEXT = {
   letterSpacing: "var(--text-aux--letter-spacing)",
   lineHeight: "var(--text-aux--line-height)",
 };
+
+function ShareBar({ value }: { value: string }) {
+  // Display the percentage already calculated by PA, never recompute totals here.
+  const share = Number.parseFloat(value) / 100;
+  return (
+    <span className="flex min-w-28 items-center gap-3 @max-[480px]/project-dashboard:gap-2">
+      <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-muted @max-[340px]/project-dashboard:hidden">
+        <span
+          className="block h-full w-full origin-left rounded-full transition-transform duration-200 ease-in-out motion-reduce:transition-none"
+          style={{ background: "var(--primary)", transform: `scaleX(${Math.min(1, share)})` }}
+        />
+      </span>
+      <span className="w-10 shrink-0 text-right font-mono text-aux text-muted-foreground">
+        {value}
+      </span>
+    </span>
+  );
+}
 
 // Only a dated, strictly newer snapshot may supersede the session projection.
 function latestBalance(base?:Usage,candidate?:Usage) {
@@ -94,7 +112,16 @@ export function ProjectDashboard({app}:{app:SessionController}) {
               onClick={()=>setPeriod(key)}>{t(key)}</Button>)}
         </div>}
       </header>
-      {remote && !selected && <progress aria-label={t("period")}/>}
+      {remote && !selected && (
+        <div data-usage-loading className="flex shrink-0 items-center gap-3">
+          <progress className="sr-only" aria-label={t("period")}/>
+          <Skeleton className="size-9 shrink-0" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Skeleton className="h-5 w-40 max-w-full" />
+            <Skeleton className="h-4 w-56 max-w-full" />
+          </div>
+        </div>
+      )}
       {period==="all" && !data?.complete && <p>{t("limited")}</p>}
       <div className={panelGridClassName}>
         <UsageSummaryView current={current} totals={totals} period={period}/>
@@ -110,9 +137,17 @@ export function ProjectDashboard({app}:{app:SessionController}) {
                 aria-pressed={metric===key} onClick={()=>setMetric(key)}>{t(key)}</Button>)}
             </div>
           </header>
+          {points.some(p=>p.y!==null) && (
+            <div data-usage-legend className="flex flex-wrap items-center gap-3 text-aux text-muted-foreground">
+              <span className="flex items-center gap-1"><span aria-hidden className="size-2 rounded-2 bg-primary"/>{t(metric)}</span>
+              {points.some(p=>p.today && p.y!==null) && <span className="flex items-center gap-1">
+                <span aria-hidden className="size-2 rounded-2 bg-primary" style={{backgroundImage:"repeating-linear-gradient(135deg, transparent 0 3px, var(--background) 3px 4px)"}}/>{t("today")}
+              </span>}
+            </div>
+          )}
           {points.some(p=>p.y!==null)?<div className="min-h-[120px] min-w-0 flex-1" role="img" aria-label={t(metric)}>
             <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{width:560,height:150}}>
-              <BarChart data={points} margin={{top:6,right:12,bottom:0,left:0}} barCategoryGap={4} barGap={0} accessibilityLayer>
+              <BarChart data={points} margin={{top:6,right:40,bottom:0,left:0}} barCategoryGap={4} barGap={0} accessibilityLayer>
                 <defs>
                   <pattern id={patternId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                     <rect width="6" height="6" fill="var(--primary)"/>
@@ -142,35 +177,35 @@ export function ProjectDashboard({app}:{app:SessionController}) {
       </div>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("sources")}</h2>
-        {data?.sources.length?<div className="usage-scroll"><table>
-          <thead><tr>{["source","input","output","cached","tokens","spent",...(parts?["share"]:[])].map(k=>
-            <th key={k}>{t(k)}</th>)}</tr></thead>
-          <tbody>{data.sources.map((s,i)=>{
+        {data?.sources.length?<div className="usage-scroll"><Table>
+          <TableHeader><TableRow>{["source","input","output","cached","tokens","spent",...(parts?["share"]:[])].map(k=>
+            <TableHead key={k}>{t(k)}</TableHead>)}</TableRow></TableHeader>
+          <TableBody>{data.sources.map((s,i)=>{
             const f=figures(full(s.inputTokens),full(s.outputTokens),full(s.cachedTokens));
-            return <tr key={s.source}><td>{t(s.source)}</td>
-              {[f.input,f.output,f.cached,f.tokens,full(s.spent)].map((v,j)=><td key={j}>{v??"—"}</td>)}
-              {parts && <td>{parts[i]}</td>}</tr>;
-          })}</tbody>
-        </table></div>:empty}
+            return <TableRow key={s.source}><TableCell>{t(s.source)}</TableCell>
+              {[f.input,f.output,f.cached,f.tokens,full(s.spent)].map((v,j)=><TableCell key={j}>{v??"—"}</TableCell>)}
+              {parts && <TableCell><ShareBar value={parts[i]}/></TableCell>}</TableRow>;
+          })}</TableBody>
+        </Table></div>:empty}
       </section>
       <section className="flex shrink-0 flex-col gap-2 rounded-12 border border-border bg-surface p-4">
         <h2 className={sectionTitleClassName}>{t("local")}</h2>
         {tasks?<div className="usage-scroll">
-          <table>
+          <Table>
             <caption className="text-left text-aux text-subtle-foreground">{t("called")}</caption>
-            <thead><tr>{["task","calls","spent","share"].map(key=><th key={key}>{t(key)}</th>)}</tr></thead>
-            <tbody>{[...tasks.items,{...tasks.unassigned,taskId:null,sharePercent:null}].map(row=>{
+            <TableHeader><TableRow>{["task","calls","spent","share"].map(key=><TableHead key={key}>{t(key)}</TableHead>)}</TableRow></TableHeader>
+            <TableBody>{[...tasks.items,{...tasks.unassigned,taskId:null,sharePercent:null}].map(row=>{
               const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
-              return <tr key={JSON.stringify(row.taskId)}>
-                <th scope="row">{task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
-                  {task.title} · {task.taskId}</Button>:row.taskId??t("other")}</th>
-                {[row.calls,row.spent].map(({state,value},i)=><td key={i}>
+              return <TableRow key={JSON.stringify(row.taskId)}>
+                <TableHead scope="row">{task?<Button variant="ghost" onClick={()=>{app.selectTask(task.taskId);navigate("/");}}>
+                  {task.title} · {task.taskId}</Button>:row.taskId??t("other")}</TableHead>
+                {[row.calls,row.spent].map(({state,value},i)=><TableCell key={i}>
                   {value??t("unknown")}{state==="partial" && " · "+t("partial")}
-                </td>)}
-                <td>{row.sharePercent===null?"—":row.sharePercent+"%"}</td>
-              </tr>;
-            })}</tbody>
-          </table>
+                </TableCell>)}
+                <TableCell>{row.sharePercent===null?"—":<ShareBar value={row.sharePercent+"%"}/>}</TableCell>
+              </TableRow>;
+            })}</TableBody>
+          </Table>
         </div>:data?.tasks.length?data.tasks.map(row=>{
           const task=snapshot?.tasks.find(item=>item.taskId===row.taskId);
           return <div className="usage-task" key={row.taskId??"unmapped"}>

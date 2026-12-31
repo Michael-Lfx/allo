@@ -22,6 +22,7 @@ try {
   await page.evaluate(()=>usage.login("A","111"));
   await page.getByRole("button",{name:"Last 14 days"}).click();
   await page.locator("progress").waitFor();
+  assert.equal(await page.locator("[data-usage-loading]").count(), 1);
   await page.evaluate(()=>usage.login("B","222"));
   await page.evaluate(()=>usage.details("A"));
   await page.evaluate(()=>usage.reply("A","days14","333","444","2026-04-03T02:00:00Z"));
@@ -56,6 +57,7 @@ try {
   }
   await page.getByRole("button",{name:"All time"}).click();
   await page.locator("progress").waitFor();
+  assert.equal(await page.locator("[data-usage-loading]").count(), 1);
   assert.equal(await task.count(),0);
   await page.evaluate(()=>usage.reply("B","all","666","42","2026-04-02T03:00:00Z"));
   await done();

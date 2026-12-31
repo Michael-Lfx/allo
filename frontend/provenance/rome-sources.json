@@ -579,7 +579,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/LoginPage.tsx",
     "target": "frontend/assistant-web/src/auth/LoginPage.tsx",
-    "changes": "Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects",
+    "changes": "Use original AuthScreen and FieldGroup with serialized PA email and masked OTP instead of Rome password or cloud redirects Keep language selector visible in short windows and recheck busy at submit.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -595,7 +595,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RomeShellLayout.tsx",
     "target": "frontend/assistant-web/src/shell/FlowyShellLayout.tsx",
-    "changes": "PA route and session lifecycle host for original RomeShellLayout. Delegate scale to ThemeProvider.",
+    "changes": "PA route and session lifecycle host for original RomeShellLayout. Delegate scale to ThemeProvider. Render SettingsDialog over the current PA location.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
     "license": "MIT"
   },
@@ -603,7 +603,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/pages/SettingsTabPage.tsx",
     "target": "frontend/assistant-web/src/shell/SettingsDialog.tsx",
-    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. Consume shared local theme and scale preferences.",
+    "changes": "Adapt pages/SettingsDialog.tsx for responsive navigation, appearance and account controls. Consume shared local theme and scale preferences. Close to the preserved backdrop.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -851,7 +851,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx",
-    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only.",
+    "changes": "Display personal credits, exact tooltips, source splits and verified local task links only. Reuse table, chart legend, skeleton and percentage bars.",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
   },
@@ -1043,7 +1043,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/shell/RomeShellLayout.tsx",
     "target": "frontend/assistant-web/src/shell/RomeShellLayout.tsx",
-    "changes": "Preserve original browser rail, responsive drawer, resize, peek and shortcuts. PA routes and session instead of Electron, cloud, upgrade and voice services.",
+    "changes": "Constrain the workspace to viewport height for independent transcript scrolling. Preserve original browser rail, responsive drawer, resize, peek and shortcuts. PA routes and session instead of Electron, cloud, upgrade and voice services.",
     "tests": "frontend/checks/rome-shell.test.ts",
     "license": "MIT"
   },
@@ -1437,6 +1437,14 @@
     "target": "frontend/assistant-web/src/tasks/TaskLink.tsx",
     "changes": "Button for a snapshot source match only, preserve selectTask.",
     "tests": "frontend/assistant-web/tests/gate.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/hooks/use-settings-backdrop.ts",
+    "target": "frontend/assistant-web/src/hooks/use-settings-backdrop.ts",
+    "changes": "Preserve PA route behind settings, replace the settings entry on close and restore focus without scrolling.",
+    "tests": "frontend/assistant-web/tests/session.test.ts",
     "license": "MIT"
   }
 ]

@@ -332,10 +332,10 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     </div>
   );
   return (
-    <SlotProvider><div className="flex min-h-[var(--rome-viewport-height)] flex-col bg-background">
+    <SlotProvider><div className="flex h-[var(--rome-viewport-height)] flex-col bg-background">
       <div
         ref={frameRef}
-        className={`relative flex flex-1 ${clipped ? "max-md:overflow-x-clip" : ""}`}
+        className={`relative flex min-h-0 flex-1 ${clipped ? "max-md:overflow-x-clip" : ""}`}
       >
         {!hideSidebar ? (
           <MobileBackdrop

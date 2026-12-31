@@ -64,11 +64,34 @@ try {
     assert.equal(await root.getAttribute("data-ui-scale"), hasTouch ? "large" : "medium");
     await page.emulateMedia({colorScheme: hasTouch ? "light" : "dark"});
     await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, !hasTouch);
+    const composer = page.locator(".chat-page textarea");
+    // Use the real shell so a growing route cannot silently replace transcript scrolling.
+    await composer.fill("BP07 history\n".repeat(100));
+    await page.locator(".chat-page .composer button[type=submit]").click();
+    const log = page.locator(".chat-page [role=log]");
+    await page.waitForFunction(() => {
+      const node = document.querySelector(".chat-page [role=log]");
+      return node && node.scrollTop > 500;
+    });
+    await composer.fill("BP07");
+    await log.hover();
+    await page.mouse.wheel(0, -350);
+    await page.locator("[data-jump-to-latest]").waitFor();
+    const scrollTop = await log.evaluate(node => node.scrollTop);
+    assert.ok(scrollTop > 0);
+    const original = await composer.elementHandle();
     await page.keyboard.press("Control+,");
     const theme = page.locator('[role="combobox"][id$="-theme"]');
     await theme.waitFor();
     const dialog = page.getByRole("dialog", {name: hasTouch ? "设置" : "Settings"});
     assert.equal(await dialog.count(), 1);
+    assert.ok(await original.evaluate(node=>node.isConnected), "settings must preserve the underlying chat");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state:"hidden"});
+    await page.locator(".chat-page textarea:focus").waitFor();
+    assert.equal(await log.evaluate(node => node.scrollTop), scrollTop);
+    await page.keyboard.press("Control+,");
+    await theme.waitFor();
     const box = await dialog.boundingBox();
     const viewport = page.viewportSize();
     assert.ok(box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 &&
@@ -96,6 +119,8 @@ try {
     await page.keyboard.press("Escape");
     await dialog.waitFor({state:"hidden"});
     await page.locator(".chat-page textarea").waitFor();
+    assert.equal(await composer.inputValue(), "BP07");
+    assert.ok(await composer.evaluate((node, previous)=>node===previous, original));
     assert.deepEqual(errors, []);
     console.log("V09 PASS", box.width, box.height);
     await page.close();

@@ -12,6 +12,7 @@
 | P3 | `feat(frontend): align Rome shell, navigation and task search (#881)` | 外壳与导航、分类搜索、抽屉、分栏与焦点恢复 |
 | P4 | `feat(frontend): align Rome main chat, composer and uploads (#881)` | 主聊气泡、组字保护、附件进度与滚动锚点 |
 | P5 | `feat(frontend): align Rome file views, library and task workspace (#881)` | 文件详情、资料库分栏与网格、任务关联和标签保活 |
+| P6 | `feat(frontend): align Rome usage, login and settings overlays (#881)` | 用量图例、占比与骨架屏，登录防重提与短窗适配，设置覆盖与焦点恢复 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -223,3 +224,31 @@ final.log 记录 bun run test:migration 0–6 全量通过，224 项单测通过
 | P5.3 资料库 | 文件与来源两栏支持指针和方向键调整，范围 35%–75%。小于 36rem 的容器隐藏来源说明，保留来源按钮。网格沿用同一组精确打开回调 | library-preview.mjs 验切换不触发读取、网格条目、分隔条、搜索和空态。详情继续使用 PA 弹窗 |
 | P5.4 任务与审批 | 保留 PA 卡片、授权、修订和受理摘要。逐任务绑定等待项，不把受理视为执行成功 | task-cards.test.ts 验八态，task-cards.mjs 验 q1 受理后只读、重挂、q2 新审批与 q3 补充 |
 | P5.5 工作区 | HorizontalScrollRail 包裹标签，继续用 fitTabs。按打开的任务 ID 保活面板，非当前面板隐藏且不可交互，关闭后释放 | split-pane.mjs 验 1280、767、360 下的切换、调整、节点保留、主聊滚动和焦点 |
+
+## P6 用量、登录、设置与全量收口
+
+[源码表](ROME-REBUILD.tsv) 的 10 个 P6 起点和 1 条局部引用已登记。W09 已更新，保留原有业务协议、身份门控、账户代际与用量计算。
+
+| 子项 | 结构及交互 | 证据 |
+|---|---|---|
+| 用量 | 保留周期、余额、缺值和任务跳转。接入骨架、图例、占比条、标准表格。趋势图预留右端日期空间 | usage-period.mjs 验旧账号响应、周期、零值和未确认值、精确提示 |
+| 登录 | 预览短窗只滚动表单，语言栏保持可见。正式锁定页保留顶部控件空间。提交时复查忙碌状态和验证码长度 | identity.mjs 覆盖切号与 360×320 短窗。rome-kit.mjs 保留 360×800 下 720px 的原断言 |
+| 设置 | useSettingsBackdrop 保存原页面及地址。弹窗作为路由内容的同级节点渲染，平铺设置无嵌套返回。外壳约束为视口高度，消息区独立滚动 | settings-dialog.mjs 验快捷键、焦点、开关前后输入节点和草稿。bp07.mjs 用 50 条消息验证离底滚动、订阅及退订计数不变，未提交输入 |
+
+### P5 与 P6 复跑及限制
+
+本地日志在 `.scratch/rome-p56/`。五份 *-red.log 保留网格、任务保活、设置覆盖、用量加载和短窗语言栏的首败。full.log 的 V08 暴露文件行默认宽度缺失，已补齐 60%。run2.log 暴露短窗包裹层干扰锁定页高度，最终仅在有 app 时启用。长对话将外壳撑至 3781px，修复后 bp07-final.log 在 1440、360 两种宽度复验。run3.log 的矩阵与下一次构建重叠，旧模块被替换，结果不计入通过。
+
+final.log 的鼠标拖动首败定位到来源标题覆盖分隔条中心。提升分隔条层级后，resize-release.log 验证鼠标及键盘均可改变列宽，打开次数不增加。focus.log 的长历史场景另暴露关闭设置后输入框失焦，改为在设置打开时保存触发元素，关闭时用 preventScroll 恢复焦点。settings-focus.log 覆盖两种窗口并复验原滚动位置。测试夹具最初挂起月度请求未触发骨架，改为选择需要远程读取的全部周期，extra.log 已通过。
+
+| 隔离预览证据 | 位置与口径 |
+|---|---|
+| 常规场景 | `.scratch/rome-evidence/P56/` 下 login、usage、tasks、draft、interrupted、list、grid、library、settings，每组 24 张，共 216 张。evidence-release.log 检查页面溢出、异常和外部请求 |
+| 补充状态 | busy、login-error、usage-loading、usage-partial 各 24 张，short 为 360×320 下的 8 张。extra.log 验忙碌中重复提交只请求一次、失败后手动重试及周期切换 |
+| 文件与来源 | resized、missing、offline 各 1 张。notes.txt 与 photo.png 各 2 张，见 file-types.log。图片按 PA 能力显示提示，未加载外部图片。共计 327 张，使用隔离样本，未入库 |
+| 视觉对照范围 | 参考 P0 的 Rome 登录、设置及 PA 改造前材料。抽查短屏语言栏、窄屏图表末项、网格、版本弹窗与设置。不同产品的数据、登录流程与页面集合有差异，未做全场景同输入像素签收 |
+
+正式入口只验证现有锁定页。按安排不合入，不使用真实账号、云端调用或真实账单。WebView2、系统输入法、原生拖放、正式工作区与非作者复核仍待验。G001–G004 保留原裁决，隔离浏览器证据不能替代真机签收。
+
+
+**本轮测试已按要求停止。** release.log 中 224 项单测通过，两项 Rust 联调跳过，类型、构建及各专项浏览器场景通过。最后的 224 项 DOM 矩阵完成 42 项后中止，排队复跑已取消。焦点修复另见 settings-focus.log，未在最终代码上完成全量复跑。scan-final.log 记录 10 项扫描通过。
