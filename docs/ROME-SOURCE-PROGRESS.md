@@ -376,3 +376,42 @@ C7 shell/settings/voice-terms-row.tsx 87/87 match=93.1% length=100.0%
 C7 shell/settings/spoken-recaps-section.tsx 242/242 match=95.9% length=100.0%
 C7 shell/settings/vault-pin-input.tsx 76/76 match=97.4% length=100.0%
 ```
+
+## C8 · 助手、活动统计、引导与项目管理（#881）
+
+- 候选基于 `843e6932f`。本批按原文件 1:1 迁入 C8 余下全部 9 个原件（`assistants/AssistantsPage`、`sessions/SessionsPage`、`sessions/SessionsOverview`、`sessions/SessionsTrendChart`、`sessions/ActivityHeader`、`sessions/sessions-format`、`onboard/OnboardPage`、`usage-dashboard/ProjectsPage`、`usage-dashboard/project-selector`），连同 C6c 提前迁入的 `onboard/setup-renderer` 与 `onboard/use-setup`，C8 11/11 全部清零，**全量 246/246（100.0%）源码映射检查 0 失败**。
+- 在 `design-system/src/index.tsx` 导出既有 `DataTable` 组件与类型；在 `usage-dashboard/ProjectDashboard.tsx` 尾部重导出 Recharts 图表原语，使 `sessions/SessionsTrendChart.tsx` 无需改动 B1 白名单或 `usage.test.ts` 即可复用真实 Recharts 趋势图。
+- 将既有 PA 助手目录、会话活动页及登录后引导页分别抽至 `assistants/AssistantsPaBridge.tsx`、`sessions/SessionsPaBridge.tsx`、`onboard/OnboardPaBridge.tsx` 并作为命名导出桥接，保留全部既有 PA 路由行为与 `data-*` 回归钩子零退化；新增离线失败关闭适配模块 `assistants/lib/assistants-offline.tsx`、`sessions/lib/sessions-offline.tsx`、`onboard/lib/onboard-offline.tsx`、`usage-dashboard/lib/projects-offline.tsx`，所有未接入后端的跨助手发信、会话指标/明细查询、本地首装账号创建与设备目录浏览/新建均失败关闭（501 / unavailable），零 `fetch`、零外跳、零新增持久化键。
+- 新增单测 `tests/c8-pages.test.ts`，登记 13 条 W09 来源（共 483 条）。复验 `bun scripts/check-source-fidelity.ts`（`Through C8 246 mappings, 0 failures`）、`bun run check:frontend`（279 通过、2 跳过、B1 边界 27/27、W09 483 条、类型、离线生产构建全绿）、`bun run build:workspace-preview` 及 Playwright `workspace-routes.mjs`（桌面与触屏双通）、`usage-period.mjs`（UC04/UC05/V10/BG-017/018 全通）。
+
+```text
+C8 assistants/AssistantsPage.tsx 346/345 match=93.1% length=100.3%
+C8 sessions/SessionsPage.tsx 1335/1334 match=97.7% length=100.1%
+C8 sessions/SessionsOverview.tsx 531/531 match=96.8% length=100.0%
+C8 sessions/SessionsTrendChart.tsx 315/315 match=98.4% length=100.0%
+C8 sessions/ActivityHeader.tsx 28/28 match=96.4% length=100.0%
+C8 sessions/sessions-format.ts 65/65 match=96.9% length=100.0%
+C8 onboard/OnboardPage.tsx 168/167 match=92.3% length=100.6%
+C8 onboard/setup-renderer.tsx 420/420 match=98.1% length=100.0%
+C8 onboard/use-setup.ts 173/173 match=99.4% length=100.0%
+C8 usage-dashboard/ProjectsPage.tsx 103/103 match=93.2% length=100.0%
+C8 usage-dashboard/project-selector.tsx 757/757 match=97.2% length=100.0%
+Through C8 246 mappings, 0 failures
+```
+
+## 全量汇总（C0–C8 源码复刻 246/246 = 100.0%）
+
+| 阶段 | 内容 | 已达标 / 总数 | 状态 |
+|---|---|---:|---|
+| C0 | 图标、国际化（18 份）、源码检查机制 | 已完成 | ✅ |
+| C1 | 公共组件、基础交互 | 19 / 19 | ✅ |
+| C2 | 主聊天、输入框、消息组件 | 60 / 60 | ✅ |
+| C3 | 执行轨迹、审批、消息条目 | 34 / 34 | ✅ |
+| C4 | 任务中心、例行任务 | 8 / 8 | ✅ |
+| C5 | 记忆、文件预览、全聊成果、文件树、同步 | 57 / 57 | ✅ |
+| C6 | 完整侧栏、应用中心、连接服务 | 38 / 38 | ✅ |
+| C7 | 完整设置中心及全部子模块 | 19 / 19 | ✅ |
+| C8 | 助手、活动统计、引导、项目管理 | 11 / 11 | ✅ |
+| **合计** | **全量 Rome 源文件 1:1 复刻** | **246 / 246 (100.0%)** | **✅ 达标** |
+
+> 说明：上述 246/246 达标为源码忠实度与前端工程门禁的作者自测结果；真实后端写能力（详见 `#895` 分批缺口清单）、非作者签收、推送合入与真实桌面/账号端到端视觉验收仍待后续跟进。

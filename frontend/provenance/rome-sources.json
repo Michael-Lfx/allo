@@ -3758,5 +3758,109 @@
     "changes": "C7 offline fail-closed adapters and types for settings subsections",
     "tests": "frontend/assistant-web/tests/settings-center.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AssistantsPage.tsx",
+    "target": "frontend/assistant-web/src/assistants/AssistantsPaBridge.tsx",
+    "changes": "C8 PA assistants directory bridge preserving existing PA assistants view",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/AssistantsPage.tsx",
+    "target": "frontend/assistant-web/src/assistants/lib/assistants-offline.tsx",
+    "changes": "C8 offline fail-closed adapters and types for assistants page",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SessionsPage.tsx",
+    "target": "frontend/assistant-web/src/sessions/SessionsPaBridge.tsx",
+    "changes": "C8 PA sessions activity bridge preserving existing PA sessions view",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SessionsPage.tsx",
+    "target": "frontend/assistant-web/src/sessions/lib/sessions-offline.tsx",
+    "changes": "C8 offline fail-closed adapters and types for sessions activity and metrics",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/ActivityHeader.tsx",
+    "target": "frontend/assistant-web/src/sessions/ActivityHeader.tsx",
+    "changes": "C8 1:1 source port of activity header",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/sessions-format.ts",
+    "target": "frontend/assistant-web/src/sessions/sessions-format.ts",
+    "changes": "C8 1:1 source port of sessions formatting helpers",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SessionsTrendChart.tsx",
+    "target": "frontend/assistant-web/src/sessions/SessionsTrendChart.tsx",
+    "changes": "C8 1:1 source port of sessions trend chart reusing usage-dashboard Recharts",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SessionsOverview.tsx",
+    "target": "frontend/assistant-web/src/sessions/SessionsOverview.tsx",
+    "changes": "C8 1:1 source port of sessions overview metrics panel",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/OnboardPage.tsx",
+    "target": "frontend/assistant-web/src/onboard/OnboardPaBridge.tsx",
+    "changes": "C8 PA onboarding guide bridge preserving existing post-login onboarding view",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/OnboardPage.tsx",
+    "target": "frontend/assistant-web/src/onboard/lib/onboard-offline.tsx",
+    "changes": "C8 offline fail-closed onboarding form validator and request stubs",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/ProjectsPage.tsx",
+    "target": "frontend/assistant-web/src/usage-dashboard/ProjectsPage.tsx",
+    "changes": "C8 1:1 source port of projects workspace page",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/project-selector.tsx",
+    "target": "frontend/assistant-web/src/usage-dashboard/project-selector.tsx",
+    "changes": "C8 1:1 source port of project and device folder selector",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/project-selector.tsx",
+    "target": "frontend/assistant-web/src/usage-dashboard/lib/projects-offline.tsx",
+    "changes": "C8 offline fail-closed adapters and types for projects and device folders",
+    "tests": "frontend/assistant-web/tests/c8-pages.test.ts",
+    "license": "MIT"
   }
 ]
