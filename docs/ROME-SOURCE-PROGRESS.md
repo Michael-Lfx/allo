@@ -2,6 +2,48 @@
 
 对应 [逐文件计划](ROME-1TO1-SOURCE-CLONE-PLAN.md) 和 [#881](https://github.com/Michael-Lfx/allo/issues/881)。候选分支 `feat/pa-rome-full-ui`，基线 `cf107d2a2`，上游 `7a2e7456b`。以下为作者自测，非作者复验待安排。
 
+## 当前候选与复验范围
+
+工程提交 `2f950b602880bfcfde673b1880bf3a003221169c`，退回版本 `ede58e43295b5518afbfd2a1b3a349eb874a24ae`。仅本地提交。P0 的跨任务权威归属仍待确认。以下结论优先于历史阶段记录。
+
+|核查层次|退回|本轮自测|
+|---|---|---|
+|源码|246/246|246/246，固定上游 2108 文件，保留 65% 匹配与 45% 长度门槛|
+|编译与测试|279 通过，2 跳过|类型与双构建通过，305 通过、2 跳过、0 失败，3460 断言。两项依赖运行中的 Rust 宿主|
+|Workspace 静态 / 剔除类型边|158 / 157|190 / 188。详见 [逐文件审计](ROME-CONSUMERS.md)|
+|预览|整页桥接曾掩盖原件|六个关键路由双视口检查结构、交互及截图。三个场景双视口观察到 110 个文件执行具名函数，不能据此计为可见页面|
+|正式 main.tsx|0/246|0/246。登录入口未合入|
+|真实业务|未签收|受控 Rust 晨报四场景通过，真实云、费用、账号、桌面重启未验。英文界面反例仍失败|
+
+C7 严格按映射阶段累计为 19+60+34+8+57+38+19=235。历史 237 加上 C6c 提前处理的 C8 两项 onboard/setup-renderer.tsx 与 onboard/use-setup.ts。C8 总数 246，不能重复累加。原 88 项中 A6、B13、C66、D0、E2、F1。现静态图外 C53、E2、F1，另有两项仅类型边。静态新增 32 含依赖模块和条件路径。
+
+## 实现者交接
+
+从 Workspace.tsx 经 shell/FlowyShellLayout.tsx 进入下表。执行 `bun run build:workspace-preview` 后运行 `bun run test:rome-corrections`。证据在本机 .scratch/redo/routes/，文件为 1280 或 360 加连字符及路由名，内部斜线换成连字符。对照 tests/correction-routes.mjs 第 39 行起与 tests/workspace-routes.mjs 第 181 行起。
+
+|路由|原件与可见行为|拒绝例|
+|---|---|---|
+|/settings|SettingsDialog → SettingsTabPage，导航到设备并返回|设备未知时无移除或重命名|
+|/settings/connections|同上进入 ConnectionsSection，移动导航选中页可见，服务卡可查|未授权连接不可执行|
+|/assistants|AssistantsPage 的目录切换到技能|分别提示不可用|
+|/sessions|SessionsPage 的滚动区域和活动分组选项|切换后无虚构统计或 NaN|
+|/onboard|OnboardPage 前进、后退、打开聊天|完成初始化禁用|
+|/apps|AppsIndexPage 过滤、清空、打开商店并 Escape 恢复焦点|无商店 iframe，安装及复制无法确认|
+
+删除 AssistantsPaBridge、SessionsPaBridge、OnboardPaBridge，设置和连接取消整页替换。SettingsPaBridge 绑定 PA 账户、模型及偏好行，ConnectionsPaBridge 适配服务卡和状态，RecentChatsPaBridge 绑定话题草稿与已有任务行。W09 从 483 减三加一（usage-dashboard/Charts.tsx）为 481，SettingsDialog 来源已纠正。已撤回 workspace-reads.ts，assistant-api 相对原始基线零差异。
+
+### 非作者复验顺序
+
+1. 对照 cf107d2a2、ede58e432 分别检查受限写集与本轮 diff。执行 `bun run check:frontend`、`bun scripts/check-source-fidelity.ts`、`bun run build:workspace-preview`。F01 至 F05 覆盖路由替身、死分支、删除映射、图表绕行、空成功。静态规则只识别已建模的语法，必须复跑浏览器。
+2. 用 B1_PLAYWRIGHT、B1_HEADLESS 指向本机 Playwright 和 Chromium。以 node 逐个执行 frontend/assistant-web/tests 下的 workspace-routes、settings-dialog、composer-routing、chat-workspace、library-preview、task-cards、usage-period 七个 .mjs。再逐个 bun run test:matrix、test:rome-kit、test:rome-shell、test:brief、test:brief:rust、test:rome-corrections。指定十二项均退出 0，整改专项 20 项通过并跑三组浏览器脚本。矩阵 224 个 DOM 检查。截图在本机 .scratch/redo/visual，原始日志同级上层的 release-frontend、release-fidelity 和 candidate-各脚本名 .log，均未纳入 Git。
+3. 基线 R03 用 tests/corrections.test.tsx 的 Work A/B 错配复验。此前两处成果展示可进入 B，当前仅阻断明确错配。客户端须补主聊、转达、回报生产者样本和解码校验，见 [BG-042 及其他五列缺口](BACKEND-GAPS.md)。基线 R13 另跑 `bun run test:brief:en`，当前退出 1。应用负责人须使英文标题、生成按钮和读取失败提示通过，同时保持中文、正文、历史、费用和任务跳转。
+4. R14 原扫描 8176.60 ms 超过 5000 ms，重试 658.74 ms。用 `bun frontend/checks/profile-workspace.ts <独立解包根目录>` 对同一 477 文件集分次采样。串行冷读 5635.90/3358.16/3295.10 ms，热读 245.91/239.63/238.72 ms。16 个一批读取后冷读 1052.08/1110.80/994.67 ms，热读 230.08/230.12/218.05 ms。缓存读取 17.80–19.38 ms，解析 148.33–155.75 ms，最终 B1 623.75 ms。独立解包未清系统缓存，数据支持文件延迟影响，无法保证其他环境不超时。
+5. 只读核对 Michael-Lfx/allo。#881、#895、#893 均 OPEN，#895 更新至 2026-12-31 13:17:35 UTC。已区分 replyTo 回读与引用写入、资料分页与受控打开、最新 16 项与全量归因、周期趋势与最新余额。PR #885 仍 OPEN，head 858a6a5211，未合并。合入后重算正式入口图，执行 `bun run test:identity`、`bun run test:rome-shell`、`bun run test:brief:rust` 并按 TDD B1–B9 在正式包复验登录、重启、切号、失效代际与原委托读回。真实账号和费用另需授权。失败可退回 ede58e432 复现，未迁移产品数据。独立验收人待指定。
+
+## 历史阶段记录（截至 3f39c4b5c）
+
+下文保留当时的来源数量、桥接、依赖和阶段测试记录，仅用于追溯。当前实现、缺口及验证结果见上文。
+
 ## C0–C2
 
 - C0 已核对 118 项导出和 18 份语言文件，三个只读业务文件与基线相同。C1 的 19 项、C2 的 60 项通过本批源码检查。此前的设置、会话及用量入口随本次工作树一并保留，仍待 C7/C8 按原件复核。
@@ -415,39 +457,3 @@ Through C8 246 mappings, 0 failures
 | **合计** | **全量 Rome 源文件 1:1 复刻** | **246 / 246 (100.0%)** | **✅ 达标** |
 
 > 说明：上述 246/246 达标为源码忠实度与前端工程门禁的作者自测结果；真实后端写能力（详见 `#895` 分批缺口清单）、非作者签收、推送合入与真实桌面/账号端到端视觉验收仍待后续跟进。
-
-## 终验全量回归与静态可达性审计（基于 `3f39c4b5c`）
-
-### 1. 全量工程与端到端回归（12/12 + 前端门禁全绿）
-
-| 检查项 | 结果 | 实测摘要 |
-|---|---|---|
-| `bun scripts/check-source-fidelity.ts` | ✅ 通过 | `Through C8 246 mappings, 0 failures`（246/246 = 100.0%） |
-| `bun run check:frontend` | ✅ 通过 | 279 pass / 2 skip / 0 fail；B1 边界 27/27；W09 来源 483 条；PV04 国际化；`tsc`；离线生产构建 |
-| `workspace-routes.mjs` | ✅ 通过 | 桌面与触屏双通 |
-| `settings-dialog.mjs` | ✅ 通过 | V09 946×760 & 360×800 双通 |
-| `composer-routing.mjs` | ✅ 通过 | V04 附件、拖拽遮罩、草稿、快捷栏全通 |
-| `chat-workspace.mjs` | ✅ 通过 | V03/V04 空聊、Shiki、惰性 Markdown、复制隔离，桌面与触屏双通 |
-| `library-preview.mjs` | ✅ 通过 | LIB01 同名 v2/v1 精确读取、版本、焦点、移动端搜索与空态 |
-| `task-cards.mjs` | ✅ 通过 | V06 ember 浅色 zh-CN 1280 & slate 暗色 en 360 |
-| `usage-period.mjs` | ✅ 通过 | UC04/UC05/V10/BG-017/018 全通 |
-| `bun run test:matrix` | ✅ 通过 | 224 项多主题/明暗/语言/断点 DOM 矩阵全通 |
-| `bun run test:rome-kit` | ✅ 通过 | 4 模式、14 个本地字体、零外部请求 |
-| `bun run test:rome-shell` | ✅ 通过 | early/late synthetic 8 命令、拒绝清理、null-epoch 读、显式重试 |
-| `bun run test:brief` | ✅ 通过 | 1280 & 360 晨报 MB01–03 模拟宿主双通 |
-| `bun run test:brief:rust` | ✅ 通过 | 受控 Rust 宿主 empty/source/payer/different 四项全通 |
-
-### 2. 246 个映射文件的静态入口可达性审计
-
-- **`main.tsx` 正式入口可达**：`0 / 246`（当前 `main.tsx` 仍为前置登录门，工作区预览与全部前端回归均通过 `Workspace.tsx` 挂载；登录接线按边界留待独立任务合入）。
-- **`Workspace.tsx` 工作区入口静态可达**：**`158 / 246`（64.2%）**。
-- **已 1:1 迁入并通过编译/边界/单测但暂未切入当前预览路由**：`88 / 246`（35.8%），按阶段分布为：
-  - C1（2）：`rome-input-dialog`、`backend-unreachable`
-  - C2（13）：`AgentMentionChip`、`WorkspaceContextChips`、`TaskRunsAt`、`composer-hints`、`SourceLabel`、`reply-draft-harness`、`TurnActions`、`TurnBranchButton`、`TurnSummaryGroup`、`ChatImage`、`ChatPictureSet`、`PictureWindow`、`LinkPreview`
-  - C3（12）：`ToolCallView`、`ToolUseBlock`、`ToolResultBlock`、`SubagentCallView`、`AgentCallView`、`TurnRecapView`、`TraceJsonView`、`AiToolsCard`、`ConnectCard`、`RoutineDraftCard`、`live-task-cards`、`DelegatedSubagentGroup`
-  - C4（3）：`TaskListPane`、`TopicChatArchiveDialog`、`TopicChatDeleteDialog`
-  - C5（32）：C5d 完整文件浏览器（26）与 C5e 工作区变更同步（6）
-  - C6（18）：`RecentAppsRail`、C6b 应用中心全量页面与组件（15）、C6c 连接二级详情与接入页（2）
-  - C7（6）：`SettingsPage`、`computer-use-grant-hint`、`upgrade-dialog`、`upgrade-countdown-banner`、`upgrade-whats-new`、`voice-conversation-return-bar`
-  - C8（2）：`ProjectsPage`、`project-selector`
-- **只读业务边界核查**：基线 `cf107d2a2..HEAD` 下 `frontend/assistant-web/src/assistant-api/` 仅新增只读投影文件 `workspace-reads.ts`（87 行），原有 3 个核心业务文件保持零改动。
