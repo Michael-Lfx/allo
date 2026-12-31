@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) mod application;
 pub(super) mod dialogue;
 pub(super) mod memory;
+mod presentation;
 pub(super) mod reply;
 pub(super) mod schedule;
 mod task_attempts;
@@ -445,6 +446,7 @@ impl Store {
         CREATE UNIQUE INDEX IF NOT EXISTS notice_operation
           ON chat_message(json_extract(body,'$.notice_key'))
           WHERE json_extract(body,'$.origin')='notice';
+        CREATE TABLE IF NOT EXISTS presentation_attempt(turn TEXT NOT NULL,call TEXT NOT NULL,message TEXT NOT NULL UNIQUE,PRIMARY KEY(turn,call)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS memory_file(
           owner TEXT NOT NULL, path TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
           PRIMARY KEY(owner,path)) WITHOUT ROWID;

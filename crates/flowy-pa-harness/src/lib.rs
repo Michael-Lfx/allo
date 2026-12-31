@@ -5,6 +5,9 @@ mod assets;
 mod attempts;
 mod chat;
 mod concierge;
+pub use concierge::surface::{
+    ChatSurface, ConnectionState, Connector, Presentation,
+};
 mod grants;
 mod intake;
 mod locations;
@@ -78,6 +81,7 @@ struct Inner {
     model: Model,
     stream: StreamFn,
     cancel: CancellationToken,
+    surface: std::sync::OnceLock<ChatSurface>,
     commands: std::sync::OnceLock<CommandHost>,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
@@ -198,6 +202,7 @@ impl Harness {
             incoming,
             runtime,
             cancel: CancellationToken::new(),
+            surface: Default::default(),
             commands: Default::default(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),

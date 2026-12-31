@@ -14,7 +14,9 @@ mod cards;
 mod event_loop;
 mod events;
 pub(crate) mod reminders;
+pub(crate) mod surface;
 mod task_tools;
+mod widget;
 
 const MAIN: &str = include_str!("prompts/concierge.md");
 const MAX_CORRECTIONS: usize = 2;
@@ -184,6 +186,7 @@ struct WebEvidence {
 #[derive(Default)]
 pub(super) struct Effects {
     spoken: AtomicBool,
+    reacted: AtomicBool,
     direct_answer: AtomicBool,
     lookup_failed: AtomicBool,
     main: std::sync::Mutex<MainActions>,
@@ -209,13 +212,14 @@ impl Effects {
             return false;
         }
         self.spoken.load(Ordering::Acquire)
+            || self.reacted.load(Ordering::Acquire)
             || self.changed.lock().is_ok_and(|ids| !ids.is_empty())
     }
 }
 
 fn chat_context(message: &Message) -> Value {
     json!({
-        "id":message.id, "reply_to":message.reply_to,
+        "id":message.id, "message_id":message.id, "reply_to":message.reply_to,
         "origin":message.origin, "text":message.text, "status":message.status,
         "upload_count":message.upload_ids.len(), "file_count":message.assets.len()
     })
@@ -732,6 +736,7 @@ fn main_tools(
                 }),
             )
         })
+        .chain(surface::tools(inner,source,effects))
         .collect()
 }
 
@@ -2452,6 +2457,27 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[tokio::test]
+    async fn a_text_only_chat_returns_the_card_fallback_without_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let h = before_poll(root.path(), Arc::default());
+        let key = h.submit("比较两组数据").unwrap();
+        let mut input =
+            h.inner.store().unwrap().message(&key).unwrap().unwrap();
+        h.inner.store().unwrap().start_main(&mut input).unwrap();
+        let e = Arc::new(super::Effects::default());
+        let tools = super::main_tools(&Arc::downgrade(&h.inner), &input, &e);
+        assert!(!tools.iter().any(|t| t.schema().name == "react"));
+        let card = tools
+            .iter()
+            .find(|t| t.schema().name == "show_card")
+            .expect("missing card fallback");
+        let result=card.execute("u",serde_json::json!({"ui":{"components":[{"component":"Text","id":"root","text":"7"}]},"text":"7"}),tokio_util::sync::CancellationToken::new(),Arc::new(|_|{})).await;
+        assert!(format!("{result:?}").contains("say"));
+        assert!(!e.responded());
+        assert_eq!(h.snapshot().unwrap().messages.len(), 1);
+    }
 
     fn before_poll(
         root: &std::path::Path,
