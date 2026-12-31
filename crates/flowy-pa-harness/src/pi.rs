@@ -21,8 +21,10 @@ use rpi_ai::{
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-pub const MAX_REQUESTS: usize = 12;
-const MAX_TOOLS: usize = 32;
+/// Default assistant turns per session. The gateway separately limits
+/// transport attempts for a bounded run, including rejected routes.
+pub const MAX_REQUESTS: usize = 1_000;
+const MAX_BATCH_TOOLS: usize = 32;
 
 type Call = Arc<dyn Fn(Value) -> Result<String, String> + Send + Sync>;
 
@@ -408,9 +410,15 @@ impl AgentTool for LocalTool {
     }
 }
 
-// Pi normally lets a model respond to an error result. In this local turn
-// the first failure ends the batch, before the next tool can take effect.
+fn search_tool(name: &str) -> bool {
+    matches!(name, "Glob" | "Grep")
+}
+
+// A Work search has no writes. Preserve its error result for the next
+// assistant turn. A failed mixed batch must stop before another effect.
 struct Turn {
+    work: bool,
+    search_only: AtomicBool,
     signal: CancellationToken,
     report: bool,
     calls: AtomicUsize,
@@ -432,6 +440,11 @@ impl AgentEmitter for Turn {
                         Content::ToolCall(c) => Some(c.name.as_str()),
                         _ => None,
                     });
+                self.search_only.store(
+                    self.work && calls.clone().all(search_tool),
+                    Ordering::Release,
+                );
+                let oversized = calls.clone().nth(MAX_BATCH_TOOLS).is_some();
                 let first = calls.next();
                 let multiple = calls.next().is_some();
                 self.skipped_write.store(
@@ -461,22 +474,23 @@ impl AgentEmitter for Turn {
                     || ((has_search || has_fetch) && has_non_web);
                 // The model must see the source before composing any action.
                 // Reject mixed batches before Pi dispatches even the first tool.
-                multiple
-                    && (self.report
-                        || mixed_web
-                        || message.content.iter().any(|b| {
-                            matches!(
-                                b,
-                                Content::ToolCall(c)
-                                    if reminders::writes(&c.name)
-                                        || matches!(
-                                            c.name.as_str(),
-                                            "search_routine"|"Bash"
-                                                | "read_task_file"
-                                                | "edit"
-                                        )
-                            )
-                        }))
+                oversized
+                    || multiple
+                        && (self.report
+                            || mixed_web
+                            || message.content.iter().any(|b| {
+                                matches!(
+                                    b,
+                                    Content::ToolCall(c)
+                                        if reminders::writes(&c.name)
+                                            || matches!(
+                                                c.name.as_str(),
+                                                "search_routine"|"Bash"
+                                                    | "read_task_file"
+                                                    | "edit"
+                                            )
+                                )
+                            }))
             }
             AgentEvent::ToolExecutionEnd {
                 is_error,
@@ -484,6 +498,8 @@ impl AgentEmitter for Turn {
                 ..
             } => {
                 is_error
+                    && !(self.search_only.load(Ordering::Acquire)
+                        && search_tool(&tool_name))
                     && !(tool_name == "write"
                         && self.skipped_write.swap(false, Ordering::AcqRel))
             }
@@ -491,7 +507,8 @@ impl AgentEmitter for Turn {
                 if matches!(tool_name.as_str(), "write" | "edit") {
                     self.write_seen.store(true, Ordering::Release);
                 }
-                self.calls.fetch_add(1, Ordering::Relaxed) >= MAX_TOOLS
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                false
             }
             _ => false,
         };
@@ -812,6 +829,8 @@ pub async fn run(
     let _guard = signal.clone().drop_guard();
     let events = Arc::new(Turn {
         signal: signal.clone(),
+        work: session.starts_with("work/"),
+        search_only: AtomicBool::new(false),
         report: session.starts_with("report/"),
         calls: AtomicUsize::new(0),
         write_seen: AtomicBool::new(false),
@@ -854,9 +873,6 @@ pub async fn run(
     if cancel.is_cancelled() {
         return Err("turn cancelled".into());
     }
-    if events.calls.load(Ordering::Relaxed) > MAX_TOOLS {
-        return Err("tool call limit reached".into());
-    }
     let mut missing_write = false;
     for (idx, message) in messages.iter().enumerate() {
         if let AgentMessage::ToolResult(result) = message {
@@ -864,6 +880,9 @@ pub async fn run(
                 if result.tool_name == "write" {
                     missing_write = false;
                 }
+                continue;
+            }
+            if events.work && search_tool(&result.tool_name) {
                 continue;
             }
             if result.tool_name == "write"
@@ -1420,6 +1439,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_tool_sessions_complete_after_multiple_bounded_batches() {
+        let log = Arc::default();
+        let mut turns = (0..18)
+            .map(|i| {
+                (
+                    StopReason::ToolUse,
+                    vec![
+                        call(&format!("left-{i}")),
+                        call(&format!("right-{i}")),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        turns.push((StopReason::Stop, vec![Content::text("complete")]));
+        assert_eq!(
+            invoke(stream(turns), &log).await.as_deref(),
+            Ok("complete")
+        );
+        assert_eq!(log.lock().unwrap().len(), 36);
+    }
+
+    #[tokio::test]
+    async fn work_returns_read_only_search_errors_to_the_model_without_replaying_a_call()
+     {
+        let grep = tool(
+            "Grep",
+            "search working files",
+            json!({"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}),
+            Arc::new(|_| Err("invalid text search pattern".into())),
+        );
+        let steps = vec![
+            (
+                StopReason::ToolUse,
+                vec![Content::tool_call(
+                    "search",
+                    "Grep",
+                    json!({"pattern":"["}),
+                )],
+            ),
+            (StopReason::Stop, vec![Content::text("no verified result")]),
+        ];
+        let reply = run(
+            local(),
+            stream(steps),
+            "local".into(),
+            "check".to_owned().into(),
+            vec![grep],
+            CancellationToken::new(),
+            "work/check/1".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, "no verified result");
+        assert_eq!(reply.messages.iter().filter(|m| matches!(m,AgentMessage::ToolResult(r) if r.is_error && r.tool_name=="Grep")).count(),1);
+    }
+
+    #[tokio::test]
     async fn model_and_tool_budgets_bound_continuations_and_large_batches() {
         let log = Arc::default();
         let turns = (0..MAX_REQUESTS)
@@ -1428,13 +1504,15 @@ mod tests {
         assert!(invoke(stream(turns), &log).await.is_err());
         assert_eq!(log.lock().unwrap().len(), MAX_REQUESTS);
         log.lock().unwrap().clear();
-        let calls = (0..=MAX_TOOLS).map(|i| call(&i.to_string())).collect();
+        let calls = (0..=MAX_BATCH_TOOLS)
+            .map(|i| call(&i.to_string()))
+            .collect();
         assert!(
             invoke(stream(vec![(StopReason::ToolUse, calls)]), &log)
                 .await
                 .is_err()
         );
-        assert!(log.lock().unwrap().len() <= MAX_TOOLS);
+        assert!(log.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

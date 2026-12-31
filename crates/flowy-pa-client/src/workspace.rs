@@ -392,7 +392,7 @@ pub(crate) fn tasks(
         };
         let latest=view.messages.iter().rev().find_map(|message|{
             let parent=message.reply_to.as_deref()?;
-            let asset=message.assets.iter().find(|asset|asset.task==task.id && asset.revision==task.revision)?;
+            let asset=view.published_assets(message).find(|asset|asset.task==task.id && asset.revision==task.revision)?;
             Some(AssetRef::new(parent,asset))
         });
         let waiting=task.waiting.as_ref().map(|w|json!({"waitId":w.wait_id,"kind":w.kind,"prompt":w.prompt}));
@@ -439,9 +439,9 @@ pub(crate) fn messages(
             continue;
         }
         let created = m.created_at.as_deref();
-        let assets = m
-            .assets
-            .iter()
+        let assets = view
+            .published_assets(m)
+            .filter(|_| forward.is_none())
             .map(|asset| {
                 Ok(AssetRef::new(
                     m.reply_to.as_deref().ok_or(Failure::Unavailable)?,

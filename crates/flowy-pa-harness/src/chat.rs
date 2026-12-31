@@ -381,6 +381,50 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
 }
 
+impl Task {
+    fn owns_publication(&self, message: &Message, asset: &Asset) -> bool {
+        asset.task == self.id
+            && (1..=self.revision).contains(&asset.revision)
+            && message.task_id.as_ref().is_none_or(|id| id == &self.id)
+            && match message.origin.as_str() {
+                "work" => message.task_id.is_some(),
+                "main" => message.task_id.is_none(),
+                "report" => true,
+                _ => false,
+            }
+            // User order is authoritative even if Main finished parsing
+            // an older request late. Review-only revisions add no request.
+            && self.requests.iter().rev()
+                .find(|request| request.revision.is_none_or(|n| n<=asset.revision))
+                .is_some_and(|request|message.reply_to.as_ref()==Some(&request.parent))
+    }
+}
+
+impl Snapshot {
+    /// A main-chat report can belong to a Work. A forwarded input only
+    /// carries its own selected uploads, never the original delivery.
+    pub fn published_assets<'a>(
+        &'a self,
+        message: &'a Message,
+    ) -> impl Iterator<Item = &'a Asset> {
+        message.assets.iter().filter(move |asset| {
+            self.tasks
+                .iter()
+                .any(|task| task.owns_publication(message, asset))
+                && self.messages.iter().any(|input| {
+                    Some(&input.id) == message.reply_to.as_ref()
+                        && input.reply_to.is_none()
+                        && if message.origin == "work" {
+                            input.task_id.is_none()
+                                || input.task_id == message.task_id
+                        } else {
+                            input.task_id == message.task_id
+                        }
+                })
+        })
+    }
+}
+
 pub struct Store {
     pub(crate) watches: crate::wake::Book,
     db: Connection,

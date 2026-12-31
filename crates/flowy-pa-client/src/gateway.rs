@@ -398,7 +398,12 @@ fn reserve(
                     requests: 0,
                     rejected: 0,
                 });
-        if budget.requests >= flowy_pa_harness::MAX_REQUESTS
+        // Only a definitive pre-stream rejection can skip a route. It is
+        // charged to the shared attempt budget above, but produced no turn.
+        let completed_or_in_flight = budget
+            .requests
+            .saturating_sub(budget.rejected.count_ones() as usize);
+        if completed_or_in_flight >= flowy_pa_harness::MAX_REQUESTS
             || signal.is_cancelled()
         {
             return Err("inference request limit reached or cancelled");

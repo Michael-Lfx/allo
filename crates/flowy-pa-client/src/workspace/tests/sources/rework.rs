@@ -900,11 +900,16 @@ fn order_stream(
             reply(Content::text(text))
         };
 
-        if has("chat_send") && !has("chat_start") {
+        if has("say") && !has("chat_start") {
             if matches!(c.messages.last(), Some(Message::ToolResult(_))) {
                 return reply(Content::text("done"));
             }
             let (facts, approve) = approve_review(&c.messages);
+            assert_eq!(
+                has("chat_send"),
+                facts["answer"] == "rev1 draft",
+                "only the initial delegated review may send work back"
+            );
             if reorder {
                 let tid = facts["task"].as_str().unwrap();
                 let ans = facts["answer"].as_str().unwrap_or("");
@@ -920,13 +925,7 @@ fn order_stream(
                     && facts["corrections"] == 0
                     && ans.starts_with("rev3 draft")
                 {
-                    let args = json!({"chatId": tid, "text": "Verify pulsarh2 source again"});
-                    return send(
-                        "review_3",
-                        flags(),
-                        Content::tool_call("sb3", "chat_send", args),
-                        true,
-                    );
+                    return send("review_3", flags(), approve, true);
                 }
             }
             return reply(approve);
@@ -1346,7 +1345,7 @@ async fn rapid_revisions_skipping_intermediate_receipt_bind_latest_web_scope_onl
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn late_main_reordering_binds_latest_user_order_web_scope_and_rework_chain()
+async fn late_main_reordering_binds_latest_user_order_and_requires_direct_followup()
  {
     for (later_text, marker, web) in [
         ("Check pulsarh2 bulletin online instead.", "pulsarh2", true),
@@ -1422,10 +1421,21 @@ async fn late_main_reordering_binds_latest_user_order_web_scope_and_rework_chain
             assert!(!s.web(&later, &tid, 3));
             g_rev3.notify_one();
 
+            s.finish("3", &[(&later, "2"), (&earlier, "3")], &["pulsarh2"])
+                .await;
+            let followup = s
+                .edit(
+                    &tid,
+                    "3",
+                    "Verify pulsarh2 source again online.",
+                    ("4", "3"),
+                )
+                .await;
             let g_r4 = s.take_tools("r4_start", true).await;
-            assert_eq!(s.task(&tid, "running", 4, 4).feedback.len(), 1);
+            assert!(s.task(&tid, "running", 4, 4).feedback.is_empty());
             assert!(
-                s.scope(&later, &tid, 4)
+                s.scope(&followup, &tid, 4)
+                    && !s.scope(&later, &tid, 4)
                     && !s.scope(&earlier, &tid, 4)
                     && !s.scope(&later, &tid, 3)
             );
@@ -1433,17 +1443,20 @@ async fn late_main_reordering_binds_latest_user_order_web_scope_and_rework_chain
 
             s.take_err("r4_pre_fetch", "forbidden").await;
             let (_, g_sr4) = s.take_ok("r4_search").await;
-            assert_eq!(*s.queries.lock().unwrap(), vec!["pulsarh2"]);
+            assert_eq!(
+                *s.queries.lock().unwrap(),
+                vec!["pulsarh2", "pulsarh2"]
+            );
             g_sr4.notify_one();
             let _ = s.take_ok("r4_fetch").await;
-            assert_eq!(s.site.count("/pulsar"), 1);
+            assert_eq!(s.site.count("/pulsar"), 2);
         }
 
         let recv = if web { "4" } else { "3" };
-        let want: &[&str] = if web { &["pulsarh2"] } else { &[] };
+        let want: &[&str] = if web { &["pulsarh2", "pulsarh2"] } else { &[] };
         s.finish(recv, &[(&later, "2"), (&earlier, "3")], want)
             .await;
-        assert_eq!(s.site.count("/pulsar"), usize::from(web));
+        assert_eq!(s.site.count("/pulsar"), 2 * usize::from(web));
         assert_eq!(s.site.count("/raven"), 0);
     }
 }

@@ -303,7 +303,10 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             false,
         ),
     ] {
-        let (_root, listener, gateway) = routed_loopback();
+        let (_root, listener, mut gateway) = routed_loopback();
+        if statuses == [503, 503, 200] {
+            Arc::get_mut(&mut gateway.0).unwrap().request_limit = Some(3);
+        }
         let account = gateway.clone();
         let server = tokio::task::spawn_blocking(move || {
             let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -450,6 +453,31 @@ async fn gateway_retries_only_a_rejected_inference_before_start() {
             assert_eq!(attempt.route, IDS[index]);
             assert_eq!(attempt.inference, turns.recent[0].inference);
             assert!(attempt.outcome.is_some());
+        }
+        let signal = turns.runs["work/test/1"].signal.clone();
+        drop(turns);
+        let run = Some(("work/test/1", &signal));
+        let next = || {
+            reserve(
+                &gateway.0.turns,
+                gateway.0.request_limit,
+                IDS[statuses.len() - 1],
+                run,
+                "next",
+            )
+        };
+        if statuses == [503, 503, 200] {
+            assert!(
+                next().is_err(),
+                "both rejected routes count toward the probe budget"
+            );
+        }
+        if statuses == [503, 200] {
+            for _ in 1..flowy_pa_harness::MAX_REQUESTS {
+                next().unwrap();
+            }
+            assert!(next().is_err());
+            assert_eq!(gateway.requests(), flowy_pa_harness::MAX_REQUESTS + 1);
         }
     }
 }
