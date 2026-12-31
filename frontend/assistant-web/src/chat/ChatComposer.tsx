@@ -1,3 +1,6 @@
+import {composerHints, COMPOSER_HINT_KEYS, pickComposerHint} from "./composer/composer-hints";
+import {useCoarsePointer} from "../hooks/use-coarse-pointer";
+import {useMemo} from "react";
 import {useTaskList} from "../tasks/TaskListPane";
 import { useReplyDraft } from "./reply/reply-draft";
 import { ChatEdgeBlur } from "./ChatEdgeBlur";
@@ -69,9 +72,18 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
     void chat.refresh();
   }, [attempt, app, taskId, chat, files]);
 
+  const coarsePointer=useCoarsePointer();
+  const {t:chatText}=useTranslation("chat");
+  const messageCount=chat.view.messages.length;
+  const hint=useMemo(()=>{
+    const draft=taskId===null && !messageCount;
+    const available=composerHints({draft,textOnly:!upload,projectSelector:false,coarsePointer});
+    // PA does not offer project, agent, skill or concurrent send suggestions.
+    return draft ? "default" : pickComposerHint(available.filter(key=>key==="newline" || key==="attach"),null);
+  },[taskId,messageCount,upload,coarsePointer]);
   const placeholder = textDisabled
     ? `${t("text")} · ${t(textState === "denied" ? "pa.feature.denied" : "pa.feature.checking")}`
-    : undefined;
+    : chatText(COMPOSER_HINT_KEYS[hint]);
   const tray = (
     <>
       {!upload && uploadIds.length > 0 && files.view.selectionError?.target !== taskId && (

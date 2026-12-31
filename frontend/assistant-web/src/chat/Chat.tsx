@@ -77,7 +77,7 @@ function ChatBody({app, chat}:{app:SessionController;chat:Transcript}) {
               {key:"settings", icon:<Settings/>, label:t("nav.settings"), run:() => setSettings(true)},
             ]]}} />
           </div>
-          <Dialog open={settings} onClose={() => setSettings(false)} ariaLabel={t("nav.settings")}>
+          <Dialog className="space-y-4 p-5" open={settings} onClose={() => setSettings(false)} ariaLabel={t("nav.settings")}>
             <DialogTitle>{t("nav.settings")}</DialogTitle>
             <DialogDescription>{t("chat:concierge.connect.notConnected")}</DialogDescription>
             <WorkingFoldersField folders={[]} loading={false} disabled canEdit />

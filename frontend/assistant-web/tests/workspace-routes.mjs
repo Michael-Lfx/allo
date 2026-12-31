@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer } from "vite";
@@ -30,17 +31,43 @@ try {
     await page.fill("#otp", "000000");
     await page.click("button[type=submit]");
     await page.getByRole("heading", { name: "What should we get done?" }).waitFor();
+    await capture(page,"home");
+    const input=page.locator(".chat-page .composer textarea");
+    assert.match(await input.getAttribute("placeholder"),/^How can I help/);
     const go = path => page.evaluate(path => { location.hash = path; }, path);
     for (const kind of ["memory", "folders"]) {
       await page.locator("[data-quick-" + kind + "]").click();
       await page.locator("[data-" + kind + "-unavailable]").waitFor({timeout: 2500});
+      await capture(page,"quick-"+kind);
       await page.keyboard.press("Escape");
     }
     const composer = page.locator(".chat-page .composer");
+    if(process.env.ROME_CAPTURE){
+      await input.fill("/");
+      await page.locator("[data-skill-unavailable]").waitFor({timeout:2500});
+      await capture(page,"slash-chat");
+      await input.press("Escape");
+      await input.fill("@");
+      await page.getByRole("option").first().waitFor({timeout:2500});
+      await capture(page,"mention-chat");
+      await input.press("Escape");
+      await input.clear();
+      const drag=await page.evaluateHandle(()=>{
+        const dt=new DataTransfer();
+        dt.items.add(new File(["x"],"drop.md",{type:"text/markdown"}));
+        return dt;
+      });
+      await input.dispatchEvent("dragenter",{dataTransfer:drag});
+      await page.locator("[data-drop-overlay]").waitFor({timeout:2500});
+      await capture(page,"drop");
+      await input.dispatchEvent("dragleave",{dataTransfer:drag});
+      await drag.dispose();
+    }
     await composer.locator("textarea").fill("[files]");
     await composer.locator("button[type=submit]").click();
     await page.locator(".output-files .file-chip").first().waitFor();
     if (hasTouch) await composer.locator("textarea").blur();
+    else await page.waitForFunction(()=>/^(Shift\+Enter|Paste or drop)/.test(document.querySelector(".chat-page .composer textarea").placeholder),null,{timeout:2000});
     const bar = page.locator("[data-concierge-quick-bar]");
     assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await page.keyboard.press("Control+Shift+o");
@@ -64,6 +91,7 @@ try {
     await recent.locator("[data-channel-toggle]").click();
     await recent.locator("[data-channels-unavailable]").waitFor({timeout:2000});
     const taskRow = recent.locator("[data-recent-task]").first();
+    await capture(page,"recent");
     await taskRow.click({button:"right"});
     await page.locator("[data-action=delete]").click();
     assert.ok(await page.locator("[data-confirm-action]").isDisabled());
@@ -94,6 +122,7 @@ try {
     await hit.click();
     await page.locator('[data-chat-card-message="m-b2"]:focus').waitFor({timeout:2500});
     await page.locator("[data-quick-outputs]").click({timeout: 2500});
+    await capture(page,"outputs");
     await page.locator("[data-outputs-unavailable]").waitFor({timeout: 2500});
     await page.locator("[data-all-outputs]").click();
     const outputs = page.locator("[data-outputs-pane]");
@@ -112,24 +141,31 @@ try {
     const syncCard=page.locator("div.flex.items-center.justify-between").filter({has:page.locator("[data-sync-unavailable]")}).last();
     assert.equal(await syncCard.locator("button:disabled svg").count(),1,"offline sync connection card");
     await page.locator("[data-library-tree] summary").first().click();
+    await capture(page,"tree");
     assert.equal(await page.locator("[data-library-tree] .file-chip:visible").count(), 2);
     await page.keyboard.press("Escape");
     await page.locator(".library .file-chip").first().click({button:"right"});
     const versions = page.locator("[data-file-history]");
     assert.equal(await versions.locator(".file-chip").count(), 2);
+    const versionLabel=await versions.getByRole("heading").first().innerText();
     const historyRows=await versions.locator(".rounded-8.border.bg-surface .file-chip").count();
     await versions.locator("[data-compare]").click();
     await versions.locator("[data-diff]").waitFor({timeout:2500});
     assert.equal(await versions.locator("script,img,iframe").count(), 0);
     assert.ok((await versions.locator("[data-diff]").innerText()).includes("<script>"));
     const diffRows=await versions.locator("[data-diff] .border-info-border").count();
+    await capture(page,"comparison");
     await page.keyboard.press("Escape");
     await go("/");
     await page.locator("[data-quick-tasks]").click();
+    await capture(page,"quick-tasks");
     await page.locator("[data-quick-tasks-all]").click();
     const sheet=page.getByRole("dialog").filter({has:page.locator("[data-task-list-row]")});
     await sheet.waitFor({timeout:1800}).catch(()=>{});
+    const centerLink=await sheet.getByRole("link").first().innerText();
+    assert.deepEqual([versionLabel,centerLink],["Versions","All tasks"]);
     const failures={historyRows,diffRows,sheet:await sheet.count()};
+    await capture(page,"task-sheet");
     console.log("R10",failures);
     assert.deepEqual(failures,{historyRows:2,diffRows:1,sheet:1});
     await page.keyboard.press("Escape");
@@ -176,12 +212,14 @@ try {
     await tasks.getByRole("searchbox").clear();
     const row = tasks.locator("[data-task-list-row]").first();
     const id = await row.getAttribute("data-task-list-row");
+    await capture(page,"task-center");
     await row.locator("button").first().click();
     const card = page.locator(".chat-panel:visible [data-task-card]").first();
     await card.waitFor();
     assert.equal(await card.getAttribute("data-task-card"), id);
     await go("/routines");
     await page.locator("[data-routines-unavailable]").waitFor({timeout: 2500});
+    await capture(page,"routines");
     await page.locator("[data-new-routine]").click();
     const editor = page.getByRole("dialog");
     await editor.locator("input[name=title]").fill("Test");
@@ -203,7 +241,9 @@ try {
     await go("/memory");
     await page.locator("[data-memory-unavailable]").waitFor({timeout: 2500});
     await page.locator("[data-folders-unavailable]").waitFor({timeout: 2500});
+    await capture(page,"memory");
     await page.getByRole("button", {name:"New memory"}).click();
+    await capture(page,"memory-dialog");
     const memory = page.getByRole("dialog");
     await memory.getByLabel("Content").fill("draft");
     assert.ok(await memory.getByRole("button", {name:"Save"}).isDisabled());

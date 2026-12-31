@@ -33,7 +33,7 @@ export function useTaskList(chatId: string | null, app: SessionController,
       open={sheetOpen} onClose={close} ariaLabel={title} widthClassName="w-full max-w-none">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 pt-safe">
         <SheetTitle className="flex-1 truncate text-title text-foreground">{title}</SheetTitle>
-        <Link className="text-ui underline" to="/tasks">{t("common:tasks")}</Link>
+        <Link className="text-ui underline" to="/tasks">{t("concierge.quickBar.openTasks")}</Link>
         <IconButton size="sm" label={t("concierge.taskList.close")} icon={<X />} onClick={close} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-safe">

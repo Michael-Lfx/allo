@@ -10,7 +10,7 @@ import { IconButton } from "@flowy/design-system";
 import { ScrollArea } from "@flowy/design-system";
 import { cn } from "@flowy/design-system";
 import { ArrowLeft, X } from "@flowy/design-system";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
 import { settingsMenuTabs, normalizeTab, TABS, tabToSlug } from "./settings/SettingsTabPage";
@@ -28,10 +28,11 @@ export function SettingsDialog({app,close}:{app:SessionController;close:()=>void
   // Focus starts on the section, so nothing wears a ring until the keyboard moves.
   const section = useRef<HTMLDivElement>(null);
   const [steps, setSteps] = useState<SettingsBackStep[]>([]);
-  const menu=useRef<HTMLElement>(null);
-  useLayoutEffect(()=>{
-    menu.current?.querySelector("[aria-current]")?.scrollIntoView({block:"nearest",inline:"nearest"});
-  },[activeSlug]);
+  const revealTab=useCallback((link:HTMLAnchorElement|null)=>{
+    if(!link)return;
+    const frame=requestAnimationFrame(()=>link.scrollIntoView({block:"nearest",inline:"center"}));
+    return ()=>cancelAnimationFrame(frame);
+  },[]);
   const step = steps.at(-1);
   const back = step?.back;
   const activeTab = normalizeTab(activeSlug);
@@ -68,7 +69,7 @@ export function SettingsDialog({app,close}:{app:SessionController;close:()=>void
         <DialogTitle className="flex h-8 items-center px-2 text-section">
           {t("page.title")}
         </DialogTitle>
-        <nav ref={menu} aria-label={t("page.title")} className="overflow-x-auto">
+        <nav aria-label={t("page.title")} className="overflow-x-auto">
           <ul className="flex gap-1 sm:flex-col">
             {tabs.map((tab) => {
               const slug = tabToSlug(tab);
@@ -77,6 +78,7 @@ export function SettingsDialog({app,close}:{app:SessionController;close:()=>void
                 <li key={tab}>
                   <Link
                     to={tab==="General"?"/settings":`/settings/${slug}`}
+                    ref={active ? revealTab : undefined}
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex h-8 items-center rounded-8 px-2 text-ui whitespace-nowrap transition-colors duration-150",

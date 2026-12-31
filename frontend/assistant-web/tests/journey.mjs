@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import {preview} from "vite";
 import {createRequire} from "node:module";
 import {readFileSync,readdirSync} from "node:fs";
@@ -190,6 +191,7 @@ try {
     for(let i=0;i<2;i++) {
       await open();
       await page.locator(".mb-empty").waitFor();
+      await capture(page,"brief");
       assert.equal(await page.locator("nav").evaluate(n=>n.scrollWidth>n.clientWidth+1),false);
       await back();
     }

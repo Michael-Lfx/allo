@@ -66,6 +66,13 @@ try {
   await imagePage.getByRole("button",{name:"Show microphones"}).click({timeout:2500});
   await imagePage.locator("#controls [aria-live]").getByText("Unavailable",{exact:true}).or(
     imagePage.locator("#controls [aria-live]",{hasText:"Unavailable"})).first().waitFor({timeout:2500});
+  await imagePage.evaluate(async()=>{(await import("/tests/offline-links-entry.mjs")).sessionChart()});
+  const chart=imagePage.locator("#chart-probe");
+  await chart.locator(".recharts-area-area").waitFor({timeout:3000});
+  await chart.locator(".recharts-surface").first().hover();
+  await chart.getByRole("status").getByText("Total 7").waitFor({timeout:2500});
+  await chart.getByRole("button",{name:/Synthetic/}).click();
+  assert.equal(await chart.getAttribute("data-selected"),"demo");
   await imagePage.close();
   assert.deepEqual(attempts,[]);
 } finally {

@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import tailwind from "@tailwindcss/postcss";
 import { build } from "vite";
 import { createRequire } from "node:module";
@@ -214,10 +215,12 @@ try {
   const beforePicker = await page.evaluate(() => window.events.length);
   await field.fill("see @Sec");
   await page.getByRole("option", { name: /Second/ }).waitFor({timeout: 2000});
+  await capture(page,"mention");
   await field.press("Enter");
   assert.equal(await field.inputValue(), "see @Second ");
   await field.fill("/");
   await page.locator("[data-skill-unavailable]").waitFor({timeout: 2000});
+  await capture(page,"slash");
   await field.press("Escape");
   await page.locator("[data-skill-unavailable]").waitFor({state: "detached", timeout: 2000});
   assert.equal(await field.inputValue(), "/");

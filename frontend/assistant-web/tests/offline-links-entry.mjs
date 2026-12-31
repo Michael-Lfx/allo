@@ -48,3 +48,13 @@ export function offlineControls(){
   const root=createRoot(node);
   root.render(h(MemoryRouter,null,h(Controls)));
 }
+
+import {SessionsTrendChart} from "../src/sessions/SessionsTrendChart";
+export function sessionChart(){
+  const node=document.body.appendChild(document.createElement("div"));
+  node.id="chart-probe";
+  node.style.cssText="width:600px;position:fixed;top:0;background:white;z-index:200";
+  const series=[{key:"demo",label:"Synthetic",dimension:{dimension:"agent"}}];
+  const buckets=[3,7,4].map((runCount,i)=>({bucket:"2026-02-0"+(i+1),runCount,values:[{key:"demo",runCount}]}));
+  createRoot(node).render(h(SessionsTrendChart,{series,buckets,metric:"runs",onSeriesSelect:entry=>node.dataset.selected=entry.key}));
+}

@@ -54,6 +54,11 @@ try {
         await go("/settings");
         await page.locator(selector).first().waitFor();
       }
+      if(route==="/settings/connections"){
+        const active=page.locator("nav a[aria-current=page][href*=connections]");
+        const bounds=await active.boundingBox();
+        if(!bounds || bounds.x<0 || bounds.x+bounds.width>page.viewportSize().width)failed.push([route,bounds]);
+      }
       if(route==="/apps"){
         const grid=page.locator("[data-apps-index]");
         await grid.locator("input").fill("unmatchedzz");

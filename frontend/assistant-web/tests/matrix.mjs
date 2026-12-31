@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import { preview } from "vite";
 import { createRequire } from "node:module";
 import { readFileSync,readdirSync } from "node:fs";
@@ -96,6 +97,7 @@ try {
     assert.deepEqual(overflow,[],tag+" "+view+" "+JSON.stringify(overflow));
     assert.deepEqual(issues,[]);
     count++;
+    if(width===360||width===1280)await capture(page,tag+"-"+view);
   }
   await checkView("login");
   await page.fill("#email","demo@example.invalid");

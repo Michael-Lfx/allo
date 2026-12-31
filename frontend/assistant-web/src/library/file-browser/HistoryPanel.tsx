@@ -18,7 +18,7 @@ export function HistoryEntries({history,loadingHistory=false,embedded=false}:{
   return (
     <div className={embedded?"overflow-y-auto rounded-8 bg-surface-muted p-4":
       "hidden w-80 flex-shrink-0 overflow-y-auto border-l border-border bg-surface-muted p-4 @min-[1024px]/fb:block"}>
-      <h3 className="mb-3 text-section text-muted-foreground">{t("history.heading")}</h3>
+      <h3 className="mb-3 text-section text-muted-foreground">{t(embedded ? "browser.history" : "history.heading")}</h3>
       {loadingHistory ? (
         <p className="text-ui text-subtle-foreground">{t("history.loading")}</p>
       ) : history.length === 0 ? (

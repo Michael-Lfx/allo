@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer } from "vite";
@@ -43,6 +44,8 @@ try {
     await page.locator('[data-chat-header-menu-item="settings"]').click({timeout: 3500});
     const settings = page.getByRole("dialog", {name: "Settings"});
     await settings.getByText("Working folders").waitFor({timeout:3500});
+    await capture(page,"working-folders");
+    assert.ok(await settings.evaluate(el=>parseFloat(getComputedStyle(el).paddingLeft)>=12),"dialog content needs inset");
     for (const name of ["Model", "Reasoning effort", "Add folder"]) {
       assert.ok(await settings.getByRole("button",{name,exact:true}).isDisabled());
     }
@@ -57,6 +60,7 @@ try {
     const links = reply.locator("[data-copy-url]");
     const diagram = reply.locator('[data-chat-code-block="mermaid"] svg text');
     await diagram.first().waitFor();
+    await capture(page,"markdown");
     assert.deepEqual([await links.count(), await diagram.count() > 0], [2, true]);
     for (const [i, url] of ["https://example.invalid/a?x=1&b=2#c", "https://example.invalid/b"].entries()) {
       assert.equal((await reply.innerText()).split(url).length, 2);
