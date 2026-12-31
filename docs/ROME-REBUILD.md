@@ -14,6 +14,7 @@
 | P5 | `feat(frontend): align Rome file views, library and task workspace (#881)` | 文件详情、资料库分栏与网格、任务关联和标签保活 |
 | P6 | `feat(frontend): align Rome usage, login and settings overlays (#881)` | 用量图例、占比与骨架屏，登录防重提与短窗适配，设置覆盖与焦点恢复 |
 | P6 全量复跑记录 | `docs(frontend): record Rome migration regression results and remaining acceptance work (#881)` | 候选 9dfa08b55 的测试结果、来源核对与剩余验收项 |
+| P6 补验 | `test(frontend): verify Rome message bindings and record desktop regression evidence (#881)` | BP03、Rust 生产者、独立参考与 WebView2 |
 
 P0 与 P1 共用一次提交，以下各阶段保留提交前的基线和验证记录。
 
@@ -267,9 +268,45 @@ final.log 的鼠标拖动首败定位到来源标题覆盖分隔条中心。提�
 
 [依赖表](ROME-PACKAGES.tsv) 的 96 项均有处理决定，43 项保留 PA、3 项映射、49 项排除、1 项在 P1 新增。P0 初审中的暂缓项已处理。
 
-### 尚未关闭的验收项
+### 全量复跑时的缺口（历史，更新见下节）
 
 1. **BP03 组合场景。** journey.mjs 分别覆盖同名原件定位与成果修订。尚未找到两条消息各自同时带上传和成果、更新其中一项后逐一核对两组原件、历史版本及最新版本的完整证据。补该输入与请求标识断言，保留同输入复跑结果。
 2. **两项 Rust 联测。** morning-brief-api.test.ts 中 `FLOWY_APP_WIRE` 与 `FLOWY_BRIEF_USAGE_WIRE` 对应的测试跳过。需用隔离 Rust 宿主实际输出核验应用解码与已发布早报的个人金额，分别记录结果。模拟端口旅程不能覆盖这两项。
 3. **视觉与交互。** 按主计划 6.2 和 8.2 补同版本、同输入的 Rome 与 PA 证据，记录缺少参考的状态及允许差异。P1 留下的 Slate 浅色英文 1024 用量页有 21 个像素差异，单通道最大差值 1，需结合 P6 新布局复核。自动矩阵只覆盖其断言范围。
 4. **桌面与复核。** 补 WebView2 实机窗口、缩放、真实中文输入法、原生拖放的证据。独立复核按安排暂缓。正式构建验证到锁定页，G001 正式工作区另验。G002–G004 维持既有范围裁决。未进行真实账号或云端调用。
+
+## P6 补验结果
+
+测试基于 `e69f7db53` 工作树，叠加本次 [journey.mjs](../frontend/assistant-web/tests/journey.mjs) 修改。产品、契约、依赖和归档不变。以下为定向补验，未重算上次全量统计。证据均在本机 `.scratch/`，不提交模拟数据、宿主输出、录屏或浏览器配置。
+
+### BP03 与 Rust
+
+- `bp03/red.log` 中第一条消息应有一个原件，旧测试投影实际为零。补入两个不同上传 ID，沿用相同文件名，先读 B 首稿，修订中确认旧成果不再充当最新成果。更新后按消息核对两个原件、A 成果、B 新版和历史首稿。两档均为 5 次唯一写入、1 次原键查询、2 次原件读取、7 次成果读取（含切号前预览）。该场景验证消息投影，选择器与原生文件接收另验。
+- `bp03/green.log` 及最终 `final-journey-1234.log`、`final-brief-1234.log` 记录 1280、360 普通旅程和 `--brief` 均通过。默认浏览器构建 1248 不在本机，改用本机 1234。首次环境失败保留在同目录。
+- `rust-wire/app.log` 来自桌面 `application_commands_use_the_real_login_and_local_calendar`，仅用隔离回环替身。账单组 `gateway::billing_tests::brief` 的 `usage.log` 为 14 通过、1 项需专用宿主。分别将这两份原始输出路径传给 `FLOWY_APP_WIRE` 和 `FLOWY_BRIEF_USAGE_WIRE`，运行 `bun test ./flowy_apps/morning-brief/frontend/morning-brief-api.test.ts`，`bun.log` 为 18 通过、0 失败、0 跳过，109 次断言。覆盖原跳过的应用解码与逐份个人金额。
+- `bun run test:brief:rust` 在 `brief-host.log` 记录 empty、source、payer、different 均通过。后两项通过专用宿主调用上述 `usage_window`，各有 2 次账单读取。未使用真实账户及云端服务。
+
+### 桌面范围
+
+Windows 本机 WebView2 159.0.4402.78，以独立 WinForms 窗口、临时用户目录和本地虚拟域加载预览，禁用外联。主聊、用量、资料库均按中文在系统 150% 下实测。每页分别覆盖 100% 页面缩放的 1440×900、1024×768、360×800，以及 125% 的 1024×768、150% 的 360×800（均为 CSS 视口）。`rome-win/run.log` 与对应截图共 15 组，无根节点水平溢出或捕获到的脚本错误，主聊输入框底边均在视口内。非正式 Tauri 窗口。
+
+- `rome-win/ime.log` 记录 WebView2 调试协议组字。输入 zhong 后 Enter 带 isComposing，写入 0 次。确认“中”后仍为 0，第二次 Enter 仅写“中”一次。未调用 Windows 拼音候选窗。
+- `rust-wire/drag.log` 中 `unowned_drag_events_never_reach_tauri_or_selection` 通过。结合既有 composer-routing.mjs 覆盖非授权窗口拦截与前端目标、忙碌态、遮罩清理。独立 WebView2 无 PA 的 NativeDrop 插件，正式入口仍锁定，不能以 DOM 文件事件替代宿主接收。
+- 实机余项为在接有原生桥的隔离 PA 工作区用系统拼音选词并确认只发一次，再将无敏感内容的测试文件分别从资源管理器拖向主聊、任务、忙碌态和弹窗，核对归属、拒绝、遮罩清理和无重复提交。无需真实云端消费。
+
+### 六维对照与例外
+
+源码和业务沿用上表 W09、逐文件清单与各阶段反例。结构、视觉、交互、适配按下表复核。独立 Rome 仍为基线 SHA，沿用 P0 回环隔离。新增 `rome-refs/records.json` 120 张，`confirmed.json` 记录其中 48 张文件正文及网络错误等待就绪后重拍。加上 P0 登录 24 张，`rome-win/index.json` 索引 144 对同环境同尺寸图片。每场景为 Ember/Slate × 明暗 × 中英 × 三尺寸。截图配对仅核对维度，不表示逐像素相同。
+
+PA 在 `rome-win/verified/` 复跑 144 张，检查主题、语言、字体、根节点与主要容器溢出、请求及写入。首次脚本漏计登录，实际 144 张却断言 120，保留 pairs.log，修正计数后 verified.log 到 144。另拍两日趋势 24 张，见 trend0.log、trend1.log 与 trend/。交互对照见 `rome-refs/interaction-1440.webm`、`interaction-1024.webm` 与 `rome-win/{ember-light-zh-CN,slate-light-en}-1024.webm`、clip.log（18 次视图检查）。Rome 1024 文件切换点击超时，录像用直接导航，1440 完成切换。PA 录像包含 Esc 回焦、选任务、搜索、留稿、阅读与设置。
+
+| 场景与对应源、目标（完整路径见源码表） | 实证与裁决 |
+|---|---|
+| LoginPage、SettingsDialog 与外壳 | 登录默认态同环境配对，设置与搜索沿用 P0、P3、P56 和本轮录像。PA 保留验证码流程、会话范围与平铺设置。搜索不引入 Rome 项目，独立复验关闭回焦见 BP07 |
+| TaskList → QuickTaskList | 同六个标题。Rome 全部任务面板与 PA 快捷列表入口、分组、状态信息不同。PA 六项均可见，另有 BP01 八项保序反例，G002 仍属独立入口缺口 |
+| MessageRow → ConciergeGroup、ConciergeComposer | 使用京都行程、发布摘要和致谢三轮原文，六个气泡。抽查 Ember 浅色英文 360，双方均见末尾回复。PA 省略上游头像及分享、反馈等工具，外链按安全裁剪显示文本，分组、换行与输入框高度不同。Rome 录屏滚动 861→161→861，PA 锚点与焦点按 BP07/08 核验 |
+| FileDetail → FileView | 同名 trip-plan.md 和相同两条行程内容。Rome 项目编辑区与 PA 只读弹窗分列。PA 核实第二条正文，不开放编辑、脚本或远端导航 |
+| ProjectDashboard → ProjectDashboard、UsageSummaryView | Rome 严格模拟 GET 返回 503，PA 注入读取失败，核对加载结束与金额未知。Rome 正常图使用自带 ProjectDashboard.test.tsx 夹具，仅在隔离浏览器替换该读取。PA 另验空明细及 5 月 30、31 日 60、90 Token 两柱。只比较日期和趋势，不把美元、项目统计等同个人消费，未接真实服务 |
+| P1 用量残差 | `visual-check/pairs.tsv`、usage.txt、`rome-win/clip.log`。Slate 浅色英文 1024 的 21 点在 P1 复拍与 P56 均比 P0 各通道低 1。坐标位于卡片圆角边缘，未发现由此造成的布局位移。P56 相对 P1 另有 51,436 点改变，包含 P6 布局改造。保留微差记录，不以调色抵消或宣称归零 |
+
+本轮覆盖上述可比输入，未逐态复现两端全部业务数据、原生操作或像素一致性。正式入口、合入和非作者复核按本轮安排另计。
