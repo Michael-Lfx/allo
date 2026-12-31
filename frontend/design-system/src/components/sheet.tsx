@@ -7,6 +7,7 @@ import { useShadowRootScroll } from "./shadow-scroll.js";
 export interface SheetProps {
   open: boolean;
   onClose: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   /** Accessible name for the panel when no visible title is rendered. */
   ariaLabel?: string;
   /** Tailwind width utility for the panel (defaults to a wide store panel). */
@@ -22,6 +23,7 @@ export interface SheetProps {
 export function Sheet({
   open,
   onClose,
+  onCloseAutoFocus,
   ariaLabel,
   widthClassName = "w-full max-w-5xl",
   className,
@@ -38,6 +40,7 @@ export function Sheet({
       <AutoPortal portal={DialogPrimitive.Portal}>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
         <DialogPrimitive.Content
+          onCloseAutoFocus={onCloseAutoFocus}
           aria-label={ariaLabel}
           className={cn(
             "fixed inset-y-0 right-0 z-50 flex flex-col border-l border-border bg-surface text-foreground shadow-25 outline-none",

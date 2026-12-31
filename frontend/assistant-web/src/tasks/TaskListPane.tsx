@@ -26,13 +26,11 @@ export function useTaskList(chatId: string | null, app: SessionController,
     if (!pane || pane.compact) setSheetOpen(true);
     else pane.show(chatId);
   };
-  const close = () => {
-    setSheetOpen(false);
-    requestAnimationFrame(()=>document.querySelector<HTMLElement>("[data-quick-tasks]")?.focus({preventScroll:true}));
-  };
+  const close = () => setSheetOpen(false);
   const title = t("concierge.taskList.title");
   const sheet = chatId ? (
-    <Sheet open={sheetOpen} onClose={close} ariaLabel={title} widthClassName="w-full max-w-none">
+    <Sheet onCloseAutoFocus={() => document.querySelector<HTMLElement>("[data-quick-tasks]")?.focus({preventScroll:true})}
+      open={sheetOpen} onClose={close} ariaLabel={title} widthClassName="w-full max-w-none">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 pt-safe">
         <SheetTitle className="flex-1 truncate text-title text-foreground">{title}</SheetTitle>
         <Link className="text-ui underline" to="/tasks">{t("common:tasks")}</Link>
