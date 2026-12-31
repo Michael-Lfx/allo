@@ -302,7 +302,7 @@ export function TraceDrawer({
   return (
     <TraceUsageOptionsContext.Provider value={usageOptions}>
       <aside
-        role="dialog"
+        role={open ? "dialog" : undefined}
         aria-label={t("chat:trace.title")}
         aria-hidden={!open}
         inert={!open}
