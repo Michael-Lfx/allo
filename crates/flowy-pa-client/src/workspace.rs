@@ -629,7 +629,16 @@ mod tests {
         epoch: &Value,
         condition: impl Fn(&Value) -> bool,
     ) -> Value {
-        let limit = tokio::time::Instant::now() + Duration::from_secs(15);
+        snapshot_within(pa, epoch, Duration::from_secs(15), condition).await
+    }
+
+    async fn snapshot_within(
+        pa: &PaIpc,
+        epoch: &Value,
+        budget: Duration,
+        condition: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let limit = tokio::time::Instant::now() + budget;
         loop {
             let reply =
                 pa.pa_snapshot_get(request(epoch, json!({}))).await.unwrap();
