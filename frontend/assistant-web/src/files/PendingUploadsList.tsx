@@ -247,10 +247,6 @@ function PendingDocumentPreview(props: CardProps) {
   );
 }
 
-// The zoom button covers the whole card when focused, so the focus edge is the
-// card's own outline and no glyph is needed.
-const NoGlyph = () => null;
-
 function PendingImagePreview(props: CardProps & {file: File}) {
   const { file } = props;
   const { t } = useTranslation("chat");
@@ -275,10 +271,8 @@ function PendingImagePreview(props: CardProps & {file: File}) {
           a11yNameButtonZoom={t("composer.previewImage")}
           a11yNameButtonUnzoom={t("composer.closeImagePreview")}
           classDialog="pending-image-preview"
-          IconZoom={NoGlyph}
-          IconUnzoom={X}
           ZoomContent={ImagePreviewContent}
-          canSwipeToUnzoom={false}
+
           zoomMargin={64}
         >
           <img
@@ -366,10 +360,8 @@ function PendingVideoPreview(props: CardProps & {file: File}) {
           a11yNameButtonZoom={t("composer.playVideo")}
           a11yNameButtonUnzoom={t("composer.closeImagePreview")}
           classDialog="pending-image-preview"
-          IconZoom={NoGlyph}
-          IconUnzoom={X}
           ZoomContent={ZoomContent}
-          canSwipeToUnzoom={false}
+
           zoomMargin={64}
         >
           <img

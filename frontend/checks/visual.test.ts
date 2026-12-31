@@ -63,8 +63,9 @@ test("P1 public kit provides the reviewed icons, commands and notifications", as
   ] as const) expect(kit[name]).toBeDefined();
 });
 
-test("C2 zoom is a design-system visual dependency only", () => {
+test("C2 zoom uses the existing dialog, with no excluded package", () => {
   for (const layer of ["desktop-bridge", "assistant-web"] as const)
     expect(() => checkSource(layer, "page.ts", 'import "react-medium-image-zoom"')).toThrow();
-  checkSource("design-system", "index.tsx", 'export { Controlled as ControlledZoom } from "react-medium-image-zoom"');
+  expect(()=>checkSource("design-system", "index.tsx", 'export { Controlled as ControlledZoom } from "react-medium-image-zoom"')).toThrow();
+  expect(readFileSync("bun.lock","utf8")).not.toContain("react-medium-image-zoom");
 });

@@ -71,7 +71,55 @@ export {
   DashboardIcon, DownloadIcon, EnterIcon, PlayIcon, TriangleRightIcon,
 } from "@radix-ui/react-icons";
 
-export { default as Zoom, Controlled as ControlledZoom, type ControlledProps } from "react-medium-image-zoom";
+import {isValidElement,useState,type ReactElement,type ImgHTMLAttributes} from "react";
+
+type LightboxContent = {
+  img: ReactElement<ImgHTMLAttributes<HTMLImageElement>> | null;
+  modalState: "LOADING"|"LOADED"|"UNLOADING"|"UNLOADED";
+  onUnzoom: (event?:Event)=>void;
+};
+export type ControlledProps = {
+  children: ReactNode;
+  isZoomed: boolean;
+  onZoomChange: (open:boolean)=>void;
+  ZoomContent?: (props:LightboxContent)=>ReactNode;
+  zoomImg?: {src:string;alt?:string};
+  zoomMargin?: number;
+  classDialog?: string;
+  a11yNameButtonZoom?: string;
+  a11yNameButtonUnzoom?: string;
+};
+
+export function ControlledZoom({
+  children,isZoomed,onZoomChange,ZoomContent,zoomImg,zoomMargin=16,classDialog,
+  a11yNameButtonZoom,a11yNameButtonUnzoom,
+}:ControlledProps) {
+  if (!isValidElement<ImgHTMLAttributes<HTMLImageElement>>(children) || children.type!=="img") return null;
+  const {src,alt}=zoomImg??children.props;
+  const local=(url?:string)=>!!url && /^(?:blob:[^\s]+|data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/]+={0,2})$/i.test(url);
+  if (!local(src) || !local(children.props.src) || children.props.srcSet) return null;
+  const img=<img data-rmiz-modal-img="" src={src} alt={alt??""}
+    style={{position:"absolute",inset:0,margin:"auto",objectFit:"contain",
+      width:"auto",height:"auto",maxWidth:"calc(100% - "+2*zoomMargin+"px)",maxHeight:"calc(100% - "+2*zoomMargin+"px)"}}/>;
+  return <Dialog.Root open={isZoomed} onOpenChange={onZoomChange}>
+    <Dialog.Trigger data-rmiz-btn-zoom="" type="button" aria-label={a11yNameButtonZoom??alt}
+      className="block max-w-full cursor-zoom-in rounded-8 focus-visible:ring-2 focus-visible:ring-ring">{children}</Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/80"/>
+      <Dialog.Content aria-describedby={undefined} className={"fixed inset-0 z-[101] outline-none "+(classDialog??"")}>
+        <Dialog.Title className="sr-only">{alt||a11yNameButtonZoom}</Dialog.Title>
+        {ZoomContent ? <ZoomContent img={img} modalState="LOADED" onUnzoom={()=>onZoomChange(false)}/> :
+          <>{img}<Dialog.Close type="button" className="absolute right-4 top-4 size-10 rounded-full bg-surface text-foreground"
+            aria-label={a11yNameButtonUnzoom??"Close"}>×</Dialog.Close></>}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+export function Zoom(props:Omit<ControlledProps,"isZoomed"|"onZoomChange">) {
+  const [open,setOpen]=useState(false);
+  return <ControlledZoom {...props} isZoomed={open} onZoomChange={setOpen}/>;
+}
 export { Tile } from "./components/tile";
 export {
   DataTable,

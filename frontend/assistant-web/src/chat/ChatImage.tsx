@@ -10,7 +10,6 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { X } from "@flowy/design-system";
 import { useTranslation } from "react-i18next";
 import { ControlledZoom } from "@flowy/design-system";
 import { useDesktop } from "../hooks/use-desktop";
@@ -22,8 +21,6 @@ import {
   type PreviewContentProps,
   viewerMargin,
 } from "./composer/ImagePreviewContent";
-
-const NoGlyph = () => null;
 
 /** The file name at the end of `src`, without its query. */
 function fileNameOf(src: string): string {
@@ -109,11 +106,9 @@ export function ZoomableImage({
       a11yNameButtonZoom={t("composer.previewImage")}
       a11yNameButtonUnzoom={t("composer.closeImagePreview")}
       classDialog="pending-image-preview"
-      IconZoom={NoGlyph}
-      IconUnzoom={X}
       ZoomContent={ZoomContent}
       zoomImg={zoomSrc === thumbnail ? undefined : { src: zoomSrc, alt }}
-      canSwipeToUnzoom={false}
+
       zoomMargin={viewerMargin(desktop)}
     >
       {marked}

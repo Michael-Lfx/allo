@@ -19,3 +19,14 @@ export function probe(kind){
     h(FileBrowserStoreProvider,{config:{getRouteSnapshot:()=>({pathname:"/library",search:"",hash:""})}},h(FileLink)):
     h(SetupRenderer,{state,busy:false,error:null})));
 }
+
+import {TraceImageView} from "../src/chat/entries/TracePayload";
+export function preview(){
+  const node=document.body.appendChild(document.createElement("div"));
+  node.id="lightbox";
+  const image=document.createElement("canvas");
+  image.width=80;
+  image.height=60;
+  image.getContext("2d").fillRect(0,0,80,60);
+  createRoot(node).render(h(TraceImageView,{src:image.toDataURL()}));
+}

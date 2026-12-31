@@ -40,6 +40,20 @@ try {
     if(page.url()!==origin+"/tests/preview.html")attempts.push(kind+" navigation");
     await context.close();
   }
+  const imagePage=await browser.newPage();
+  await imagePage.goto(server.resolvedUrls.local[0]+"tests/preview.html");
+  await imagePage.locator("#email").waitFor();
+  await imagePage.evaluate(async()=>{(await import("/tests/offline-links-entry.mjs")).preview()});
+  const trigger=imagePage.locator("#lightbox button").first();
+  await trigger.focus();
+  await imagePage.keyboard.press("Enter");
+  const modal=imagePage.locator('[role="dialog"]');
+  await modal.locator("img").waitFor({timeout:2500});
+  assert.equal(await modal.evaluate(el=>el.contains(document.activeElement)),true);
+  await imagePage.keyboard.press("Escape");
+  await modal.waitFor({state:"hidden",timeout:2000});
+  await imagePage.waitForFunction(()=>document.activeElement===document.querySelector("#lightbox button"),null,{timeout:2000});
+  await imagePage.close();
   assert.deepEqual(attempts,[]);
 } finally {
   await browser.close();

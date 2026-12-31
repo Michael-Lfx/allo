@@ -60,8 +60,6 @@ export function PictureWindow({view, onClose}: {view: View; onClose: () => void}
         inReply
         img={null}
         modalState="LOADED"
-        isZoomImgLoaded
-        buttonUnzoom={<span />}
         onUnzoom={onClose}
         pictures={() => ({ pictures: view.pictures, index: view.index, root: null })}
       />

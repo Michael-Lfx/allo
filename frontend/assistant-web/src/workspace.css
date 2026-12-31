@@ -40,3 +40,8 @@ div.task-list { display:flex; flex-direction:column; width:100%; max-height:min(
 .usage-task {display:flex;align-items:center;justify-content:space-between;gap:1rem;overflow-wrap:anywhere;}
 .usage-task button {white-space:normal;height:auto;min-width:0;}
 .open-source-task {max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere;}
+
+/* Radix portals expose data-state instead of the native dialog open attribute. */
+body:has(.pending-image-preview[data-state="open"]) [data-pending-card-overlay] {
+  visibility: hidden;
+}
