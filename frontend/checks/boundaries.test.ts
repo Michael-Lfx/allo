@@ -7,8 +7,8 @@ test("B1-FE-01: only desktop-bridge may import Tauri", () => {
   expect(() => checkSource("desktop-bridge", "index.ts", code)).not.toThrow();
 });
 
-test("B1: scan every workspace source, including files outside the entry graph", () => {
-  checkWorkspace(process.cwd());
+test("B1: scan every workspace source, including files outside the entry graph", async () => {
+  await checkWorkspace(process.cwd());
 });
 
 const rejected: [Layer, string][] = [
