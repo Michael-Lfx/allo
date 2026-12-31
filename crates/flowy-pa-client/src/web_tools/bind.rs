@@ -18,6 +18,7 @@ type OutcomeCell = Arc<AsyncMutex<Option<Result<String, String>>>>;
 #[derive(Default)]
 struct BoundState {
     allowed_urls: HashMap<Scope, HashSet<String>>,
+    search_rate_limited: HashSet<Scope>,
     searches: HashMap<String, OutcomeCell>,
     fetches: HashMap<String, OutcomeCell>,
 }
@@ -107,6 +108,9 @@ impl BindingConfig {
                         return search_error(reason, false);
                     }
                     Err(search::QueryCheckError::Ungrounded) => {
+                        if is_search_rate_limited(&state, &scope)? {
+                            return rate_limited_search_error();
+                        }
                         // Passed privacy hygiene and has not crossed the network:
                         // return only a redacted category and one narrowing hint.
                         return Ok(json!({
@@ -127,8 +131,10 @@ impl BindingConfig {
                     if let Some(existing) = guard.searches.get(&key) {
                         existing.clone()
                     } else {
-                        if guard.searches.len() >= MAX_SEARCHES_PER_INPUT {
-                            return search_error(WebError::RateLimited, false);
+                        if guard.search_rate_limited.contains(&scope)
+                            || guard.searches.len() >= MAX_SEARCHES_PER_INPUT
+                        {
+                            return rate_limited_search_error();
                         }
                         let cell = Arc::new(AsyncMutex::new(None));
                         guard.searches.insert(key, cell.clone());
@@ -155,6 +161,9 @@ impl BindingConfig {
                         record_candidates(&mut guard, &scope, raw);
                     }
                     return result.clone();
+                }
+                if is_search_rate_limited(&state, &scope)? {
+                    return rate_limited_search_error();
                 }
                 // Reserve before crossing the network boundary so a dropped or
                 // aborted attempt is never replayed.
@@ -186,6 +195,12 @@ impl BindingConfig {
                         if tools.authorize(true).is_err() =>
                     {
                         Err("web access denied".into())
+                    }
+                    Err(WebError::RateLimited) => {
+                        if let Ok(mut guard) = state.lock() {
+                            guard.search_rate_limited.insert(scope);
+                        }
+                        rate_limited_search_error()
                     }
                     Err(reason) => search_error(reason, false),
                 };
@@ -304,6 +319,17 @@ fn stage_error(stage: Stage, reason: WebError) -> Result<String, String> {
     Ok(json!({"status":"error","stage":stage,"reason":reason}).to_string())
 }
 
+fn is_search_rate_limited(
+    state: &StdMutex<BoundState>,
+    scope: &Scope,
+) -> Result<bool, String> {
+    Ok(state
+        .lock()
+        .map_err(|_| "web state unavailable".to_owned())?
+        .search_rate_limited
+        .contains(scope))
+}
+
 fn search_error(reason: WebError, retryable: bool) -> Result<String, String> {
     Ok(json!({
         "status":"error",
@@ -314,11 +340,29 @@ fn search_error(reason: WebError, retryable: bool) -> Result<String, String> {
     .to_string())
 }
 
+fn rate_limited_search_error() -> Result<String, String> {
+    Ok(json!({
+        "status": "error",
+        "stage": Stage::Search,
+        "reason": WebError::RateLimited,
+        "retryable": false,
+        "guidance": RATE_LIMITED_SEARCH_GUIDANCE,
+    })
+    .to_string())
+}
+
 const UNGROUNDED_QUERY_GUIDANCE: &str = concat!(
     "Local query boundary: use the shortest public keywords copied verbatim from the current user message only, ",
     "keeping its original language and abbreviations. Drop request boilerplate and remove any date, year, number, ",
     "rewrite, translation, extra keyword, or site/source filter absent from that message. ",
     "Send at most one narrowed retry with that minimal phrase; if it also fails, report the limitation plainly."
+);
+
+const RATE_LIMITED_SEARCH_GUIDANCE: &str = concat!(
+    "WebSearch is rate-limited for this scope and no further searches are allowed. ",
+    "Do not call WebSearch again or rephrase queries, and do not guess or invent URLs. ",
+    "You may still call WebFetch only on URLs already provided by the user or returned by an earlier completed search; ",
+    "if there is no verifiable content, report the rate limit plainly right away."
 );
 
 impl WebTools {
