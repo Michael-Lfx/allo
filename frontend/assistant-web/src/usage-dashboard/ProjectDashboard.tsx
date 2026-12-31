@@ -6,9 +6,8 @@ import {useTranslation} from "react-i18next";
 import {Button, SegmentedControl, Skeleton, Table, TableBody, TableRow, TableHeader, TableCell, TableHead} from "@flowy/design-system";
 import {BarChart,Bar,Cell,ResponsiveContainer,Tooltip,XAxis,YAxis} from "recharts";
 import type {SessionController} from "../assistant-api/session";
-import {DetailContext,useUsageDetail,full,type Period,type Usage} from "./model";
+import {DetailContext,useUsageDetail,full,type Details,type Period,type Usage} from "./model";
 import {figures,localDay,series,shares} from "./metrics";
-import {UsageSummaryView} from "./UsageSummaryView";
 
 const dashboardClassName =
   "@container/project-dashboard flex h-full min-h-0 flex-col bg-surface font-sans text-ui text-foreground antialiased [text-rendering:optimizeLegibility]";
@@ -151,7 +150,7 @@ export function ProjectDashboard({app}:{app:SessionController}) {
       )}
       {period==="all" && !data?.complete && <p>{t("limited")}</p>}
       <div className={panelGridClassName}>
-        <UsageSummaryView current={current} totals={totals} period={period}/>
+        <PeriodMetrics current={current} totals={totals} period={period}/>
         <section className={panelClassName+" min-w-0 gap-2 @max-[640px]/project-dashboard:h-auto"}>
           <header className={panelHeaderClassName+" flex-wrap"}>
             <div>
@@ -344,5 +343,42 @@ function TaskPages({app,period}:{app:SessionController;period:Period}) {
       <p>{t("pageFailed")}</p><Button variant="outline" onClick={()=>setRequest({...request})}>{t("retry")}</Button>
     </>:next?<Button variant="outline" onClick={()=>setRequest({cursor:next})}>{t("moreTasks")}</Button>:
       !rows.length?<p>{t("empty")}</p>:null}
+  </section>;
+}
+
+function PeriodMetrics({current,totals,period}:{current?:Usage;totals?:Details["totals"];period:Period}) {
+  const {t}=useTranslation("usage");
+  const values=figures(full(totals?.inputTokens),full(totals?.outputTokens),full(totals?.cachedTokens));
+  const composition=shares([values.input,values.cached,values.output],true);
+  const colors=["bg-primary","bg-primary/50","bg-foreground/70"];
+  const cards=[
+    ["now",current?.balance.value,current?.balance.state],
+    ["spent",totals?.spent.value,totals?.spent.state],
+    ["tokens",values.tokens],["hit",values.hit],
+  ] as const;
+  return <section className="flex min-h-[280px] min-w-0 flex-col gap-3 rounded-12 border border-border bg-surface p-4">
+    <div className="usage-cards grid flex-1 grid-cols-2 gap-2">
+      {cards.map(([key,value,state])=>
+        <section key={key} className="flex min-w-0 flex-col justify-center gap-1 rounded-8 bg-surface-muted p-3 [overflow-wrap:anywhere]">
+          <div className="text-aux text-muted-foreground">{t(key)}</div>
+          <div className="font-mono text-title text-foreground">
+            {key==="now"?<output>{value??"—"}</output>:<strong className="font-normal" title={value??undefined}>{value??"—"}</strong>}
+          </div>
+          <small className="text-aux text-subtle-foreground">{key==="now"?t("at")+" "+(current?.asOf??"—"):t(period)}
+            {state==="partial"?" · "+t("partial"):value==null?" · "+t("unknown"):""}</small>
+        </section>)}
+    </div>
+    <div className="@container">
+      {composition && <div data-token-composition aria-hidden className="mb-2 flex h-1.5 overflow-hidden rounded-full">
+        {composition.map((width,i)=><span key={i} className={colors[i]} style={{width}}/>)}
+      </div>}
+      <div className="grid grid-cols-1 gap-x-4 gap-y-2 @min-[18rem]:grid-cols-2">
+        {(["input","cached","output"] as const).map((key,i)=>
+          <div key={key} className="flex min-w-0 items-baseline justify-between gap-3">
+            <span className="truncate text-aux text-muted-foreground" title={t(key)}>{composition && <span aria-hidden className={"mr-1 inline-block size-2 rounded-full "+colors[i]}/>}{t(key)}</span>
+            <span className="min-w-0 font-mono text-aux text-foreground tabular-nums [overflow-wrap:anywhere]">{values[key]??"—"}</span>
+          </div>)}
+      </div>
+    </div>
   </section>;
 }

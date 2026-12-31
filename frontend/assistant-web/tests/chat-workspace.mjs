@@ -139,11 +139,19 @@ try {
     await form.locator("[data-comment-chip]").waitFor({state: "detached"});
     assert.equal(await form.locator("textarea").inputValue(), "draft preserved");
 
+    if (!hasTouch) await page.setViewportSize({width: 1000, height: 800});
     await reply.locator("[data-trace-trigger]").click({timeout: 2000});
     const trace = page.getByRole("dialog", { name: "Execution trace" });
     await trace.locator("[data-trace-unavailable]").waitFor({timeout: 2000});
+    await trace.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    const drawer = await trace.boundingBox();
+    const panel = await page.locator(".chat-panel").boundingBox();
+    assert.ok(drawer && panel && drawer.width >= 280 && drawer.height >= 360);
+    assert.ok(drawer.x >= panel.x - 1 && drawer.x + drawer.width <= panel.x + panel.width + 1,
+      JSON.stringify({drawer, panel}));
     await page.keyboard.press("Escape");
     await trace.waitFor({state: "hidden"});
+    if (!hasTouch) await page.setViewportSize({width: 1280, height: 800});
 
     // Security redline: user Markdown/HTML is rendered verbatim, never executed, and copied isolated.
     const unsafeUserText = '<script>window.__xss=1</script><img src="https://example.invalid/x" onerror="window.__xss=2">\n**verbatim**';

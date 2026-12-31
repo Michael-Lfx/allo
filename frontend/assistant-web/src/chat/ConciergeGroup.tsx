@@ -1,13 +1,14 @@
 import type { ReplyDrawing } from "./reply/reply-drawing";
-import { TraceDrawer } from "./trace/TraceDrawer";
-import { memo } from "react";
+import { OpenTrace, TraceTrigger } from "./TraceTrigger";
+import { memo, useContext } from "react";
 import { useReplyDraft } from "./reply/reply-draft";
 import { QuoteScope } from "./reply/QuoteScope";
 import { useTranslation } from "react-i18next";
 import { cn } from "@flowy/design-system";
 import { QuotedReply } from "./reply/QuotedReply";
 import { OutputsPanel } from "../files/OutputsPanel";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { TextBlock } from "./entries/TextBlock";
+import { parseMessageEntries } from "./entries/parse-entries";
 import type { Message } from "../assistant-api/decode";
 import { UserMessageBubble } from "./UserMessageBubble";
 import { ChatBubble } from "./ChatBubble";
@@ -28,7 +29,7 @@ export function AgentEntry({
   return (
     <ConciergeBubble side="start" feedbackTurnId={feedbackTurnId} anchorId={streaming ? undefined : messageId} createdAt={streaming ? undefined : createdAt} copyText={text}>
       <ChatBubble tone="received" data-arrival={arrival} data-concierge-bubble data-chat-streaming={streaming || undefined}>
-        <ChatMarkdown text={text} messageId={messageId} complete={!streaming} />
+        <TextBlock content={text} disclosureStateKey={messageId} complete={!streaming} />
       </ChatBubble>
     </ConciergeBubble>
   );
@@ -36,6 +37,7 @@ export function AgentEntry({
 
 export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, source, feedbackTurnId, drawing }: { drawing?: ReplyDrawing; message: Message; arrival?: number; source?: Message; feedbackTurnId?: string }) {
   const { t } = useTranslation();
+  const openTrace = useContext(OpenTrace);
   const sessionId = useReplyDraft()?.sessionId;
   const sent = message.origin === "user";
   const side = sent ? "items-end" : "items-start";
@@ -50,7 +52,8 @@ export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, s
         {t("origin." + message.origin)}
       </span>
       <div className={cn("flex w-full flex-col gap-2 empty:hidden", side)}>
-        {!sent && message.turnId && <TraceDrawer key={message.turnId} turnId={message.turnId} />}
+        {!sent && message.turnId && openTrace && <TraceTrigger key={message.turnId} messageId={message.messageId}
+          sessionId={sessionId ?? ""} turnId={message.turnId} onOpen={openTrace} />}
         {message.replyTo && drawing?.quote !== false && (source ? (
           <QuotedReply from={message.messageId} part={{
             messageId: source.messageId,
@@ -66,7 +69,7 @@ export const ConciergeGroup = memo(function ConciergeGroup({ message, arrival, s
             <UserMessageBubble msg={message} own text={message.text} arrival={arrival} />
           </ConciergeBubble>
         ) : (
-          <AgentEntry feedbackTurnId={feedbackTurnId} arrival={arrival} text={message.text} messageId={message.messageId} createdAt={message.createdAt}/>
+          <AgentEntry feedbackTurnId={feedbackTurnId} arrival={arrival} text={parseMessageEntries(message)[0].content} messageId={message.messageId} createdAt={message.createdAt}/>
         )}
         </QuoteScope>}
         <OutputsPanel message={message}/>

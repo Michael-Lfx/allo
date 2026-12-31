@@ -114,3 +114,48 @@ C2 chat/ChatSettingsFields.tsx 127/180 match=84.3% length=70.6%
 C2 chat/VoiceCallHeader.tsx 212/196 match=81.6% length=108.2%
 Through C2 79 mappings, 0 failures
 ```
+
+## C3 · 执行轨迹、审批和消息条目
+
+- 候选基于 `d95e04020`。首轮 34 个映射失败，内联卡片测试首次缺少 AiToolsCard。B1 首次拒绝实时卡片直接导入 zod，已移除该依赖。原始记录保存在本工作树 `.scratch/c3/{red,cards-red,check}.log`。
+- 对话按会话和轮次隔离轨迹，展示公开步骤。活动审批和提问沿用 PA 的 waitId 与版本检查。旧卡只读，未授权的连接、凭据、周期任务和额度操作不可用。单轮用量使用原件，周期统计继续读取 PA 用量模型。
+- 复跑 `bun run check:frontend` 通过，含来源、类型、离线构建与前端测试 251 通过、2 跳过。工作区预览构建、#893 的 test:brief 与 test:brief:rust、task-cards、chat-workspace、scroll、usage-period 通过。抽屉另测 1000px 和 360px 边界。
+- 全量 246 项仍有 133 项未过，属于 C4–C8。未发起真实账号调用，未做非作者签收。以下是 `bun scripts/check-source-fidelity.ts C3` 的本批明细。
+
+```text
+C3 chat/trace/AgentTrace.tsx 189/133 match=67.2% length=142.1%
+C3 chat/trace/ActionExecutionTree.tsx 240/240 match=96.7% length=100.0%
+C3 chat/trace/CollapsedTraceSummary.tsx 126/125 match=96.0% length=100.8%
+C3 chat/trace/CollapsibleTraceRow.tsx 44/43 match=95.5% length=102.3%
+C3 chat/trace/TraceDrawer.tsx 303/369 match=89.4% length=82.1%
+C3 chat/trace/TraceRunRow.tsx 36/35 match=91.7% length=102.9%
+C3 chat/trace/turn-api.ts 9/9 match=77.8% length=100.0%
+C3 tasks/approval/ApprovalCard.tsx 210/196 match=74.3% length=107.1%
+C3 tasks/approval/ApprovalPreviewBody.tsx 44/40 match=88.6% length=110.0%
+C3 tasks/approval/SecretAccessCard.tsx 97/119 match=91.8% length=81.5%
+C3 tasks/approval/derive-card-status.ts 46/39 match=82.6% length=117.9%
+C3 tasks/approval/secret-names.ts 10/10 match=100.0% length=100.0%
+C3 tasks/approval/use-approval-card.ts 83/170 match=80.7% length=48.8%
+C3 chat/entries/QuestionCard.tsx 68/76 match=75.0% length=89.5%
+C3 chat/entries/SettledCard.tsx 108/105 match=88.9% length=102.9%
+C3 chat/entries/ThinkingBlock.tsx 61/63 match=95.1% length=96.8%
+C3 chat/entries/ToolCallView.tsx 236/236 match=98.3% length=100.0%
+C3 chat/entries/ToolUseBlock.tsx 29/29 match=89.7% length=100.0%
+C3 chat/entries/ToolResultBlock.tsx 31/31 match=90.3% length=100.0%
+C3 chat/entries/SubagentCallView.tsx 129/143 match=94.6% length=90.2%
+C3 chat/entries/AgentCallView.tsx 93/116 match=97.8% length=80.2%
+C3 chat/entries/TurnRecapView.tsx 12/12 match=91.7% length=100.0%
+C3 chat/entries/TraceJsonView.tsx 198/198 match=99.5% length=100.0%
+C3 chat/entries/TracePayload.tsx 148/182 match=97.3% length=81.3%
+C3 chat/entries/TextBlock.tsx 89/91 match=94.4% length=97.8%
+C3 chat/entries/AiToolsCard.tsx 105/184 match=77.1% length=57.1%
+C3 chat/entries/ConnectCard.tsx 112/233 match=66.1% length=48.1%
+C3 chat/entries/RoutineDraftCard.tsx 331/419 match=87.9% length=79.0%
+C3 chat/entries/UsageSummaryView.tsx 248/234 match=91.5% length=106.0%
+C3 chat/entries/live-task-cards.tsx 17/23 match=70.6% length=73.9%
+C3 chat/entries/parse-entries.ts 19/23 match=73.7% length=82.6%
+C3 chat/DelegatedSubagentGroup.tsx 127/128 match=87.4% length=99.2%
+C3 chat/LiveTurnActivity.tsx 67/80 match=79.1% length=83.8%
+C3 chat/TraceTrigger.tsx 30/26 match=70.0% length=115.4%
+Through C3 113 mappings, 0 failures
+```

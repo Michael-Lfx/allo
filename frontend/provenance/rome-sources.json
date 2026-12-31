@@ -730,25 +730,25 @@
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/QuestionCard.tsx",
-    "target": "frontend/assistant-web/src/tasks/QuestionCard.tsx",
-    "changes": "Render current public question only",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "target": "frontend/assistant-web/src/chat/entries/QuestionCard.tsx",
+    "changes": "Bind text-only questions to the PA wait identity. No external widget runtime. A folded intake remains read-only and never implies execution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/approval/ApprovalCard.tsx",
-    "target": "frontend/assistant-web/src/tasks/ApprovalCard.tsx",
-    "changes": "Explicit answer buttons bound to current question",
+    "target": "frontend/assistant-web/src/tasks/approval/ApprovalCard.tsx",
+    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
     "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
   {
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/chat/entries/SettledCard.tsx",
-    "target": "frontend/assistant-web/src/tasks/SettledCard.tsx",
-    "changes": "Show intake without implying execution",
-    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "target": "frontend/assistant-web/src/chat/entries/SettledCard.tsx",
+    "changes": "Bind text-only questions to the PA wait identity. No external widget runtime. A folded intake remains read-only and never implies execution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   },
   {
@@ -852,14 +852,6 @@
     "source": "packages/web/src/components/projects/ProjectDashboard.tsx",
     "target": "frontend/assistant-web/src/usage-dashboard/ProjectDashboard.tsx",
     "changes": "Display personal credits, exact tooltips, source splits and verified local task links only. Reuse table, numeric cell alignment, segmented metric switch, legend, pending-period placeholders and percentage bars.",
-    "tests": "frontend/assistant-web/tests/usage.test.ts",
-    "license": "MIT"
-  },
-  {
-    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
-    "source": "packages/web/src/components/chat/entries/UsageSummaryView.tsx",
-    "target": "frontend/assistant-web/src/usage-dashboard/UsageSummaryView.tsx",
-    "changes": "Use personal balance and non-overlapping prompt and cached token metrics.",
     "tests": "frontend/assistant-web/tests/usage.test.ts",
     "license": "MIT"
   },
@@ -1459,7 +1451,7 @@
     "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
     "source": "packages/web/src/components/agent-trace/TraceDrawer.tsx",
     "target": "frontend/assistant-web/src/chat/trace/TraceDrawer.tsx",
-    "changes": "PA turn-scoped read-only sheet with public step summaries and unavailable state",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
     "tests": "frontend/assistant-web/tests/task-cards.test.ts",
     "license": "MIT"
   },
@@ -2284,6 +2276,270 @@
     "source": "packages/web/src/components/chat/link-preview/LinkPreview.tsx",
     "target": "frontend/assistant-web/src/chat/link-preview/LinkPreview.tsx",
     "changes": "Use copy-only Markdown links. Cards require matching supplied metadata and never request an external image.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/secret-names.ts",
+    "target": "frontend/assistant-web/src/tasks/approval/secret-names.ts",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ThinkingBlock.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/ThinkingBlock.tsx",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ToolUseBlock.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/ToolUseBlock.tsx",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ToolResultBlock.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/ToolResultBlock.tsx",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/TurnRecapView.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/TurnRecapView.tsx",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/TraceJsonView.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/TraceJsonView.tsx",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/TracePayload.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/TracePayload.tsx",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/trace-format.ts",
+    "target": "frontend/assistant-web/src/chat/entries/trace-format.ts",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/lib/bash-call-label.ts",
+    "target": "frontend/assistant-web/src/chat/entries/bash-call-label.ts",
+    "changes": "Use PA design system and inert Markdown. Trace image rendering accepts embedded raster data only, without URL resolution.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/ApprovalPreviewBody.tsx",
+    "target": "frontend/assistant-web/src/tasks/approval/ApprovalPreviewBody.tsx",
+    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/SecretAccessCard.tsx",
+    "target": "frontend/assistant-web/src/tasks/approval/SecretAccessCard.tsx",
+    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/derive-card-status.ts",
+    "target": "frontend/assistant-web/src/tasks/approval/derive-card-status.ts",
+    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/approval/use-approval-card.ts",
+    "target": "frontend/assistant-web/src/tasks/approval/use-approval-card.ts",
+    "changes": "Use the authoritative wait ID and PA queue, with no optimistic update, retry, PIN input or secret grant. Settled cards are read-only.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/AgentTrace.tsx",
+    "target": "frontend/assistant-web/src/chat/trace/AgentTrace.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/ActionExecutionTree.tsx",
+    "target": "frontend/assistant-web/src/chat/trace/ActionExecutionTree.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/CollapsedTraceSummary.tsx",
+    "target": "frontend/assistant-web/src/chat/trace/CollapsedTraceSummary.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/CollapsibleTraceRow.tsx",
+    "target": "frontend/assistant-web/src/chat/trace/CollapsibleTraceRow.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/TraceRunRow.tsx",
+    "target": "frontend/assistant-web/src/chat/trace/TraceRunRow.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/agent-trace/turn-api.ts",
+    "target": "frontend/assistant-web/src/chat/trace/turn-api.ts",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/UsageSummaryView.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/UsageSummaryView.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/TraceTrigger.tsx",
+    "target": "frontend/assistant-web/src/chat/TraceTrigger.tsx",
+    "changes": "Use the PA turn reader and public steps only. No stream, raw dump, vendor URLs or inferred usage. Render supplied status and inline blocks.",
+    "tests": "frontend/assistant-web/tests/task-cards.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ToolCallView.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/ToolCallView.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/SubagentCallView.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/SubagentCallView.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/AgentCallView.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/AgentCallView.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/TextBlock.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/TextBlock.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/live-task-cards.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/live-task-cards.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/parse-entries.ts",
+    "target": "frontend/assistant-web/src/chat/entries/parse-entries.ts",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/DelegatedSubagentGroup.tsx",
+    "target": "frontend/assistant-web/src/chat/DelegatedSubagentGroup.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/LiveTurnActivity.tsx",
+    "target": "frontend/assistant-web/src/chat/LiveTurnActivity.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/AgentAvatar.tsx",
+    "target": "frontend/assistant-web/src/chat/AgentAvatar.tsx",
+    "changes": "Keep PA text literal and scope cached entries to the source object. Use supplied progress and local images only. Remove vendor sessions, subscription and navigation.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/AiToolsCard.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/AiToolsCard.tsx",
+    "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/ConnectCard.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/ConnectCard.tsx",
+    "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
+    "tests": "frontend/assistant-web/tests/rome-components.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/chat/entries/RoutineDraftCard.tsx",
+    "target": "frontend/assistant-web/src/chat/entries/RoutineDraftCard.tsx",
+    "changes": "Render supplied transcript states and public PA connection summaries. Omit remote probes, auth, retries and implicit writes. Disable unsupported actions.",
     "tests": "frontend/assistant-web/tests/rome-components.test.ts",
     "license": "MIT"
   }

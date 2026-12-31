@@ -1,3 +1,4 @@
+import { LiveTurnActivity } from "./LiveTurnActivity";
 import { useGroupDrawings } from "./reply/reply-drawing";
 import { useBubbleArrivals } from "./use-bubble-arrivals";
 import { Fragment, useState } from "react";
@@ -82,8 +83,9 @@ export function ConciergeTranscript({ messages, previews = [], firstUnread }: {
             </div>
           </Fragment>
         ))}
-        {previews.map(item => item.text && !saved.has(item.messageId) && (
+        {previews.map(item => !saved.has(item.messageId) && (item.text ?
           <AgentEntry key={item.messageId} messageId={item.messageId} text={item.text} streaming />
+        : <LiveTurnActivity key={item.messageId} snapshot={null} hasText={false} />
         ))}
       </div>
     </div>

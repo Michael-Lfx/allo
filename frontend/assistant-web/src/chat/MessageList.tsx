@@ -1,3 +1,6 @@
+import { OpenTrace } from "./TraceTrigger";
+import { TraceDrawer, type TraceDrawerTarget } from "./trace/TraceDrawer";
+import { renderInlineBlock, renderRunBlocks } from "./trace/AgentTrace";
 import { threadMessages, useChainFocus } from "./reply/use-chain-focus";
 import { ChainFocusLayer } from "./reply/ChainFocusLayer";
 import { ReplyDraftProvider, useReplyDraft } from "./reply/reply-draft";
@@ -24,6 +27,7 @@ export function scrollTopAfterPrepend(before: ScrollPosition, after: ScrollPosit
 export function MessageList({chat}:{chat:Transcript}) {
   const {t}=useTranslation();
   const {messages,previews,next,loading,unavailable}=useSyncExternalStore(chat.subscribe,()=>chat.view);
+  const [trace, setTrace] = useState<TraceDrawerTarget | null>(null);
   const questions = useMemo(() => buildTimelineQuestions(messages), [messages]);
   const [content, setContent] = useState<HTMLElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
@@ -110,6 +114,7 @@ export function MessageList({chat}:{chat:Transcript}) {
     }
   },[app,app?.anchor,messages,next,loading,unavailable,chat,paused]);
   return (
+    <OpenTrace.Provider value={setTrace}>
     <div ref={chain.scope} data-message-list className="relative z-0 flex min-h-0 flex-1 flex-col overflow-clip">
       <ScrollArea
         className="min-h-0 flex-1"
@@ -169,5 +174,8 @@ export function MessageList({chat}:{chat:Transcript}) {
         </button>
       )}
     </div>
+    <TraceDrawer target={trace} onClose={() => setTrace(null)}
+      renderInlineBlock={renderInlineBlock} renderRunBlocks={renderRunBlocks} />
+    </OpenTrace.Provider>
   );
 }
