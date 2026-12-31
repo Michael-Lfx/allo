@@ -485,22 +485,16 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
     assert!(doc0.system.contains("Requested depth: quick"));
     assert!(chat0.system.contains("Requested depth: deep"));
     assert!(doc0.system.contains("core:show_file"));
-    assert!(
-        doc0.system
-            .contains("item by item against the finished draft")
-            && doc0
-                .system
-                .contains("Fix any missing item or defect before staging")
-            && doc0.system.contains("XML/DSML tool markup")
-    );
-    assert!(!chat0.system.contains("XML/DSML"));
-    let doc_sealed = turns
+    let after_display = turns
         .iter()
-        .find(|t| t.session == format!("work/{doc_id}/1") && t.tools.is_empty())
-        .expect("sealed staged summary turn");
-    assert!(doc_sealed.system.contains("No tools are available"));
-    assert!(doc_sealed.system.contains("plain natural language"));
-    assert!(doc_sealed.system.contains("XML/DSML"));
+        .rev()
+        .find(|t| t.session == format!("work/{doc_id}/1"))
+        .unwrap();
+    assert!(after_display.all_non_system_text.contains("北门值班"));
+    assert_eq!(doc0.tools, after_display.tools);
+    assert_eq!(doc0.system, after_display.system);
+    assert!(doc0.system.contains("immutable copy"));
+    assert!(!chat0.system.contains("immutable copy"));
     assert!(chat0.user_text.contains(CHAT_GOAL));
     assert!(doc0.user_text.contains(DOC_GOAL));
 
@@ -554,7 +548,10 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
             assert!(seen_turn.system.contains("`write`"));
             assert!(seen_turn.system.contains("`edit`"));
         } else {
-            assert_eq!(names, vec!["ask_question", "progress_report"]);
+            assert_eq!(
+                names,
+                vec!["TodoWrite", "ask_question", "progress_report"]
+            );
             for tool_ref in [
                 "`write`",
                 "`edit`",
@@ -680,6 +677,128 @@ async fn ask_question_emits_information_wait_and_resumes_with_answer() {
         .expect("answer delivered to resumed Work turn");
     assert!(resumed.tools.iter().any(|(n, _)| n == "ask_question"));
     assert!(!resumed.tools.iter().any(|(n, _)| n == "request_input"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_edits_the_latest_copy_across_show_and_publishes_only_the_final_version()
+ {
+    let name = "notice.md";
+    let original = "# 公告\n北门，九点，负责人待定。\n";
+    let edit = |from: &str, to: &str| {
+        call(
+            "edit",
+            json!({"edits":[{"old_string":from,"new_string":to}]}),
+        )
+    };
+    let (directory, h, seen) = open_harness(
+        vec![delegate("公告", DOC_GOAL, None, "standard")],
+        vec![
+            call("write", json!({"name":name,"content":original})),
+            show(name),
+            vec![Content::text("已完成公告。")],
+            edit("北门", "南门"),
+            call("read", json!({"name":name})),
+            edit("九点", "十点"),
+            show(name),
+            edit("负责人待定", "负责人小李"),
+            show(name),
+            vec![Content::text("地点为南门，十点，负责人小李。")],
+        ],
+        vec![],
+    );
+    h.submit(DOC_GOAL).unwrap();
+    let initial = wait_snap(&h, "first delivery", |s| {
+        s.tasks.iter().any(|t| t.status == "done")
+    })
+    .await;
+    let id = &initial.tasks[0].id;
+    let old = initial
+        .messages
+        .iter()
+        .find(|m| !m.assets.is_empty())
+        .unwrap();
+    amend(&h, id, 1, "改为南门、十点。核对后补充负责人小李。");
+    let result = wait_snap(&h, "revision outcome", |s| {
+        s.tasks.iter().any(|t| {
+            t.id == *id
+                && t.revision >= 2
+                && matches!(
+                    t.status.as_str(),
+                    "done"
+                        | "interrupted"
+                        | "incomplete"
+                        | "failed"
+                        | "unreported"
+                )
+        })
+    })
+    .await;
+    assert_eq!(result.tasks.len(), 1);
+    assert_eq!(result.tasks[0].status, "done");
+    assert_eq!(result.tasks[0].revision, 2);
+    assert_eq!(
+        h.open_asset(old.reply_to.as_deref().unwrap(), &old.assets[0].id)
+            .unwrap(),
+        original.as_bytes()
+    );
+    let published: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.assets.iter().any(|a| a.revision == 2))
+        .collect();
+    assert_eq!(published.len(), 1);
+    let latest = published[0];
+    assert_eq!(latest.assets.len(), 1);
+    assert_ne!(old.reply_to, latest.reply_to);
+    assert_eq!(
+        old.reply_to.as_deref(),
+        Some(initial.tasks[0].source.as_str())
+    );
+    assert_eq!(
+        latest.reply_to.as_deref(),
+        Some(result.tasks[0].requests.last().unwrap().parent.as_str())
+    );
+    assert!(h.open_asset(&old.id, &old.assets[0].id).is_err());
+    assert!(
+        h.open_asset(old.reply_to.as_deref().unwrap(), &latest.assets[0].id)
+            .is_err()
+    );
+    assert!(
+        h.open_asset(latest.reply_to.as_deref().unwrap(), &old.assets[0].id)
+            .is_err()
+    );
+    assert_eq!(
+        h.open_asset(latest.reply_to.as_deref().unwrap(), &latest.assets[0].id)
+            .unwrap(),
+        "# 公告\n南门，十点，负责人小李。\n".as_bytes()
+    );
+    let turns = seen.lock().unwrap();
+    assert!(turns.iter().any(|t| t.session == format!("work/{id}/2")
+        && t.all_non_system_text.contains("南门，九点")));
+    let mut before = false;
+    for entry in walk_assets(directory.path(), name) {
+        if std::fs::read_to_string(entry).unwrap()
+            == "# 公告\n南门，十点，负责人待定。\n"
+        {
+            before = true;
+        }
+    }
+    assert!(before, "earlier display copy must remain immutable");
+}
+
+fn walk_assets(root: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            files.extend(walk_assets(&entry.path(), name));
+        } else if entry.file_name() == name
+            && entry.path().components().any(|c| c.as_os_str() == "assets")
+        {
+            files.push(entry.path());
+        }
+    }
+    files
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -850,11 +969,10 @@ async fn selected_model_web_capabilities_and_protected_action_shape_prompt() {
     assert_eq!(s0.tasks[0].report.as_deref(), Some("已按所选模型完成。"));
     {
         let sys = systems_seen.lock().unwrap();
-        assert_eq!(sys.len(), 3, "write, show, sealed summary calls");
+        assert_eq!(sys.len(), 3, "write, show, final Work response");
         assert_common_and_suffix(&sys[0], DOC_DELIVERY_HEAD);
-        assert!(sys[2].contains("No tools are available"));
-        assert!(sys[2].contains("You cannot edit, rewrite, or re-stage"));
-        assert!(sys[2].contains("XML/DSML"));
+        assert_eq!(sys[2], sys[0]);
+        assert!(sys[2].contains("immutable copy"));
     }
 
     // Search-only web and protected action shape guidance from real tools.

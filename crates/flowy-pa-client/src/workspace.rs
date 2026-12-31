@@ -23,6 +23,7 @@ mod brief;
 mod calendar;
 mod locations;
 mod plans;
+mod projects;
 mod sources;
 mod usage;
 
@@ -108,6 +109,8 @@ pub(crate) struct Workspace {
     restore_checked: tokio::sync::Notify,
     pub(crate) files: Uploads,
     sources: sources::Sources,
+    projects_root: PathBuf,
+    choose_project: std::sync::OnceLock<projects::ChooseProject>,
     choose_file: std::sync::OnceLock<locations::ChooseFile>,
     web_http: flowy_http::safe_http::SafeHttpClient,
     pub(crate) web_search: Option<crate::web_tools::SearchService>,
@@ -131,6 +134,8 @@ impl Workspace {
             #[cfg(test)]
             restore_checked: Default::default(),
             sources: sources::Sources::default(),
+            projects_root: root.join("projects"),
+            choose_project: Default::default(),
             choose_file: Default::default(),
             web_search: crate::web_tools::discovery(web_http.clone()),
             web_http,

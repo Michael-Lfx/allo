@@ -83,7 +83,7 @@ fn file_key(file: &File) -> Option<(u64, u64)> {
     }
 }
 
-fn approved(
+pub(super) fn approved(
     path: &Path,
     named: &NamedFile,
     previous: Option<&str>,

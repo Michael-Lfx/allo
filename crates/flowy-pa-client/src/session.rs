@@ -397,6 +397,9 @@ impl SessionGate {
         let running = Arc::new(running);
         self.workspace.wire_sources(self, &running)?;
         self.workspace.wire_task_files(self, &running)?;
+        if self.workspace.has_project_picker() {
+            self.workspace.wire_projects(self, &running)?;
+        }
         self.workspace.wire_applications(self, &running)?;
         state.running = Some(running.clone());
         running.watch(self);

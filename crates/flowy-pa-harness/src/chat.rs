@@ -132,6 +132,10 @@ pub struct Task {
     pub(super) private_action: Option<super::grants::Pending>,
     #[serde(default, skip_serializing)]
     pub(super) location: Option<super::locations::Location>,
+    #[serde(default, skip_serializing)]
+    pub(super) project: Option<super::ProjectTarget>,
+    #[serde(default, skip_serializing)]
+    pub(super) plan: Option<(u64, serde_json::Value)>,
     #[serde(default)]
     pub pending_input: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +149,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) chat_reply: Option<reply::ChatReply>,
     pub staged: Vec<Asset>,
+    #[serde(default, skip_serializing)]
+    pub(super) needs_selection: bool,
     // Private evidence for an in-flight edit, never a published attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revision_base: Option<Asset>,
@@ -206,6 +212,8 @@ impl Task {
             waiting: None,
             private_action: None,
             location: None,
+            project: None,
+            plan: None,
             pending_input: None,
             progress: None,
             review_attempt: 0,
@@ -220,6 +228,7 @@ impl Task {
             report: None,
             chat_reply: None,
             staged: vec![],
+            needs_selection: false,
             revision_base: None,
             private_note: None,
             archived: false,
@@ -314,8 +323,9 @@ impl Task {
     pub(super) fn advance_revision(&mut self) {
         match self.staged.as_slice() {
             [copy]
-                if (copy.task.as_str(), copy.revision)
-                    == (self.id.as_str(), self.revision) =>
+                if !self.needs_selection
+                    && (copy.task.as_str(), copy.revision)
+                        == (self.id.as_str(), self.revision) =>
             {
                 self.revision_base = Some(copy.clone());
             }
@@ -326,6 +336,7 @@ impl Task {
             reply.turn = None;
         }
         self.staged.clear();
+        self.needs_selection = false;
         self.scheduled_run = None;
         self.revision += 1;
     }
@@ -1100,6 +1111,17 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if let Some(op) = &t.private_action {
         body["private_action"] = serde_json::to_value(op).map_err(err)?;
+    }
+    if t.needs_selection {
+        body["needs_selection"] = serde_json::Value::Bool(true);
+    }
+    if let Some(plan) = &t.plan
+        && plan.0 == t.revision
+    {
+        body["plan"] = serde_json::to_value(plan).map_err(err)?;
+    }
+    if let Some(project) = &t.project {
+        body["project"] = serde_json::to_value(project).map_err(err)?;
     }
     if let Some(source) = &t.location {
         body["location"] = serde_json::to_value(source).map_err(err)?;

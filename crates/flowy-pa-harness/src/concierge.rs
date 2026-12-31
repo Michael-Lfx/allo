@@ -639,12 +639,14 @@ fn main_tools(
             pi::tool(
                 name,
                 description,
-                main_schema_with_models(
-                    name,
-                    fields,
-                    &source.upload_ids,
-                    &available_models,
-                ),
+                {
+                    let mut schema=main_schema_with_models(name,fields,&source.upload_ids,&available_models);
+                    if name=="chat_start" && inner.upgrade().is_some_and(|h| h.projects.get().is_some()){
+                        schema["properties"]["project"]=json!({"type":"string","description":"The literal project folder relative to the projects root, such as apps/notes. Never combine with deviceFolder. The host asks for explicit read-only access to that folder for this task revision."});
+                        schema["properties"]["deviceFolder"]=json!({"type":"object","required":["deviceId","path"],"additionalProperties":false,"properties":{"deviceId":{"type":"string","enum":["local"]},"path":{"type":"string","description":"One exact folder name on this computer. The user selects its location. Never combine with project."}}});
+                    }
+                    schema
+                },
                 Arc::new(move |args| {
                     main_action(&weak, &parent, name, args, &effects)
                 }),
@@ -932,6 +934,11 @@ fn main_action(
 pub(super) fn summary(task: &Task) -> Value {
     let mut row = json!({"id":task.id,"title":task.title,"depth":task.depth,"source":task.source,"revision":task.revision,
            "pending_input":task.pending_input, "progress":task.progress, "received":task.received,"status":task.status,"report":task.report});
+    if let Some((rev, plan)) = &task.plan
+        && *rev == task.revision
+    {
+        row["plan"] = plan.clone();
+    }
     if task.chat_reply.is_some() {
         row["reply_in_chat"] = json!(true);
         if task.status != "done" {
@@ -1192,6 +1199,8 @@ fn validate_chat_start_keys(args: &Value) -> Outcome<()> {
                 | "reply_in_chat"
                 | "goal_quote"
                 | "working_file"
+                | "project"
+                | "deviceFolder"
                 | "depth"
                 | "upload_ids"
                 | "uploads_unrelated"
@@ -1364,6 +1373,23 @@ fn dispatch(
                 }
                 None => None,
             };
+            let project = super::projects::ProjectTarget::parse(args)?;
+            if let Some(target) = &project {
+                if host.projects.get().is_none()
+                    || args.get("working_file").is_some()
+                    || schedule_input.is_some()
+                    || !target.mentioned(brief)
+                    || !db.message(parent)?.is_some_and(|m| {
+                        m.is_input()
+                            && m.task_id.is_none()
+                            && target.mentioned(&m.text)
+                    })
+                {
+                    return Err(
+                        "project access unavailable for this task".into()
+                    );
+                }
+            }
             let started = db.starts(parent)?;
             let was_scheduled = |t: &Task| {
                 t.schedule().is_some()
@@ -1380,8 +1406,12 @@ fn dispatch(
                         reply.as_ref(),
                     )
                     || was_scheduled(t) != schedule_input.is_some()
+                    || t.project != project
                     || t.exact_model() != requested_model.as_deref())
             }) {
+                if t.project != project {
+                    return Err("cannot switch a task working folder".into());
+                }
                 if !super::chat::reply::ChatReply::same_start(
                     t.chat_reply.as_ref(),
                     reply.as_ref(),
@@ -1441,11 +1471,14 @@ fn dispatch(
                     "next":"The user has been notified. Further tasks were not created or queued. Do not retry or repeat the acknowledgement."}).to_string());
             }
             let mut task = Task::first(parent, title, brief);
+            task.project = project;
             task.chat_reply = reply;
             task.depth = depth.unwrap_or_default();
             task.exact_model = requested_model;
             task.requests[0].upload_ids = selected;
-            if let Some(input) = db.message(parent)? {
+            if task.project.is_none()
+                && let Some(input) = db.message(parent)?
+            {
                 super::locations::assign_main(
                     &mut task,
                     parent,
@@ -1720,6 +1753,9 @@ fn review_file(task: &Task) -> Outcome<Option<&super::Asset>> {
     if task.chat_reply.is_some() {
         task.chat_result()?;
         return Ok(None);
+    }
+    if task.needs_selection {
+        return Err("choose the delivered copy explicitly".into());
     }
     let [copy] = task.staged.as_slice() else {
         return Err(
@@ -2030,7 +2066,8 @@ fn finish_report(
     let (key, revision, attempt) = target;
     let db = host.store()?;
     let current = db.task(key)?;
-    if current.id != key
+    if host.cancel.is_cancelled()
+        || current.id != key
         || current.archived
         || current.revision != revision
         || current.review_attempt != attempt
@@ -2254,7 +2291,7 @@ fn finish_report(
     }
     let mut db = host.store()?;
     let mut latest = db.task(key)?;
-    if (scheduled && host.cancel.is_cancelled())
+    if host.cancel.is_cancelled()
         || latest.id != key
         || latest.archived
         || latest.revision != revision
@@ -2329,6 +2366,50 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn late_file_review_cannot_publish_after_shutdown() {
+        use super::events::{TaskChange, TaskEventBatcher, TaskVersion};
+        let root = tempfile::tempdir().unwrap();
+        let h = before_poll(root.path(), Arc::default());
+        let host = &h.inner;
+        let source = h.submit("write document").unwrap();
+        let mut t = Task::first(&source, "document", "create a draft");
+        t.status = "pending_report".into();
+        t.received = 1;
+        t.report = Some("review ready".into());
+        let copy = crate::assets::snapshot(
+            &host.root,
+            &t.id,
+            1,
+            "result.md",
+            "complete",
+        )
+        .unwrap();
+        crate::assets::open(&host.root, &copy).unwrap();
+        t.staged.push(copy);
+        host.store().unwrap().save(&t).unwrap();
+        let mut batcher = TaskEventBatcher::new();
+        batcher.record(
+            &t.id,
+            TaskVersion::new(1, t.review_attempt),
+            TaskChange::Report,
+            1,
+        );
+        let batch = batcher.try_take(60000, |_| false).unwrap();
+        host.cancel.cancel();
+        let decision = super::finish_report(
+            host,
+            batch.batch_id,
+            (&t.id, 1, t.review_attempt),
+            "say",
+            &serde_json::json!({"text":"done","complete":true}),
+        );
+        assert!(decision.is_err(), "accepted late review {decision:?}");
+        let live = host.store().unwrap().task(&t.id).unwrap();
+        assert_eq!(live.status, "pending_report");
+        assert_eq!(live.staged, t.staged);
     }
 
     #[tokio::test]

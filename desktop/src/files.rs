@@ -16,6 +16,36 @@ use tauri_runtime_wry::{
 
 type Selection = Result<Vec<PathBuf>, &'static str>;
 
+pub(super) fn task_project<R: Runtime>(
+    app: &AppHandle<R>,
+    epoch: &str,
+    folder: &str,
+    expected: Option<&std::path::Path>,
+    task: &str,
+    revision: u64,
+) -> Option<PathBuf> {
+    let window = app.get_webview_window(MAIN)?;
+    let state = app.state::<Host>();
+    let _dialog = state.dialog.try_lock().ok()?;
+    if !window.is_focused().ok()?
+        || state.ipc.selection_epoch()?.as_str() != epoch
+    {
+        return None;
+    }
+    let mut picker = rfd::FileDialog::new().set_parent(&window);
+    if let Some(project) = expected {
+        picker = picker.set_directory(project);
+    }
+    let selected = picker
+        .set_title(format!(
+            "Flowy · 任务 {task} 第 {revision} 版 · 只读「{folder}」内的文本文件，内容可发送给模型"
+        ))
+        .pick_folder()?;
+    (selected.file_name()?.to_str()? == folder.rsplit('/').next()?
+        && state.ipc.selection_epoch()?.as_str() == epoch)
+        .then_some(selected)
+}
+
 pub(super) fn task_file<R: Runtime>(
     app: &AppHandle<R>,
     epoch: &str,

@@ -537,7 +537,7 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
                 )
             }
             "fix" => {
-                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                assert!(context.tools.iter().any(|t| t.name == "write"));
                 read("after")
             }
             "after" => {
@@ -556,7 +556,7 @@ async fn correct_a_private_first_draft_before_show_and_reopen_the_exact_result()
                     Content::text_only(&tool.content, ""),
                     check.replace("命中 1 条", "只命中 1 条")
                 );
-                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                assert!(context.tools.iter().any(|t| t.name == "write"));
                 make_file(Some("write"), "fts5.md", &check)
             }
             "show" => Content::text(WORK_REPLY),
@@ -1518,7 +1518,7 @@ fn inspect_edited_copy(ctx: &Context) -> Content {
             ),
             "edit" => make_file(Some("write"), "shenzhen.html", BODY),
             "execute_action" => {
-                assert!(ctx.tools.is_empty());
+                assert!(ctx.tools.iter().any(|t| t.name == "edit"));
                 let receipt: Value = serde_json::from_str(&Content::text_only(
                     &tool.content,
                     "",

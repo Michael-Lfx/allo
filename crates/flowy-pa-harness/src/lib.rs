@@ -8,6 +8,8 @@ mod concierge;
 mod grants;
 mod intake;
 mod locations;
+mod projects;
+pub use projects::{ProjectOpener, ProjectTarget, ProjectView};
 mod pi;
 mod schedules;
 mod work;
@@ -71,6 +73,7 @@ struct Inner {
     cancel: CancellationToken,
     action: std::sync::OnceLock<ApprovedAction>,
     web: std::sync::OnceLock<WebResolver>,
+    projects: std::sync::OnceLock<ProjectOpener>,
     task_files: std::sync::OnceLock<TaskFileReader>,
     applications: std::sync::OnceLock<ApplicationResolver>,
     reminders: std::sync::OnceLock<ReminderResolver>,
@@ -184,6 +187,7 @@ impl Harness {
             cancel: CancellationToken::new(),
             action: std::sync::OnceLock::new(),
             web: std::sync::OnceLock::new(),
+            projects: Default::default(),
             task_files: std::sync::OnceLock::new(),
             applications: std::sync::OnceLock::new(),
             reminders: std::sync::OnceLock::new(),

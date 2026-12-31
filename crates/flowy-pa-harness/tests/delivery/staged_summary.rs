@@ -28,18 +28,11 @@ fn parse_report_event(input: &str) -> Value {
     serde_json::from_str(raw).expect("task report json")
 }
 
-fn assert_staged_reporter_prompt_contract(system: &str) {
-    assert!(system.contains("No tools are available"));
-    assert!(system.contains("plain natural language"));
-    assert!(system.contains("XML/DSML"));
-    assert!(system.contains("internal verification report only"));
-    assert!(system.contains("never a message to the user"));
-    assert!(system.contains("actual file evidence item by item"));
-    assert!(system.contains("Do not ask the user questions"));
-    assert!(system.contains("request user decisions"));
-    assert!(system.contains("suggest follow-up remedies"));
-    assert!(system.contains("distinguish real limitations"));
-    assert!(system.contains("from unmet requirements"));
+fn assert_work_prompt_after_display(system: &str) {
+    assert!(system.contains("# Document delivery"));
+    assert!(system.contains("core:show_file"));
+    assert!(system.contains("immutable copy"));
+    assert!(!system.contains("No tools are available"));
 }
 
 fn assert_review_prompt_contract(system: &str) {
@@ -119,7 +112,7 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
                 assert!(!answer.contains("old_string"));
                 assert!(!answer.contains("new_string"));
                 assert!(answer.contains("No valid verification summary"));
-                assert!(answer.contains("not modified"));
+                assert!(answer.contains("not evidence of an edit"));
                 assert!(answer.contains("original task"));
                 *rev1_report_capture.lock().unwrap() = Some(answer.to_owned());
                 gate = Some(review_gate.enter());
@@ -167,12 +160,7 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
                     assert!(tool_names.iter().any(|n| n == "execute_action"));
                     let system =
                         ctx.system_prompt.as_deref().unwrap_or_default();
-                    assert!(
-                        system.contains(
-                            "item by item against the finished draft"
-                        )
-                    );
-                    assert!(system.contains("XML/DSML tool markup"));
+                    assert_work_prompt_after_display(system);
                     Content::tool_call(
                         "write-scratch",
                         "write",
@@ -198,12 +186,12 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
                 }
                 Some(tool) if tool.tool_call_id == "show-v1" => {
                     assert!(
-                        tool_names.is_empty(),
-                        "staged summary turn must have empty tools: {tool_names:?}"
+                        tool_names.iter().any(|n| n == "edit"),
+                        "Work lost edit after display: {tool_names:?}"
                     );
                     let system =
                         ctx.system_prompt.as_deref().unwrap_or_default();
-                    assert_staged_reporter_prompt_contract(system);
+                    assert_work_prompt_after_display(system);
                     let receipt: Value = serde_json::from_str(
                         &Content::text_only(&tool.content, ""),
                     )
@@ -266,8 +254,8 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
                     )
                 }
                 Some(tool) if tool.tool_call_id == "show-v2" => {
-                    assert!(tool_names.is_empty());
-                    assert_staged_reporter_prompt_contract(
+                    assert!(tool_names.iter().any(|n| n == "edit"));
+                    assert_work_prompt_after_display(
                         ctx.system_prompt.as_deref().unwrap_or_default(),
                     );
                     let receipt: Value = serde_json::from_str(
@@ -363,12 +351,14 @@ async fn forged_dsml_after_two_writes_and_show_cannot_mask_missing_bytes_and_ret
     assert!(
         recorded
             .iter()
-            .any(|(s, t)| s == &format!("work/{}/1", task.id) && t.is_empty())
+            .any(|(s, t)| s == &format!("work/{}/1", task.id)
+                && t.iter().any(|n| n == "edit"))
     );
     assert!(
         recorded
             .iter()
-            .any(|(s, t)| s == &format!("work/{}/2", task.id) && t.is_empty())
+            .any(|(s, t)| s == &format!("work/{}/2", task.id)
+                && t.iter().any(|n| n == "edit"))
     );
 }
 
@@ -464,8 +454,8 @@ async fn forged_dsml_when_correction_budget_exhausted_ends_incomplete_without_de
                     make_file(Some("write"), "checklist.md", INCOMPLETE_TABLE)
                 }
                 Some("execute_action") => {
-                    assert!(ctx.tools.is_empty());
-                    assert_staged_reporter_prompt_contract(
+                    assert!(ctx.tools.iter().any(|t| t.name == "edit"));
+                    assert_work_prompt_after_display(
                         ctx.system_prompt.as_deref().unwrap_or_default(),
                     );
                     Content::text(variants[rev - 1].clone())
@@ -605,8 +595,8 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
         } else if input.contains("示例说明") {
             match last {
                 Some("execute_action") => {
-                    assert!(ctx.tools.is_empty());
-                    assert_staged_reporter_prompt_contract(
+                    assert!(ctx.tools.iter().any(|t| t.name == "edit"));
+                    assert_work_prompt_after_display(
                         ctx.system_prompt.as_deref().unwrap_or_default(),
                     );
                     Content::text(EXAMPLE_SUMMARY)
@@ -616,8 +606,8 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
         } else if input.contains("请补齐负责人字段。") {
             match last {
                 Some("execute_action") => {
-                    assert!(ctx.tools.is_empty());
-                    assert_staged_reporter_prompt_contract(
+                    assert!(ctx.tools.iter().any(|t| t.name == "edit"));
+                    assert_work_prompt_after_display(
                         ctx.system_prompt.as_deref().unwrap_or_default(),
                     );
                     Content::text(FIXED_SUMMARY)
@@ -627,8 +617,8 @@ async fn normal_staged_summary_and_example_code_text_pass_through_unchanged() {
         } else {
             match last {
                 Some("execute_action") => {
-                    assert!(ctx.tools.is_empty());
-                    assert_staged_reporter_prompt_contract(
+                    assert!(ctx.tools.iter().any(|t| t.name == "edit"));
+                    assert_work_prompt_after_display(
                         ctx.system_prompt.as_deref().unwrap_or_default(),
                     );
                     Content::text(DEFECT_SUMMARY)

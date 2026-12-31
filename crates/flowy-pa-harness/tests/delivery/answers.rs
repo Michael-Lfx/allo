@@ -116,7 +116,7 @@ fn assert_read_only(ctx: &Context) {
     assert!(ctx.tools.iter().any(|t| t.name == "ask_question"));
     assert!(ctx.tools.iter().all(|t| matches!(
         t.name.as_str(),
-        "ask_question" | "progress_report"
+        "ask_question" | "progress_report" | "TodoWrite"
     )));
 }
 
@@ -812,7 +812,7 @@ fn answer_or_document(
         );
     }
     if last == Some("execute_action") {
-        assert!(ctx.tools.is_empty());
+        assert!(ctx.tools.iter().any(|t| t.name == "edit"));
         return Content::text(WORK_REPLY);
     }
     if ctx.tools.iter().any(|t| t.name == "write") {

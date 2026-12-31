@@ -124,7 +124,7 @@ async fn first_draft_recovers_from_unmatched_and_ambiguous_edit_before_show() {
                 assert_eq!(receipt["path"], "fts5.md");
                 assert_eq!(receipt["corrected"], true);
                 assert!(receipt.get("applied").is_none());
-                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                assert!(context.tools.iter().any(|t| t.name == "write"));
                 make_file(Some("write"), "fts5.md", &work_expected)
             }
             "show" => {
@@ -251,7 +251,7 @@ async fn first_draft_multi_edit_reports_second_mismatch_index_and_recovers() {
                 assert_eq!(receipt["path"], "fts5.md");
                 assert_eq!(receipt["corrected"], true);
                 assert!(receipt.get("applied").is_none());
-                assert!(!context.tools.iter().any(|t| t.name == "write"));
+                assert!(context.tools.iter().any(|t| t.name == "write"));
                 make_file(Some("write"), "fts5.md", &work_expected)
             }
             "show" => {
@@ -620,7 +620,7 @@ enum FatalEditCase {
     ExtraField,
     BlankOldString,
     NulByte,
-    OverSizeLimit,
+    InvalidLargeField,
     OverMatchLimit,
     WholeDocumentRewrite,
     DuplicateAppliedEdit,
@@ -637,7 +637,7 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
         FatalEditCase::ExtraField,
         FatalEditCase::BlankOldString,
         FatalEditCase::NulByte,
-        FatalEditCase::OverSizeLimit,
+        FatalEditCase::InvalidLargeField,
         FatalEditCase::OverMatchLimit,
         FatalEditCase::WholeDocumentRewrite,
         FatalEditCase::DuplicateAppliedEdit,
@@ -650,6 +650,7 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
         let work_root = root.clone();
         let after_fatal = Arc::new(AtomicUsize::new(0));
         let leaked_turn = Arc::clone(&after_fatal);
+        let applied = AtomicUsize::new(0);
         let base_draft = match case {
             FatalEditCase::OverMatchLimit => format!("{}end", "x".repeat(65)),
             _ => format!("{MD}\r\n{SENTINEL}\r\nline\r\n"),
@@ -689,7 +690,10 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                         make_file(None, "fts5.md", &base_draft)
                     }
                     Some(Message::ToolResult(r))
-                        if r.tool_call_id == "fatal-edit" =>
+                        if r.tool_call_id == "fatal-edit"
+                            || (r.tool_call_id == "apply-once"
+                                && applied.fetch_add(1, Ordering::SeqCst)
+                                    > 0) =>
                     {
                         leaked_turn.fetch_add(1, Ordering::SeqCst);
                         Content::text("must never run")
@@ -772,14 +776,16 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                                     "new_string": "bad\0text"
                                 }]}),
                             ),
-                            FatalEditCase::OverSizeLimit => Content::tool_call(
-                                "fatal-edit",
-                                "edit",
-                                json!({"edits": [{
-                                    "old_string": "line",
-                                    "new_string": "x".repeat(64 * 1024)
-                                }]}),
-                            ),
+                            FatalEditCase::InvalidLargeField => {
+                                Content::tool_call(
+                                    "fatal-edit",
+                                    "edit",
+                                    json!({"edits": [{
+                                        "old_string": "line",
+                                        "new_string": "x", "unexpected": "x".repeat(64 * 1024)
+                                    }]}),
+                                )
+                            }
                             FatalEditCase::OverMatchLimit => {
                                 Content::tool_call(
                                     "fatal-edit",
@@ -823,7 +829,7 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                         if r.tool_call_id == "middle" =>
                     {
                         Content::tool_call(
-                            "fatal-edit",
+                            "apply-once",
                             "edit",
                             json!({"edits": [
                                 {"old_string": "replacement", "new_string": "changed"},
@@ -835,7 +841,7 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                         if r.tool_call_id == "apply-once" =>
                     {
                         Content::tool_call(
-                            "fatal-edit",
+                            "apply-once",
                             "edit",
                             json!({"edits": [{
                                 "old_string": "line",
@@ -846,13 +852,13 @@ async fn fatal_edit_failures_still_interrupt_immediately_without_next_turn() {
                     Some(Message::ToolResult(r))
                         if r.tool_name == "execute_action" =>
                     {
-                        assert!(ctx.tools.is_empty());
+                        assert!(ctx.tools.iter().any(|t| t.name == "edit"));
                         Content::tool_call(
                             "fatal-edit",
                             "edit",
                             json!({"edits": [{
-                                "old_string": "absent",
-                                "new_string": "fixed"
+                                "old_string": "line",
+                                "new_string": "fixed", "replace_all":"true"
                             }]}),
                         )
                     }
@@ -998,8 +1004,7 @@ async fn duplicate_draft_write_recovers_via_read_edit_and_show() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn duplicate_draft_write_second_consecutive_still_interrupts_without_delivery()
- {
+async fn duplicate_draft_write_replayed_tool_id_interrupts_without_delivery() {
     let draft = format!("{MD}\r\n{SENTINEL}\r\n");
     let work_draft = draft.clone();
     let duplicate_one =
@@ -1044,18 +1049,19 @@ async fn duplicate_draft_write_second_consecutive_still_interrupts_without_deliv
                     )
                 }
                 Some(Message::ToolResult(r))
-                    if r.tool_call_id == "dup-write-1" =>
+                    if r.tool_call_id == "dup-write-1"
+                        && seen_recovery.load(Ordering::SeqCst) == 0 =>
                 {
                     assert_duplicate_write_receipt(r);
                     seen_recovery.fetch_add(1, Ordering::SeqCst);
                     Content::tool_call(
-                        "dup-write-2",
+                        "dup-write-1",
                         "write",
                         json!({"name": "fts5.md", "content": duplicate_two}),
                     )
                 }
                 Some(Message::ToolResult(r))
-                    if r.tool_call_id == "dup-write-2" =>
+                    if r.tool_call_id == "dup-write-1" =>
                 {
                     leaked.fetch_add(1, Ordering::SeqCst);
                     Content::text(WORK_REPLY)

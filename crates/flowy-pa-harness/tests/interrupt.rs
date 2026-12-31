@@ -128,14 +128,10 @@ fn open(root: &Path, script: &Arc<Script>) -> Harness {
         let system = ctx.system_prompt.as_deref().unwrap();
         assert!(system.contains("Flowy"));
         if last == "execute_action" {
-            assert!(
-                ctx.tools.is_empty(),
-                "sealed document must switch to summary only"
-            );
+            assert!(has("read") && has("edit") && has("write"));
             assert!(system.contains("core:show_file"));
-            assert!(system.contains("No tools are available"));
-            assert!(!system.contains("progress_report"));
-            assert!(!system.contains("Use write"));
+            assert!(system.contains("immutable copy"));
+            assert!(has("progress_report") && !has("say"));
         } else if has("write") {
             assert!(system.contains("core:show_file"));
             for name in [

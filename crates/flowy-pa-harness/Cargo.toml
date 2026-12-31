@@ -16,6 +16,7 @@ async-trait = "0.1"
 flowy-platform.workspace = true
 futures-util.workspace = true
 jiff = { version = "1.0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+glob = "0.3"
 regex = "1"
 rpi-agent.workspace = true
 rpi-ai.workspace = true
