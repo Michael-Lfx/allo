@@ -59,7 +59,7 @@ export function RomeConfirmDialog({
       modal={!dismissible}
       size="sm"
       ariaLabel={title}
-      initialFocusRef={destructive ? cancelButtonRef : confirmButtonRef}
+      initialFocusRef={destructive || confirmDisabled ? cancelButtonRef : confirmButtonRef}
       className="p-6"
     >
       <div
@@ -85,6 +85,7 @@ export function RomeConfirmDialog({
           {resolvedCancelLabel}
         </Button>
         <Button
+          data-confirm-action
           ref={confirmButtonRef}
           variant={destructive ? "destructive" : "default"}
           disabled={confirmDisabled}

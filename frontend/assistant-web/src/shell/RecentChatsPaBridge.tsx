@@ -1,3 +1,5 @@
+import {TopicChatArchiveDialog} from "./TopicChatArchiveDialog";
+import {TopicChatDeleteDialog} from "./TopicChatDeleteDialog";
 import { DraftWorkingFolders } from "../chat/DraftWorkingFolders";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -31,6 +33,8 @@ export function TopicActionDialog({
   close: () => void;
 }) {
   const { t } = useTranslation("common", { keyPrefix: "recentChats" });
+  if (action === "delete") return <TopicChatDeleteDialog open name={title ?? ""} onCancel={close} />;
+  if (action === "archive") return <TopicChatArchiveDialog open name={title ?? ""} asking={null} onCancel={close} />;
   const editing = action === "newTopic" || action === "newChannel" || action === "rename";
   return (
     <Dialog open onClose={close} size="sm">
@@ -47,7 +51,7 @@ export function TopicActionDialog({
         )}
         {action === "newTopic" && <DraftWorkingFolders folders={[]} disabled />}
         <DialogDescription className="text-muted-foreground">
-          {t(action === "delete" ? "deleteUnavailable" : "writeUnavailable")}
+          {t("writeUnavailable")}
         </DialogDescription>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={close}>

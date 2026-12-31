@@ -200,6 +200,7 @@
     "channels": "Channels",
     "channelsUnavailable": "Channels and topics are unavailable.",
     "writeUnavailable": "Changes cannot be saved yet. Closing discards this draft.",
+    "archiveUnavailable": "Archiving is unavailable. No tasks will be moved or stopped.",
     "deleteUnavailable": "Permanent deletion is unavailable. Consider archiving when it becomes available."
   },
   "language": {

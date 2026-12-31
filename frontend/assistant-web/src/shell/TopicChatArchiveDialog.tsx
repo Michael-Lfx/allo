@@ -79,7 +79,7 @@ export function useTopicChatArchive({
   return { archive, unarchive, dialog };
 }
 
-function TopicChatArchiveDialog({
+export function TopicChatArchiveDialog({
   chatId,
   name,
   asking,
@@ -88,13 +88,13 @@ function TopicChatArchiveDialog({
   onArchive,
   onUnarchive,
 }: {
-  chatId: string;
+  chatId?: string;
   name: string;
   asking: Asking | null;
   open: boolean;
   onCancel: () => void;
-  onArchive: (stopWork: boolean) => void;
-  onUnarchive: (moveBack: boolean) => void;
+  onArchive?: (stopWork: boolean) => void;
+  onUnarchive?: (moveBack: boolean) => void;
 }) {
   const { t } = useTranslation("common");
   const [work, setWork] = useState<"move" | "stop">("move");
@@ -110,23 +110,25 @@ function TopicChatArchiveDialog({
   };
   return (
     <RomeConfirmDialog
-      open={open && asking !== null}
+      open={open && (asking !== null || !onArchive)}
+      dismissible={!onArchive}
+      confirmDisabled={!asking || !onArchive || !onUnarchive}
       title={t(
-        archiving ? "recentChats.topicChatArchiveTitle" : "recentChats.topicChatUnarchiveTitle",
+        !asking || archiving ? "recentChats.topicChatArchiveTitle" : "recentChats.topicChatUnarchiveTitle",
         { name },
       )}
-      description={t(
+      description={!asking ? t("recentChats.archiveUnavailable") : t(
         archiving ? "recentChats.topicChatArchiveWithWork" : "recentChats.topicChatUnarchiveMoved",
       )}
-      confirmLabel={t(archiving ? "recentChats.archive" : "recentChats.unarchive")}
+      confirmLabel={t(!asking || archiving ? "recentChats.archive" : "recentChats.unarchive")}
       onCancel={() => {
         reset();
         onCancel();
       }}
       onConfirm={() => {
         reset();
-        if (archiving) onArchive(work === "stop");
-        else onUnarchive(follows === "moveBack");
+        if (archiving) onArchive?.(work === "stop");
+        else if (asking) onUnarchive?.(follows === "moveBack");
       }}
     >
       {archiving ? (

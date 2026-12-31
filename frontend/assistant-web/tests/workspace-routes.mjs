@@ -67,6 +67,13 @@ try {
     await taskRow.click({button:"right"});
     await page.locator("[data-action=delete]").click();
     assert.ok(await page.locator("[data-confirm-action]").isDisabled());
+    const confirmation=page.getByRole("dialog").filter({has:page.locator("[data-confirm-action]")}).last();
+    assert.equal(await confirmation.locator("svg.h-8.w-8").count(),1,"delete confirmation");
+    await page.keyboard.press("Escape");
+    await taskRow.locator("[data-row-menu]").click();
+    await page.locator("[data-action=archive]").click();
+    assert.ok(await page.locator("[data-confirm-action]").isDisabled());
+    assert.equal(await confirmation.locator("svg.h-8.w-8").count(),1,"archive confirmation");
     await page.keyboard.press("Escape");
     await taskRow.locator("[data-row-menu]").click();
     await page.locator("[data-action=rename]").click();

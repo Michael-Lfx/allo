@@ -41,16 +41,15 @@ export function TopicChatDeleteDialog({
   onConfirm,
 }: {
   open: boolean;
-  chatId: string;
+  chatId?: string;
   /** The chat's name as the person sees it. */
   name: string;
-  archived: boolean;
+  archived?: boolean;
   snapshot?: TopicWorkSnapshot;
   onCancel: () => void;
-  onConfirm: (stopWork: boolean) => void;
+  onConfirm?: (stopWork: boolean) => void;
 }) {
   const { t } = useTranslation("common");
-  const conciergeName = t("appName", { defaultValue: "Flowy" });
   // What happens to the chat's follows and open tasks when it is deleted.
   const [work, setWork] = useState<"move" | "stop">("move");
   // An archived chat's follows and tasks moved when it was archived.
@@ -61,7 +60,8 @@ export function TopicChatDeleteDialog({
       open={open}
       destructive
       title={t("recentChats.topicChatDeleteTitle", { name })}
-      confirmDisabled={!chatWork.data}
+      dismissible={!onConfirm}
+      confirmDisabled={!onConfirm || !chatWork.data}
       description={
         chatWork.data
           ? t(
@@ -69,7 +69,7 @@ export function TopicChatDeleteDialog({
                 ? "recentChats.topicChatDeleteWithWork"
                 : "recentChats.topicChatDeleteEmpty",
             )
-          : t("recentChats.topicChatDeleteMoves", { name: conciergeName })
+          : t("recentChats.deleteUnavailable")
       }
       confirmLabel={t("recentChats.delete")}
       onCancel={() => {
@@ -78,7 +78,7 @@ export function TopicChatDeleteDialog({
       }}
       onConfirm={() => {
         setWork("move");
-        if (chatWork.data) onConfirm(items.length > 0 && work === "stop");
+        if (chatWork.data) onConfirm?.(items.length > 0 && work === "stop");
       }}
     >
       {items.length > 0 ? (

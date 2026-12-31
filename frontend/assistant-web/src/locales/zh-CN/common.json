@@ -200,6 +200,7 @@
     "channels": "频道",
     "channelsUnavailable": "暂时无法读取频道和话题。",
     "writeUnavailable": "暂时无法保存更改，关闭后将丢弃草稿。",
+    "archiveUnavailable": "暂不支持归档。不会移动或停止任何任务。",
     "deleteUnavailable": "永久删除尚未开放。归档功能开放后可改用归档。"
   },
   "language": {
