@@ -10,7 +10,7 @@ const capture = (cmd, ...args) => execFileSync(cmd, args, {
 const git = (...args) => capture("git", ...args).trimEnd();
 
 export function plan(paths, hasHost, hasFrontend = false) {
-  if (paths.length && paths.every(p => /^(docs\/.*\.md|[^/]+\.md)$/.test(p))) return [];
+  if (paths.length && paths.every(p => p === ".github/pull_request_template.md" || /^(docs\/.*\.md|[^/]+\.md)$/.test(p))) return [];
   const required = ["workspace"];
   if (hasFrontend || paths.some(p => /^(frontend\/|package\.json$|bun\.lock$)/.test(p))) {
     required.unshift("frontend");

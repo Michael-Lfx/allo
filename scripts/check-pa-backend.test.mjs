@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import * as backend from "./check-pa-backend.mjs";
 const { plan } = backend;
 
@@ -14,6 +15,50 @@ test("root locks, renamed inputs, prompts and unclassified paths cannot skip Rus
     expect(plan(files, true)).toEqual(["workspace", "flowy-pa-desktop"]);
   }
   expect(plan(["docs/TDD.md", "README.md"], true)).toEqual([]);
+});
+
+test("PR template joins collaboration docs while other .github and non-doc paths still check all", () => {
+  const pr899 = [
+    ".github/pull_request_template.md", "AGENTS.md", "CONTRIBUTING.md",
+    "README.md", "docs/TEAM.md", "docs/WORK-ORDERS.md",
+  ];
+  expect(plan(pr899, true, true)).toEqual([]);
+  expect(plan([".github/pull_request_template.md"], false, false)).toEqual([]);
+  expect(plan(pr899.slice(1), true, true)).toEqual([]);
+  for (const extra of [
+    [".github/other.md"], [".github/PULL_REQUEST_TEMPLATE.md"],
+    [".github/pull_request_template.md.bak"], ["./.github/pull_request_template.md"],
+    [".github/workflows/pa-backend.yml"], ["crates/work/src/prompts/report.md"],
+    ["docs/contract-v1.examples.json"], ["Cargo.lock"],
+    ["crates/work/src/renamed.rs", "docs/moved.md"],
+    [".github/pull_request_template.md", "scripts/moved.md"],
+    [""], ["unknown"], [".github/pull_request_template.md "],
+  ]) {
+    expect(plan([...pr899, ...extra], true, true)).toEqual(["frontend", "workspace", "flowy-pa-desktop"]);
+    expect(plan([...pr899, ...extra], true, false)).toEqual(["workspace", "flowy-pa-desktop"]);
+    expect(plan([...pr899, ...extra], false, false)).toEqual(["workspace"]);
+  }
+});
+
+test("docs-only runs still pass the required GitHub summary gate", () => {
+  const sha = "c".repeat(40);
+  const required = plan([".github/pull_request_template.md", "README.md"], true, true);
+  expect(required).toEqual([]);
+  backend.assertComplete(required, sha, { outcome: "success", outputs: { sha } });
+  for (const outcome of ["skipped", "cancelled", "failure"]) {
+    expect(() => backend.assertComplete(required, sha, { outcome, outputs: { sha } })).toThrow();
+  }
+  expect(() => backend.assertComplete(required, sha, { outcome: "success", outputs: { sha: "d".repeat(40) } })).toThrow();
+});
+
+test("workflow cancels only superseded PR runs and keeps permissions and summary gate", () => {
+  const yaml = readFileSync(".github/workflows/pa-backend.yml", "utf8");
+  expect(yaml).toContain("permissions:\n  contents: read");
+  expect(yaml).not.toContain("paths-ignore");
+  expect(yaml).toContain("group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}");
+  expect(yaml).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
+  expect(yaml).toContain("if: always()");
+  expect(yaml).toContain("--summary");
 });
 
 test("a backend-only candidate needs no placeholder desktop crate", () => {
