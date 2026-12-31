@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { ComponentPropsWithoutRef } from "react";
 import { Markdown } from "@flowy/design-system/markdown";
 import { cn } from "@flowy/design-system";
@@ -25,6 +26,7 @@ function ChatInlineCode({ children, className, node: _node, ...props }: ChatInli
 }
 
 export function ChatMarkdown({ text, complete, messageId }: { messageId?: string; text: string; complete: boolean }) {
+  const { t } = useTranslation();
   return (
     <CodeMessage.Provider value={{messageId, text}}>
       <CompleteMessage.Provider value={complete}>
@@ -34,6 +36,8 @@ export function ChatMarkdown({ text, complete, messageId }: { messageId?: string
           preserveSoftBreaks
           complete={complete}
           inert
+          allowMermaid
+          copyUrlLabel={t("chat:markdown.copyUrl")}
           controls={false}
           inlineCodeComponent={ChatInlineCode}
           preComponent={ChatCodeBlock}

@@ -7,9 +7,9 @@ export function DropOverlay() {
       data-drop-overlay
       role="status"
       aria-live="polite"
-      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-16 border-2 border-dashed border-info-border bg-surface/95 px-4 py-3 text-center shadow-10 backdrop-blur-md supports-[backdrop-filter]:bg-surface/85"
+      className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-16 border-2 border-dashed border-info bg-info-bg/85 px-4 py-3 text-center text-ui text-info-fg"
     >
-      <span className="text-section text-info-fg">{t("files.drop")}</span>
+      {t("files.drop")}
     </div>
   );
 }

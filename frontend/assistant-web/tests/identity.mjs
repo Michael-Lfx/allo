@@ -54,6 +54,9 @@ for(const early of [true,false]){
    assert.ok(await email.evaluate(node=>node.getBoundingClientRect().right<=innerWidth));
    if(shell){
      const language=page.getByRole("combobox",{name:"语言"});
+     await page.setViewportSize({width:360,height:320});
+     assert.ok(await language.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight), "language visible in short login window");
+     await page.setViewportSize({width:early?360:1280,height:820});
      await language.click();
      await page.getByRole("option",{name:"English"}).click();
      await page.getByRole("combobox",{name:"Language"}).click();
@@ -68,12 +71,65 @@ for(const early of [true,false]){
    };
    if(shell){
      await page.locator("aside nav").waitFor({state:"attached"});
+     const composer=page.locator(".chat-page textarea").first();
+     await composer.focus();
+     const requests=history.length;
      await page.keyboard.press("Control+k");
      const search=page.locator('[role="dialog"] input');
+     await search.waitFor();
+     const results=page.locator('[role="dialog"]');
+     assert.deepEqual(await results.locator("[cmdk-group-heading]").allTextContents(),["页面","任务"]);
+     await page.evaluate(()=>document.fonts.ready);
+     const metrics=await results.evaluate(dialog=>{
+       const box=selector=>dialog.querySelector(selector).getBoundingClientRect();
+       const bottom=box("[data-slot=command-input-wrapper]").bottom;
+       const list=dialog.querySelector("[cmdk-list]");
+       return {gap:box("[cmdk-item]").top-bottom,offset:list.getBoundingClientRect().top-bottom,
+         height:list.clientHeight,content:list.scrollHeight,limit:innerHeight*.55};
+     });
+     assert.ok(Math.abs(metrics.gap-32)<1,JSON.stringify(metrics));
+     if(early)assert.ok(metrics.offset>=0 && metrics.content>metrics.limit &&
+       Math.abs(metrics.height-metrics.gap-metrics.limit)<=1,JSON.stringify(metrics));
      await search.fill("用量");
+     if(early)assert.ok(await results.locator("[cmdk-list]").evaluate(list=>
+       Math.abs(parseFloat(getComputedStyle(list).maxHeight)-innerHeight*.55)<1));
      await page.locator('[role="option"]').first().waitFor();
+     assert.deepEqual(await results.locator("mark").allTextContents(),["用量"]);
+     assert.equal(await results.getByRole("radio").count(),5);
+     await results.getByRole("radio",{name:/任务/}).click();
+     assert.equal(await results.getByRole("option").count(),0);
+     assert.match(await results.innerText(),/其他分类有结果/);
+     assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+     await results.getByRole("radio",{name:/页面/}).click();
+     assert.equal(await results.getByRole("option").count(),1);
      await page.keyboard.press("Escape");
      await search.waitFor({state:"detached"});
+     await page.waitForFunction(()=>document.activeElement?.matches(".chat-page textarea"));
+     await page.keyboard.press("Control+k");
+     await search.waitFor();
+     assert.equal(await search.inputValue(),"");
+     await page.keyboard.press("Control+k");
+     await search.waitFor({state:"detached"});
+     await page.waitForFunction(()=>document.activeElement?.matches(".chat-page textarea"));
+     assert.equal(history.length,requests,"BP10 search must not issue host requests");
+     await openRail();
+     const trigger=page.locator("aside nav button").first();
+     await trigger.click();
+     await search.fill("深圳");
+     await results.getByRole("option",{name:"深圳攻略"}).waitFor();
+     assert.deepEqual(await results.locator("mark").allTextContents(),["深圳"]);
+     await page.keyboard.press("Escape");
+     await search.waitFor({state:"detached"});
+     await page.waitForFunction(()=>document.activeElement?.matches("aside nav button"));
+     assert.equal(history.length,requests);
+     await trigger.click();
+     await search.fill("深圳");
+     await results.getByRole("option",{name:"深圳攻略"}).waitFor();
+     await search.press("Enter");
+     await page.locator('[data-tool-tab="task-b"]').waitFor();
+     if(early) await page.locator("aside[inert] nav").waitFor({state:"attached"});
+     await page.locator("aside.task-workspace > button").click();
+     await page.locator("aside.task-workspace").waitFor({state:"detached"});
      if(early){
        await page.getByRole("button",{name:"对话列表",exact:true}).click();
        await page.locator("[data-phone-chat-list]").waitFor();
@@ -105,7 +161,7 @@ for(const early of [true,false]){
    await page.getByText("0",{exact:true}).waitFor();
    if(workspace){
      for(const [label,period] of [["近 14 天","days14"],["全部时间","all"]]){
-       await page.getByRole("button",{name:label,exact:true}).click();
+       await page.getByRole("radio",{name:label,exact:true}).click();
        await page.locator(".usage-dashboard progress").waitFor({state:"detached"});
        const receipt=history.filter(r=>r.name==="pa_usage_get").at(-1);
        assert.equal(receipt.period,period);
@@ -113,8 +169,8 @@ for(const early of [true,false]){
        assert.equal(await page.locator(".usage-cards output").innerText(),"0");
        assert.equal(await page.locator(".usage-cards strong").first().innerText(),"—");
      }
-     await page.getByRole("button",{name:"本月",exact:true}).click();
-   } else if(!shell)assert.equal(await page.getByRole("button",{name:"近 14 天"}).count(),0);
+     await page.getByRole("radio",{name:"本月",exact:true}).click();
+   } else if(!shell)assert.equal(await page.getByRole("radio",{name:"近 14 天"}).count(),0);
    await openRail();
    await page.locator("[data-profile-trigger]").click();
    await page.getByRole("menuitem",{name:"设置"}).click();
@@ -208,7 +264,11 @@ function simulatedPort(){
       case "pa_login_begin":reply.data=data("L1");break;
       case "pa_login_finish":session=data("L2");stored=true;reply.data=session;break;
       case "pa_messages_get":reply.data={items:[],nextCursor:null};break;
-      case "pa_snapshot_get":reply.data={seq:"1",mainChatId:"main",tasks:[],nextCursor:null};break;
+      case "pa_snapshot_get":
+        reply.data=shell ? data("H1") : {seq:"1",mainChatId:"main",tasks:[],nextCursor:null};
+        if(shell)for(let i=0;i<20;i++)
+          reply.data.tasks.push({...reply.data.tasks[0],taskId:"history-"+i,title:"历史 "+i});
+        break;
       case "pa_capabilities_get":reply.data={...data("M1"),taskId:body.taskId};break;
       case "pa_usage_get":reply.data=data("U1");break;
       case "pa_logout":

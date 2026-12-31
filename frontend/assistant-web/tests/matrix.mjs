@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import { preview } from "vite";
 import { createRequire } from "node:module";
 import { readFileSync,readdirSync } from "node:fs";
@@ -96,6 +97,7 @@ try {
     assert.deepEqual(overflow,[],tag+" "+view+" "+JSON.stringify(overflow));
     assert.deepEqual(issues,[]);
     count++;
+    if(width===360||width===1280)await capture(page,tag+"-"+view);
   }
   await checkView("login");
   await page.fill("#email","demo@example.invalid");
@@ -109,13 +111,19 @@ try {
   await page.getByText("35%",{exact:true}).waitFor();
   assert.equal(await page.locator(".usage-cards output").innerText(),"0");
   await checkView("usage");
-  const periods=page.locator(".usage-dashboard [role=group]").first().locator("button");
+  const periods=page.locator(".usage-dashboard [data-usage-period] [role=radio]");
+  assert.equal(await periods.count(),3);
+  await page.locator("[data-token-composition]").waitFor();
   await periods.last().click();
   await page.getByText("71234567890123456",{exact:true}).waitFor();
   await page.getByText(/已知小计|Partial/).first().waitFor();
   assert.equal(await page.locator(".recharts-bar").count(),0);
   await periods.first().click();
-  await page.locator(".usage-dashboard [role=group]").last().locator("button").last().click();
+  const metrics=page.locator(".usage-dashboard [role=group] [data-slot=segmented-control-item]");
+  assert.equal(await metrics.count(),2);
+  assert.equal(await metrics.first().getAttribute("aria-checked"),"true");
+  await metrics.last().click();
+  assert.equal(await metrics.last().getAttribute("aria-checked"),"true");
   await page.locator(".usage-task button").click();
   await page.locator("aside textarea").waitFor();
   const usable=await page.locator(".pa-route").evaluate(el=>el.clientWidth);
@@ -188,6 +196,11 @@ try {
         box.left + box.width / 2, box.top + box.height / 2))};
   });
   assert.deepEqual(panel,{position:"fixed",visible:true},"reader dialog must be fixed and inside viewport");
+  const header=await dialog.locator("[data-file-detail] > :first-child").evaluate(el=>{
+    const title=getComputedStyle(el.querySelector("h2"));
+    return [el.offsetHeight,title.fontSize,title.fontWeight,getComputedStyle(el.querySelector("p")).margin];
+  });
+  assert.deepEqual(header,[56,"14px","400","0px"],"reader header and title rhythm");
   // A flex parent blockifies inline-flex. Check layout and fill independently.
   const button = await page.locator(".library button[type=submit]").evaluate(el=>{
     const style=getComputedStyle(el);

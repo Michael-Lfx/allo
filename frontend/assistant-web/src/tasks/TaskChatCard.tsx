@@ -4,9 +4,9 @@ import { useTranslation } from "react-i18next";
 import type { InputQueue, Intent } from "../assistant-api/inputs";
 import { actions, bindTask, type Task } from "../assistant-api/task";
 import { ErrorEventView } from "../chat/ErrorEventView";
-import { ApprovalCard } from "./ApprovalCard";
-import { QuestionCard } from "./QuestionCard";
-import { SettledCard } from "./SettledCard";
+import { ApprovalCard } from "../tasks/approval/ApprovalCard";
+import { QuestionCard } from "../chat/entries/QuestionCard";
+import { SettledCard } from "../chat/entries/SettledCard";
 
 export interface TaskChatCardProps {
   task: Task;
@@ -290,14 +290,16 @@ export function TaskChatCard({
                     answer={() => {}}
                   />
                 ) : (
-                  <QuestionCard prompt={waiting.prompt} waitId={waiting.waitId} settled />
+                  <QuestionCard prompt={waiting.prompt} waitId={waiting.waitId} readOnly />
                 )
               }
             />
           ) : showApproval ? (
             <ApprovalCard
+              key={waiting.waitId}
               prompt={waiting.prompt}
               waitId={waiting.waitId}
+              revision={task.revision}
               disabled={blocked}
               showBadge={false}
               answer={act}

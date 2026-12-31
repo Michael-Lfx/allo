@@ -1,3 +1,4 @@
+import { chinese, english } from "./brief-copy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v7 } from "uuid";
 import { createBriefApi, Rejected, type BriefPort, type BriefResult, type Settings } from "./morning-brief-api";
@@ -6,6 +7,7 @@ import { SchedulePanel } from "./SchedulePanel";
 import "./morning-brief.css";
 
 export type MorningBriefProps = {
+  locale?: string;
   port: BriefPort;
   epoch: string;
   openSource: OpenSource;
@@ -21,7 +23,8 @@ export function MorningBriefApp(props: MorningBriefProps) {
   return <Workspace key={props.epoch} {...props} />;
 }
 
-function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefProps) {
+function Workspace({ locale = "zh-CN", port, epoch, openSource, onSessionInvalid }: MorningBriefProps) {
+  const copy = locale.startsWith("en") ? english : chinese;
   const api = useMemo(() => createBriefApi(port, epoch), [port, epoch]);
   const [settings, setSettings] = useState<Settings>();
   const [history, setHistory] = useState<History>();
@@ -79,13 +82,13 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
         if (order === newest.current) {
           setHistory(undefined);
           setSettings(undefined);
-          failed(error, "暂时无法读取晨报，请刷新后再试。");
+          failed(error, copy.readError);
         }
       } finally {
         if (order === newest.current) setLoading(false);
       }
     })();
-  }, [api, refresh, failed]);
+  }, [api, refresh, failed, copy]);
 
   const forget = useCallback((inputId: string) => {
     if (unresolved.get(port)?.inputId === inputId) unresolved.delete(port);
@@ -96,19 +99,19 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
     if (!active.current || unresolved.get(port)?.inputId !== result.inputId) return;
     if (result.state === "pending") {
       setWaiting(result.inputId);
-      setMessage("已收到请求，正在核实生成结果。");
+      setMessage(copy.pending);
       return;
     }
     forget(result.inputId);
     setError("");
     setMessage({
-      published: "晨报已发布到主聊。",
-      failed: "本次生成失败，没有发布晨报。",
-      noNewSources: "现在没有需要你回应的事项，未调用模型。",
-      sourcesChanged: "整理期间事项已变化，本次没有发布。",
+      published: copy.published,
+      failed: copy.failed,
+      noNewSources: copy.noNewSources,
+      sourcesChanged: copy.sourcesChanged,
     }[result.state]);
     if (result.state === "published") setRefresh(n => n + 1);
-  }, [forget, port]);
+  }, [forget, port, copy]);
 
   useEffect(() => {
     if (!waiting || !settings?.enabled || invalid) return;
@@ -123,15 +126,15 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
         if (index + 1 < delays.length) {
           timer = setTimeout(() => void poll(id, index + 1), delays[index + 1]);
         } else {
-          setMessage("尚未核实结果，可稍后按原编号再查。");
+          setMessage(copy.unverified);
         }
       } catch (error) {
-        if (live) failed(error, "结果尚未核实，请按原编号查询。");
+        if (live) failed(error, copy.checkOriginal);
       }
     }
     timer = setTimeout(() => void poll(waiting, 0), delays[0]);
     return () => { live = false; clearTimeout(timer); };
-  }, [api, waiting, retry, settings, invalid, settle, failed]);
+  }, [api, waiting, retry, settings, invalid, settle, failed, copy]);
 
   async function generate() {
     if (!settings?.enabled || writing.current || waiting || !confirm) return;
@@ -139,7 +142,7 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
     setBusy(true);
     setConfirm(false);
     setError("");
-    setMessage("正在核对待回应的事项…");
+    setMessage(copy.checking);
     const inputId = v7();
     unresolved.set(port, { epoch, inputId });
     try {
@@ -148,12 +151,12 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
       if (!active.current) return;
       if (error instanceof Rejected && ["STALE_REVISION", "INVALID_INPUT", "FORBIDDEN"].includes(error.failure.code)) {
         forget(inputId);
-        setMessage("当前设置不允许生成，已重新读取设置。");
+        setMessage(copy.blocked);
         setRefresh(n => n + 1);
       } else {
-        setMessage("生成结果待核实，没有重新提交。");
+        setMessage(copy.unknown);
         setWaiting(inputId);
-        failed(error, "暂未收到确认，将按原编号查询。");
+        failed(error, copy.noReceipt);
       }
     } finally {
       writing.current = false;
@@ -173,8 +176,8 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
         if (!saved.enabled) setHistory(undefined);
       }
     } catch (error) {
-      failed(error, "更改未确认，请核对当前开关。");
-      if (active.current) setMessage("更改未确认，请核对当前开关。");
+      failed(error, copy.toggleError);
+      if (active.current) setMessage(copy.toggleError);
     } finally {
       writing.current = false;
       if (active.current) {
@@ -195,58 +198,58 @@ function Workspace({ port, epoch, openSource, onSessionInvalid }: MorningBriefPr
         items: [...history.items, ...page.items], nextCursor: page.nextCursor,
       });
     } catch (error) {
-      if (order === newest.current) failed(error, "未能读取更早的记录，请刷新后再试。");
+      if (order === newest.current) failed(error, copy.olderError);
     } finally {
       if (order === newest.current) setLoading(false);
     }
   }
 
-  if (invalid) return <section className="mb-app" role="alert">请重新确认登录后查看晨报。</section>;
-  const today = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(new Date());
+  if (invalid) return <section className="mb-app" role="alert">{copy.signIn}</section>;
+  const today = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "long" }).format(new Date());
   return (
-    <section className="mb-app" aria-label="晨报">
+    <section className="mb-app" aria-label={copy.title}>
       <header className="mb-head">
         <div className="mb-title">
           <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
             <path d="M3 23h28M8 28h18M9 23a8 8 0 0 1 16 0M17 4v5M5 10l4 4m20-4-4 4M3 18h2m24 0h2"/>
           </svg>
-          <h1>晨报</h1>
+          <h1>{copy.title}</h1>
         </div>
         <button type="button" className="mb-quiet" disabled={loading || busy}
-          onClick={() => setRefresh(n => n + 1)}>刷新</button>
+          onClick={() => setRefresh(n => n + 1)}>{copy.refresh}</button>
       </header>
       <div className="mb-overview" aria-busy={loading}>
         <p className="mb-date">{today}</p>
         {settings?.enabled && <>
-          <p>汇总等你回复的问题，生成后发到主聊。</p>
+          <p>{copy.summary}</p>
           {confirm ? <div className="mb-confirm">
-            <p>生成会使用当前账号的额度。没有待回应的事项时，不调用模型。</p>
+            <p>{copy.cost}</p>
             <div className="mb-row">
-              <button type="button" className="mb-primary" onClick={() => void generate()}>确认生成</button>
-              <button type="button" onClick={() => setConfirm(false)}>取消</button>
+              <button type="button" className="mb-primary" onClick={() => void generate()}>{copy.confirm}</button>
+              <button type="button" onClick={() => setConfirm(false)}>{copy.cancel}</button>
             </div>
           </div> : waiting ? <div className="mb-row">
-            <button type="button" onClick={() => { setError(""); setRetry(n => n + 1); }}>核实结果</button>
+            <button type="button" onClick={() => { setError(""); setRetry(n => n + 1); }}>{copy.verify}</button>
             <button type="button" className="mb-quiet" onClick={() => {
-              forget(waiting); setMessage("已停止等待。原请求仍可能完成。"); setError("");
-            }}>停止等待</button>
+              forget(waiting); setMessage(copy.stopped); setError("");
+            }}>{copy.stop}</button>
           </div> :
             <button type="button" className="mb-primary" disabled={busy || loading}
-              onClick={() => setConfirm(true)}>生成晨报</button>}
+              onClick={() => setConfirm(true)}>{copy.generate}</button>}
         </>}
-        {settings && !settings.enabled && <p>晨报已停用。重新启用后可查看原有记录。</p>}
-        {loading && !history && <div className="mb-placeholder" aria-label="读取中" />}
+        {settings && !settings.enabled && <p>{copy.disabled}</p>}
+        {loading && !history && <div className="mb-placeholder" aria-label={copy.loading} />}
         <p role="status">{message}</p>
         {error && <p role="alert">{error}</p>}
       </div>
-      {settings?.enabled && history && <section aria-label="晨报历史" className="mb-history">
-        <h2>历史记录</h2>
-        {history.items.length === 0 && <p className="mb-empty">还没有晨报。生成后，你可以在这里回看并打开原任务。</p>}
+      {settings?.enabled && history && <section aria-label={copy.historyLabel} className="mb-history">
+        <h2>{copy.history}</h2>
+        {history.items.length === 0 && <p className="mb-empty">{copy.empty}</p>}
         {history.items.map((brief, index) =>
           <Publication key={brief.messageId + "/" + settings.revision} brief={brief}
             latest={!index} openSource={openSource} lookupUsage={api.usage} onError={failed} />
         )}
-        {history.nextCursor && <button type="button" disabled={loading} onClick={() => void more()}>查看更早记录</button>}
+        {history.nextCursor && <button type="button" disabled={loading} onClick={() => void more()}>{copy.older}</button>}
       </section>}
       {settings && <SchedulePanel api={api} settings={settings} refresh={refresh} busy={busy}
         onToggle={() => void configure()} onError={failed} />}

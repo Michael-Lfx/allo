@@ -1,3 +1,6 @@
+import {assetPreview} from "../src/mount";
+import {compareRevisions} from "../src/library/browser/BrowserPanel";
+import type {SessionController} from "../src/assistant-api/session";
 import {expect,test} from "bun:test";
 import {readFileSync} from "node:fs";
 import {decode} from "../src/assistant-api/decode";
@@ -21,7 +24,7 @@ function setup() {
       return {v:1,requestId,epoch,ok:false,error:data.error};
     return {v:1,requestId,epoch,ok:true,data};
   }};
-  return {files:new FileStore(port,"e1",()=>{}),replies,calls};
+  return {files:new FileStore(port,"e1",()=>{}),replies,calls,port};
 }
 test("AT02-LATE cancelled upload stays cancelled despite late parse, equal names are distinct",async()=>{
   const {files,replies}=setup();
@@ -185,4 +188,34 @@ test("LIB01 repeated cursor stops paging without duplicating earlier versions",a
   expect(files.view.items).toHaveLength(1);
   expect(files.view.cursor).toBeNull();
   expect(files.view.searchFailed).toBe(true);
+});
+
+test("W4 comparing two revisions checks both identities and never replaces the active reader", async () => {
+  const {files,replies,port}=setup();
+  let active=true;
+  const app={get files(){return active?files:undefined},briefPort:{},view:{session:{epoch:"e1"}}} as SessionController;
+  const compare=compareRevisions.bind(null,assetPreview(app,port));
+  const a=sample("D4").response.data, b=sample("D3").response.data;
+  replies.pa_asset_open=body=>body.assetId===a.ref.assetId?a:b;
+  await files.open(b.ref);
+  expect(await compare(a.ref,b.ref)).toEqual([a.text,b.text]);
+  replies.pa_asset_open=()=>a;
+  await expect(compare(a.ref,b.ref)).rejects.toThrow("ASSET_CHANGED");
+  expect(files.view.reading?.revision).toBe("2");
+  files.close();
+  active=false;
+  expect(await compare(a.ref,b.ref)).toBeUndefined();
+});
+
+test("R03 release stale exact previews after switching accounts",async()=>{
+  const {files,port,replies}=setup();
+  const app={files,briefPort:{},view:{session:{epoch:"e1"}}} as SessionController;
+  const preview=assetPreview(app,port);
+  const a=sample("D4").response.data,b=sample("D3").response.data;
+  replies.pa_asset_open=body=>body.assetId===a.ref.assetId?a:b;
+  expect((await preview(a.ref))?.revision).toBe("1");
+  expect((await preview(b.ref))?.revision).toBe("2");
+  const late=preview(a.ref);
+  app.files=undefined;
+  expect(await late).toBeUndefined();
 });

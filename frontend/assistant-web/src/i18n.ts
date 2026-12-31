@@ -1,3 +1,11 @@
+import onboard from "./locales/en/onboard.json";
+import zhOnboard from "./locales/zh-CN/onboard.json";
+import activity from "./locales/en/activity.json";
+import zhActivity from "./locales/zh-CN/activity.json";
+import apps from "./locales/en/apps.json";
+import zhApps from "./locales/zh-CN/apps.json";
+import routines from "./locales/en/routines.json";
+import zhRoutines from "./locales/zh-CN/routines.json";
 import i18n from "i18next";
 import Detector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
@@ -9,6 +17,10 @@ import auth from "./locales/en/auth.json";
 import zhCommon from "./locales/zh-CN/common.json";
 import zhSettings from "./locales/zh-CN/settings.json";
 import zhAuth from "./locales/zh-CN/auth.json";
+import chat from "./locales/en/chat.json";
+import zhChat from "./locales/zh-CN/chat.json";
+import files from "./locales/en/files.json";
+import zhFiles from "./locales/zh-CN/files.json";
 
 const detector = new Detector();
 detector.addDetector({
@@ -24,8 +36,8 @@ detector.addDetector({
 
 void i18n.use(detector).use(initReactI18next).init({
   resources: {
-    en: { common, settings, auth, usage },
-    "zh-CN": { common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
+    en: { apps, onboard, activity, routines, files, chat, common, settings, auth, usage },
+    "zh-CN": { apps: zhApps, onboard: zhOnboard, activity: zhActivity, routines: zhRoutines, files: zhFiles, chat: zhChat, common: zhCommon, settings: zhSettings, auth: zhAuth, usage: zhUsage },
   },
   detection: {
     order: ["preference", "navigator"], caches: [],

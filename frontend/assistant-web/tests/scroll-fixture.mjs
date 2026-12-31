@@ -81,7 +81,7 @@ window.finalizePreview = (messageId, text, origin = "main") => {
   };
   notify();
 };
-window.appendMessage = (messageId, origin, text) => {
+window.appendMessage = (messageId, origin, text, replyTo = null) => {
   chat.view = {
     ...chat.view,
     messages: [
@@ -90,7 +90,7 @@ window.appendMessage = (messageId, origin, text) => {
         messageId,
         taskId: null,
         turnId: null,
-        replyTo: null,
+        replyTo,
         origin,
         text,
         uploadIds: [],
@@ -101,4 +101,9 @@ window.appendMessage = (messageId, origin, text) => {
   };
   notify();
 };
-createRoot(document.getElementById("root")).render(createElement(MessageList, { chat }));
+import { ReplyDraftProvider, useReplyDraftState } from "../src/chat/reply/reply-draft";
+function Fixture() {
+  const draft = useReplyDraftState({chatId:"main", sessionId:"main", jump() {}, focusComposer() {}});
+  return createElement(ReplyDraftProvider, {value:draft}, createElement(MessageList, {chat}));
+}
+createRoot(document.getElementById("root")).render(createElement(Fixture));

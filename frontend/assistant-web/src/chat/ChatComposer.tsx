@@ -1,7 +1,12 @@
+import {composerHints, COMPOSER_HINT_KEYS, pickComposerHint} from "./composer/composer-hints";
+import {useCoarsePointer} from "../hooks/use-coarse-pointer";
+import {useMemo,useRef} from "react";
+import {useTaskList} from "../tasks/TaskListPane";
+import { useReplyDraft } from "./reply/reply-draft";
 import { ChatEdgeBlur } from "./ChatEdgeBlur";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, cn } from "@flowy/design-system";
+import { Button, CircleAlert, cn } from "@flowy/design-system";
 import type { SessionController } from "../assistant-api/session";
 import type { InputQueue } from "../assistant-api/inputs";
 import type { Transcript } from "../assistant-api/transcript";
@@ -27,6 +32,17 @@ export function ChatComposer(props: ChatComposerProps) {
 function TargetComposer({ app, chat, queue }: ChatComposerProps) {
   const { t } = useTranslation();
   const { taskId } = chat;
+  const tasks=useTaskList(taskId===null?app.view.snapshot?.mainChatId??null:null,app);
+  const taskTrigger=useRef<HTMLButtonElement>(null);
+  const wasOpen=useRef(false);
+  useEffect(()=>{
+    const restore=wasOpen.current && !tasks.sheetOpen;
+    wasOpen.current=tasks.sheetOpen;
+    if(!restore)return;
+    const frame=requestAnimationFrame(()=>taskTrigger.current?.focus({preventScroll:true}));
+    return ()=>cancelAnimationFrame(frame);
+  },[tasks.sheetOpen]);
+  const reply = useReplyDraft();
   const attempt = useSyncExternalStore(queue.subscribe, () => queue.get(taskId));
   const [text, setText] = useState(() => app.drafts.get(taskId) ?? "");
   const task = app.view.snapshot?.tasks.find((row) => row.taskId === taskId);
@@ -49,7 +65,8 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
     taskId !== null &&
     (!task || !actions(task).includes("message") || queue.answered(bindTask(task, "message")));
   const textDisabled = hidden || textState !== "available";
-  const disabled = textDisabled || !ready;
+  const hasReply = !!reply?.target || !!reply?.comments?.length;
+  const disabled = textDisabled || !ready || hasReply;
   const drop = useFileDropArea(files, taskId, !busy && !textDisabled && upload);
 
   function edit(value: string) {
@@ -64,9 +81,18 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
     void chat.refresh();
   }, [attempt, app, taskId, chat, files]);
 
+  const coarsePointer=useCoarsePointer();
+  const {t:chatText}=useTranslation("chat");
+  const messageCount=chat.view.messages.length;
+  const hint=useMemo(()=>{
+    const draft=taskId===null && !messageCount;
+    const available=composerHints({draft,textOnly:!upload,projectSelector:false,coarsePointer});
+    // PA does not offer project, agent, skill or concurrent send suggestions.
+    return draft ? "default" : pickComposerHint(available.filter(key=>key==="newline" || key==="attach"),null);
+  },[taskId,messageCount,upload,coarsePointer]);
   const placeholder = textDisabled
     ? `${t("text")} · ${t(textState === "denied" ? "pa.feature.denied" : "pa.feature.checking")}`
-    : undefined;
+    : chatText(COMPOSER_HINT_KEYS[hint]);
   const tray = (
     <>
       {!upload && uploadIds.length > 0 && files.view.selectionError?.target !== taskId && (
@@ -111,23 +137,13 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
                 attempt.status === "unknown" ? "py-1.5 @max-[21rem]/chat:px-1 @max-[21rem]/chat:gap-1" : "py-2",
               )}
             >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <CircleAlert
                 aria-hidden
                 className={cn(
                   "size-4 shrink-0",
                   attempt.status === "unknown" ? "text-warning-fg @max-[21rem]/chat:hidden" : "text-destructive",
                 )}
-              >
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" x2="12" y1="8" y2="12" />
-                <line x1="12" x2="12.01" y1="16" y2="16" />
-              </svg>
+              />
               <span className="min-w-0 flex-1 break-words">
                 {t("submission." + attempt.status)}
                 {attempt.error && <ErrorEventView code={attempt.error} />}
@@ -167,6 +183,13 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
           ))}
         {!hidden && (
           <ConciergeComposer
+            mentions={[
+              ...(app.view.snapshot?.tasks ?? []).map(row => ({
+                group: t("chat:picker.task"), label: row.title, value: row.title,
+              })),
+              ...(files.view.items ?? []).filter(item => item.kind === "output" || item.ref.state === "accepted")
+                .map(item => ({ group: t("chat:picker.file"), label: item.ref.name, value: item.ref.name })),
+            ]}
             text={text}
             busy={busy}
             disabled={disabled}
@@ -192,10 +215,12 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
               );
             }}
           >
+            {hasReply && <p role="status" className="text-aux text-muted-foreground">{t("chat:reply.unavailable")}</p>}
             {tray}
           </ConciergeComposer>
         )}
-        {taskId === null && <ConciergeQuickBar app={app} />}
+        {taskId === null && <ConciergeQuickBar taskTrigger={taskTrigger} chat={chat} app={app} onOpenTasks={app.view.snapshot?.mainChatId?tasks.open:undefined} />}
+        {tasks.sheet}
       </div>
     </div>
   );

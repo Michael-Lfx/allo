@@ -1,4 +1,76 @@
 {
+  "gemini": {
+    "connect": "Log in to provider",
+    "notice": "provider uses your personal provider AI Ultra plan. provider may retain and review chat context to improve its models. Do not send sensitive data. provider lists provider but not Flowy. If this use is ineligible, you could permanently lose access to this feature.",
+    "open": "Continue with provider",
+    "instructions": "After signing in, your browser may say it can’t reach 127.0.0.1. Copy the entire address from that tab and paste it here, not in chat.",
+    "redirect": "Full callback URL",
+    "new": "New chat · Choose provider 4 Neon",
+    "cleanup": "Another login may remain. provider is disabled. Log out until all accounts are removed, then sign in again.",
+    "blocked": "Connected, but provider 4 Neon is unavailable.",
+    "failed": "Login failed. Try again with an eligible personal provider AI Ultra account.",
+    "insecure": "Use a private, secure browser connection.",
+    "disconnect": "Log out of provider?",
+    "removeNote": "provider will remove this login and request revocation from provider. This can also disconnect provider on other devices.",
+    "disconnectFailed": "Could not confirm logout. Check the connection in provider Account."
+  },
+  "page": {
+    "title": "Settings",
+    "loading": "Loading settings...",
+    "loadFailedFallback": "Failed to load settings.",
+    "retry": "Retry",
+    "savedFlash": "Settings saved",
+    "saveFailedFallback": "Failed to save"
+  },
+  "names": {
+    "title": "Names",
+    "guardian": "Your name",
+    "agent": "Agent name",
+    "save": "Save"
+  },
+  "tabs": {
+    "Account": "Account",
+    "Models": "Models",
+    "Shortcuts": "Shortcuts",
+    "General": "General",
+    "Team": "Team",
+    "Connections": "Connections",
+    "Favors": "Favors",
+    "Trust": "Trust",
+    "Advanced": "Advanced",
+    "Devices": "Devices",
+    "This Mac": "Permissions"
+  },
+  "thisMac": {
+    "description": "What Flowy can do on this Mac, and the system permission each one needs.",
+    "rows": {
+      "device": {
+        "description": "Run programs, read and write files, and use app windows."
+      },
+      "keepDisplayOn": {
+        "description": "While Flowy may use this Mac, the display stays on and the Mac stays awake."
+      },
+      "notifications": {
+        "title": "Notifications",
+        "description": "Get alerts when a task finishes or someone mentions you."
+      },
+      "microphone": {
+        "title": "Microphone",
+        "description": "Use your voice to talk to Flowy."
+      },
+      "shareSelection": {
+        "title": "Send selected text to Flowy",
+        "description": "Requires Accessibility for Flowy."
+      }
+    },
+    "on": "On",
+    "turnOn": "Turn on",
+    "waiting": "Waiting for System Settings",
+    "denied": "Turned off in System Settings",
+    "openSettings": "Open System Settings",
+    "loadFailed": "Could not read this Mac’s permissions.",
+    "actionFailed": "Could not open the permission request."
+  },
   "appearance": {
     "title": "Appearance",
     "language": {
@@ -12,6 +84,1202 @@
       "system": "System",
       "light": "Light",
       "dark": "Dark"
+    },
+    "chatList": {
+      "title": "Chat list",
+      "chatAndAgent": "Chat and Agent",
+      "agentOnly": "Agent only"
+    }
+  },
+  "shortcuts": {
+    "title": "Shortcuts",
+    "quickStart": {
+      "title": "Quick start",
+      "description": "Opens a box for a message to {{name}} from any app",
+      "recording": "Type a shortcut…",
+      "change": "Change the quick start shortcut",
+      "turnOff": "Turn off the shortcut",
+      "off": "Off",
+      "taken": "{{key}} does not work right now. Another app or macOS may be using it. Choose another shortcut.",
+      "reserved": "{{key}} is already one of Flowy's shortcuts. Choose another shortcut.",
+      "invalid": "Use ⌘, ⌃ or ⌥ with a key."
+    },
+    "pointChat": {
+      "title": "Point and Chat",
+      "description": "Point at anything on the screen and ask {{name}} about it",
+      "change": "Change the Point and Chat shortcut",
+      "turnOff": "Turn off the Point and Chat shortcut"
+    },
+    "share": {
+      "title": "Share selected text",
+      "description": "Opens {{app}} with the text selected in any app",
+      "turnOff": "Turn off the share shortcut"
+    }
+  },
+  "common": {
+    "close": "Close",
+    "loading": "Loading...",
+    "save": "Save",
+    "saving": "Saving...",
+    "disconnect": "Disconnect",
+    "disconnecting": "Disconnecting...",
+    "connect": "Connect",
+    "connecting": "Connecting...",
+    "networkError": "Network error. Please try again.",
+    "connectionFailed": "Connection failed.",
+    "unknown": "unknown",
+    "online": "Online",
+    "offline": "Offline",
+    "remove": "Remove",
+    "cancel": "Cancel"
+  },
+  "deviceConnect": {
+    "title": "Connect {{title}}",
+    "onDevice": "On {{device}}, open Flowy and let it use {{title}}. Then go back to the chat and say it's done.",
+    "notAllowed": "The system on {{device}} doesn't let Flowy use {{title}}. Allow it in that device's settings. Then go back to the chat and say it's done.",
+    "connected": "{{title}} is connected on {{device}}. Go back to the chat and say it's done.",
+    "yourDevice": "your device",
+    "retry": "Try again",
+    "notAComputer": "This connection turns on one capability of a device that already uses Flowy. It doesn't add a computer or bring an offline one back online.",
+    "devicesLink": "Manage computers in Settings › Devices"
+  },
+  "connectAccount": {
+    "title": "Connect an account",
+    "intro": "Connect an account you message Flowy from, so Flowy knows its messages come from you. Get a code here, then send it to Flowy from that account.",
+    "getCode": "Get a code",
+    "getNewCode": "Get a new code",
+    "asking": "Getting a code…",
+    "replaces": "A new code replaces this one, and this one stops working.",
+    "yourCode": "Your code",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyRefused": "Could not copy. Select the code instead",
+    "expiresIn": "Stops working in {{time}}",
+    "expired": "This code has expired.",
+    "stepsTitle": "Send it to Flowy",
+    "stepOpen": "Open a direct message with Flowy from the account you want to connect.",
+    "stepSend": "Send only the code, with nothing else in the message.",
+    "stepWait": "Wait for Flowy to answer that the account is connected.",
+    "warningTitle": "This code is yours alone",
+    "warningBody": "Send it only from your own account, and share it with nobody. Whoever sends it gets your access to Flowy.",
+    "errorTitle": "Could not get a code",
+    "noPerson": "This sign-in belongs to no one on this Flowy. Ask the guardian for an invite link.",
+    "discordNote": "For Flowy's own Discord bot and Slack app, connect your account with Connect Discord or Connect Slack under your name in Settings → Team. It needs no code."
+  },
+  "connections": {
+    "loading": "Loading connections",
+    "errorTitle": "Connections couldn't be loaded",
+    "emptyTitle": "No connections available",
+    "connect": "Connect",
+    "search": {
+      "placeholder": "Search connections",
+      "clear": "Clear search",
+      "noMatch": {
+        "all": "No service matches “{{query}}”.",
+        "add": "Add by URL"
+      }
+    },
+    "addByUrl": {
+      "add": "Add",
+      "title": "Add a service by URL",
+      "nameLabel": "Name",
+      "urlLabel": "URL",
+      "help": "Look for “MCP server URL” in the service's help pages.",
+      "trust": "Connect only services you trust. A harmful one can trick Flowy into sharing or changing your data.",
+      "changeLabel": "New URL",
+      "change": "Change URL",
+      "changeOf": "Change URL of {{name}}",
+      "waiting": "Connecting to {{host}}…",
+      "signInOpen": "Sign in to {{host}} in the tab that opened, then come back here.",
+      "signInBlocked": "Sign in to {{host}} to go on. Your browser did not open the page by itself.",
+      "openPage": "Open sign-in page",
+      "openPageAgain": "Open sign-in page again",
+      "askInChat": "Ask for any of this in a chat.",
+      "showAll": "Show all {{count}}",
+      "nothing": "This service has not told Flowy what it can do.",
+      "disconnectBody": "Flowy can no longer use it and forgets its URL. To connect it again, you need the URL.",
+      "can": "Flowy can"
+    },
+    "loadFailedFallback": "Failed to load connections.",
+    "accounts": {
+      "add": "Add account",
+      "addedNotShown": "Account connected. Find it in the Connections list.",
+      "noAgent": "None. Flowy does not listen to this account.",
+      "agentSpeaksAs": "Speaks as this account",
+      "agentAnswersForYou": "Answers for you from this account",
+      "noAgentTitle": "No agent",
+      "agentNone": "Flowy does not listen to this account",
+      "open": "Open {{name}}",
+      "disconnectConfirm": "Disconnect {{name}}",
+      "disconnected": "Disconnected {{name}}.",
+      "disconnectedUnnamed": "Disconnected the account.",
+      "heading": "Accounts",
+      "signInExpired": "Sign-in expired",
+      "accountUnknown": "Flowy can't tell which account this is",
+      "permissionMissing": "Some permissions weren't allowed",
+      "needsSetup": "Needs setup",
+      "search": "Search accounts",
+      "searchWithServers": "Search accounts and servers"
+    },
+    "tile": {
+      "connected": "Connected",
+      "attention": "Needs attention",
+      "fix": "Resolve",
+      "fixOf": "Resolve {{name}}",
+      "accounts": "{{n}} accounts"
+    },
+    "advanced": {
+      "github": "Advanced",
+      "github_app": "Advanced"
+    },
+    "oauth": {
+      "advanced": {
+        "github": "Connect your whole account with OAuth instead. Use it for repositories where you can't install the app, such as someone else's open-source project. An account can be connected only one of the two ways.",
+        "github_app": "Connect only the repositories you choose, by installing Flowy's GitHub App there. An account can be connected only one of the two ways."
+      },
+      "githubApp": {
+        "settings": {
+          "install": "Install Flowy's GitHub App on a repository",
+          "personal": "Approve the new permissions for {{login}}",
+          "organization": "An owner of {{login}} approves its new permissions"
+        }
+      },
+      "shopify": {
+        "ownApp": "Use your own Shopify app",
+        "installNote": "Shopify opens in a new tab, where you pick the store and approve Flowy OS.",
+        "inReview": "Shopify is still reviewing Flowy OS. Until it's approved, Flowy OS can only connect development stores."
+      }
+    },
+    "connectService": "Connect {{name}}",
+    "connectedTo": "Connected to {{name}}.",
+    "connectedOther": "Connected to {{other}} instead. {{account}} was not reconnected.",
+    "connectedOtherUnnamed": "Connected to another account instead. The one you chose was not reconnected.",
+    "reconnectService": "Reconnect {{name}}",
+    "openPlatform": "Continue in {{name}}",
+    "cancelFailed": "Couldn't cancel. It may still connect.",
+    "setup": {
+      "actions": {
+        "submit": "Continue",
+        "cancel": "Cancel",
+        "retry": "Try again",
+        "continue": "Continue",
+        "connected": "Connected",
+        "failed": "Something went wrong",
+        "cancelled": "Cancelled"
+      },
+      "forms": {
+        "added_service_account": {
+          "instructions": "This service does not tell Flowy which account you signed in to. Give the account a name, such as the email address you signed in with. You cannot change it later.",
+          "fields": {
+            "account": {
+              "label": "Account name"
+            }
+          }
+        },
+        "added_service_sign_in": {
+          "instructions": "This service also works without a sign-in. Sign in to use what is in your own account there.",
+          "fields": {
+            "sign_in": {
+              "label": "Sign-in",
+              "options": {
+                "yes": "Sign in",
+                "no": "Use without a sign-in"
+              }
+            }
+          }
+        },
+        "feishu": {
+          "mode": {
+            "fields": {
+              "mode": {
+                "label": "Setup method",
+                "description": "Choose how to connect: agent-ready scans a QR code to create Flowy's app in your tenant automatically; manual pastes an existing custom app's credentials.",
+                "options": {
+                  "agent-ready": "Agent-ready (scan QR code)",
+                  "manual": "Manual (App ID & App Secret)"
+                }
+              },
+              "domain": {
+                "label": "Domain",
+                "options": {
+                  "feishu": "Feishu (China · feishu.cn)",
+                  "lark": "Lark (Global · larksuite.com)"
+                }
+              }
+            }
+          },
+          "renew": {
+            "instructions": "Select your domain and paste this app's App ID and App Secret again on the next step.",
+            "fields": {
+              "domain": {
+                "label": "Domain",
+                "options": {
+                  "feishu": "Feishu (China · feishu.cn)",
+                  "lark": "Lark (Global · larksuite.com)"
+                }
+              }
+            }
+          },
+          "credentials": {
+            "instructions": "Paste your Feishu/Lark custom-app App ID and App Secret.",
+            "fields": {
+              "appId": {
+                "label": "App ID"
+              },
+              "appSecret": {
+                "label": "App secret"
+              }
+            }
+          }
+        }
+      },
+      "views": {
+        "feishu": {
+          "preparing": {
+            "title": "Creating the agent app",
+            "body": {
+              "preparing": "Preparing the app-creation QR code…"
+            }
+          },
+          "qr": {
+            "title": "Scan with Feishu or Lark",
+            "body": {
+              "scan": "Scan this QR code in the Feishu/Lark mobile app to create Flowy's agent app in your tenant.",
+              "expires": "The QR code expires at {{expiresAt}}."
+            },
+            "links": {
+              "openCreatePage": "Open the app-creation page",
+              "qrCode": "QR code"
+            }
+          },
+          "finishing": {
+            "title": "Finishing setup",
+            "body": {
+              "finishing": "Reading the bot's name…"
+            }
+          },
+          "connected": {
+            "title": "Feishu connected",
+            "body": {
+              "ready": "App {{appId}} is live. Send the bot a private message, then approve your account in Settings → Connections or Activity."
+            }
+          }
+        }
+      }
+    },
+    "accountGuide": {
+      "settingsTitle": "Also in {{kind}}",
+      "chatLinkScan": "Scan to open a chat with the account and try it",
+      "rechecking": "Flowy checks this again by itself",
+      "chatLinkOpen": "Open a chat with the account"
+    },
+    "reach": {
+      "repositories": {
+        "title": "Repositories",
+        "change": "Change repositories",
+        "all": "All repositories",
+        "unlisted": "Selected repositories"
+      },
+      "pages": {
+        "title": "Pages",
+        "change": "Change pages",
+        "unlisted": "Selected pages",
+        "none": "No pages shared with Flowy"
+      },
+      "untitled": "Untitled",
+      "separator": ", ",
+      "more": "{{names}} and {{more}} more",
+      "moreUncounted": "{{names}} and more"
+    },
+    "spaces": {
+      "heading": "Where Flowy replies",
+      "direct": "Direct messages",
+      "unknownName": "Unknown name",
+      "on": "On",
+      "off": "Off",
+      "repliesHere": "Flowy replies here",
+      "offMeans": "While off, Flowy does not record or answer new messages here.",
+      "changeFailed": "Could not change it. Try again.",
+      "loadFailed": "Could not load where Flowy replies.",
+      "retry": "Retry",
+      "searchServers": "Search servers",
+      "noMatch": "No results for “{{query}}”.",
+      "partialExpired": "Reconnect to list every place. Only places that are off are shown.",
+      "partialSilent": "{{service}} is not answering. Only places that are off are shown.",
+      "silent": "Not answering",
+      "servers_one": "{{count}} server",
+      "servers_other": "{{count}} servers",
+      "someOff": "{{servers}}, {{off}} off"
+    }
+  },
+  "appKeys": {
+    "title": "App keys",
+    "openLabel": "Open App keys",
+    "keyCount_one": "{{count}} key",
+    "keyCount_other": "{{count}} keys",
+    "noKeysYet": "None yet",
+    "loading": "Loading app keys",
+    "errorTitle": "App keys couldn't be loaded",
+    "emptyTitle": "No app keys yet",
+    "emptyBody": "Add a key when an app asks for one — like a database password or an API key.",
+    "add": "Add key",
+    "overridden": "Overridden by server settings",
+    "overriddenHint": "A server environment variable with this name takes precedence, so this stored value is not used.",
+    "replace": "Replace",
+    "remove": "Remove",
+    "removeTitle": "Remove {{name}}?",
+    "removeBody": "Apps will no longer be able to read this value. This can't be undone.",
+    "valueHidden": "Value hidden",
+    "form": {
+      "titleAdd": "New key",
+      "titleReplace": "Replace {{name}}",
+      "close": "Close",
+      "labelField": "What is this key for?",
+      "labelPlaceholder": "e.g. My shop database password",
+      "nameField": "Name apps use",
+      "namePlaceholder": "e.g. SHOP_DB_PASSWORD",
+      "nameHint": "Uppercase letters, digits, and underscores.",
+      "valueField": "Secret value",
+      "valueHint": "Flowy does not show this value again. To change it, retype it.",
+      "showValue": "Show value",
+      "hideValue": "Hide value",
+      "valueRequired": "Enter the secret value.",
+      "consent": "Any app installed on your Flowy will be able to read this.",
+      "save": "Save for all apps",
+      "saving": "Saving…",
+      "cancel": "Cancel",
+      "inputMethod": "How to add keys",
+      "singleKey": "Single key",
+      "pasteEnv": "Paste .env",
+      "envContent": ".env content",
+      "envHint": "Paste KEY=value lines, including comments and quoted values. Matching keys are replaced. Variable references stay literal.",
+      "envEmpty": "Paste at least one KEY=value entry",
+      "envError": "Line {{line}}: {{reason}}",
+      "envErrors": {
+        "assignment": "Expected KEY=value",
+        "quote": "Unclosed quote or unexpected text after a quoted value",
+        "duplicate": "Duplicate key name",
+        "emptyValue": "Enter a non-empty value",
+        "longValue": "Value exceeds 32,768 characters",
+        "name": "Invalid key name"
+      },
+      "batchFailed": "{{saved}} saved, {{count}} failed. Only failed entries remain in the form. Retry to save them.",
+      "back": "Back to app keys"
+    },
+    "saved": "Saved. Apps can now read {{name}}.",
+    "savedOverridden": "Saved, but a server setting with the same name takes precedence — the value you entered is not in use.",
+    "removed": "Removed {{name}}.",
+    "batchSaved_one": "Saved {{count}} key for all apps.",
+    "batchSaved_other": "Saved {{count}} keys for all apps.",
+    "batchOverridden": "Some saved keys are overridden by server settings. Their entered values are not in use.",
+    "summary": "Secrets apps can read, like a database password or an API key.",
+    "manage": "Edit keys"
+  },
+  "vault": {
+    "title": "Vault",
+    "openLabel": "Open Vault",
+    "keyCount_one": "{{count}} secret",
+    "keyCount_other": "{{count}} secrets",
+    "loading": "Loading the vault",
+    "errorTitle": "The vault couldn't be loaded",
+    "emptyTitle": "Nothing in the vault yet",
+    "emptyBody": "Add a secret, like an access token, so an agent can use it once you approve.",
+    "add": "Add secret",
+    "removeBody": "Agents will no longer be able to use this secret. This can't be undone.",
+    "form": {
+      "titleAdd": "New secret",
+      "labelField": "What is this secret for?",
+      "labelPlaceholder": "e.g. GitHub token for releases",
+      "nameField": "Name",
+      "namePlaceholder": "e.g. GITHUB_TOKEN",
+      "nameHint": "Uppercase letters, digits, and underscores. Commands read the secret under this name.",
+      "consent": "An agent can use this only after you approve it.",
+      "save": "Save",
+      "inputMethod": "How to add secrets",
+      "singleKey": "Single secret",
+      "back": "Back to the vault",
+      "pin": "PIN",
+      "confirmPin": "Confirm PIN",
+      "newPin": "New PIN",
+      "pinMismatch": "The PINs do not match."
+    },
+    "pinStep": {
+      "setTitle": "Set PIN",
+      "enterTitle": "Enter PIN",
+      "continue": "Continue"
+    },
+    "forgotPin": "Forgot PIN?",
+    "reset": {
+      "title_one": "Delete {{count}} secret? This cannot be undone.",
+      "title_other": "Delete all {{count}} secrets? This cannot be undone.",
+      "confirm": "Reset"
+    },
+    "saved": "Saved {{name}}.",
+    "batchSaved_one": "Saved {{count}} secret.",
+    "batchSaved_other": "Saved {{count}} secrets.",
+    "summary": "Secrets agents can use with your approval.",
+    "lastUsed": "Used {{time}}",
+    "neverUsed": "Never used",
+    "grantedUntil": "Granted until {{time}}"
+  },
+  "channels": {
+    "conversationSettings": {
+      "searchPlaceholder": "Search chats",
+      "kinds": {
+        "channel": "Channel",
+        "group": "Group",
+        "dm": "Direct message",
+        "topic": "Topic"
+      },
+      "loading": "Loading chats…",
+      "emptyTitle": "Every chat follows the defaults",
+      "loadMore": "Load more",
+      "sections": {
+        "activation": "Activation",
+        "replies": "Replies",
+        "session": "Session",
+        "routing": "Routing"
+      },
+      "fields": {
+        "enabled": "Flowy in this chat",
+        "respond": "Respond",
+        "botMessages": "Messages from automated accounts",
+        "whenOthersMentioned": "When others are mentioned",
+        "replies": "Reply placement",
+        "agent": "Agent",
+        "sessionReset": "Provider session reset"
+      },
+      "descriptions": {
+        "sessionReset": "Clears the agent's memory kept by the model provider."
+      },
+      "options": {
+        "mentions": "Only mentions",
+        "all": "All",
+        "ignore": "Ignore",
+        "respond": "Respond",
+        "thread": "Native thread",
+        "inline": "Inline",
+        "replyRule": {
+          "mention": "Only when addressed",
+          "all": "Every message"
+        }
+      },
+      "mainAgent": "main (default)",
+      "accountAgent": "{{agent}} (this account's agent)",
+      "silentAccount": "Messages here do not reach Flowy until this connected account has an agent.",
+      "silentAccountOverride": "This chat's choice, {{agent}}, applies once one is linked.",
+      "sessionReset": {
+        "never": "Never",
+        "afterInactivity": "After inactivity",
+        "inactiveFor": "Inactive for",
+        "duration": "Inactivity duration",
+        "unit": "Duration unit",
+        "minutes": "minutes",
+        "hours": "hours",
+        "days": "days",
+        "daily": "Daily",
+        "resetAt": "Reset at",
+        "dailyHour": "Daily reset hour",
+        "utc": "UTC"
+      },
+      "saving": "Saving…",
+      "retry": "Retry",
+      "chatRules": {
+        "title": "Chat rules"
+      },
+      "otherChats": "Group chats by default:",
+      "allChats": "All chats by default:",
+      "addChat": "Add chat",
+      "noMatches": "No chats match",
+      "findChats": "A chat shows up here once Flowy sees a message in it.",
+      "close": "Close",
+      "addDialog": {
+        "title": "Add a chat"
+      },
+      "resetToDefaults": "Reset to defaults",
+      "changed": "Changed from the default",
+      "summary": {
+        "defaults": "Follows the defaults",
+        "on": "On",
+        "off": "Off",
+        "thread": "Replies in a thread",
+        "inline": "Replies inline",
+        "agent": "Answered by {{agent}}",
+        "resetNever": "Never starts a new session",
+        "resetDaily": "Starts a new session daily at {{time}} UTC",
+        "resetIdle": "Starts a new session after {{duration}} idle",
+        "minutes_one": "{{count}} minute",
+        "minutes_other": "{{count}} minutes",
+        "hours_one": "{{count}} hour",
+        "hours_other": "{{count}} hours",
+        "days_one": "{{count}} day",
+        "days_other": "{{count}} days"
+      },
+      "allListed": "Every chat here already has rules of its own.",
+      "resetTitle": "Reset {{name}} to the defaults?",
+      "resetBody": "Every rule changed for this chat goes back to the default. To change one again, set it again here."
+    },
+    "restartNeededFallback": "Backend unreachable — restart required to apply changes",
+    "disconnectFailedFallback": "Failed to disconnect.",
+    "reconnect": "Reconnect",
+    "disconnectConfirmTitle": "Disconnect {{name}}?",
+    "disconnectConfirmTitleUnnamed": "Disconnect this account?",
+    "disconnectConfirmBody": "Flowy loses access to the account and stops answering in its chats. If you connect the same account again, its chats keep their history.",
+    "status": {
+      "connected": "Connected",
+      "disconnected": "Disconnected",
+      "configured": "Configured",
+      "awaitingVerification": "Awaiting verification",
+      "codePending": "Code pending"
+    },
+    "connectedAs": "Connected as",
+    "telegram": {
+      "title": "Telegram",
+      "guardianLinked": "Your Telegram account is linked as guardian.",
+      "linkAccount": "Link your Telegram account",
+      "sendCodeTo": "Send this code to <link>{{target}}</link> on Telegram:",
+      "sendCodeToPlain": "Send this code to {{target}} on Telegram:",
+      "yourBot": "your agent's account",
+      "waitingVerification": "Waiting for verification...",
+      "codeShownEarlier": "Verification code was shown when you first connected. Disconnect and reconnect to generate a new code.",
+      "botTokenLabel": "Bot token",
+      "botTokenPlaceholder": "Bot token from @BotFather"
+    },
+    "slackApp": {
+      "disconnectConfirmBody": "Flowy stops answering in this workspace, direct messages included. If you add Flowy to the same workspace again, its chats keep their history."
+    },
+    "discordApp": {
+      "add": "Add to server",
+      "remove": "Remove",
+      "removing": "Removing…",
+      "retry": "Retry",
+      "loadFailed": "Couldn't load your servers.",
+      "addFailed": "Couldn't open Discord. Try again.",
+      "removeFailed": "Couldn't remove {{name}}. Try again.",
+      "empty": "Add Flowy to a server to @mention it in channels.",
+      "removeTitle": "Remove Flowy from {{name}}?",
+      "removeBody": "Flowy stops answering in this server, and people there can no longer @mention it. To bring it back, add it to the server again.",
+      "disconnectConfirmBody": "This Flowy leaves all of its Discord servers and stops answering there, and direct messages to it on Discord stop too. If you connect the same bot again, its chats keep their history.",
+      "leave": "Remove Flowy from server"
+    },
+    "community": {
+      "trust": {
+        "workspace": "Everyone in this workspace can use Flowy",
+        "server": "Everyone in this server can use Flowy"
+      },
+      "trustFailed": {
+        "workspace": "Could not change who can use Flowy in this workspace",
+        "server": "Could not change who can use Flowy in this server"
+      }
+    },
+    "discord": {
+      "title": "Discord",
+      "guardianLinked": "Your Discord account is linked as guardian.",
+      "botTokenLabel": "Bot token",
+      "botTokenPlaceholder": "Paste your bot token here",
+      "routing": {
+        "title": "Channel routing",
+        "channelHeader": "Channel",
+        "agentHeader": "Agent",
+        "main": "main (default)",
+        "noBindings": "No channel bindings yet. In Discord, run /channel agent set <name> in the target channel.",
+        "loading": "Loading…",
+        "save": "Save",
+        "clear": "Clear",
+        "saving": "Saving…",
+        "saved": "Saved",
+        "saveError": "Failed to save: ",
+        "remove": "Remove binding",
+        "removing": "Removing…",
+        "removeConfirm": "Remove the binding for this channel? It will fall back to main on the trusted path.",
+        "removeConfirmYes": "Remove",
+        "removeConfirmNo": "Cancel",
+        "stale": "Saved, but the list may be out of date — reload to refresh.",
+        "addButton": "+ Add binding",
+        "addTitle": "Add a channel → agent binding",
+        "addChannelPlaceholder": "Pick a Discord channel…",
+        "addAgentPlaceholder": "Pick an agent…",
+        "addSubmit": "Add",
+        "adding": "Adding…",
+        "addCancel": "Cancel",
+        "addPickBoth": "Pick both a channel and an agent first.",
+        "addAllBound": "Every discoverable channel already has a binding — edit one above to rebind.",
+        "addDiscordOffline": "Discord isn't connected. Connect the account above to populate this list.",
+        "suggestionsTitle": "App suggestions",
+        "suggestionFromApp": "{{app}} suggests routing a Discord channel to"
+      }
+    },
+    "feishu": {
+      "title": "Feishu",
+      "guardianLinked": "Your Feishu account is linked as guardian."
+    },
+    "disconnectConfirmBodyAccess": "Flowy can no longer use this account. Chats, tasks and follows that use it stop until it is connected again.",
+    "disconnectConfirmBodyMail": "Flowy can no longer read, send or watch this mailbox. The mail itself stays in your mailbox."
+  },
+  "favors": {
+    "payingApprovalRequest": "Paying approval request",
+    "decliningApprovalRequest": "Declining approval request",
+    "startingPackPurchase": "Starting favor pack purchase"
+  },
+  "publicAccess": {
+    "title": "Access and privacy"
+  },
+  "team": {
+    "members": {
+      "title": "Members",
+      "empty": "No one else yet. Invite someone to share this Flowy.",
+      "active": "Active",
+      "notSignedIn": "Not signed in yet",
+      "notSignedInHint": "Added by email. Gets in by signing in with this address.",
+      "actions": "Actions for {{name}}",
+      "removeAction": "Remove",
+      "removeTitle": "Remove {{email}}?",
+      "removeBody": "They lose access to this Flowy at once. Every pending invite link ends too, so send new ones to anyone still invited.",
+      "saveFailedFallback": "Failed to save the team.",
+      "loadFailed": "Failed to load the team"
+    },
+    "invite": {
+      "emailLabel": "Email",
+      "placeholder": "Invite by email — name@example.com",
+      "invalidEmail": "Enter a valid email address.",
+      "send": "Send invite",
+      "sending": "Sending…",
+      "sentTo": "Invite sent to {{email}}",
+      "linkLabel": "Invite link",
+      "copy": "Copy",
+      "copiedShort": "Copied",
+      "done": "Dismiss",
+      "tooMany": "Up to 20 invite links can wait at once. Revoke one first.",
+      "failed": "Couldn't create the invite. Please try again.",
+      "pendingTitle": "Pending invites",
+      "rowLink": "Invite link",
+      "sentMeta": "Invite sent · expires {{when}}",
+      "linkMeta": "Not emailed · expires {{when}}",
+      "copyAction": "Copy link",
+      "resendAction": "Resend",
+      "revokeAction": "Revoke",
+      "revokeLabel": "Revoke the invite for {{name}}",
+      "copied": "Link copied",
+      "revoked": "Invite revoked",
+      "cooldown": "Wait a minute before sending this invite again.",
+      "notDelivered": "Couldn't email {{email}}",
+      "noEmail": "This Flowy can't send email",
+      "handOverBody": "They can sign in to this Flowy with the invited email or use the link below.",
+      "undeliveredMeta": "Email not delivered · direct sign-in available",
+      "retryAction": "Retry email",
+      "revokeTitle": "Revoke the invite for {{name}}?",
+      "revokeBody": "The invite link stops working at once. To invite them again, send a new invite."
+    },
+    "discord": {
+      "connect": "Connect Discord",
+      "directElsewhere": "Direct messages go to another Flowy.",
+      "useHere": "Use this Flowy",
+      "disconnect": "Disconnect your account",
+      "connectFailed": "Couldn't open Discord. Try again.",
+      "disconnectFailed": "Couldn't disconnect Discord. Try again.",
+      "notConnected": "Not connected",
+      "guardian": "Guardian",
+      "morePlatforms": "Connect more platforms",
+      "comingSoonAll": "More platforms are coming soon.",
+      "disconnectTitle": "Disconnect your Discord account?",
+      "disconnectBody": "Your direct messages to Flowy on Discord stop coming to this Flowy, and Flowy no longer knows this Discord account is yours. You can connect it again later."
+    },
+    "slack": {
+      "connect": "Connect Slack",
+      "connectIn": "Connect Slack in {{workspace}}",
+      "disconnect": "Disconnect your account",
+      "disconnectIn": "Disconnect your account in {{workspace}}",
+      "connectFailed": "Couldn't open Slack. Try again.",
+      "disconnectFailed": "Couldn't disconnect Slack. Try again.",
+      "notConnected": "Not connected",
+      "notConnectedIn": "Not connected · {{workspace}}",
+      "disconnectTitle": "Disconnect your Slack account?",
+      "disconnectBody": "Flowy no longer knows this Slack account is yours. You can connect it again later.",
+      "disconnectBodyIn": "Flowy no longer knows your Slack account in {{workspace}} is yours. You can connect it again later."
+    },
+    "github": {
+      "connect": "Put my GitHub name on commits",
+      "notConnected": "Commits Flowy makes for you are signed by Flowy",
+      "declined": "Your name stays off commits",
+      "never": "Never put my name on commits",
+      "disconnect": "Take my GitHub name off commits",
+      "disconnectTitle": "Take your GitHub name off commits?",
+      "disconnectBody": "Commits Flowy makes for you will be signed by Flowy, and Flowy will ask before your next one. Commits already made keep your name.",
+      "connectFailed": "Couldn't open GitHub. Try again.",
+      "declineFailed": "Couldn't save that. Try again.",
+      "linked": "Commits Flowy makes for you now carry your GitHub name.",
+      "taken": "That GitHub account is already someone else's on this Flowy.",
+      "failed": "Couldn't check your GitHub account. Try again.",
+      "wrong_person": "Someone else started that GitHub page. Connect GitHub again."
+    }
+  },
+  "aiTools": {
+    "codexCredits": {
+      "balanceLabel": "ChatGPT credits",
+      "remaining": "{{balance}} credits remaining",
+      "unlimited": "Unlimited",
+      "empty": "No credits available",
+      "balanceUnavailable": "Balance unavailable",
+      "confirmTitle": "Enable credit usage?",
+      "enable": "Enable",
+      "manageCredits": "View ChatGPT usage",
+      "settingsButton": "Settings",
+      "label": "Allow credit usage",
+      "description": "Uses ChatGPT credits when your subscription runs out. Turning this on resumes chats paused by a usage limit, and may spend credits right away. Never buys credits.",
+      "saveFailed": "Could not load or save the ChatGPT credits setting. Please try again."
+    },
+    "title": "AI Tools",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "refreshFailed": "Could not refresh AI tools. Please try again.",
+    "romeCredits": {
+      "name": "Flowy credits",
+      "status": {
+        "inUse": "In use",
+        "usedUp": "Used up",
+        "paused": "Paused"
+      },
+      "ofGranted": "of {{amount}}",
+      "meterLabel": "Flowy credits left"
+    },
+    "providers": {
+      "claudeCode": {
+        "name": "Claude"
+      },
+      "codex": {
+        "name": "ChatGPT"
+      },
+      "geminiCli": {
+        "name": "provider"
+      },
+      "grok": {
+        "name": "Grok"
+      }
+    },
+    "status": {
+      "connected": "Connected",
+      "notConnected": "Not connected",
+      "needsReauth": "Needs re-login",
+      "quotaUsedUp": "Quota used up",
+      "quotaUnknown": "Quota status unknown",
+      "apiKeyActive": "API key active",
+      "apiKeyNeedsUpdate": "API key needs update",
+      "signedInWith": "Signed in with <1>{{method}}</1>",
+      "signedIn": "Signed in",
+      "justNow": "just now"
+    },
+    "quotaUnknownNote": "{{provider}} reached its usage limit, and its usage can't be read right now to tell whether the limit is over. Retry in a chat, or send a message, to check.",
+    "authSource": {
+      "environmentApiKey": "Environment API key"
+    },
+    "usage": {
+      "unavailable": "Usage is unavailable right now.",
+      "fiveHour": "5-hour window",
+      "sevenDay": "7-day window",
+      "resetsIn": "Resets in <1>{{time}}</1>"
+    },
+    "logIn": "Log in",
+    "logOut": "Log out",
+    "loggingOut": "Logging out…",
+    "codexLogout": {
+      "title": "Log out of ChatGPT?",
+      "description": "Logs out on this server only.",
+      "failed": "Could not log out of ChatGPT. Please try again."
+    },
+    "claudeLogout": {
+      "title": "Log out of Claude?",
+      "description": "Logs out on this server only.",
+      "failed": "Could not log out of Claude. Please try again."
+    },
+    "methods": {
+      "browser": "Browser",
+      "terminal": "Terminal",
+      "deviceCode": "Device code"
+    },
+    "otherProviders": {
+      "title": "Other API providers",
+      "experimental": "Experimental",
+      "apiKey": "API key",
+      "apiProvidersTooltip": "MiniMax, DeepSeek, Kimi, Z.ai, and more",
+      "changeProvider": "Change",
+      "dialogDescription": "Takes priority over your Claude account until removed.",
+      "providerLabel": "Provider",
+      "providerPlaceholder": "Select a provider",
+      "apiKeyLabel": "API key",
+      "apiKeyPlaceholderReplace": "Enter a new key to replace the saved key",
+      "apiKeyPlaceholderNew": "Paste API key",
+      "saveKey": "Save key",
+      "saveConfiguration": "Save configuration",
+      "envHint": "{{envVar}} is sent to {{baseUrl}} for provider-compatible Claude sessions.",
+      "needsApiKeyUpdate": "The saved {{providerName}} API key was rejected. Save a new key to reconnect this provider.",
+      "saveFailedFallback": "Failed to save provider key.",
+      "removeFailedFallback": "Failed to remove provider key.",
+      "removeConfirm": {
+        "title": "Remove {{providerName}} API key?",
+        "description": "Claude sessions stop using {{providerName}}. Restoring it requires a new key."
+      },
+      "custom": {
+        "providerName": "Custom",
+        "title": "Custom environment",
+        "inputModeLabel": "Environment input mode",
+        "jsonMode": "Paste JSON",
+        "fieldsMode": "Key / value",
+        "jsonLabel": "Custom environment JSON",
+        "jsonPlaceholder": "{\n  \"env\": {\n    \"ANTHROPIC_AUTH_TOKEN\": \"...\",\n    \"ANTHROPIC_BASE_URL\": \"address\"\n  }\n}",
+        "emptyFields": "No environment variables yet.",
+        "keyAriaLabel": "Environment variable {{index}} name",
+        "valueAriaLabel": "Environment variable {{index}} value",
+        "keyPlaceholder": "VARIABLE_NAME",
+        "valuePlaceholder": "Value",
+        "addVariable": "Add variable",
+        "removeVariable": "Remove {{key}}",
+        "securityHint": "Only Claude and provider provider variables are accepted. Values are shown exactly as saved.",
+        "errors": {
+          "invalidJson": "Enter valid JSON.",
+          "envMustBeObject": "The env value must be a JSON object.",
+          "valuesMustBeStrings": "Every environment variable value must be a string.",
+          "emptyKey": "Every environment variable needs a name.",
+          "emptyValue": "Every environment variable needs a value.",
+          "duplicateKey": "Environment variable names must be unique.",
+          "emptyEnv": "Add at least one environment variable."
+        }
+      }
+    },
+    "defaultProvider": {
+      "badge": "Default",
+      "setAsDefault": "Set as default",
+      "confirmTitle": "Make {{provider}} the default?",
+      "confirmBody": "Ongoing chats switch to {{provider}} on their next reply.",
+      "confirmBodyStay": "New chats use {{provider}}. Ongoing chats stay on the provider they run on.",
+      "moveExisting": "Move existing chats too",
+      "confirm": "Make default",
+      "saveFailed": "Failed to change the default provider",
+      "removedNote": "{{to}} is now the default, because you logged out of {{from}}.",
+      "dismissNote": "Dismiss",
+      "ownerPicksKeep": "Chats where you picked a model keep it."
+    },
+    "logoutOutcome": {
+      "otherBecomesDefault": "{{provider}} becomes the default. Chats move to it on their next reply.",
+      "otherBecomesDefaultStay": "{{provider}} becomes the default for new chats. Existing chats stay on {{leaving}} and wait until you log in again.",
+      "otherExpired": "Its login has expired: log in to {{provider}} again after you log out.",
+      "creditsBecomeDefault": "Flowy credits become the default. Chats move to them on their next reply.",
+      "creditsBecomeDefaultStay": "Flowy credits become the default for new chats. Existing chats stay on {{leaving}} and wait until you log in again.",
+      "pause": "Chats pause until you log in again.",
+      "pauseOrCredits": "Chats pause until you log in again, or until you switch every chat to Flowy credits."
+    },
+    "lastChecked": "Last checked {{time}}"
+  },
+  "advanced": {
+    "presentationMode": {
+      "title": "Presentation mode",
+      "description": "Hides agent names and avatars in chat. This browser only.",
+      "toggleLabel": "Mask agent identity in chat"
+    },
+    "features": {
+      "title": "Features"
+    },
+    "developerSettings": {
+      "title": "Developer settings"
+    },
+    "tierModelMappings": {
+      "title": "Model ID mappings",
+      "danger": "Danger",
+      "warning": "Changes the model every chat runs on. A wrong ID stops chats from answering.",
+      "edit": "Edit",
+      "close": "Close",
+      "description": "Set the model ID each tier uses for a provider. Leave an ID blank to keep its default.",
+      "openai": {
+        "large": "Codex large model ID",
+        "medium": "Codex medium model ID",
+        "small": "Codex small model ID"
+      },
+      "anthropic": {
+        "large": "Claude large model ID",
+        "medium": "Claude medium model ID",
+        "small": "Claude small model ID"
+      },
+      "save": "Save mappings"
+    },
+    "aiToolUsage": {
+      "title": "AI tool usage",
+      "toggleLabel": "Show Claude and ChatGPT usage"
+    },
+    "relayHealth": {
+      "title": "Webhook relay",
+      "loading": "Checking relay status…",
+      "loadFailed": "Failed to load relay status.",
+      "status": {
+        "connected": "Connected",
+        "notConnected": "Not connected",
+        "notConfigured": "Not configured",
+        "reconnecting": "Reconnecting",
+        "retrying": "Retrying delivery"
+      },
+      "notConfiguredHint": "No relay credential is stored, so incoming webhooks are not delivered to this instance.",
+      "depositUrl": "Deposit URL",
+      "drainUrl": "Drain URL",
+      "targetApp": "Target app",
+      "noConsumer": "No installed app consumes relay webhooks",
+      "backlog": "Backlog",
+      "nextAttempt": "Next attempt",
+      "failure": "Last failure",
+      "copy": "Copy",
+      "copied": "Copied",
+      "ownerFailures": {
+        "title": "Webhook delivery problems",
+        "rejected_one": "{{count}} rejected",
+        "rejected_other": "{{count}} rejected",
+        "failed_one": "{{count}} failed attempt",
+        "failed_other": "{{count}} failed attempts",
+        "latest": "latest {{time}}",
+        "latestJustNow": "latest just now",
+        "unnamedOwner": "Deposit URL and other URLs"
+      }
+    },
+    "diagnosis": {
+      "title": "Diagnosis",
+      "loading": "Running diagnosis…",
+      "loadFailed": "Failed to load diagnosis.",
+      "refresh": "Refresh",
+      "reconnect": "Reconnect",
+      "reconnecting": "Reconnecting…",
+      "reconnectFailed": "Could not start reconnect. Please try again.",
+      "status": {
+        "ok": "Healthy",
+        "degraded": "Degraded"
+      },
+      "version": "Version",
+      "unversioned": "Unversioned build",
+      "commit": "Commit",
+      "builtAt": "Built",
+      "uptime": "Uptime",
+      "enrollment": "Instance enrollment",
+      "account": "Account ID",
+      "auth": {
+        "ok": "Enrolled",
+        "no_token": "Not enrolled",
+        "unconfigured": "Flowy Cloud not configured",
+        "unreachable": "Flowy Cloud unreachable",
+        "revoked": "Token revoked",
+        "unknown": "Token rejected"
+      },
+      "database": "Database",
+      "dbReachable": "Reachable",
+      "dbUnreachable": "Unreachable",
+      "relayDepositUrl": "Relay deposit URL",
+      "relayDepositConfigured": "Configured",
+      "relayDepositMissing": "Missing",
+      "relayNotConfigured": "Relay not configured",
+      "channels": "Channels",
+      "noChannels": "None active",
+      "apps": "Apps",
+      "appsHealthy": "{{count}} loaded, none failed",
+      "appsUnhealthy": "{{count}} loaded; failed: {{ids}}",
+      "memory": "Memory",
+      "disk": "Disk",
+      "free": "{{free}} of {{total}} free",
+      "ok": "OK",
+      "short": "Short",
+      "low": "Low",
+      "memoryShortHint": "Memory is short. Queued work waits until memory frees up, and running work may slow down.",
+      "diskLowHint": "Disk is nearly full. Free space before saves start failing.",
+      "summary": {
+        "ok": "All checks passed",
+        "degraded": "Some checks need attention"
+      },
+      "details": "Details",
+      "close": "Close"
+    },
+    "uptimePrefix": "running for {{uptime}}",
+    "buildPrefix": "build {{sha}} · built {{builtAt}}",
+    "computerUse": {
+      "title": "Browser Use",
+      "refresh": "Refresh",
+      "loadFailed": "Could not refresh browser connections",
+      "loading": "Checking browser connections…",
+      "daemon": {
+        "running": "Running",
+        "unavailable": "Unavailable"
+      },
+      "daemonUnavailable": "OpenCLI is unreachable. Browser connection status cannot be confirmed.",
+      "empty": "No browser connections have been observed. Install the OpenCLI extension and connect it to this instance.",
+      "browser": "Browser {{id}}",
+      "profile": "Profile {{id}}",
+      "extensionVersion": "Extension v{{version}}",
+      "status": {
+        "connected": "Connected",
+        "disconnected": "Disconnected",
+        "unknown": "Unknown"
+      },
+      "lastSeen": "Last seen",
+      "notReported": "Not reported",
+      "installExtension": "Install OpenCLI extension",
+      "summary_one": "{{count}} browser connected",
+      "summary_other": "{{count}} browsers connected",
+      "details": "Details",
+      "close": "Close"
+    },
+    "feedback": {
+      "agentReports": {
+        "title": "Agent platform reports",
+        "description": "Lets your agent report Flowy problems to the Flowy team, with instance diagnostics.",
+        "toggleLabel": "Allow agent reports"
+      }
+    },
+    "spokenRecaps": {
+      "title": "Spoken recaps",
+      "description": "A short summary after long chat turns. Each uses an extra model call.",
+      "enabled": {
+        "title": "Create recaps",
+        "description": "Each recap uses an extra model call. Off by default. Turning recaps off stops new summaries and audio, but keeps existing recaps."
+      },
+      "threshold": {
+        "title": "Length threshold",
+        "short": "Shorter turns",
+        "medium": "Substantial turns",
+        "long": "Longer turns only"
+      },
+      "createAudio": {
+        "title": "Create audio",
+        "description": "Reads recaps aloud with Microsoft Edge Text to Speech."
+      },
+      "audioSpeed": {
+        "title": "Audio speed",
+        "slower": "Slower (−15%)",
+        "normal": "Normal",
+        "faster": "Faster (+15%)",
+        "fastest": "Fastest (+30%)"
+      },
+      "loadFailed": "Recap settings didn’t load or save.",
+      "saving": "Saving…",
+      "retry": "Try again"
+    }
+  },
+  "system": {
+    "title": "System",
+    "currentVersion": "Current version",
+    "versionUnknown": "Unknown — source build or pre-versioned image",
+    "builtAt": "Built {{builtAt}}",
+    "buildInfoFailed": "Couldn't load version info.",
+    "retry": "Retry",
+    "upgradedNotice": "Flowy was upgraded from {{from}} to {{to}} since the last boot.",
+    "checkButton": "Check for updates",
+    "checking": "Checking…",
+    "upToDate": "You're up to date — {{version}} is the latest version.",
+    "upgradeAvailable": "Version {{version}} is available.",
+    "upgradeButton": "Upgrade to {{version}}",
+    "notManaged": "This instance is not managed by Flowy Cloud, so upgrades can't be started from the dashboard.",
+    "upgradeUnsupported": "Dev builds have no release version, so they can't be upgraded here.",
+    "unresolvable": "Couldn't determine the latest version — the release registry is unreachable. Try again later.",
+    "checkFailed": "Update check failed: {{message}}",
+    "checkFailedFallback": "Update check failed.",
+    "confirmTitle": "Upgrade {{name}} to {{version}}? (current version {{current}})",
+    "confirmDescription": "{{name}} restarts to apply the upgrade. Expect a few minutes of downtime, and any work in progress is interrupted. This page reconnects automatically once {{name}} is back.",
+    "confirmButton": "Upgrade and restart",
+    "upgrading": "Upgrading…",
+    "targetChanged": "A newer version ({{version}}) was published in the meantime — confirm again to upgrade to it.",
+    "upgradeFailed": "Upgrade request failed: {{message}}",
+    "upgradeFailedFallback": "Upgrade request failed.",
+    "notesHeading": "What's new",
+    "notesReleased": "Released {{date}}",
+    "notesLoading": "Loading what's new",
+    "notesFailed": "Could not load what's new",
+    "notesMissing": "Release notes for {{version}} are not available.",
+    "notesOnGitHub": "Release notes on GitHub",
+    "notesPartial": "Notes for releases before {{version}} are not available, so this list covers part of the upgrade.",
+    "notesPartialUnknown": "Notes for earlier releases are not available, so this list covers part of the upgrade.",
+    "notesShowAll": "Show all {{count}}",
+    "notesShowFewer": "Show fewer",
+    "notesSeeFull": "See full changes on GitHub",
+    "restartingBody": "Upgrading to {{version}}.",
+    "restartTimeoutBody": "{{name}} hasn't come back on {{version}} after {{minutes}} minutes. The upgrade may still be running, or it may have failed.",
+    "restartTimeoutAction": "Check the instance status in Flowy Cloud.",
+    "voiceInput": {
+      "title": "Voice input",
+      "loadFailed": "Failed to load voice input",
+      "romeCloudUnreachable": "Flowy Cloud can't be reached right now, so voice input may not work.",
+      "romeCloudNotConfigured": "Voice input isn't set up in Flowy Cloud yet, so it won't work.",
+      "romeCloudSignedOut": "Flowy Cloud doesn't accept this Flowy's sign-in. Sign in to Flowy Cloud again to use voice input.",
+      "microphone": {
+        "title": "Microphone",
+        "description": "Voice input in this browser records from this microphone.",
+        "systemDefault": "System default",
+        "show": "Show microphones",
+        "refused": "The browser blocked the microphone, so it won't list them. Allow it in the browser's site settings."
+      }
+    },
+    "voiceConversation": {
+      "title": "Voice conversation",
+      "loadFailed": "Failed to load voice conversation settings",
+      "sampleFailed": "This voice couldn't play. Try again.",
+      "playSample": "Play a sample",
+      "stopSample": "Stop the sample",
+      "loadingSample": "Loading the sample",
+      "voice": {
+        "title": "Conversation voice",
+        "description": "Flowy speaks in this voice in a voice conversation, on the web and on iPhone. Picking one plays a sample."
+      },
+      "speed": {
+        "title": "Conversation speed",
+        "description": "How fast Flowy speaks in a voice conversation."
+      },
+      "voices": {
+        "Iris": "Female · clear and patient",
+        "Grace": "Female · calm, unhurried American",
+        "Nina": "Female · young and upbeat, British",
+        "Adrian": "Male · deep and composed",
+        "Daniel": "Male · low, steady British baritone",
+        "Reid": "Male · low, unhurried American"
+      }
+    }
+  },
+  "voice": {
+    "title": "Voice",
+    "terms": {
+      "title": "Voice terms",
+      "description": "When on, voice input and voice conversations send your terms list to the speech recognition service, so names and jargon are recognized more accurately.",
+      "toggleLabel": "Use voice terms",
+      "edit": "Edit",
+      "editLabel": "Edit voice terms",
+      "loadFailed": "Couldn't load the voice terms setting.",
+      "saveFailed": "Couldn't save the voice terms setting."
+    }
+  },
+  "easterEgg": {
+    "closeLabel": "Close advanced easter egg",
+    "console": "Console",
+    "artLabel": "Advanced easter egg",
+    "estLine": "Est · MMXXVI",
+    "tagline": "Svmmvs · Civitatis"
+  },
+  "devices": {
+    "loadFailed": "Failed to load devices",
+    "connectionLabel": "Flowy connection",
+    "connection": {
+      "not_running": "Service not running",
+      "online": "Connected",
+      "stopped": "Idle",
+      "connecting": "Connecting",
+      "retrying": "Reconnecting",
+      "revoked": "Removed from your account",
+      "superseded": "Connection replaced",
+      "not_configured": "Not configured",
+      "unavailable": "Unavailable",
+      "incompatible": "Restart required"
+    },
+    "help": {
+      "not_running": "Start the service on this Flowy instance to check linked computers.",
+      "unavailable": "Device status is unavailable. This page checks again on its own.",
+      "not_configured": "Device access is not configured. Link this Flowy instance to Flowy Cloud to prepare access.",
+      "incompatible": "On the Flowy instance, run Flowy-node daemon stop, then Flowy-node daemon start. This restarts the shared service and interrupts device requests in progress."
+    },
+    "start": "Start service",
+    "starting": "Starting…",
+    "startFailed": "Could not start the device service",
+    "setup": {
+      "title": "Connect a device",
+      "linkDevice": "Link device",
+      "comingSoon": "Coming soon"
     }
   },
   "title": "Settings",
@@ -19,5 +1287,60 @@
   "normal": "Standard",
   "large": "Large",
   "shortcut": "Ctrl / ⌘ + , opens settings. Esc closes this window.",
-  "logout": "Sign out"
+  "logout": "Sign out",
+  "general": "General",
+  "account": "Account & usage",
+  "models": "Models & capabilities",
+  "pa": {
+    "advanced": "Diagnostics & updates",
+    "shortcuts": "Shortcuts & about",
+    "system": "System",
+    "voice": "Voice"
+  },
+  "unavailable": "Unavailable",
+  "model": "Model preferences",
+  "modelChoice": "Model",
+  "reasoning": "Reasoning effort",
+  "permissions": "Main chat capabilities",
+  "scope": "These permissions apply to main chat. Each task has its own permissions.",
+  "automation": "Automation",
+  "computerUse": "Computer use",
+  "diagnose": "Run diagnostics",
+  "updates": "Check for updates",
+  "noReport": "No diagnostic report has been sent.",
+  "keys": "Keyboard shortcuts",
+  "openSettings": "Open settings",
+  "searchChats": "Search chats",
+  "newTopic": "New topic draft",
+  "dismiss": "Close dialog",
+  "about": "About",
+  "dictation": "Voice input",
+  "terms": "Custom vocabulary",
+  "conversation": "Voice conversation",
+  "recaps": "Spoken recaps",
+  "noAudio": "Microphone access is not requested.",
+  "features": {
+    "text": "Text",
+    "upload": "Upload files",
+    "parseText": "Extract text",
+    "vision": "Vision",
+    "search": "Web search",
+    "fetch": "Read web pages"
+  },
+  "states": {
+    "available": "Available",
+    "denied": "Denied",
+    "unknown": "Unconfirmed"
+  },
+  "directory": {
+    "title": "Assistants & skills",
+    "builtin": "Built in",
+    "custom": "Custom",
+    "skills": "Skills",
+    "search": "Search this directory",
+    "noSkills": "The skill directory is unavailable.",
+    "noAssistants": "The assistant directory is unavailable. Switching is disabled.",
+    "empty": "No matching entries",
+    "locked": "Tool permissions could not be verified."
+  }
 }

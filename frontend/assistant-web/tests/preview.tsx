@@ -1,8 +1,10 @@
+import {assetPreview} from "../src/mount";
+import {AssetPreview} from "../src/files/OutputsPanel";
+import {SessionController} from "../src/assistant-api/session";
 import { createRoot } from "react-dom/client";
 import type { Port } from "@flowy/desktop-bridge";
 import "@flowy/design-system/styles.css";
 import "../src/i18n";
-import { SessionController } from "../src/assistant-api/session";
 import { DetailContext, type Details } from "../src/usage-dashboard/model";
 import { Workspace } from "../src/Workspace";
 import examples from "../../../docs/contract-v1.examples.json";
@@ -51,7 +53,7 @@ const port: Port = {
         if(body.text==="[markdown]") messages.push({
           messageId:crypto.randomUUID(),taskId:body.taskId,turnId:"md",replyTo:messageId,origin:"main",
           uploadIds:[],assets:[],createdAt:new Date().toISOString(),
-          text:"**Local** ![No load](https://example.invalid/no.png) [No link](https://example.invalid) <iframe src='https://example.invalid'></iframe>\n\n```js\nconst n = 3;\n```\n\n$$\na^2 + b^2\n$$\n\n```mermaid\ngraph LR\nA --> B\n```"
+          text:"**Local** ![No load](https://example.invalid/no.png) [No link](https://example.invalid/a?x=1&b=2#c) https://example.invalid/b [bad](javascript:alert) [file](file:///tmp/x) [data](data:text/html,abc) <iframe src='https://example.invalid'></iframe>\n\n```js\nconst n = 3;\n```\n\n$$\na^2 + b^2\n$$\n\n```mermaid\ngraph LR\nA --> B\n```"
         });
         if(body.text==="[drop]") throw Error("Simulated lost response");
         break;
@@ -77,7 +79,8 @@ function period(monthly:boolean):Details {
     tokens:points([10,20,0,20,70,-1,50,0,20,50,20,50,80,60]),
     sources:[{...totals,source:"cloud"}],tasks:[{taskId:"task-b",spent:"20"}]};
 }
+const app=new SessionController(port);
 createRoot(document.getElementById("root")!).render(
   <DetailContext.Provider value={{epoch:"e1",periods:{month:period(false),days14:period(false),all:period(true)}}}>
-    <Workspace app={new SessionController(port)}/>
+    <AssetPreview.Provider value={assetPreview(app,port)}><Workspace app={app}/></AssetPreview.Provider>
   </DetailContext.Provider>);

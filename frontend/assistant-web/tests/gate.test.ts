@@ -12,7 +12,7 @@ function render(state:string, path:string) {
   return renderToStaticMarkup(createElement(MemoryRouter, {initialEntries:[path]},createElement(AuthGate,{app})));
 }
 test("PV02 all deep links remain behind the identity gate",()=>{
-  for(const path of ["/","/settings","/library","/usage","/apps/morning-brief"]) {
+  for(const path of ["/","/settings","/library","/tasks","/routines","/routines/example","/usage","/apps/morning-brief","/apps","/app-details/morning-brief","/settings/connections","/full/apps/morning-brief","/install-app/example","/remix-app","/onboard","/assistants","/sessions","/settings/models","/settings/advanced","/settings/shortcuts"]) {
     expect(render("signedOut",path)).toContain('type="email"');
     for(const state of ["checking","unverified"]) expect(render(state,path)).not.toContain("type=\"email\"");
     expect(render("signedOut",path)).not.toContain("<nav");

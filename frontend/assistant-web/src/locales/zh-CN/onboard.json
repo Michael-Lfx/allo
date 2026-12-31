@@ -1,0 +1,99 @@
+{
+  "page": {
+    "title": "Flowy"
+  },
+  "account": {
+    "tagline": "设置用于解锁这台 Flowy 的账号。一台 Flowy，一个守护者。",
+    "username": "用户名",
+    "password": "密码",
+    "passwordHint": "至少 8 个字符。",
+    "showPassword": "显示密码",
+    "hidePassword": "隐藏密码",
+    "submit": "继续",
+    "submitting": "继续中…",
+    "errorFallback": "设置账号失败。",
+    "errorUsernameRequired": "请填写用户名。",
+    "errorPasswordTooShort": "密码至少 8 个字符。",
+    "networkError": "网络错误,请重试。"
+  },
+  "codexDeviceLogin": {
+    "title": "用设备码登录",
+    "cancel": "取消",
+    "steps": {
+      "enable": "开启",
+      "copy": "复制设备码"
+    },
+    "back": "上一步",
+    "enable": {
+      "title": "开启设备码登录",
+      "body": "在 ChatGPT 中打开「<settingsLink>设置 → 安全</settingsLink>」，开启「Enable device code authorization for Codex」。这一步只需做一次。",
+      "openSettings": "去开启",
+      "confirm": "我已经弄好了",
+      "pointer": "在 ChatGPT 设置里开启这个",
+      "adminNotice": "ChatGPT Team 或 Enterprise 账号下，此项由管理员管理。"
+    },
+    "copyCode": {
+      "title": "复制你的设备码",
+      "body": "复制设备码，到验证页面粘贴即可完成。"
+    },
+    "copy": "复制设备码",
+    "copied": "已复制",
+    "preparing": "正在生成设备码……",
+    "retrying": "正在生成新的设备码……",
+    "openButton": "打开验证页面",
+    "copyFirst": "请先复制设备码",
+    "retry": "换一个设备码",
+    "connectedTitle": "已登录 ChatGPT",
+    "connectedBody": "全部搞定，此窗口将自动关闭。",
+    "errors": {
+      "title": "登录未能完成",
+      "startFailed": "无法启动 ChatGPT 设备码登录。请重试或改用浏览器方式。"
+    }
+  },
+  "chatgptLogin": {
+    "title": "用 ChatGPT 登录",
+    "iframeTitle": "Flowy 服务器浏览器",
+    "stepIndicator": "第 {{current}} 步 / 共 {{total}} 步",
+    "cancel": "取消",
+    "preparingBrowser": "正在打开浏览器……",
+    "starting": "正在启动 ChatGPT 登录……",
+    "retrying": "正在重试 ChatGPT 登录……",
+    "privacyNote": "你的密码直接发送给 服务商,Flowy 不会读取或保存。",
+    "steps": {
+      "login": {
+        "title": "登录 ChatGPT",
+        "cta": "我已登录",
+        "notice": {
+          "title": "请先在下方浏览器里登录 ChatGPT",
+          "body": "请在下方浏览器中登录 ChatGPT。完成后点击「我已登录」继续下一步。"
+        }
+      },
+      "authorize": {
+        "title": "授权 ChatGPT",
+        "waiting": "等待 服务商 完成……",
+        "retry": "重试",
+        "back": "返回",
+        "notice": {
+          "title": "请在下方浏览器中授权 ChatGPT",
+          "body": "如果页面没打开或出了问题，可以点「重试」重新启动授权流程，或者点「返回」回到 ChatGPT 登录页。"
+        }
+      }
+    },
+    "errors": {
+      "navigateFailed": "无法打开服务器浏览器。请改用终端方式。",
+      "codexStartFailed": "无法启动 ChatGPT 登录。请改用终端方式。",
+      "codexExitedWithoutAuth": "ChatGPT 登录在完成前已关闭。请重试或改用终端方式。"
+    }
+  },
+  "title": "设置 Flowy PA",
+  "accountUnavailable": "你已登录。当前无法创建本地账户。",
+  "welcome": "你的工作区",
+  "appearance": "语言与外观",
+  "ready": "开始对话",
+  "intro": "工作区保留在本机，云端用量归发起请求的账号。",
+  "unavailable": "外观设置已即时生效。暂时无法保存引导进度，你可以直接进入主聊。",
+  "back": "上一步",
+  "next": "下一步",
+  "finish": "完成设置",
+  "chat": "进入主聊"
+}

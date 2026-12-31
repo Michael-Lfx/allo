@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import {preview} from "vite";
 import {createRequire} from "node:module";
 import {readFileSync,readdirSync} from "node:fs";
@@ -16,7 +17,9 @@ const server=await preview({configFile:false,root:resolve(".scratch"),build:{out
 const url=server.resolvedUrls.local[0];
 try {
  for (const width of [1280,360]) {
-  const ctx=await browser.newContext({locale:"zh-CN",viewport:{width,height:840}});
+  const englishBrief=process.argv.includes("--brief-en");
+  let historyFailure=false;
+  const ctx=await browser.newContext({locale:englishBrief?"en":"zh-CN",viewport:{width,height:840}});
   const page=await ctx.newPage();
   const errors=[],writes=[],lookups=[],opened=[],messages=[],tasks=[],receipts=new Map();
   const [a,b]=fixture("D2").data.tasks;
@@ -30,6 +33,9 @@ try {
   const original=fixture("D4").data.ref;
   const revised=fixture("D3").data.ref;
   const publishedA=a.latest;
+  // BP03 exercises the message projection, independent of the upload picker.
+  const originals=["01949000-0000-7000-8000-000000000014","01949000-0000-7000-8000-000000000015"];
+  const uploadReads=[];
   let seq=1,epoch="e1";
   page.setDefaultTimeout(4500);
   page.on("pageerror",e=>errors.push(e.message));
@@ -39,9 +45,9 @@ try {
   });
   await page.clock.install();
   await page.goto(url);
-  function post(messageId,taskId,origin,text,assets=[]) {
+  function post(messageId,taskId,origin,text,assets=[],uploadIds=[]) {
     const createdAt=new Date(Date.UTC(2026,0,1,0,0,messages.length)).toISOString();
-    messages.push({messageId,taskId,origin,text,assets,createdAt,turnId:null,replyTo:null,uploadIds:[]});
+    messages.push({messageId,taskId,origin,text,assets,createdAt,turnId:null,replyTo:null,uploadIds});
   }
   await page.exposeFunction("host",async(name,{v,requestId,epoch:echo,body})=>{
     const header={v,requestId,epoch:echo};
@@ -50,7 +56,9 @@ try {
     switch(name) {
       case "pa_brief_settings_get":data={enabled:true,revision:"1"};break;
       case "pa_schedules_get":data={items:[],nextCursor:null};break;
-      case "pa_brief_history":data={items:briefs,nextCursor:null};break;
+      case "pa_brief_history":
+        if(historyFailure)throw Error("synthetic unavailable history");
+        data={items:briefs,nextCursor:null};break;
       case "pa_brief_generate":
         generations.push(body.inputId);
         publishBrief("page-brief","页面晨报");
@@ -82,7 +90,9 @@ try {
           tasks.push(task);
           links.push({taskId:task.taskId,revision:"1",received:"1"});
         }
-        post(messageId,taskId,"user",text);
+        const uploads=!briefMode && taskId===null && writes.length<=originals.length
+          ? [originals[writes.length-1]] : [];
+        post(messageId,taskId,"user",text,[],uploads);
         if (briefMode && writes.length===2) publishBrief("main-brief","主聊晨报");
         if (writes.length===3) post("leap",null,"main","闰年二月有 29 天。");
         if (writes.length===4) post("progress",null,"main","两项均在运行，已实收第一版。");
@@ -97,6 +107,10 @@ try {
         break;
       }
       case "pa_input_get":lookups.push(body);data=receipts.get(body.inputId);break;
+      case "pa_upload_open":
+        uploadReads.push(body);
+        data={ref:{...fixture("F3").data,uploadId:body.uploadId},text:"原件 "+(originals.indexOf(body.uploadId)+1)};
+        break;
       case "pa_asset_open":
         opened.push(body);
         if(body.assetId===publishedA.assetId)data={ref:publishedA,text:"# SQLite FTS5\n\nMATCH"};
@@ -151,11 +165,33 @@ try {
     const openRail=async()=>{
       if(width<768)await page.locator("[data-mobile-header] button").last().click();
     };
-    const open=()=>openRail().then(()=>page.click('nav a[href="#/apps/morning-brief"]'));
+    const open=async()=>{
+      await openRail();
+      assert.equal(await page.locator('nav a[href="#/apps/morning-brief"]').count(),0);
+      await page.click('nav a[href="#/apps"]');
+      await page.click('[data-apps-index] a[href="#/apps/morning-brief"]');
+    };
+    if(englishBrief){
+      await open();
+      await page.locator(".mb-empty").waitFor();
+      const app=page.locator(".mb-app");
+      assert.equal(await page.evaluate(()=>navigator.language),"en");
+      const heading=await app.locator("h1").innerText();
+      const action=await app.locator(".mb-primary").innerText();
+      historyFailure=true;
+      await app.locator("header button").click();
+      const failure=await app.getByRole("alert").innerText();
+      console.log("R13", {width,heading,action,failure});
+      await page.screenshot({path:".scratch/brief-en-"+width+".png"});
+      assert.doesNotMatch([heading,action,failure].join(" "),/\p{Script=Han}/u);
+      await ctx.close();
+      continue;
+    }
     const back=()=>openRail().then(()=>page.click('nav a[href="#/"]'));
     for(let i=0;i<2;i++) {
       await open();
       await page.locator(".mb-empty").waitFor();
+      await capture(page,"brief");
       assert.equal(await page.locator("nav").evaluate(n=>n.scrollWidth>n.clientWidth+1),false);
       await back();
     }
@@ -208,6 +244,8 @@ try {
   await send(main,second);
   const source=i=>main.locator('[data-chat-card-message="msg-'+i+'"]');
   await source(2).waitFor();
+  const latest=i=>source(i).locator(".file-chip").filter({hasText:/ · v\d+$/});
+  for (const i of [1,2]) assert.equal(await source(i).locator(".file-chip").count(),1,"BP03 upload on msg-"+i);
   await send(main,"闰年二月有几天");
   await main.getByText("闰年二月有 29 天。").waitFor();
   await send(main,"两件各自到哪一步？");
@@ -220,6 +258,7 @@ try {
   tasks[1].latest=original;
   post("history",null,"report","深圳首稿",[original]);
   await change();
+  await read(latest(2),fixture("D4").data.text);
   await source(2).getByRole("button",{name:"打开任务 · 文档",exact:true}).click();
   const correction="只改深圳攻略，第三天改吃盐田海鲜粥，其余安排不变。";
   await send(side,correction);
@@ -232,7 +271,8 @@ try {
   await side.getByText("修改已受理，等待任务实收。",{exact:true}).waitFor();
   assert.deepEqual(lookups,[{inputId:writes[4].inputId}]);
   assert.equal(await side.locator("textarea").inputValue(),"");
-  assert.equal(await source(2).locator(".file-chip").count(),0);
+  assert.equal(await latest(2).count(),0);
+  assert.equal(await source(2).locator(".file-chip").count(),1);
   tasks[0]={...tasks[0],state:"finished",latest:publishedA};
   post("report-a",null,"report","SQLite 已交付",[publishedA]);
   await change();
@@ -244,7 +284,7 @@ try {
     await page.keyboard.press("Escape");
     await page.locator("[role=dialog]").waitFor({state:"hidden"});
   }
-  await read(source(1).locator(".file-chip"),"MATCH");
+  await read(latest(1),"MATCH");
   assert.equal(tasks[1].received,"1");
   tasks[1]={...tasks[1],state:"finished",received:"2",latest:revised};
   post("report-b",null,"report","深圳已交付",[revised]);
@@ -252,14 +292,21 @@ try {
   // No final pa-changed. The visible-app reconciliation must discover B.
   await page.clock.fastForward(16000);
   await main.getByText("深圳已交付").waitFor();
-  await read(source(2).locator(".file-chip"),fixture("D3").data.text);
+  for (const i of [1,2]) {
+    const chips=source(i).locator(".file-chip");
+    assert.equal(await chips.count(),2);
+    await read(chips.first(),"原件 "+i);
+  }
+  assert.deepEqual(uploadReads,originals.map((uploadId,i)=>({messageId:"msg-"+(i+1),uploadId})));
+  await read(latest(1),"MATCH");
+  await read(latest(2),fixture("D3").data.text);
   await read(main.locator('[data-chat-card-message="history"] .file-chip'),fixture("D4").data.text);
-  assert.deepEqual(opened,[publishedA,revised,original].map(({parentId,assetId})=>({parentId,assetId})));
+  assert.deepEqual(opened,[original,publishedA,publishedA,revised,original].map(({parentId,assetId})=>({parentId,assetId})));
   assert.equal(writes.length,5);
   assert.equal(new Set(writes.map(w=>w.inputId)).size,5);
   assert.equal((await page.evaluate(()=>Object.fromEntries(window.activeListeners())))["pa-changed"],1);
   await change("session");
-  await source(2).locator(".file-chip").waitFor();
+  await latest(2).waitFor();
   assert.equal((await page.evaluate(()=>Object.fromEntries(window.activeListeners())))["pa-changed"],1);
   // Same name, different uploads. A forwarded copy must never win over the user.
   post("main-file",null,"user","主聊原件");
@@ -283,7 +330,7 @@ try {
   }
   // Keep a dialog open while the window is hidden. A revoked account must
   // never see that preview, even while the next session read is pending.
-  await source(2).locator(".file-chip").click();
+  await latest(2).click();
   await page.locator(".file-body").waitFor();
   const visibility=state=>page.evaluate(state=>{
     Object.defineProperty(document,"visibilityState",{configurable:true,value:state});
@@ -299,11 +346,11 @@ try {
   assert.equal(await page.locator(".file-body").count(),0);
   assert.equal(writes.length,5);
   assert.equal(lookups.length,1);
-  assert.equal(opened.length,5);
-  assert.deepEqual(opened[3],{parentId:original.parentId,assetId:original.assetId});
+  assert.equal(opened.length,7);
+  assert.deepEqual(opened[5],{parentId:original.parentId,assetId:original.assetId});
   assert.equal(await page.locator(".message").count(),0);
   assert.deepEqual(errors,[]);
-  console.log(width,"B2 simulated port PASS",writes.length,"writes",lookups.length,"readback",opened.length,"exact reads including pre-hide dialog");
+  console.log(width,"B2 BP03 simulated port PASS",writes.length,"writes",lookups.length,"readback",uploadReads.length,"original uploads",opened.length,"exact reads including pre-hide dialog");
   await ctx.close();
  }
 } finally {await browser.close();await server.close();}

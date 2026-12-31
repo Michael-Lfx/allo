@@ -1,5 +1,7 @@
 # Rome 前端批量迁移与代码验收 · v6
 
+> **#881 前端复刻**　按[目录迁移计划](ROME-REBUILD.md)和[逐文件清单](ROME-REBUILD.tsv)执行。包依赖一次性迁移，源码按目录批量复制，逐文件修改，按功能验收。仅复刻展示与本地交互，PA 业务缺口只登记。 下文旧批次、业务接线和进度供追溯，不作为本轮写入授权或验收结果。
+
 [迁移方案](FRONTEND-MIGRATION.md) · [来源索引](FRONTEND-INVENTORY.md) · [UI 专项 #881](https://github.com/Michael-Lfx/allo/issues/881) · [前端业务 #877](https://github.com/Michael-Lfx/allo/issues/877)
 
 ## 进度快照

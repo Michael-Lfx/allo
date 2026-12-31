@@ -5,7 +5,6 @@
    element defaults. This file supplies the host-owned theme values through
    `src/lib/themes.ts` and the dashboard-specific shell CSS. */
 @import "./styles.css";
-@import "./node.css";
 /* The kit's Markdown stylesheet (Streamdown + KaTeX + the Shiki/diagram
    overrides). Kept out of the canon above so app bundles that render no prose
    don't carry it — the dashboard does, so it opts in here. */

@@ -10,9 +10,9 @@ import { checkTokens } from "../../checks/tokens";
 import { InputQueue } from "../src/assistant-api/inputs";
 import { bindTask, type Task } from "../src/assistant-api/task";
 import { TaskChatCard } from "../src/tasks/TaskChatCard";
-import { QuestionCard } from "../src/tasks/QuestionCard";
-import { ApprovalCard } from "../src/tasks/ApprovalCard";
-import { SettledCard } from "../src/tasks/SettledCard";
+import { QuestionCard } from "../src/chat/entries/QuestionCard";
+import { ApprovalCard } from "../src/tasks/approval/ApprovalCard";
+import { SettledCard } from "../src/chat/entries/SettledCard";
 import { ErrorEventView } from "../src/chat/ErrorEventView";
 import { ProviderFailureCard } from "../src/chat/ProviderFailureCard";
 
@@ -49,9 +49,9 @@ afterEach(async () => {
 test("V06 all six card and error modules obey semantic tokens, import boundaries and drop legacy CSS classes", () => {
   const files = [
     "tasks/TaskChatCard.tsx",
-    "tasks/QuestionCard.tsx",
-    "tasks/ApprovalCard.tsx",
-    "tasks/SettledCard.tsx",
+    "chat/entries/QuestionCard.tsx",
+    "tasks/approval/ApprovalCard.tsx",
+    "chat/entries/SettledCard.tsx",
     "chat/ErrorEventView.tsx",
     "chat/ProviderFailureCard.tsx",
   ];
@@ -180,6 +180,7 @@ test("V06 QuestionCard, ApprovalCard and SettledCard match Rome card framing and
     }),
   );
   expect(questionHtml).toContain("data-question-card");
+  expect(questionHtml).toContain("data-structured-unavailable");
   expect(questionHtml).toContain("rounded-12");
   expect(questionHtml).toContain("More information needed");
   expect(questionHtml).toContain("&lt;script&gt;alert(1)&lt;/script&gt;Prefer seafood?");
@@ -198,6 +199,7 @@ test("V06 QuestionCard, ApprovalCard and SettledCard match Rome card framing and
   expect(approvalHtml).toContain("bg-warning-bg");
   expect(approvalHtml).toContain("Review this request");
   expect(approvalHtml).toContain("Send email to recipient?");
+  expect(approvalHtml).toContain("data-approval-preview");
   expect(approvalHtml).toContain("Approve");
   expect(approvalHtml).toContain("Decline");
 
@@ -363,4 +365,62 @@ test("V06 PV07 header TaskChatCard avoids duplicating ChatComposer attempt alert
   );
   expect(explicitHtml).toContain('data-error-event="STALE_REVISION"');
   expect(explicitHtml).toContain("任务版本有变化，请核对草稿。");
+});
+
+test("P4 structured failure cards use Rome status icons and keep PA codes", () => {
+  for (const [code, icon] of [["STALE_WAIT", "circle-pause"], ["INVALID_INPUT", "triangle-alert"]] as const) {
+    const html = renderToStaticMarkup(createElement(ProviderFailureCard, { code, presentation: "block" }));
+    expect(html).toContain('data-provider-failure="' + code + '"');
+    expect(html).toContain("lucide-" + icon);
+    expect(html).not.toContain("<button");
+  }
+});
+
+import { TraceBody, renderInlineBlock, renderRunBlocks, traceSnapshot } from "../src/chat/trace/AgentTrace";
+
+test("W2 public trace steps remain inert and do not expose internal identifiers", () => {
+  const html = renderToStaticMarkup(createElement(TraceBody, { renderInlineBlock, renderRunBlocks, ...traceSnapshot({
+    turnId: "hidden-turn", traceId: "hidden-trace", status: "running", summary: "Public summary",
+    steps: (["thinking", "tool", "subagent"] as const).map(kind => ({
+      stepId: "hidden-" + kind, kind, title: kind, status: "done" as const, detail: "<img src=x>",
+    })),
+  }) }));
+  expect(html.match(/<details/g)).toHaveLength(3);
+  expect(html).toContain("&lt;img src=x&gt;");
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain("hidden-turn");
+  expect(html).not.toContain("hidden-trace");
+});
+
+test("C3 no PIN entry or secret grant, and no active controls on historical requests", () => {
+  const props = {
+    waitId: "q2", disabled: false, prompt: "Preview", actionName: "system:vault_apply",
+    preview: {kind: "secret_access" as const, title: "Protected", summary: "", name: "example", ttlMinutes: 2, reason: "Example"},
+    answer: () => { throw Error("not supported"); },
+  };
+  const html = renderToStaticMarkup(createElement(ApprovalCard, props));
+  expect(html).not.toContain("<input");
+  expect(html.match(/<button[^>]*disabled/g)?.length).toBe(2);
+  const historical = renderToStaticMarkup(createElement(ApprovalCard, {...props, readOnly: true}));
+  expect(historical).not.toContain("<button");
+  expect(historical).not.toContain("data-chat-pending-card");
+  const missing = renderToStaticMarkup(createElement(ApprovalCard, {prompt: "unknown", disabled: false, answer: props.answer}));
+  expect(missing.match(/<button[^>]*disabled/g)?.length).toBe(2);
+  expect(missing).not.toContain("data-chat-pending-card");
+});
+
+test("C4 task panel scopes its action menu to PA controls across all eight states", async () => {
+  const {TaskList} = await import("../src/tasks/TaskList");
+  const queue = new InputQueue(idlePort, "epoch", () => {});
+  for (const state of ["queued","running","waiting","paused","failed","stopped","finished","unknown"] as const) {
+    const task = {...d2Tasks[0], state, waiting: state === "waiting" ? h1Task.waiting : null};
+    const html = renderToStaticMarkup(createElement(TaskList, {
+      tasks:[task], variant:"panel", selected:null, open:()=>{}, queue,
+    }));
+    expect(html).toContain('data-task-list-row="'+task.taskId+'"');
+    expect(html.includes('aria-haspopup="menu"')).toBe(
+      ["queued","running","paused"].includes(state) ||
+      (state === "waiting" && task.waiting?.kind === "information")
+    );
+  }
 });

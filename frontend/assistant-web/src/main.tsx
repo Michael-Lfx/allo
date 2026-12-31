@@ -1,5 +1,6 @@
+import { ThemeProvider, useTheme } from "./hooks/use-theme";
 import { LoginPage } from "./auth/LoginPage";
-import { StrictMode, useEffect, useState } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { InfoDialog, Moon, Sun } from "@flowy/design-system";
 import { desktop, isDesktopEnvironment, type Port } from "@flowy/desktop-bridge";
@@ -11,19 +12,8 @@ import "./i18n";
 import { mount } from "./mount";
 
 function App() {
-  const root = document.documentElement;
-  const [theme, setTheme] = useState(root.dataset.theme ?? "ember");
-  const [dark, setDark] = useState(root.classList.contains("dark"));
-  function changeTheme(name: string, night: boolean) {
-    root.dataset.theme = name;
-    root.classList.toggle("dark", night);
-    setTheme(name);
-    setDark(night);
-    try {
-      localStorage.setItem("flowy-theme-name", name);
-      localStorage.setItem("flowy-theme", night ? "dark" : "light");
-    } catch { /* Preferences stay in memory. */ }
-  }
+  const { theme, setTheme, resolved, setPreference } = useTheme();
+  const dark = resolved === "dark";
   const { t, i18n } = useTranslation("common");
   const language = i18n.resolvedLanguage === "zh-CN" ? "zh-CN" : "en";
   useEffect(() => { document.documentElement.lang = language; }, [language]);
@@ -32,10 +22,10 @@ function App() {
     <>
       <LoginPage />
       <div className="preferences">
-        <button aria-label={t("shell.palette")} onClick={() => changeTheme(theme === "ember" ? "slate" : "ember", dark)}>
+        <button aria-label={t("shell.palette")} onClick={() => setTheme(theme === "ember" ? "slate" : "ember")}>
           {theme === "ember" ? "Ember" : "Slate"}
         </button>
-        <button aria-label={t("shell.mode")} aria-pressed={dark} onClick={() => changeTheme(theme, !dark)}>
+        <button aria-label={t("shell.mode")} aria-pressed={dark} onClick={() => setPreference(dark ? "light" : "dark")}>
           {dark ? <Moon size={17} /> : <Sun size={17} />}
         </button>
       </div>
@@ -66,7 +56,7 @@ export function startEntry(
     mountDesktop = (target, ipc) => mount(target, ipc),
     mountLocked = (target) => {
       const root = createRoot(target);
-      root.render(<StrictMode><App /></StrictMode>);
+      root.render(<StrictMode><ThemeProvider><App /></ThemeProvider></StrictMode>);
       return () => root.unmount();
     },
   } = options;

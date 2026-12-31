@@ -2,7 +2,7 @@ import { ChatEdgeBlur } from "./ChatEdgeBlur";
 import { useTranslation } from "react-i18next";
 import { RomeLogo } from "../components/logo";
 
-const surface = "border border-border/60 bg-surface/95 shadow-1 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80";
+export const FLOATING_SURFACE = "border border-border/60 bg-surface/95 shadow-1 backdrop-blur-md supports-[backdrop-filter]:bg-surface/80";
 
 // PA exposes the product identity here. Only authoritative events may signal activity.
 export function ConciergeHeaderStatus() {
@@ -13,7 +13,7 @@ export function ConciergeHeaderStatus() {
       <div data-concierge-header-badge className="flex size-11 items-center justify-center rounded-full border border-border/60 bg-surface shadow-1">
         <RomeLogo cutoutFace aria-hidden className="size-7" />
       </div>
-      <div className={`relative -mt-1 flex h-5 max-w-full items-center rounded-full px-2 ${surface}`}>
+      <div className={`relative -mt-1 flex h-5 max-w-full items-center rounded-full px-2 ${FLOATING_SURFACE}`}>
         <span className="max-w-[8em] truncate text-aux font-medium text-muted-foreground">{t("appName")}</span>
       </div>
     </div>

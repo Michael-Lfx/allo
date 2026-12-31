@@ -1,3 +1,4 @@
+import {capture} from "./capture.mjs";
 import tailwind from "@tailwindcss/postcss";
 import { build } from "vite";
 import { createRequire } from "node:module";
@@ -8,6 +9,7 @@ const { chromium } = createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT);
 const entry = resolve("frontend/assistant-web/tests/composer-routing-entry.mjs").replaceAll("\\", "/");
 const { output } = await build({
   configFile: false,
+  worker: { format: "es" },
   css: { postcss: { plugins: [tailwind()] } },
   logLevel: "error",
   esbuild: { jsx: "automatic" },
@@ -17,15 +19,27 @@ const { output } = await build({
 const browser = await chromium.launch({ executablePath: process.env.B1_HEADLESS });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.on("pageerror", error => { throw error; });
   await page.setContent('<div id="root"></div><div id="quick-root"></div>');
   // Include production utilities so the decorative blur cannot capture clicks.
   await page.addScriptTag({ content: output.find(item => item.isEntry).code });
   assert.equal(await page.locator("[data-slot=progressive-blur]").evaluate(el => getComputedStyle(el).pointerEvents), "none");
   const field = page.locator("#root textarea");
+  const shape = () => field.evaluate(el => {
+    const style = getComputedStyle(el.form);
+    return [style.padding, style.borderRadius, el.closest("[data-chat-composer-toolbar]") !== null];
+  });
+  const mainShape = await shape();
   await field.fill("main draft");
   const bar = page.locator("#root [data-concierge-quick-bar]");
   assert.equal(await bar.count(), 1, "show main chat quick bar");
   assert.equal(await bar.locator("a").getAttribute("href"), "#/library");
+  assert.equal(await bar.locator("[data-model-picker]").count(), 1);
+  await bar.locator("[data-model-picker]").click();
+  assert.equal(await page.locator("[data-model-options] button:disabled").count(), 2);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#root [data-voice-unavailable]").isDisabled(), true);
+  assert.equal(await field.inputValue(), "main draft");
   const tasks = bar.locator("[data-quick-tasks]");
   assert.equal(await tasks.getAttribute("aria-expanded"), "false");
   assert.equal(await tasks.locator("[data-quick-tasks-dot]").count(), 0, "no dot without waiting tasks");
@@ -94,18 +108,22 @@ try {
     const overlay = document.querySelector("[data-drop-overlay]");
     const form = document.querySelector("#root form[data-chat-composer-box]");
     const overlayVisibleAfterChildCross = !!overlay;
-    const overlayZ = overlay ? Number(getComputedStyle(overlay).zIndex) : 0;
+    const overlayStyle = overlay && getComputedStyle(overlay);
+    const overlayZ = overlayStyle ? Number(overlayStyle.zIndex) : 0;
+    const backdropFilter = overlayStyle?.backdropFilter;
     const formZ = Number(getComputedStyle(form).zIndex);
     const dropTarget = window.files.dropTarget;
     textarea.dispatchEvent(fileDrag("drop"));
     await paint();
     const overlayAfterDrop = !!document.querySelector("[data-drop-overlay]");
-    return { onTextDrag, overlayVisibleAfterChildCross, overlayZ, formZ, dropTarget, overlayAfterDrop };
+    return { onTextDrag, overlayVisibleAfterChildCross, overlayZ, backdropFilter, formZ, dropTarget, overlayAfterDrop };
   });
   console.log("Drop overlay result:", dropResult);
   assert.equal(dropResult.onTextDrag, false, "non-file drag must not show drop overlay");
   assert.equal(dropResult.overlayVisibleAfterChildCross, true, "crossing into child must not dismiss drop overlay");
   assert.ok(dropResult.overlayZ > dropResult.formZ, `drop overlay z-index (${dropResult.overlayZ}) must exceed form (${dropResult.formZ})`);
+  assert.equal(dropResult.overlayZ, 30, "match Rome Chat drop overlay stacking order");
+  assert.equal(dropResult.backdropFilter, "none", "keep the composer clear behind the drop overlay");
   assert.equal(dropResult.dropTarget, null);
   assert.equal(dropResult.overlayAfterDrop, false, "drop must dismiss overlay");
 
@@ -118,6 +136,7 @@ try {
   }));
   const unknownStatus = page.locator("#root [data-submission-status='unknown']");
   await unknownStatus.waitFor();
+  assert.deepEqual(await cards.evaluateAll(items => items.map(el => el.dataset.uploadId)), ["u0", "u1"]);
   assert.ok(await unknownStatus.getByRole("button",{name:"lookup"}).isEnabled());
   assert.equal(await field.inputValue(), "main draft", "transport failure must retain draft");
   assert.equal(await field.evaluate(el => el.readOnly), true);
@@ -147,6 +166,7 @@ try {
     error: "STALE_REVISION",
   }));
   await page.locator("#root [data-submission-status='notAccepted']").waitFor();
+  assert.deepEqual(await cards.evaluateAll(items => items.map(el => el.dataset.uploadId)), ["u0", "u1"]);
   assert.equal(await field.inputValue(), "main draft");
   assert.equal(await field.evaluate(el => el.readOnly), false);
   await page.evaluate(() => window.setAttempt(null, undefined));
@@ -159,6 +179,18 @@ try {
   assert.equal(await page.locator("#root [data-attach]").isDisabled(), true);
   assert.equal(await page.locator("#root button[type=submit]").isDisabled(), true);
   await page.evaluate(() => window.setTextState("available"));
+
+  await page.evaluate(() => window.setUploads([
+    { name: "资料.md", uploadId: "u0", state: "receiving", parseState: "pending" },
+  ]));
+  const receiving = page.locator('#root [data-upload-state="receiving"]');
+  await receiving.waitFor();
+  const ring = receiving.getByRole("progressbar");
+  assert.equal(await ring.count(), 1, "receiving shows indeterminate progress");
+  assert.equal(await receiving.getByRole("button").first().locator("svg").count(), 0, "no file icon behind progress");
+  assert.equal(await ring.getAttribute("aria-valuenow"), null);
+  assert.ok((await ring.getAttribute("aria-label")).includes("资料.md"));
+  assert.equal(await receiving.getByRole("button").count(), 2, "keep check and cancel");
 
   // Non-ready upload blocks sending without disabling draft editing.
   await page.evaluate(() => window.setUploads([
@@ -179,6 +211,24 @@ try {
   assert.equal(await field.inputValue(), "", "reused composer must load empty task draft instead of leaking main draft");
   assert.equal(await page.locator("#root [data-attach], #root .pending-files").count(), 0);
   assert.equal(await bar.count(), 0);
+  assert.deepEqual(await shape(), mainShape);
+  const beforePicker = await page.evaluate(() => window.events.length);
+  await field.fill("see @Sec");
+  await page.getByRole("option", { name: /Second/ }).waitFor({timeout: 2000});
+  await capture(page,"mention");
+  await field.press("Enter");
+  assert.equal(await field.inputValue(), "see @Second ");
+  await field.fill("/");
+  await page.locator("[data-skill-unavailable]").waitFor({timeout: 2000});
+  await capture(page,"slash");
+  await field.press("Escape");
+  await page.locator("[data-skill-unavailable]").waitFor({state: "detached", timeout: 2000});
+  assert.equal(await field.inputValue(), "/");
+  await field.fill("/a");
+  await page.locator("[data-skill-unavailable]").waitFor({timeout: 2000});
+  await field.press("Escape");
+  await page.locator("[data-skill-unavailable]").waitFor({state: "detached", timeout: 2000});
+  assert.equal(await page.evaluate(() => window.events.length), beforePicker);
   await field.fill("task draft");
   await page.evaluate(() => window.show("task-b", true));
   assert.equal(await field.inputValue(), "", "switching between tasks must isolate drafts");
@@ -215,6 +265,10 @@ try {
     window.setTasks([
       { taskId: "task", title: "Test", received: "2", revision: "2", state: "running" },
       { taskId: "task-b", title: "Waiting task", received: "1", revision: "1", state: "waiting" },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        taskId: "extra-" + (i + 3), title: "Extra " + (i + 3), received: "1", revision: "2",
+        state: ["queued", "paused", "unknown", "failed", "stopped", "finished"][i],
+      })),
     ]);
     window.quickEvents = [];
     window.mountQuickBar({
@@ -233,6 +287,43 @@ try {
   await page.locator("[data-quick-tasks-all]").click();
   assert.deepEqual(await page.evaluate(() => window.quickEvents), [["openTask", "task-b"], ["openTasks"]]);
   assert.equal(await qTasks.getAttribute("aria-expanded"), "false");
+  // BP01: PA has no separate panel to recover rows hidden by a six-task limit.
+  await field.fill("BP01 draft");
+  const expected = [["openTask", "task-b"], ["openTasks"]];
+  for (const n of [7, 8]) {
+    await qTasks.click();
+    await page.getByText("Waiting task", { exact: true }).first().waitFor();
+    const row = page.getByRole("button", { name: new RegExp("^Extra " + n + "\\b") });
+    assert.equal(await row.count(), 1, "BP01 missing task " + n);
+    const list = page.locator("ul.task-list");
+    assert.deepEqual(await list.locator("li").evaluateAll(rows => rows.map(row => row.dataset.quickTask)),
+      ["running", "waiting", "queued", "paused", "unknown", "failed", "stopped", "finished"]);
+    assert.equal(await list.locator(".rome-status-spin").count(), 1);
+    assert.equal(await list.locator("svg.lucide-circle-check").count(), 1);
+    assert.match(await row.innerText(), /version 2 .*awaitReceipt/);
+    await row.click();
+    expected.push(["openTask", "extra-" + n]);
+    assert.deepEqual(await page.evaluate(() => window.quickEvents), expected);
+    assert.equal(await qTasks.getAttribute("aria-expanded"), "false");
+    await page.locator(".task-list").waitFor({state: "detached"});
+    await page.waitForFunction(() => document.activeElement?.matches("#quick-root [data-quick-tasks]"));
+    assert.equal(await field.inputValue(), "BP01 draft");
+    assert.equal(await qTasks.locator("[data-quick-tasks-dot]").count(), 1);
+  }
+  await qTasks.click();
+  await page.locator(".task-list").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".task-list").waitFor({state: "detached"});
+  await page.waitForFunction(() => document.activeElement?.matches("#quick-root [data-quick-tasks]"));
+  assert.deepEqual(await page.evaluate(() => window.quickEvents), expected);
+  for (const [data, note] of [[[], "empty"], [undefined, "unconfirmed"]]) {
+    await page.evaluate(value => { window.setTasks(value); window.mountQuickBar(); }, data);
+    await qTasks.click();
+    await page.locator("[data-quick-layer] [role=status]").waitFor();
+    assert.equal(await page.locator("[data-quick-layer] [role=status]").innerText(), note);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-quick-layer]").waitFor({state: "detached"});
+  }
   await page.evaluate(() => window.unmountQuickBar());
 
   console.log("V04 attachment controls, transport failure, drop area, drafts and quick-bar passed");

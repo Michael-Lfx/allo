@@ -25,6 +25,8 @@ try {
     .message[data-origin=user] {min-height: 80px;}
     .sr-only, [data-bubble-toolbar] {position: absolute; top: 0; width: 1px; height: 1px; overflow: hidden;}
     [data-chat-bubble] {display: flow-root;}
+    [data-timeline-track] { position:absolute; top:64px; bottom:128px; width:32px; }
+    [data-timeline-track] button { position:absolute; }
     [data-jump-to-latest] {position:absolute; bottom:12px; left:50%;}
     </style><div id="root"></div>`);
   await page.addScriptTag({content: result[0].output[0].code});
@@ -74,6 +76,15 @@ try {
     `older prepend preserved reading anchor (${anchorTopBefore} -> ${anchorTopAfter})`);
   assert.equal(await jump.isVisible(), true, "older prepend never forces jump to bottom");
 
+  const readingTop = await anchorMsg.evaluate(el => el.getBoundingClientRect().top);
+  await page.evaluate(() => window.finalizePreview("preview", "Finalized while reading"));
+  await log.locator('[data-chat-card-message="preview"]').waitFor();
+  await settle();
+  assert.ok(Math.abs(await anchorMsg.evaluate(el => el.getBoundingClientRect().top) - readingTop) <= 1);
+  assert.equal(await jump.isVisible(), true, "finalization preserves reading mode");
+
+  assert.equal(await log.locator("[data-arrival]").count(), 0, "history and finalized previews do not animate");
+
   // Incoming assistant message while scrolled up must not hijack reading position.
   const readingScrollTop = await log.evaluate(el => el.scrollTop);
   await page.evaluate(() => window.appendMessage("bg-main", "main", "background reply"));
@@ -81,12 +92,17 @@ try {
   await settle();
   assert.equal(await log.evaluate(el => el.scrollTop), readingScrollTop, "assistant reply preserves history position");
 
+  assert.equal(await log.locator('[data-chat-card-message="bg-main"] [data-arrival="0"]').count(), 1);
+
+  assert.equal(await log.locator("[data-concierge-unread-divider][role=separator]").count(), 1);
+  assert.equal(await jump.getAttribute("data-unread-count"), "2");
   // Clicking jump-to-latest recovers stick-to-bottom immediately and follows new streams.
   await jump.click();
   await settle();
   assert.equal(await distance(), 0, "jump-to-latest scrolls to bottom immediately");
   assert.equal(await jump.isVisible(), false, "jump-to-latest hides after reaching bottom");
-  await page.evaluate(() => window.stream(30));
+  assert.equal(await log.locator("[data-concierge-unread-divider][role=separator]").count(), 0);
+  await page.evaluate(() => window.stream(30, "after-jump"));
   await log.getByText("line 29", { exact: true }).waitFor();
   await settle();
   assert.equal(await distance(), 0, "stick-to-bottom resumes after jump-to-latest");
@@ -108,6 +124,8 @@ try {
   await settle();
   assert.equal(await distance(), 0, "new user message re-engages bottom");
   assert.equal(await jump.isVisible(), false, "jump-to-latest hides after user send");
+
+  assert.equal(await log.locator('[data-chat-card-message="user-send"] [data-arrival="0"]').count(), 1);
 
   // Streaming -> finalized transition keeps geometry steady and preserves collapsed code blocks.
   await page.evaluate(() => window.streamText("live-plain", "Seamless transition check"));
@@ -147,6 +165,31 @@ try {
   assert.equal(await finalToggle.getAttribute("aria-expanded"), "true");
   await finalCodeMsg.locator("[data-copy-code]").waitFor();
 
+  const markers = page.locator("[data-timeline-markers] button");
+  await markers.first().waitFor({timeout: 2500});
+  assert.equal(await markers.count(), 21);
+  await markers.last().focus();
+  await page.keyboard.press("Home");
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "message 0");
+  await page.keyboard.press("Enter");
+  await settle();
+  assert.ok(await distance() > 400, "timeline jump leaves the latest message");
+  assert.equal(await log.locator('[data-timeline-anchor="0"][data-timeline-landed]').count(), 1);
+  await page.evaluate(() => {
+    window.appendMessage("answer", "main", "reply to zero", "0");
+    window.appendMessage("follow", "user", "follow up", "answer");
+  });
+  await log.locator('button[data-reply-quote="answer"]').click();
+  const layer = page.locator("[data-chain-layer]");
+  await layer.waitFor();
+  await settle();
+  assert.deepEqual(await layer.locator("[data-chat-card-message]").evaluateAll(nodes =>
+    nodes.map(node => node.dataset.chatCardMessage)), ["0", "answer", "follow"]);
+  assert.equal(await layer.locator("button[data-reply-quote]").count(), 0);
+  await page.evaluate(() => window.appendMessage("more", "main", "second reply", "follow"));
+  await layer.locator('[data-chat-card-message="more"]').waitFor();
+  await page.keyboard.press("Escape");
+  await layer.waitFor({ state:"detached" });
   console.log("V03 scroll, history prepend, jump-to-latest and streaming transition passed");
 } finally {
   await browser.close();

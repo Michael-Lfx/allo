@@ -28,5 +28,15 @@
   "source": "Source",
   "task": "Task",
   "calls": "Calls",
-  "view": "View task"
+  "view": "View task",
+  "refresh": "Refresh",
+  "retry": "Retry",
+  "failed": "Could not update this period.",
+  "sourcesUnavailable": "Verified source details are unavailable.",
+  "pageLimit": "Up to 16 recent tasks. Earlier pages are unavailable.",
+  "loading": "Loading…",
+  "tokenShare": "Token share",
+  "taskTokens": "Tokens by task",
+  "pageFailed": "Could not load this page.",
+  "moreTasks": "Load more tasks"
 }

@@ -71,7 +71,7 @@ export function productionBoundary(): Plugin {
       root = resolve(config.root, "../..");
     },
     buildStart() {
-      checkWorkspace(root);
+      return checkWorkspace(root);
     },
     writeBundle(options, bundle) {
       const dir = resolve(options.dir!);

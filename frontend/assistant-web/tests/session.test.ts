@@ -1,3 +1,5 @@
+import {loadedMessages} from "../src/shell/ChatSearchDialog";
+import type {Transcript as ViewedTranscript} from "../src/assistant-api/transcript";
 import { expect, test } from "bun:test";
 import { request, type Command, type Port } from "../../desktop-bridge/src/protocol";
 import { checkSource } from "../../checks/boundaries";
@@ -609,6 +611,23 @@ test("UC04 identity-only account view never requests additional periods",async()
   app.stop();
 });
 
+test("W5 loaded message search never opens chats or retains results across sign-out", async () => {
+  const {app,replies,calls}=harness();
+  const message={taskId:null,messageId:"found",turnId:null,replyTo:null,origin:"main" as const,
+    text:"Local",uploadIds:[],assets:[],createdAt:"2026-12-22T01:00:00Z"};
+  replies.pa_messages_get=()=>({items:[message],nextCursor:"older"});
+  await app.start();
+  const viewed=new Set<ViewedTranscript>();
+  expect(loadedMessages(app,viewed)).toEqual([]);
+  viewed.add(app.openChat(null)!);
+  await tick();
+  const count=calls.length;
+  expect(loadedMessages(app,viewed)).toEqual([message]);
+  expect(calls.length).toBe(count);
+  await app.logout();
+  expect(loadedMessages(app,viewed)).toEqual([]);
+  app.stop();
+});
 test("L1 invalid email rejection reports invalidEmail and stays on email step",async()=>{
   const {app,replies,calls}=harness();
   replies.pa_session_get=()=>guest;

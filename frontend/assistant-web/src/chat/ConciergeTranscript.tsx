@@ -1,6 +1,11 @@
-import { Fragment } from "react";
+import { LiveTurnActivity } from "./LiveTurnActivity";
+import { useGroupDrawings } from "./reply/reply-drawing";
+import { useBubbleArrivals } from "./use-bubble-arrivals";
+import { Fragment, useState } from "react";
 import { ConciergeTimeSeparator } from "./ConciergeTimeSeparator";
 
+import { ConciergeUnreadDivider } from "./ConciergeUnreadDivider";
+import { AskRomeSelection } from "./reply/AskRomeSelection";
 import type { Message } from "../assistant-api/decode";
 import { AgentEntry, ConciergeGroup } from "./ConciergeGroup";
 
@@ -26,29 +31,61 @@ function groupMessages(messages: Message[]) {
   return groups;
 }
 
-export function ConciergeTranscript({ messages, previews = [] }: {
+export function ConciergeTranscript({ messages, previews = [], firstUnread }: {
+  firstUnread?: string;
   messages: Message[];
   previews?: { messageId: string; text: string }[];
 }) {
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const groups = groupMessages(messages);
-  const saved = new Set(messages.map(message => message.messageId));
+  const drawings = useGroupDrawings(groups.map(group => ({
+    kind: "group",
+    key: group[0].messageId,
+    sender: group[0].origin === "main" ? "agent" : group[0].origin,
+    entries: group.map(({messageId, replyTo}) => ({message: {id: messageId, replyTo}})),
+  })));
+  const finalBubble = new Map<string, string>();
+  for (const message of messages) {
+    if (message.turnId && message.text && (message.origin === "main" || message.origin === "work")) {
+      finalBubble.set(message.turnId, message.messageId);
+    }
+  }
+  const history = new Map(messages.map(message => [message.messageId, message]));
+  const ids = messages.map(message => message.messageId);
+  const saved = new Set(ids);
+  const arrival = useBubbleArrivals(ids, previews);
   return (
     <div className="flex-1 px-3 pt-4 @lg/chat:px-6">
       <div
+        ref={setRoot}
         data-chat-transcript
         data-concierge-transcript
         className="@container mx-auto flex max-w-5xl flex-col gap-4 pb-4"
       >
+        <AskRomeSelection root={root} />
         {groups.map((group, index) => (
           <Fragment key={group[0].messageId}>
             <ConciergeTimeSeparator at={group[0].createdAt} previous={groups[index - 1]?.at(-1)?.createdAt} />
             <div data-concierge-group={group[0].origin} className="flex min-w-0 flex-col gap-2">
-              {group.map(message => <ConciergeGroup key={message.messageId} message={message}/>)}
+              {group.map(message => (
+                <Fragment key={message.messageId}>
+                  {firstUnread === message.messageId && <ConciergeUnreadDivider />}
+                  <ConciergeGroup
+                    drawing={drawings.get(group[0].messageId)?.get(message.messageId)}
+                    message={message}
+                    feedbackTurnId={message.turnId && finalBubble.get(message.turnId) === message.messageId
+                      ? message.turnId : undefined}
+                    source={message.replyTo ? history.get(message.replyTo) : undefined}
+                    arrival={arrival(message.messageId)["data-arrival"]}
+                  />
+                </Fragment>
+              ))}
             </div>
           </Fragment>
         ))}
-        {previews.map(item => item.text && !saved.has(item.messageId) && (
+        {previews.map(item => !saved.has(item.messageId) && (item.text ?
           <AgentEntry key={item.messageId} messageId={item.messageId} text={item.text} streaming />
+        : <LiveTurnActivity key={item.messageId} snapshot={null} hasText={false} />
         ))}
       </div>
     </div>

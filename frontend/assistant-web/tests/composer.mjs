@@ -20,7 +20,17 @@ try {
     await page.addScriptTag({ content: output.find(item => item.isEntry).code });
     const field = page.locator("textarea");
     const sent = () => page.evaluate(() => window.sent);
+    await field.dispatchEvent("compositionstart");
+    await field.evaluate(el => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      set.call(el, "ce");
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    });
+    assert.equal(await field.inputValue(), "ce");
+    assert.equal(await page.locator("button[type=submit]").count(), 0, "IME candidate stays local");
     await field.fill("测试");
+    await field.dispatchEvent("compositionend");
+    await page.locator("button[type=submit]").waitFor();
     await field.dispatchEvent("keydown", { key: "Enter", isComposing: true });
     await field.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
     await field.dispatchEvent("keydown", { key: "Enter", repeat: true });
@@ -28,6 +38,8 @@ try {
     await field.dispatchEvent("compositionstart");
     await field.dispatchEvent("keydown", { key: "Enter" });
     assert.deepEqual(await sent(), [], "Enter during compositionstart must not submit");
+    await field.evaluate(el => el.form.requestSubmit());
+    assert.deepEqual(await sent(), [], "form submission must also respect active IME");
     await field.dispatchEvent("compositionend");
     await field.press(hasTouch ? "Enter" : "Shift+Enter");
     assert.deepEqual(await sent(), [], "newline must not submit");
@@ -69,6 +81,15 @@ try {
     assert.equal(await page.locator("button[type=submit]").count(), 0, "empty draft hides Send");
     await field.press("Enter");
     assert.deepEqual(await sent(), ["测试\n"]);
+    const beforeResize = await field.inputValue();
+    const hint = "提交材料👩‍💻".repeat(8);
+    await page.evaluate(placeholder => window.setOverrides({ placeholder }), hint);
+    await field.evaluate(el => { el.style.width = "94px"; });
+    await page.waitForFunction(() => document.querySelector("textarea").placeholder.endsWith("…"), null, { timeout: 2000 });
+    assert.equal(await field.getAttribute("title"), hint);
+    await field.evaluate(el => { el.style.width = "1200px"; });
+    await page.waitForFunction(text => document.querySelector("textarea").placeholder === text, hint);
+    assert.equal(await field.inputValue(), beforeResize);
     await page.close();
     console.log("Composer passed", { hasTouch });
   }

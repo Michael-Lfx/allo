@@ -1,0 +1,352 @@
+{
+  "builtinApps": "Built-in apps",
+  "header": {
+    "title": "Apps",
+    "appStore": "App Store"
+  },
+  "sections": {
+    "my": {
+      "title": "My apps",
+      "newApp": "New app",
+      "newAppDraft": "Create a new app that "
+    },
+    "appstore": {
+      "title": "Installed apps",
+      "browse": "App Store",
+      "browseStore": "Browse store"
+    },
+    "builtin": {
+      "title": "Built-in apps"
+    }
+  },
+  "search": {
+    "placeholder": "Search apps",
+    "ariaLabel": "Search apps",
+    "toolbarLabel": "Filter apps",
+    "clear": "Clear search",
+    "resultsCount_one": "{{count}} result",
+    "resultsCount_other": "{{count}} results",
+    "noResults": "No apps match “{{query}}”",
+    "noResultsHint": "Try a different search, or browse the App Store."
+  },
+  "builtinDescriptions": {
+    "memory": "Identity, journal, and the people Flowy knows",
+    "people": "Persons the guardian has introduced",
+    "routines": "Scheduled and recurring agent actions",
+    "activity": "What Flowy has been doing, in order",
+    "desktop": "Embedded browser surface",
+    "chat": "Talk to your agents"
+  },
+  "installedApps": "Installed apps",
+  "tabs": {
+    "installed": "Installed",
+    "store": "App Store"
+  },
+  "pageTitle": {
+    "installed": "Installed apps",
+    "store": "App Store"
+  },
+  "status": {
+    "active": "Enabled",
+    "disabled": "Disabled",
+    "failed": "Failed"
+  },
+  "phase": {
+    "installed": "Installed",
+    "installing": "Installing…",
+    "uninstalling": "Uninstalling…"
+  },
+  "placeholder": {
+    "failed": "Failed to start",
+    "disabled": "Disabled",
+    "noFrontend": "No frontend"
+  },
+  "toggle": {
+    "disabling": "Disabling...",
+    "enabling": "Enabling...",
+    "disable": "Disable",
+    "enable": "Enable"
+  },
+  "capabilities": {
+    "agents": "Agents",
+    "actions": "Actions",
+    "skills": "Skills",
+    "hooks": "Hooks"
+  },
+  "detail": {
+    "back": "Back to apps",
+    "notFound": "This app is not installed.",
+    "readme": "README",
+    "manage": "Manage",
+    "open": "Open",
+    "change": "Change",
+    "update": "Update",
+    "updateBanner": "Version {{version}} is available.",
+    "enabledTitle": "Enabled",
+    "enabledHint": "When off, the app is hidden and its agents, actions, and hooks stop running.",
+    "chatHint": "Opens this app's chat, with the app beside it.",
+    "publishTitle": "Publish to App Store",
+    "publishHint": "Publishes v{{version}} to the Flowy App Store.",
+    "publishHintListed": "Publishes v{{version}} to the Flowy App Store. Latest published: v{{storeVersion}}.",
+    "publishHintUnlisted": "Publishes v{{version}} to the Flowy App Store. Not published yet.",
+    "uninstallHint": "Remove the app. Its data is preserved for a later reinstall, but the routines it manages are deleted.",
+    "uninstallPurgeHint": "The app's data is deleted permanently and cannot be recovered."
+  },
+  "installed": {
+    "loading": "Loading apps...",
+    "openLabelAria": "Open {{name}} in full view",
+    "openFullTitle": "Open full view",
+    "chatWithApp": "Chat with app",
+    "openNewTabTitle": "Open in new tab",
+    "openButton": "Open",
+    "upgradeButton": "Upgrade → v{{version}}",
+    "upgradeTitle": "Upgrade {{name}} to v{{version}}",
+    "upgrading": "Upgrading...",
+    "settingsTitle": "{{name}} settings",
+    "settingsAria": "{{name}} settings",
+    "uninstall": "Uninstall",
+    "uninstallPurge": "Uninstall and erase data",
+    "installSuccess": "Installed {{name}}.",
+    "uninstallSuccess": "Uninstalled {{name}}. Data preserved for reinstall.",
+    "uninstallPurgeSuccess": "Uninstalled {{name}} and erased its data.",
+    "moreActionsAria": "More actions for {{name}}",
+    "moreActionsWithUpdateAria": "More actions for {{name}} (update to v{{version}} available)",
+    "closeActionsAria": "Close actions",
+    "updateAvailable": "Update to v{{version}} available",
+    "updateAll": "Update all",
+    "updateAllUpdating": "Updating...",
+    "updateAllSuccess_one": "Updated {{count}} app.",
+    "updateAllSuccess_other": "Updated {{count}} apps.",
+    "updateAllPartial": "Updated {{updated}} of {{count}} apps; {{failed}} failed.",
+    "openDetailsAria": "View details for {{name}}",
+    "publish": "Publish",
+    "publishing": "Publishing…",
+    "remix": "Remix…",
+    "remixDialog": {
+      "title": "Remix {{name}}",
+      "description": "Choose a new scoped name for a copy of {{name}} v{{version}}. You will add your changes in chat next.",
+      "nameLabel": "New app name",
+      "invalidName": "Use a scoped name such as @ray/calendar with your lowercase username.",
+      "confirm": "Continue in chat",
+      "cancel": "Cancel",
+      "prompt": "I want to remix the installed app {{app}} version {{version}} as {{name}}, with the following changes:\n\n"
+    },
+    "publishSuccess": "Published {{name}} v{{version}} to the App Store.",
+    "publishDialog": {
+      "title": "Publish {{name}} to the App Store?",
+      "description": "Anyone can find and install v{{version}} from the Flowy App Store.",
+      "confirm": "Publish"
+    },
+    "uninstallDialog": {
+      "title": "Uninstall {{name}}?",
+      "descriptionKeep": "Its data is kept for a later reinstall. The routines it manages are deleted.",
+      "descriptionPurge": "Its data is deleted permanently and cannot be recovered.",
+      "confirmKeep": "Uninstall",
+      "confirmPurge": "Uninstall and erase data"
+    },
+    "togglePublicAria": "Toggle public access for {{name}}",
+    "public": "Public",
+    "private": "Login required",
+    "access": "Access",
+    "accessPublic": "Allow public access",
+    "accessPrivate": "Private (login required)",
+    "accessDialog": {
+      "title": "Access for {{name}}",
+      "description": "Applies to the public Flowy URL. Your own dashboard access is not affected.",
+      "privateTitle": "Private",
+      "privateDescription": "Only you can open this app.",
+      "publicTitle": "Public",
+      "publicDescription": "Anyone with the app URL can open and use it.",
+      "cloudEmailTitle": "Flowy Cloud email list",
+      "cloudEmailDescription": "Visitors sign in with Flowy Cloud, and only the emails you list can open the app.",
+      "emailLabel": "Allowed Flowy Cloud emails",
+      "emailPlaceholder": "ada@example.com",
+      "emailHelp": "Press Enter to add an email. Paste a list and we'll split it on commas, spaces, or new lines.",
+      "addEmail": "Add",
+      "removeEmail": "Remove {{email}}",
+      "emptyEmails": "Add at least one Flowy Cloud email.",
+      "invalidEmails": "These emails look invalid: {{emails}}",
+      "linkLabel": "Share link",
+      "copyLink": "Copy link",
+      "linkCopied": "Copied",
+      "linkSaveFirst": "Save access before sharing this link.",
+      "visitorChat": "Visitors can chat about this app",
+      "cancel": "Cancel",
+      "done": "Done",
+      "save": "Save access",
+      "saving": "Saving..."
+    },
+    "pin": "Pin to sidebar",
+    "unpin": "Unpin from sidebar",
+    "pinNoUi": "App has no UI",
+    "viewDetails": "View details",
+    "addToDesktop": "Add to Desktop",
+    "addedToDesktop": "{{name}} is on your Desktop",
+    "addToDesktopFailed": "Couldn't add {{name}} to the Desktop",
+    "useWithShareShortcut": "Open with ⌥D",
+    "shareShortcutReady": "Select text in any app and press {{shortcut}} to open {{name}}",
+    "shareShortcutFailed": "Couldn't set up the shortcut for {{name}}",
+    "artifactLoadFailed": "Failed to load",
+    "chatWithAgentTitle": "Chat with {{agent}}",
+    "chatWithAgentAria": "Chat with {{agent}}",
+    "noCapabilities": "No {{label}} declared.",
+    "undoDisabled": "{{name}} disabled.",
+    "undo": "Undo",
+    "errors": {
+      "loadFailed": "Failed to load apps",
+      "toggleEnableFailed": "Failed to enable {{name}}.",
+      "toggleDisableFailed": "Failed to disable {{name}}.",
+      "appUpdateFailed": "App update failed.",
+      "appInstallFailed": "App install failed.",
+      "upgradeFailed": "Failed to upgrade {{name}}.",
+      "appUpgradeFailed": "App upgrade failed.",
+      "uninstallFailed": "Failed to uninstall {{name}}.",
+      "publishFailed": "Failed to publish {{name}}.",
+      "appUninstallFailed": "App uninstall failed.",
+      "publicAccessLoadFailed": "Failed to load public access settings for {{name}}.",
+      "publicAccessUpdateFailed": "Failed to update public access for {{name}}.",
+      "publicAccessFailed": "Public access update failed."
+    }
+  },
+  "store": {
+    "loading": "Loading store listings...",
+    "retry": "Retry",
+    "unavailable": "The App Store is not available on this Flowy instance.",
+    "empty": "No apps have been published to Flowy Cloud yet.",
+    "installCountOne": "{{count}} install",
+    "installCountOther": "{{count}} installs",
+    "errors": {
+      "loadFailed": "Failed to load store listings"
+    }
+  },
+  "listing": {
+    "back": "← Back to App Store",
+    "loading": "Loading listing...",
+    "retry": "Retry",
+    "unavailable": "The App Store is not available on this Flowy instance.",
+    "installV": "Install v{{version}}",
+    "installedV": "Installed v{{version}}",
+    "updateToV": "Update to v{{version}}",
+    "installing": "Installing...",
+    "updatedAt": "Updated {{date}}",
+    "about": "About",
+    "homepage": "Homepage ↗",
+    "repository": "Repository ↗",
+    "versions": "Versions",
+    "noLiveVersions": "No live versions available.",
+    "installButton": "Install",
+    "installed": "Installed",
+    "revoked": "Revoked",
+    "errors": {
+      "loadFailed": "Failed to load listing",
+      "installFailed": "Failed to install app"
+    }
+  },
+  "remixStore": {
+    "prompt": "I want to remix {{app}} version {{version}}, with the following changes:\n\n",
+    "title": "Remix this app?",
+    "description": "Create your own copy and describe your changes in chat. The original app and its data stay unchanged.",
+    "installNotice": "Nothing happens until you send the chat message. Flowy creates an independent project from this version without installing or changing the original app.",
+    "confirm": "Yes, continue in chat",
+    "cancel": "No, cancel",
+    "invalidLink": "This Remix link needs a valid listing ID and an exact version.",
+    "unavailable": "This exact version is unavailable or does not include source for Remix.",
+    "loadFailed": "Could not verify the app with the App Store. Please try again."
+  },
+  "install": {
+    "loading": "Loading app details...",
+    "title": "Install this app?",
+    "confirm": "Install v{{version}}",
+    "installing": "Installing...",
+    "cancel": "Cancel",
+    "version": "Version",
+    "size": "Size",
+    "publisher": "Publisher",
+    "checksum": "Checksum",
+    "noLiveVersion": "No installable version is available for this app.",
+    "unavailable": "The App Store is not configured for this Flowy instance.",
+    "errors": {
+      "loadFailed": "Failed to load app details",
+      "installFailed": "Failed to install app",
+      "notFound": "App not found in the store"
+    },
+    "titleNamed": "Install {{name}}?"
+  },
+  "embedded": {
+    "failedTitle": "Failed to load app",
+    "errors": {
+      "loadFailed": "Failed to load app manifest"
+    }
+  },
+  "full": {
+    "failedTitle": "Failed to load app",
+    "errors": {
+      "loadFailed": "Failed to load app manifest"
+    },
+    "updated": "Updated to v{{version}}"
+  },
+  "accessGate": {
+    "title": "{{name}} requires Flowy Cloud access",
+    "deniedDescription": "{{email}} is signed in, but is not on this app's access list.",
+    "signIn": "Sign in with Flowy Cloud",
+    "signingIn": "Opening Flowy Cloud...",
+    "startFailed": "Could not start Flowy Cloud sign-in.",
+    "networkFailed": "Network error while starting Flowy Cloud sign-in."
+  },
+  "appChat": {
+    "button": "Chat with {{name}}",
+    "openFailed": "Couldn't open the chat. Try again."
+  },
+  "visitorChat": {
+    "appOnly": "Show {{name}} only",
+    "back": "Back to {{name}}",
+    "sendFailed": "Couldn't send. Try again."
+  },
+  "title": "Apps",
+  "builtin": "Built in",
+  "brief": "Morning Brief",
+  "summary": "Review pending decisions and open the original tasks from your daily briefing.",
+  "details": "Details",
+  "open": "Open",
+  "pa": {
+    "search": "Search apps",
+    "install": "Install app",
+    "full": "Open full page"
+  },
+  "empty": "No matching apps",
+  "unavailable": "The external app catalog is unavailable.",
+  "missing": "This app cannot be opened.",
+  "back": "Back to apps",
+  "permissions": "Permissions",
+  "briefAccess": "Uses the current workspace to read pending tasks and publish a briefing to your main chat when requested.",
+  "noAccess": "App permissions could not be verified.",
+  "remix": "Remix app",
+  "disabled": "Installation and changes are unavailable.",
+  "enable": "Enable",
+  "connections": "Connected services",
+  "loading": "Loading apps…",
+  "services": {
+    "search": "Search services",
+    "unavailable": "The service directory is unavailable. The services below are shown for reference only.",
+    "all": "All categories",
+    "development": "Development",
+    "messaging": "Team messaging",
+    "empty": "No matching services",
+    "account": "Account",
+    "unknown": "Status unavailable",
+    "connected": "Connected",
+    "disconnected": "Not connected",
+    "expired": "Reauthorization needed",
+    "connect": "Connect",
+    "disconnect": "Disconnect",
+    "reconnect": "Reconnect",
+    "disabled": "Authorization is unavailable. No account changes will be made.",
+    "rules": "Conversation rules",
+    "ruleHint": "Check which conversations this service may access before connecting. Rules are unavailable.",
+    "back": "Back to services",
+    "missing": "Service unavailable",
+    "loading": "Checking account status…",
+    "access": "View permissions",
+    "permissions": "Access permissions are unavailable."
+  }
+}

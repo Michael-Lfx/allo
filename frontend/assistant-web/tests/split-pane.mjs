@@ -365,7 +365,9 @@ try {
       `opening split pane must preserve main chat scroll position ${savedMainTop} -> ${await scroller.evaluate(el=>el.scrollTop)}`);
 
     // Enter draft in Task A
-    await side.locator("textarea").fill("任务 A 草稿");
+    assert.equal(await side.locator("[data-horizontal-scroll]").count(), 1);
+    const originalField = await side.locator("textarea:visible").elementHandle();
+    await side.locator("textarea:visible").fill("任务 A 草稿");
 
     // Open Task B and verify dual-task tab strip + authoritative title/draft isolation
     await quickBtn.click();
@@ -374,15 +376,16 @@ try {
     const tabB = side.locator('[data-tool-tab="task-b"] [role="tab"]');
     assert.equal(await tabB.getAttribute("aria-selected"), "true");
     assert.equal(await tabA.getAttribute("aria-selected"), "false");
-    assert.equal(await side.locator("textarea").inputValue(), "", "switching to task B must not leak task A draft");
-    await side.locator("textarea").fill("任务 B 草稿");
+    assert.equal(await side.locator("textarea:visible").inputValue(), "", "switching to task B must not leak task A draft");
+    await side.locator("textarea:visible").fill("任务 B 草稿");
 
     // Switch back to Task A via workspace tab strip
     await tabA.click();
     assert.equal(await side.getAttribute("aria-label"), "SQLite FTS5 入门");
     assert.equal(await tabA.getAttribute("aria-selected"), "true");
     assert.equal(await tabB.getAttribute("aria-selected"), "false");
-    assert.equal(await side.locator("textarea").inputValue(), "任务 A 草稿");
+    assert.ok(await originalField.evaluate(node => node.isConnected), "inactive task stays mounted");
+    assert.equal(await side.locator("textarea:visible").inputValue(), "任务 A 草稿");
     assert.equal(await main.locator("textarea").inputValue(), "主聊未发送草稿");
     assert.ok(Math.abs((await scroller.evaluate((el) => el.scrollTop)) - savedMainTop) <= 2,
       "switching tasks must preserve main chat scroll position");
@@ -399,9 +402,13 @@ try {
     const sepBox = await separator.boundingBox();
     const chatBefore = await main.boundingBox();
     await page.mouse.move(sepBox.x + sepBox.width / 2, sepBox.y + sepBox.height / 2);
+    const shield=grid.locator("[data-pane-drag-shield]");
     await page.mouse.down();
+    await shield.waitFor({timeout:2000});
+    assert.equal(await shield.evaluate(el=>getComputedStyle(el).cursor),"col-resize");
     await page.mouse.move(sepBox.x + sepBox.width / 2 + 120, sepBox.y + sepBox.height / 2, { steps: 6 });
     await page.mouse.up();
+    await shield.waitFor({state:"detached"});
     await settle(page);
 
     const chatAfterDrag = await main.boundingBox();
@@ -422,7 +429,7 @@ try {
     assert.ok((await side.boundingBox()).width >= 359, "task workspace never shrinks below 360px");
 
     const checkInsets = async (pane, expected) => {
-      const values = await pane.locator(".chat-panel").evaluate(panel => {
+      const values = await pane.locator(".chat-panel:visible").evaluate(panel => {
         const padding = el => parseFloat(getComputedStyle(el).paddingLeft);
         const floor = panel.querySelector("[data-chat-floor]");
         const transcript = panel.querySelector("[data-chat-transcript]").parentElement;
@@ -467,7 +474,7 @@ try {
     // Close active Tab A -> falls back to open neighbour Tab B
     await side.locator('[data-tool-tab="task-a"] [data-tool-tab-close]').click();
     assert.equal(await side.getAttribute("aria-label"), "深圳三日攻略");
-    assert.equal(await side.locator("textarea").inputValue(), "任务 B 草稿");
+    assert.equal(await side.locator("textarea:visible").inputValue(), "任务 B 草稿");
 
     // Collapse workspace via direct `aside > button` (existing suite hook)
     await side.locator(":scope > button").click();

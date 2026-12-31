@@ -44,6 +44,7 @@ const files = {
 };
 window.files = files;
 
+const transcript = { view: { messages: [] }, subscribe: () => () => {} };
 const app = {
   selectTask: (id) => {
     window.selected = id;
@@ -71,13 +72,13 @@ const queue = {
 };
 
 function render() {
-  app.view = { snapshot: { tasks } };
+  app.view = { snapshot: tasks ? { tasks } : undefined };
   // Fixture setters model completed host updates before the next browser action.
   flushSync(() => root.render(
     createElement(ChatComposer, {
       ...(keyMode ? { key: String(currentTarget) } : {}),
       app,
-      chat: { taskId: currentTarget, refresh: async () => {} },
+      chat: { ...transcript, taskId: currentTarget, refresh: async () => {} },
       queue,
     }),
   ));
@@ -118,8 +119,8 @@ window.setTasks = (next) => {
   render();
 };
 window.mountQuickBar = (extra = {}) => {
-  app.view = { snapshot: { tasks } };
-  quickRoot.render(createElement(ConciergeQuickBar, { app, ...extra }));
+  app.view = { snapshot: tasks ? { tasks } : undefined };
+  quickRoot.render(createElement(ConciergeQuickBar, { app, chat: transcript, ...extra }));
 };
 window.unmountQuickBar = () => {
   quickRoot.render(null);

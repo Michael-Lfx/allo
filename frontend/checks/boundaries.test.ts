@@ -7,8 +7,8 @@ test("B1-FE-01: only desktop-bridge may import Tauri", () => {
   expect(() => checkSource("desktop-bridge", "index.ts", code)).not.toThrow();
 });
 
-test("B1: scan every workspace source, including files outside the entry graph", () => {
-  checkWorkspace(process.cwd());
+test("B1: scan every workspace source, including files outside the entry graph", async () => {
+  await checkWorkspace(process.cwd());
 });
 
 const rejected: [Layer, string][] = [
@@ -53,4 +53,13 @@ test("B1: allow local lazy imports, workspace public APIs and inert text", () =>
     const sessionWords = "credentials / access_token";
     const text = 'import("@tauri-apps/api")';
   `);
+});
+
+test("F05 unimplemented offline mutations must not resolve",()=>{
+  for (const source of [
+    "export async function rename() {}",
+    "const device={remove:async()=>undefined}",
+    "const install=()=>Promise.resolve()",
+    "const save=async()=>({ok:true})"
+  ]) expect(()=>checkSource("assistant-web","apps/lib/apps-offline.ts",source)).toThrow();
 });

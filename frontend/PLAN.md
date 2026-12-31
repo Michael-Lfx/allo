@@ -1,5 +1,7 @@
 # #877 · Rome 前端执行计划 v4
 
+> **#881 前端复刻**　按[目录迁移计划](../docs/ROME-REBUILD.md)和[逐文件清单](../docs/ROME-REBUILD.tsv)执行。包依赖一次性迁移，源码按目录批量复制，逐文件修改，按功能验收。仅复刻展示与本地交互，PA 业务缺口只登记。 下文旧批次、业务接线和进度供追溯，不作为本轮写入授权或验收结果。
+
 > [全量迁入与验收](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-VISUAL.md) · [文件清单](https://github.com/Michael-Lfx/allo/blob/docs/pa-frontend-migration/docs/FRONTEND-SOURCE-FILES.tsv) · [#877](https://github.com/Michael-Lfx/allo/issues/877)。第 0 批全量迁入 Rome `7a2e7456b` 前端文件，直接沿用 React UI/UX，再替换业务数据和后端调用，补齐 PA 独有状态。T 编号用于接线和业务验收。按模块批量迁移，在 [#881](https://github.com/Michael-Lfx/allo/issues/881) 记录代码验证与独立复验。
 
 **第 2 批工程候选**　`ui/rome-02-shell` 从 `f2b6a0437` 接入 V01、V02、V09。基线目录 2,108 项不变，[W09](provenance/README.md) 共登记 136 项。原版 AuthScreen、FieldGroup、语言选择器承载 PA 邮箱与掩码验证码。正式入口在 00A 会签前禁用输入与提交，保留运行信息和偏好控件。隔离预览经 SessionController 进入原版浏览器外壳，沿用导航轨、拖拽、悬停、移动抽屉、头像菜单和通用设置。侧栏只列 PA 路由和已授权任务，Ctrl+K 搜索页面与任务标题。设备、云账号切换、应用商店、升级和语音未启用。Tauri 使用原生标题栏。

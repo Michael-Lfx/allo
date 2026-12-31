@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, Menu as HamburgerMenuIcon, PanelLeftClose, PanelLeftOpen, ChevronsLeft, ChevronsRight, IconButton, ScrollArea, Separator } from "@flowy/design-system";
+import { ChevronLeft, HamburgerMenuIcon, PanelLeftClose, PanelLeftOpen, ChevronsLeft, ChevronsRight, IconButton, ScrollArea, Separator } from "@flowy/design-system";
 import { MobileBackdrop } from "../components/ui/mobile-backdrop";
 import { RomeLogo } from "../components/logo";
 import { SlotOutlet, SlotProvider } from "../components/slot";
@@ -14,7 +14,7 @@ import { SLIDE_MS, useSwipeSidebar } from "./use-swipe-sidebar";
 import { RailLabelsContext } from "./sidebar-shared";
 import { AppGrid } from "./AppGrid";
 import { ProfileMenu } from "./ProfileMenu";
-import { RecentChats } from "./RecentChats";
+import { RecentChats, TopicActionDialog } from "./RecentChats";
 import type { SessionController } from "../assistant-api/session";
 import { isApplePlatform } from "../lib/platform";
 import { readStored, writeStored } from "../lib/stored-preference";
@@ -53,7 +53,20 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // On a phone the chat list is a full-screen layer over the Chat page, not a
   // drawer column: the master of a master-detail pair whose detail is the
-  // chat. It is UI state, not a route, so `/chat` still means a new chat.
+  // chat. Opening a draft does not navigate or reset the composer.
+  const [newTopic, setNewTopic] = useState(false);
+  useEffect(() => {
+    if (app.phase !== "p1") return;
+    function create(event: KeyboardEvent) {
+      if (event.ctrlKey === event.metaKey || !event.shiftKey || event.altKey ||
+          event.key.toLowerCase() !== "o" || event.isComposing || event.repeat ||
+          event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      setNewTopic(true);
+    }
+    window.addEventListener("keydown", create);
+    return () => window.removeEventListener("keydown", create);
+  }, [app.phase]);
   const [chatListOpen, setChatListOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
   const [railNames, setRailNames] = useState(readRailNames);
@@ -140,14 +153,9 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     if (drag && !drag.moved) setRailNamesPersisted(!railNames);
   };
 
+  // A search result can select a task without changing the current path.
   useEffect(() => {
     setSidebarOpen(false);
-  }, [location.pathname]);
-
-  // Any navigation closes the phone chat list: picking a chat, New chat, or
-  // New chat in a folder all land somewhere, even New chat on `/chat` itself,
-  // which changes the location's key.
-  useEffect(() => {
     setChatListOpen(false);
   }, [location.key]);
   useEffect(() => {
@@ -164,7 +172,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
         event.preventDefault();
         toggleCollapsed();
       }
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]')) {
         setSidebarOpen(false);
         setChatListOpen(false);
       }
@@ -299,7 +307,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     </div>
   );
   const chatList = (
-    <RecentChats app={app}
+    <RecentChats app={app} onCreate={() => setNewTopic(true)}
       belowTitlebar={titlebar}
       headerControls={
         titlebar ? null : (
@@ -316,7 +324,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     />
   );
   const peekList = (
-    <RecentChats app={app}
+    <RecentChats app={app} onCreate={() => setNewTopic(true)}
       belowTitlebar={titlebar}
       headerControls={
         <IconButton
@@ -337,10 +345,10 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
     </div>
   );
   return (
-    <SlotProvider><div className="flex min-h-[var(--rome-viewport-height)] flex-col bg-background">
+    <SlotProvider><div className="flex h-[var(--rome-viewport-height)] flex-col bg-background">
       <div
         ref={frameRef}
-        className={`relative flex flex-1 ${clipped ? "max-md:overflow-x-clip" : ""}`}
+        className={`relative flex min-h-0 flex-1 ${clipped ? "max-md:overflow-x-clip" : ""}`}
       >
         {!hideSidebar ? (
           <MobileBackdrop
@@ -353,6 +361,7 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
         {!hideSidebar ? (
           <aside
             ref={sidebarRef}
+            inert={!isDesktop && !sidebarOpen}
             className={`fixed inset-y-0 left-0 z-40 flex shrink-0 bg-background after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-border pb-safe pt-safe transition-[translate] duration-200 ease-out motion-reduce:transition-none md:sticky md:top-0 md:h-[var(--rome-viewport-height)] md:translate-x-0 md:pb-0 md:pt-0 ${
               sidebarOpen ? "translate-x-0" : "-translate-x-full"
             }`}
@@ -437,13 +446,14 @@ export function RomeShellLayout({app,children}:{app:SessionController;children:R
             </header>
           ) : null}
           {routed}
+          {newTopic && <TopicActionDialog action="newTopic" close={() => setNewTopic(false)} />}
           {phoneChatList ? (
             // Inside the page, so the drawer pushes it along like the page.
             <div
               data-phone-chat-list
               className="fixed inset-0 z-20 flex flex-col bg-background pb-safe pt-safe md:hidden"
             >
-              <RecentChats app={app} dismiss={()=>setChatListOpen(false)}
+              <RecentChats app={app} onCreate={() => setNewTopic(true)} dismiss={()=>setChatListOpen(false)}
                 headerLeading={
                   <IconButton
                     size="sm"

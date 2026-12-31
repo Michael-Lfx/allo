@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import ts from "typescript";
@@ -25,6 +26,7 @@ const allowed: Record<Layer, string[]> = {
     "@radix-ui/react-dialog",
     "@radix-ui/react-dropdown-menu",
     "@radix-ui/react-hover-card",
+    "@radix-ui/react-icons",
     "@radix-ui/react-popover",
     "@radix-ui/react-radio-group",
     "@radix-ui/react-scroll-area",
@@ -51,7 +53,7 @@ export const testOnly = /(?:^|\/)(?:__tests__|tests?|__fixtures__|fixtures?|mock
 
 function checkImport(layer: Layer, file: string, spec: string) {
   if (spec==="recharts" && layer==="assistant-web" &&
-      (file==="package.json" || file.replaceAll("\\","/")==="usage-dashboard/ProjectDashboard.tsx")) return;
+      (file==="package.json" || file.replaceAll("\\","/")==="usage-dashboard/Charts.tsx")) return;
   if (spec==="parse5" && layer==="assistant-web" &&
       (file==="package.json" || file.replaceAll("\\","/")==="reader/static.ts")) return;
   if (spec.startsWith("@tauri-apps/") && layer !== "desktop-bridge") {
@@ -105,13 +107,48 @@ function checkCapability(node: ts.Node, file: string) {
 
 export function checkSource(layer: Layer, file: string, source: string) {
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const chartOutlet = file.replaceAll("\\","/")==="usage-dashboard/Charts.tsx";
+  const charts = new Set(["UsageBars","ActivityTrend"]);
+  if (chartOutlet) for (const statement of ast.statements) {
+    if (ts.isExportDeclaration(statement) || ts.isExportAssignment(statement) ||
+        (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword) &&
+        !(ts.isFunctionDeclaration(statement) && statement.name && charts.has(statement.name.text))))
+      throw Error("B1: chart outlet only exports presentation components");
+  }
   function inspect(spec: ts.Node | undefined) {
     if (!spec || !ts.isStringLiteralLike(spec)) {
       throw new Error(`B1-FE-02: ${file} needs a literal module path`);
     }
     checkImport(layer, file, spec.text);
+    if (spec.text==="recharts" && !ts.isImportDeclaration(spec.parent))
+      throw Error("B1: chart primitives cannot be re-exported");
+    if (/(^|\/)usage-dashboard\/Charts(?:\.tsx?)?$/.test(spec.text)) {
+      const clause=ts.isImportDeclaration(spec.parent) ? spec.parent.importClause : undefined;
+      const names=clause?.namedBindings;
+      if (clause?.name || !names || !ts.isNamedImports(names) ||
+          names.elements.some(e=>!charts.has((e.propertyName??e.name).text)))
+        throw Error("B1: import only controlled charts");
+    }
   }
+  const offline=/-offline\.tsx?$/.test(file);
   function visit(node: ts.Node) {
+    if (offline && (ts.isFunctionDeclaration(node)||ts.isFunctionExpression(node)||
+        ts.isMethodDeclaration(node)||ts.isArrowFunction(node)) && node.body) {
+      const owner=node.name??(ts.isPropertyAssignment(node.parent)||ts.isVariableDeclaration(node.parent)
+        ? node.parent.name:undefined);
+      const name=owner?.getText(ast)??"";
+      const asyncFn=node.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword);
+      const body=ts.isBlock(node.body)?node.body.statements:undefined;
+      let value:ts.Node|undefined=body ? body.length===1 && ts.isReturnStatement(body[0])?
+        body[0].expression:undefined : node.body;
+      while(value && ts.isParenthesizedExpression(value))value=value.expression;
+      const empty=body?.length===0 || (value && ts.isIdentifier(value) && value.text==="undefined") ||
+        (body?.length===1 && ts.isReturnStatement(body[0]) && !value);
+      const resolved=value && ts.isCallExpression(value) && value.expression.getText(ast)==="Promise.resolve";
+      const ok=value && ts.isObjectLiteralExpression(value) && value.properties.some(p=>
+        ts.isPropertyAssignment(p)&&p.name.getText(ast)==="ok"&&p.initializer.kind===ts.SyntaxKind.TrueKeyword);
+      if ((asyncFn && (empty || ok)) || resolved) throw Error("F05 offline success "+file+" "+name);
+    }
     if (ts.isIdentifier(node) && node.text==="Worker" && !ts.isTypeReferenceNode(node.parent)
         && !ts.isTypeOfExpression(node.parent)) {
       const ctor = node.parent;
@@ -147,18 +184,25 @@ export function checkSource(layer: Layer, file: string, source: string) {
   visit(ast);
 }
 
-export function checkWorkspace(root: string) {
+export async function checkWorkspace(root: string) {
   for (const layer of packages) {
     const dir = resolve(root, "frontend", layer, "src");
     const manifest = JSON.parse(readFileSync(join(dir, "../package.json"), "utf8"));
     for (const key of ["dependencies", "peerDependencies", "optionalDependencies", "devDependencies"]) {
       for (const dep of Object.keys(manifest[key] ?? {})) checkImport(layer, "package.json", dep);
     }
+    const files:string[]=[];
     for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
       const file = join(entry.parentPath, entry.name);
       if (entry.isSymbolicLink()) throw new Error(`B1-FE-02: linked source: ${file}`);
       if (!entry.isFile() || !/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
-      checkSource(layer, relative(dir, file), readFileSync(file, "utf8"));
+      files.push(file);
+    }
+    // Bound simultaneous opens, then validate in directory order for stable diagnostics.
+    for (let i=0;i<files.length;i+=16) {
+      const batch=files.slice(i,i+16);
+      const sources=await Promise.all(batch.map(file=>readFile(file,"utf8")));
+      batch.forEach((file,index)=>checkSource(layer,relative(dir,file),sources[index]));
     }
   }
 }

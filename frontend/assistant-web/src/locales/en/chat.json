@@ -1,0 +1,1173 @@
+{
+  "senderOnBehalf": "Sent by {{name}}",
+  "senderAutomated": "Automated",
+  "senderAutomation": "Automation",
+  "markdown": {
+    "code": "Code",
+    "mermaid": "Mermaid diagram",
+    "imageNotAvailable": "Image not available",
+    "copyUrl": "Copy URL"
+  },
+  "elementPick": {
+    "area": "Area {{size}}",
+    "fields": {
+      "app": "App",
+      "window": "Window",
+      "page": "Page",
+      "url": "Address",
+      "element": "Element",
+      "label": "Name",
+      "value": "Value",
+      "text": "Text",
+      "selected_text": "Selected text",
+      "area": "Area"
+    }
+  },
+  "title": "Flowy",
+  "concierge": {
+    "typing": "Typing",
+    "newMessages": "New messages",
+    "newMessagesPill_one": "{{label}} new message",
+    "newMessagesPill_other": "{{label}} new messages",
+    "newMessagesMissing": "Can't find where the new messages start",
+    "taskChat": "Task chat",
+    "taskStatus": {
+      "running": "Working",
+      "waiting": "Needs you",
+      "failed": "Stopped with an error",
+      "idle": "Done",
+      "later": "Later"
+    },
+    "openForwardedChat": "Open task chat {{title}}",
+    "connect": {
+      "action": "Connect",
+      "connecting": "Connecting…",
+      "connected": "Connected",
+      "retry": "Try again",
+      "settings": "Settings",
+      "notConnected": "Not connected yet",
+      "unavailable": "Cannot be connected here",
+      "blocked": "Pop-up blocked",
+      "checkFailed": "Could not check the connection"
+    },
+    "ask": {
+      "expired": "Expired: no answer within a day",
+      "unavailable": "This question or approval can no longer be shown",
+      "answered": "Answered",
+      "answeredWith": "Answered: {{answer}}",
+      "connected": "Connected",
+      "dismissed": "Dismissed",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "waitingBelow": "Waiting: answer the card below",
+      "closed": "Closed: the task ended",
+      "turnedDown": "Turned down: no answer within a day",
+      "turnedDownStopped": "Turned down: task stopped",
+      "openToAnswer": "Open the task chat to answer"
+    },
+    "taskCardAlreadyAnswered": "This card was already answered. The task has been refreshed.",
+    "openTaskChat": "Open",
+    "tasks": {
+      "ended": {
+        "failed": "Failed",
+        "stopped": "Stopped",
+        "no_response": "No response"
+      },
+      "stop": "Stop",
+      "sourceMissing": "Can't find the original message",
+      "findingMessage": "Finding message…"
+    },
+    "messageDetails": "Message details",
+    "draftFolders": "Topic working folders",
+    "addWorkingFolder": "Add working folder",
+    "addFiles": "Add files",
+    "placeholder": "Message",
+    "placeholderIn": "Message in {{name}}",
+    "activity": {
+      "idle": "Idle",
+      "needsYou": "Waiting for your answer",
+      "working": "Working on it",
+      "tasks": "{{title}}",
+      "tasksMore": "{{title}} +{{count}}",
+      "tool": {
+        "startingTask": "Starting a task",
+        "messagingTask": "Writing to a task chat",
+        "readingChat": "Reading a chat",
+        "stoppingTask": "Stopping a task",
+        "updatingTasks": "Updating tasks",
+        "startingTopic": "Starting a topic chat",
+        "checkingFollows": "Checking what you follow",
+        "searchingWeb": "Searching the web",
+        "readingPage": "Reading a page",
+        "tidyingUp": "Tidying up context"
+      }
+    },
+    "reaction": "Reaction",
+    "status": {
+      "working": "Working on it",
+      "failed": "Did not finish"
+    },
+    "taskList": {
+      "title": "Tasks",
+      "close": "Close tasks",
+      "open": "Open tasks",
+      "groups": {
+        "needs_you": "Needs you",
+        "active": "Active",
+        "later": "Later",
+        "scheduled": "Scheduled",
+        "ended": "Ended"
+      },
+      "empty": "No tasks yet.",
+      "loading": "Loading tasks",
+      "loadFailed": "Failed to load tasks",
+      "showMore": "Show {{count}} more",
+      "task": {
+        "waitingAnswer": "Waiting for your answer",
+        "waitingApproval": "Waiting for your approval",
+        "running": "Running",
+        "checksIn": "Checks {{when}}",
+        "ended": {
+          "done": "Done",
+          "failed": "Failed",
+          "stopped": "Stopped",
+          "no_response": "No response"
+        },
+        "active": "Active"
+      },
+      "schedule": {
+        "daily": "Daily at {{time}}",
+        "days": "{{days}} at {{time}}",
+        "once": "{{date}} at {{time}}",
+        "event": "When {{event}} arrives",
+        "manual": "Only when run by hand",
+        "other": "On a schedule"
+      },
+      "check": {
+        "waiting": "Waiting for {{what}}"
+      },
+      "follow": {
+        "unavailable": "Not available",
+        "off": "Off"
+      },
+      "routine": {
+        "paused": "Paused",
+        "lastFailed": "Last run failed",
+        "fromTask": "From {{title}}"
+      },
+      "brief": {
+        "title": "Daily briefs"
+      },
+      "actions": {
+        "more": "More actions for {{title}}",
+        "stop": "Stop",
+        "markDone": "Mark as done",
+        "markDoneTask": "Mark {{title}} as done",
+        "cancel": "Cancel",
+        "unfollow": "Unfollow",
+        "pause": "Pause",
+        "resume": "Resume",
+        "delete": "Delete"
+      },
+      "failed": {
+        "stop": "Failed to stop the task",
+        "markDone": "Failed to mark the task done",
+        "cancel": "Failed to cancel the reminder",
+        "unfollow": "Failed to unfollow",
+        "pause": "Failed to pause the routine",
+        "resume": "Failed to resume the routine",
+        "delete": "Failed to delete the routine",
+        "pauseBrief": "Failed to pause the daily briefs",
+        "resumeBrief": "Failed to resume the daily briefs"
+      },
+      "endedAt": "Ended {{when}}",
+      "needsYouDot": "A task needs you",
+      "pending": {
+        "stopping": "Stopping…",
+        "finishing": "Marking done…",
+        "cancelling": "Cancelling…",
+        "unfollowing": "Unfollowing…",
+        "pausing": "Pausing…",
+        "resuming": "Resuming…",
+        "deleting": "Deleting…"
+      },
+      "deleteRoutine": {
+        "title": "Delete “{{name}}”?",
+        "description": "It stops running and is removed. This cannot be undone."
+      },
+      "unfollowConfirm": {
+        "title": "Unfollow {{target}}?",
+        "description": "Its alerts stop coming here. To follow it again, ask the Concierge."
+      },
+      "stopScheduled": {
+        "title": "Stop “{{name}}”?",
+        "description": "The task stops now and its schedule ends, so it does not run again. This cannot be undone."
+      },
+      "cancelReminder": {
+        "title": "Cancel the reminder “{{name}}”?",
+        "description": "It is removed and never comes. This cannot be undone.",
+        "confirm": "Cancel reminder",
+        "keep": "Keep"
+      }
+    },
+    "menu": {
+      "tasks": "Tasks",
+      "outputs": "Outputs",
+      "needsYouDot": "A task needs you"
+    },
+    "chooseApp": "Choose app",
+    "searchApps": "Search apps…",
+    "noApps": "No apps with a page",
+    "noAppMatches": "No apps match “{{query}}”",
+    "removeApp": "Remove {{name}}",
+    "draftApp": "App",
+    "quickBar": {
+      "label": "Chat shortcuts",
+      "foldersNow": "Working folders: {{folders}}",
+      "editMemory": "Edit",
+      "openMemory": "Open in Memory",
+      "writeMemory": "Write the first note",
+      "memoryEmpty": "Nothing saved for this chat yet. Flowy reads this before it works in this chat or on its tasks.",
+      "memoryPlaceholder": "For example: Check with me before changing code.",
+      "memorySaveFailed": "Failed to save the memory",
+      "save": "Save",
+      "cancel": "Cancel",
+      "memoryLoadFailed": "Failed to load the memory",
+      "modelNow": "Model: {{model}}",
+      "modelNotDefault": "Model: {{model}}, not your default",
+      "openTasks": "All tasks",
+      "openOutputs": "All outputs",
+      "noTasks": "Nothing waiting for you, running or due later.",
+      "otherOutputs": "Only working files so far. See them in All outputs.",
+      "saving": "Saving…",
+      "saved": "Saved"
+    }
+  },
+  "reply": {
+    "action": "Reply",
+    "dismiss": "Cancel reply",
+    "jump": "Go to the original message",
+    "closeChain": "Close reply chain",
+    "loadingChain": "Loading reply chain",
+    "loadFailed": "Could not load the reply chain",
+    "retry": "Retry",
+    "chipPrefix": "Reply:",
+    "pinUnavailable": "Pin unavailable",
+    "unavailable": "Sending a quoted reply is unavailable",
+    "cancel": "Cancel reply",
+    "ask": "Ask Flowy"
+  },
+  "pin": {
+    "action": "Pin to top",
+    "remove": "Unpin",
+    "label": "Pinned messages",
+    "position": "{{index}}/{{count}}",
+    "next": "Next pinned message",
+    "jump": "Go to message"
+  },
+  "comment": {
+    "askRome": "Ask Flowy",
+    "placeholder": "Ask Flowy about this…",
+    "note": "Comment",
+    "add": "Add",
+    "save": "Save",
+    "edit": "Edit comment",
+    "remove": "Remove comment",
+    "preview": "Comment: {{note}}",
+    "noNote": "No comment, just the quote",
+    "tooManyQuotes": "Select at most {{max}} messages for one comment.",
+    "tooManyComments": "A message takes at most {{max}} comments. Send these first.",
+    "close": "Close",
+    "cancel": "Cancel",
+    "openApp": "Open {{name}}",
+    "openFile": "Open {{name}}"
+  },
+  "senderParticipant": "Someone",
+  "senderGuardian": "Guardian",
+  "senderOutside": "On {{platform}}, not on your team",
+  "inputState": {
+    "queued": "Waiting to be included",
+    "submitted": "Sending to agent",
+    "accepted": "Received by agent · awaiting inclusion",
+    "unknown": "Delivery unconfirmed · not sent again",
+    "cancelled": "Cancelled",
+    "failed": "Not delivered"
+  },
+  "documentTitle": "{{guardian}} & {{agent}} | Flowy",
+  "sidebar": {
+    "newChat": "New chat",
+    "loading": "Loading…",
+    "noSessions": "No sessions yet",
+    "openSidebar": "Open sidebar"
+  },
+  "navbar": {
+    "sessionModel": "Session model: {{model}}",
+    "sessionModelWithEffort": "Session model: {{model}}, reasoning effort: {{effort}}",
+    "more": "More actions",
+    "archive": "Archive",
+    "unarchive": "Unarchive chat",
+    "delete": "Delete",
+    "deleteConfirm": "Delete this chat permanently? This can't be undone."
+  },
+  "archived": {
+    "readOnly": "This chat is archived and read-only.",
+    "unarchive": "Unarchive"
+  },
+  "share": {
+    "title": "Share chat",
+    "loading": "Loading…",
+    "createError": "Couldn't create the link.",
+    "selectedCount_one": "{{count}} message selected",
+    "selectedCount_other": "{{count}} messages selected",
+    "createTitle": "Create a share link",
+    "appDesc": "Interactive for visitors. The app must be public.",
+    "projectsTitle": "Project workspace",
+    "projectsDesc": "All files and settings in the linked project.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "open": "Open in new tab",
+    "existingHeading": "Active links",
+    "revoke": "Revoke",
+    "cancel": "Cancel",
+    "create": "Create link",
+    "creating": "Creating…",
+    "tagline": "Your personal assistant",
+    "unavailableTitle": "This link doesn't open",
+    "unavailableBody": "It may have been revoked, or its address is incomplete.",
+    "revokeTitle": "Revoke this link?",
+    "revokeBody": "The link stops opening for everyone who has it. A new link for this chat gets a new address.",
+    "download": "Download",
+    "fileDownloadOnly": "This file can't be shown here. Download it to open it.",
+    "kindChat": "Chat",
+    "kindFile": "File",
+    "filesLabel": "Files in these messages",
+    "filesNote": "Anyone with the link can open a copy of each file as it is now.",
+    "filesError": "Couldn't check the files in these messages. A link made now carries none.",
+    "filesRetry": "Try again",
+    "filesChanged": "A file changed since it was listed, so no link was made. Check the list and create the link again.",
+    "notShared": "Not shared",
+    "fileReason": {
+      "memory": "In Flowy's memory, which is never shared",
+      "unknown_source": "Flowy can't tell which file this is a copy of",
+      "missing": "The file is gone",
+      "too_large": "Larger than 100 MB",
+      "on_connection": "Files in this chat can't be shared",
+      "outside_projects": "Leads outside the projects folder",
+      "sensitive": "May hold passwords or keys",
+      "folder": "A folder can't go with the link",
+      "not_on_rome": "Not in Flowy's project files, such as a file on your computer"
+    },
+    "filesUnable_one": "{{count}} can't be shared",
+    "filesUnable_other": "{{count}} can't be shared",
+    "filesGoing_one": "The link carries {{count}} file",
+    "filesGoing_other": "The link carries {{count}} files",
+    "filesNone": "The link carries no file",
+    "fileNth": "No. {{n}}",
+    "created": "Link created",
+    "linkAddress": "Link address",
+    "sharedOn": "Shared {{date}}",
+    "projectsDanger": "Exposes every file in this project to anyone with the link.",
+    "copiedOn": "As of {{date}}"
+  },
+  "timeline": {
+    "label": "Question timeline"
+  },
+  "jumpToWaitingCard": "Needs you: jump to waiting card",
+  "waitingCard": "Needs you",
+  "jumpToLatest": "Jump to the latest message",
+  "roles": {
+    "agent": "Flowy"
+  },
+  "message": {
+    "copy": "Copy message",
+    "copied": "Copied",
+    "share": "Share",
+    "feedback": {
+      "thumbsUp": "Mark this turn helpful",
+      "thumbsDown": "Mark this turn unhelpful",
+      "commentPlaceholder": "Optional: what went wrong, or what was great?",
+      "submit": "Send feedback",
+      "submitting": "Submitting…",
+      "submitFailed": "Couldn't submit feedback",
+      "recorded": "Feedback recorded"
+    },
+    "branch": {
+      "open": "Fork a chat from this turn",
+      "title": "Fork into a new chat",
+      "description": "Ask a follow-up without changing this chat.",
+      "suggestionsLabel": "Suggested prompts",
+      "suggestions": {
+        "mermaid": "Visualize this in a Mermaid chart",
+        "simplify": "Explain this more simply",
+        "example": "Give me a concrete example"
+      },
+      "promptPlaceholder": "Ask a question about this response…",
+      "submit": "Fork chat",
+      "submitting": "Forking…",
+      "submitFailed": "Couldn't fork the chat",
+      "notBranchable": "This answer can't be forked. Send a follow-up and fork from the new answer."
+    }
+  },
+  "blocks": {
+    "thinking": "Thinking...",
+    "usingTool": "Using {{tool}}",
+    "resultFromTool": "Result from {{tool}}",
+    "resultFromAction": "Result: {{action}}",
+    "agentSession": "{{agent}} session",
+    "sessionFallback": "Session",
+    "session": "Session",
+    "romeSession": "Flowy session",
+    "systemPrompt": "System prompt",
+    "userPrompt": "User prompt",
+    "emptyPrompt": "(empty)",
+    "emptyList": "(empty list)",
+    "emptyObject": "(empty object)",
+    "agentRunFailed": "Agent run failed",
+    "showMore": "Show more",
+    "showLess": "Show less",
+    "input": "Input",
+    "output": "Output",
+    "resultUnknown": "Result unknown",
+    "resultUnknownHint": "No result was received. The tool may have made changes before the turn ended.",
+    "itemCount_one": "{{count}} item",
+    "itemCount_other": "{{count}} items",
+    "keyCount_one": "{{count}} key",
+    "keyCount_other": "{{count}} keys"
+  },
+  "errors": {
+    "providerAuthRevoked": {
+      "title": "Reconnect {{provider}}",
+      "description": "Your {{provider}} login has expired or was revoked. Send your message again after reconnecting.",
+      "action": "Reconnect"
+    },
+    "providerNotLoggedIn": {
+      "title": "{{provider}} is not signed in",
+      "description": "Send your message again after signing in.",
+      "action": "Go to sign in"
+    },
+    "providerQuotaExhausted": {
+      "title": "{{provider}} usage limit reached",
+      "description": "Review its usage or choose another available model."
+    },
+    "allProvidersQuotaExhausted": {
+      "title": "All connected AI providers have reached their usage limits",
+      "description": "Sign in with another account, or wait for a usage limit to reset."
+    },
+    "modelUnavailable": {
+      "title": "This model is unavailable",
+      "description": "Review model access in AI Tools or choose another model."
+    },
+    "noProvider": {
+      "title": "No AI provider is available",
+      "description": "Connect an AI tool or review its current status."
+    },
+    "creditsUsedUp": {
+      "title": "Flowy credits used up",
+      "description": "Connect ChatGPT or Claude, or choose a model from one already connected.",
+      "action": "Connect an AI"
+    },
+    "openAiTools": "Open AI Tools"
+  },
+  "usage": {
+    "title": "Usage",
+    "includeSubagents": "Include subagents",
+    "includedSubagents": "{{count}} subagent runs included",
+    "totalTokens": "Total tokens",
+    "modelCount": "{{count}} models",
+    "modelUsage": "By model",
+    "model": "Model",
+    "mainModel": "Main model",
+    "subagentModel": "Subagent model",
+    "runCount": "{{count}} runs",
+    "tokens": "Tokens",
+    "cost": "Cost",
+    "contextUsage": "Context window usage",
+    "cacheRead": "cache_read: {{value}}",
+    "cacheWrite": "cache_write: {{value}}",
+    "input": "input: {{value}}",
+    "output": "output: {{value}}",
+    "context": "context: {{used}}",
+    "contextWithWindow": "context: {{used}} / {{window}}",
+    "apiCost": "API cost: {{cost}}",
+    "apiCostLabel": "API cost",
+    "costUnknown": "unknown",
+    "labels": {
+      "cacheRead": "Cache read",
+      "cacheWrite": "Cache write",
+      "input": "Input",
+      "output": "Output",
+      "reasoning": "Reasoning",
+      "context": "Context",
+      "mainContext": "Main context"
+    },
+    "reasoningHint": "Included in output. Some providers report an estimate, and a total counts only the runs that report it."
+  },
+  "approvals": {
+    "headerPending": "Guardian approval needed",
+    "headerResolved": "Guardian approval",
+    "fallbackActionName": "action",
+    "status": {
+      "pending": "Pending approval",
+      "approved": "Approved",
+      "executing": "Executing…",
+      "executed": "Approved & done",
+      "rejected": "Rejected",
+      "failed": "Execution failed"
+    },
+    "secretAccess": {
+      "allow": "Allow {{minutes}} min",
+      "separator": ", ",
+      "duration": "{{minutes}} min",
+      "allowed": "Allowed {{name}} · {{minutes}} min",
+      "rejected": "Rejected {{name}}"
+    },
+    "actions": {
+      "approve": "Approve",
+      "approving": "Approving…",
+      "reject": "Reject",
+      "rejecting": "Rejecting…"
+    },
+    "footer": {
+      "approvedRunning": "Approved — running action…",
+      "executedSuccess": "✓ Action approved and executed successfully.",
+      "rejectedNotice": "Action rejected by guardian."
+    },
+    "preview": {
+      "sensitiveTo": "To",
+      "sensitiveOn": "on"
+    },
+    "errors": {
+      "approveFallback": "Failed to approve",
+      "rejectFallback": "Failed to reject",
+      "approveStatus": "Failed to approve ({{status}})",
+      "rejectStatus": "Failed to reject ({{status}})"
+    }
+  },
+  "composer": {
+    "taskRunsAtHint": "Set by the task's depth. Ask the Concierge to change it.",
+    "taskRunsAtDepthHint": "{{depth}} depth. Ask the Concierge to change it.",
+    "taskDepth": {
+      "quick": "Quick",
+      "standard": "Standard",
+      "deep": "Deep"
+    },
+    "placeholderDefault": "How can I help you today?",
+    "lockedByCard": "Answer the card above to continue.",
+    "placeholderInThread": "Message in thread",
+    "placeholderWithUploads": "Add a message or send the uploaded files...",
+    "hints": {
+      "skill": "Type / to use a skill",
+      "agent": "Type @ to pick an agent",
+      "project": "Pick a project below for the agent to work in",
+      "attach": "Paste or drop files to attach them",
+      "newline": "Shift+Enter for a new line",
+      "search": "{{shortcut}} to search your chats",
+      "sendWhileWorking": "Send anytime, even while the agent is working"
+    },
+    "uploadFiles": "Upload files",
+    "dropFiles": "Drop files to upload",
+    "removeFile": "Remove {{name}}",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "resetZoom": "Reset",
+    "zoomLevel": "Zoom",
+    "previewImage": "Preview",
+    "playVideo": "Play",
+    "closeImagePreview": "Close",
+    "downloadImage": "Download",
+    "previousImage": "Previous picture",
+    "nextImage": "Next picture",
+    "imageCounter": "{{current}} / {{total}}",
+    "filePill": "#File {{index}}",
+    "uploadProgressFor": "Upload progress for {{name}}",
+    "viewOriginal": "View original ({{size}} MB)",
+    "uploadsTooLarge": "These files add up to more than {{limit}} MB, the most one message carries. Remove some to send.",
+    "cancelUpload": "Cancel",
+    "send": "Send",
+    "sendTitle": "Send",
+    "sendWhileRunningTitle": "Send while agent is working",
+    "stopGenerating": "Stop generating"
+  },
+  "agentCard": {
+    "usual": "Usual {{range}}",
+    "normal": "Normal",
+    "high": "High",
+    "low": "Low"
+  },
+  "questionCard": {
+    "sent": "Sent",
+    "optional": "optional",
+    "addOwn": "Add your own…",
+    "typeOwn": "Or type your own…",
+    "typeAnswer": "Type your answer…",
+    "dismissed": "Dismissed",
+    "answered": "Answered",
+    "dismiss": "Dismiss",
+    "send": "Send"
+  },
+  "deviceConnectCard": {
+    "connected": "Connected",
+    "notConnected": "Not connected",
+    "connect": "Connect",
+    "notNow": "Not now",
+    "note": "So your Flowy can read the data you allow."
+  },
+  "locationCard": {
+    "title": "Share your location?",
+    "share": "Share",
+    "shared": "Location shared · ±{{accuracy}}",
+    "notShared": "Not shared",
+    "locating": "Finding your location…",
+    "denied": "Location access is off for this site. Turn it on in the browser, or press Not now.",
+    "unavailable": "Couldn't find your location. Try again, or press Not now.",
+    "unsupported": "This browser can't share a location. Press Not now and name the place in a message."
+  },
+  "appComponent": {
+    "dismiss": "Dismiss",
+    "widgetUnavailable": "Could not read this card's data. {{text}}",
+    "widgetOpenLink": "Open the page to continue",
+    "widgetUndrawable": "Could not show this card. {{text}}"
+  },
+  "aiToolsCard": {
+    "title": "Connect Claude or ChatGPT",
+    "hint": "I think with your existing subscription. Sign in to one so I can start working.",
+    "waiting": "Waiting for a sign-in",
+    "connected": "Connected",
+    "skipped": "Skipped for now",
+    "skip": "Skip for now",
+    "sendFailed": "That didn't go through.",
+    "retry": "Try again",
+    "connectedSummary": "Connected an AI",
+    "skippedSummary": "Skipped connecting an AI",
+    "connectedTitle": "AI connected",
+    "checking": "Checking your AI connections…",
+    "credits": {
+      "title": "Start with free Flowy credits",
+      "hint": "Your account has {{amount}} in Flowy credits, so I can start now. Sign in to Claude or ChatGPT any time to use your own subscription instead.",
+      "continue": "Continue with credits",
+      "summary": "Continued with Flowy credits",
+      "usingTitle": "Using Flowy credits",
+      "using": "Flowy credits in use",
+      "ready": "Flowy credits ready"
+    }
+  },
+  "modelSwitch": {
+    "quota": "{{from}} quota ran out, switched to {{to}}",
+    "login": "{{from}} sign-in failed, switched to {{to}}",
+    "temporary": "{{from}} is temporarily unavailable, switched to {{to}}",
+    "model_limit": "Switched to {{toModel}}; {{fromModel}} is unavailable for now",
+    "notice": "Switched to {{model}}"
+  },
+  "modelSelector": {
+    "label": "Model",
+    "saveFailed": "Failed to save model selection.",
+    "searchPlaceholder": "Search models…",
+    "clearSearch": "Clear search",
+    "showAll": "Show all {{count}} models",
+    "noMatches": "No matching models.",
+    "options": {
+      "auto": "Auto",
+      "autoFollowsDefault": "Auto (default provider)",
+      "autoRuns": "Auto ({{model}})"
+    }
+  },
+  "reasoningEffort": {
+    "label": "Reasoning effort",
+    "saveFailed": "Failed to save reasoning effort.",
+    "options": {
+      "fast": "Fast",
+      "balanced": "Balanced",
+      "think": "Think",
+      "ultrathink": "Ultrathink"
+    }
+  },
+  "agentMention": {
+    "menuTitle": "Pick an agent to chat with",
+    "placeholder": "Filter agents…",
+    "loading": "Loading agents…",
+    "loadFailed": "Failed to load agents.",
+    "empty": "No agents available.",
+    "noMatch": "No matching agents.",
+    "pickApp": "Pick an app on the left.",
+    "agentCount_one": "{{count}} agent",
+    "agentCount_other": "{{count}} agents",
+    "remove": "Remove agent",
+    "pinnedTitle": "You're talking to {{agent}}",
+    "draftTitle": "Your next message goes to {{agent}}"
+  },
+  "slashSkill": {
+    "menuTitle": "Pick a skill to run",
+    "loading": "Loading skills…",
+    "loadFailed": "Failed to load skills.",
+    "empty": "No skills available.",
+    "noMatch": "No matching skills.",
+    "chipTitle": "Will invoke the skill {{name}} for this turn.",
+    "remove": "Remove skill",
+    "pickApp": "Pick an app on the left.",
+    "skillCount_one": "{{count}} skill",
+    "skillCount_other": "{{count}} skills"
+  },
+  "project": {
+    "buttonLabel": "Project",
+    "changeProject": "Change project",
+    "menuTitle": "Project",
+    "defaultPath": "Default path: {{path}}",
+    "loading": "Loading projects...",
+    "selected": "Selected",
+    "createTitle": "Create project",
+    "createPlaceholder": "New project name",
+    "createButton": "Create",
+    "connectOnCreate": "Sync with a GitHub repo after creating",
+    "createAction": "Create project",
+    "searchPlaceholder": "Search projects…",
+    "listLabel": "Projects",
+    "clearSearch": "Clear search",
+    "noProjectsFound": "No projects found in {{path}}.",
+    "noMatches": "No matching projects.",
+    "noProjects": "No projects yet.",
+    "noMatchesQuery": "No projects match “{{query}}”.",
+    "noProjectSelected": "no project selected",
+    "errors": {
+      "nameRequired": "Project name is required.",
+      "loadFailed": "Failed to load projects.",
+      "updateFailed": "Failed to update project.",
+      "createFailed": "Failed to create project."
+    },
+    "devices": {
+      "listLabel": "Folders",
+      "searchPlaceholder": "Search this folder…",
+      "loading": "Loading folder…",
+      "empty": "No folders here.",
+      "noMatchesQuery": "No folders match “{{query}}”.",
+      "truncated": "Showing the first 1,000 items.",
+      "up": "Up one level",
+      "useFolder": "Use this folder",
+      "newFolder": "New folder",
+      "newFolderPlaceholder": "Folder name",
+      "createFolder": "Create",
+      "newFolderErrors": {
+        "already_exists": "Something with this name is already here.",
+        "invalid_name": "A folder name can't contain / or \\.",
+        "upgrade_required": "Update Flowy on this device to create folders.",
+        "offline": "The device is offline.",
+        "not_found": "This folder no longer exists.",
+        "not_a_directory": "This path is not a folder.",
+        "permission_denied": "The device's user can't create folders here.",
+        "unavailable": "Could not create the folder."
+      },
+      "thisDevice": "This device",
+      "reasons": {
+        "offline": "Offline",
+        "upgrade_required": "Needs update"
+      },
+      "errors": {
+        "offline": "The device is offline.",
+        "upgrade_required": "Update Flowy on this device to browse its folders.",
+        "not_found": "This folder no longer exists.",
+        "not_a_directory": "This path is not a folder.",
+        "permission_denied": "The device's user cannot read this folder.",
+        "unavailable": "Could not read this folder."
+      }
+    },
+    "locations": {
+      "rome": "Flowy Cloud",
+      "listLabel": "Locations",
+      "searchPlaceholder": "Search Flowy Cloud and devices…",
+      "noMatchesQuery": "Nothing matches “{{query}}”.",
+      "back": "Back",
+      "loading": "Loading devices…"
+    }
+  },
+  "stream": {
+    "errors": {
+      "createChatFallback": "Failed to create chat.",
+      "createChatStatus": "Failed to create chat ({{status}}).",
+      "emptyStream": "Failed to connect to stream: empty response stream.",
+      "reconnectStatus": "Failed to reconnect stream ({{status}}).",
+      "sendStatus": "Failed to send message ({{status}}).",
+      "sendInvalidResponse": "Failed to send message: invalid response.",
+      "sendFallback": "Failed to send message.",
+      "stopFallback": "Failed to stop generation.",
+      "stopStatus": "Stop failed ({{status}}).",
+      "reconnecting": "Can't reach Flowy, reconnecting…",
+      "unreachable": "Can't reach Flowy, try again soon.",
+      "updating": "Updating now, try again soon.",
+      "updatingReconnecting": "Updating now, reconnecting…",
+      "foldersNotStored": "The working folder change was not saved, so the message was not sent. Check the folders, then send it again."
+    }
+  },
+  "empty": {
+    "greeting": "Hi {{name}},",
+    "greetingFallback": "Welcome,",
+    "headline": "What should we create?",
+    "mainHeadline": "What should we get done?",
+    "topicHeadline": "What's this topic about?",
+    "appMainHeadline": "What should we do with {{name}}?",
+    "pinnedChats": "Pinned chats",
+    "romeNews": "Flowy News",
+    "startWithPrompt": "Start with a prompt"
+  },
+  "starters": {
+    "buildGame": {
+      "label": "Build a game",
+      "prompt": "Build a simple two-player strategy game app that is easy to learn, with each match finishing in just a few minutes."
+    },
+    "designWorkflow": {
+      "label": "Design a workflow",
+      "prompt": "Find early-stage founders building in the AI infrastructure space. Pull from GitHub (repos with recent activity and star velocity), X (founders posting about their builds), and LinkedIn. Monitor for new signals weekly. Create a professional dashboard app I can review at a glance. For any founder that looks promising, draft a warm outreach email from me."
+    },
+    "morningBrief": {
+      "label": "Morning brief",
+      "prompt": "Build a morning brief app with frontend design to read my Gmail from the last 24 hours and my upcoming provider Calendar events. Update the dashboard every day at 8:00 AM with the latest priorities, urgent emails, key meetings, deadlines, and recommended next actions. Identify what needs my attention most and send me a short summary on Telegram after each daily update."
+    }
+  },
+  "automatedInput": {
+    "named": "{{kind}} · {{name}}",
+    "kinds": {
+      "routine": "Routine",
+      "app": "App",
+      "agent": "Agent",
+      "automation": "Automation",
+      "following": "Following",
+      "digest": "Following · digest",
+      "check": "Check"
+    }
+  },
+  "routineCard": {
+    "details": "Details",
+    "turnOn": "Turn it on",
+    "turningOn": "Turning it on…",
+    "turningOnLabel": "Turning on routine",
+    "createFailed": "Couldn't turn it on ({{status}}).",
+    "on": "On",
+    "paused": "Paused",
+    "saving": "Saving",
+    "running": "Running…",
+    "more": "More",
+    "pause": "Pause",
+    "resume": "Resume",
+    "runNow": "Run now",
+    "delete": "Delete",
+    "deleting": "Deleting",
+    "deleteConfirm": "Delete this routine?",
+    "cancel": "Cancel",
+    "then": "Then",
+    "channel": "Channel",
+    "sendMessage": "Send a message",
+    "action": "Action",
+    "account": "Account",
+    "eventAccount": "Watches",
+    "device": "Device"
+  },
+  "voiceConversation": {
+    "start": "Voice conversation",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "end": "End voice conversation",
+    "hangUp": "End",
+    "fold": "Fold the call",
+    "unfold": "Show the call",
+    "took": "Voice conversation {{time}}",
+    "state": {
+      "connecting": "Connecting",
+      "reconnecting": "Reconnecting",
+      "muted": "Muted"
+    },
+    "inProgress": "Voice conversation in progress",
+    "back": "Back",
+    "returnTo": "Back to the voice conversation",
+    "asking": "Allow the microphone to talk with Flowy",
+    "stopped": {
+      "unavailable": "Voice conversation is not available right now",
+      "listening-failed": "Flowy could not listen. The voice conversation ended",
+      "speaking-failed": "Flowy could not speak. The voice conversation ended",
+      "chat-refused": "This chat can't take a voice conversation",
+      "time-limit": "The voice conversation reached its time limit",
+      "bad-request": "The voice conversation ended after an error",
+      "microphone-blocked": "Microphone blocked. Allow it in the browser's site settings",
+      "microphone-missing": "No microphone found",
+      "microphone-failed": "The microphone could not start",
+      "connection-lost": "Connection to Flowy lost. The voice conversation ended",
+      "idle": "No one spoke for a while, so the voice conversation ended"
+    }
+  },
+  "voiceInput": {
+    "start": "Start voice input",
+    "stop": "Stop voice input",
+    "finishing": "Finishing voice input",
+    "whyMicrophone": "Flowy uses the microphone to turn your speech into text",
+    "stopped": {
+      "provider-unavailable": "Transcription service unavailable. Listening stopped",
+      "provider-refused": "Transcription service refused the request. Listening stopped",
+      "bad-request": "Listening stopped after an error",
+      "microphone-blocked": "Microphone blocked. Allow it in the browser's site settings",
+      "microphone-missing": "No microphone found",
+      "connection-lost": "Connection to Flowy lost. Listening stopped",
+      "microphone-failed": "Microphone could not start. Listening stopped",
+      "time-limit": "Listening stopped after 10 minutes",
+      "service-refused": "Flowy Cloud refused voice input ({{code}}). Listening stopped",
+      "service-unavailable": "Flowy Cloud could not be reached. Listening stopped",
+      "service-signed-out": "Flowy Cloud does not accept this Flowy's sign-in. Sign in to Flowy Cloud again. Listening stopped",
+      "left-chat": "Listening stopped when you left this chat",
+      "page-reloaded": "Listening stopped when the page reloaded",
+      "no-speech": "Listening stopped after 30 seconds without speech"
+    },
+    "romeCloud": {
+      "voice_input_rate_limited": "Too many voice inputs in the last minute. Try again shortly",
+      "voice_input_not_configured": "Flowy Cloud has not set up voice input yet. Listening stopped",
+      "provider_unavailable": "Flowy Cloud's transcription service is unavailable. Listening stopped",
+      "insufficient_credits": "Not enough Flowy credits for voice input. Listening stopped"
+    }
+  },
+  "providerFailure": {
+    "quota": "{{provider}} hit its usage limit. You can continue once it resets.",
+    "quotaUntil": "{{provider}} hit its usage limit. Flowy continues after {{date}}, {{time}}.",
+    "quotaUntilToday": "{{provider}} hit its usage limit. Flowy continues after {{time}}.",
+    "quotaUntilTomorrow": "{{provider}} hit its usage limit. Flowy continues tomorrow after {{time}}.",
+    "temporary": "{{provider}} is unavailable for now.",
+    "login": "{{provider}} needs you to log in again",
+    "removed": "{{provider}} is not logged in",
+    "creditsUsedUp": "Flowy credits are used up",
+    "spendCap": "{{provider}} reached its spending limit",
+    "account": "{{provider}} cannot run on this account",
+    "modelUnavailable": "{{model}} is unavailable",
+    "reasonQuota": "{{provider}} quota used up",
+    "reasonTemporary": "{{provider}} is unavailable for now",
+    "status": {
+      "pausedToday": "Paused · continues after {{time}}",
+      "pausedTomorrow": "Paused · continues tomorrow after {{time}}",
+      "pausedOn": "Paused · continues after {{date}}, {{time}}",
+      "needsYou": "Needs you",
+      "modelUnavailable": "Model unavailable",
+      "paused": "Paused",
+      "pausedUntilToday": "Paused until {{time}}",
+      "pausedUntilTomorrow": "Paused until tomorrow {{time}}",
+      "pausedUntilOn": "Paused until {{date}}, {{time}}"
+    },
+    "logIn": "Log in",
+    "switchTo": "Switch to {{target}}",
+    "switchToModel": "Switch to {{provider}} ({{model}})",
+    "useCredits": "Use Flowy credits",
+    "alsoMakeDefault": "Also make default",
+    "details": "Details",
+    "switchFailed": "Could not switch",
+    "switched": "Switched to {{target}}",
+    "switchedContinued": "Switched to {{target}}, continued",
+    "recovered": "Recovered",
+    "recoveredContinued": "Recovered, continued",
+    "confirm": {
+      "title": "Switch to {{provider}}?",
+      "body": "This chat continues on {{provider}}, and the stopped turn picks up again.",
+      "bodyCredits": "Every chat runs on Flowy credits ({{balance}} left), and the stopped turn picks up again.",
+      "thisChatOnlyHelp": "Only this chat switches. Other chats stay where they are.",
+      "moveExisting": "Move existing chats too",
+      "moveExistingHelp": "Other chats switch to {{provider}} on their next reply.",
+      "switch": "Switch",
+      "cancel": "Cancel",
+      "bodyCreditsAll": "Every chat runs on Flowy credits, and the stopped turn picks up again."
+    },
+    "continue": "Continue",
+    "quotaPausedUntil": "{{provider}} hit its usage limit. You can continue after {{date}}, {{time}}.",
+    "quotaPausedUntilToday": "{{provider}} hit its usage limit. You can continue after {{time}}.",
+    "quotaPausedUntilTomorrow": "{{provider}} hit its usage limit. You can continue tomorrow after {{time}}.",
+    "retry": "Retry"
+  },
+  "providerOutage": {
+    "waiting_one": "{{count}} task waiting",
+    "waiting_other": "{{count}} tasks waiting"
+  },
+  "outputs": {
+    "title": "Outputs",
+    "close": "Close outputs",
+    "loading": "Loading outputs",
+    "loadFailed": "Failed to load outputs",
+    "emptyTitle": "No outputs yet",
+    "emptyDescription": "Files the agent writes or shows in this chat appear here.",
+    "written": "Written",
+    "shown": "Shown",
+    "from": "from {{name}}",
+    "missing": "Moved or deleted",
+    "download": "Download",
+    "actionsFor": "Actions for {{name}}",
+    "copyPath": "Copy path",
+    "pathCopied": "Path copied",
+    "copyFailed": "Couldn't copy the path",
+    "noPreview": "This file has no preview.",
+    "openInNewTab": "Open in new tab",
+    "unavailable": "This file cannot be opened here.",
+    "previewFailed": "Failed to load the file",
+    "truncated": "Showing the first {{count}} characters.",
+    "back": "Back to outputs",
+    "edit": "Edit",
+    "doneEditing": "Done",
+    "filterLabel": "Show",
+    "today": "Today",
+    "undated": "Date unavailable",
+    "earlier": "Earlier",
+    "filters": {
+      "all": "All",
+      "files": "Files",
+      "media": "Media"
+    },
+    "filterEmpty": {
+      "files": "No files yet.",
+      "media": "No pictures, videos or audio yet."
+    },
+    "types": {
+      "document": "Document",
+      "spreadsheet": "Spreadsheet",
+      "page": "Page",
+      "image": "Picture",
+      "audio": "Audio",
+      "video": "Video",
+      "code": "Code",
+      "file": "File"
+    },
+    "indexing": "Still finding earlier files.",
+    "share": {
+      "action": "Share",
+      "copyAction": "Copy share link",
+      "updateAction": "Share latest version",
+      "stopAction": "Stop sharing",
+      "title": "Share {{name}}?",
+      "body": "Anyone with the link can open a copy of this file as it is now, without signing in. Later changes to the file don't reach the copy.",
+      "create": "Share and copy link",
+      "updateTitle": "Share the latest version of {{name}}?",
+      "updateBody": "People with the link still see the version shared earlier, and this file changed since. They'll see the latest version instead, at the same link.",
+      "update": "Share latest version",
+      "stopTitle": "Stop sharing {{name}}?",
+      "stopBody": "The link stops working for everyone who has it, and its copy is deleted. Sharing the file again makes a new link.",
+      "stop": "Stop sharing",
+      "copied": "Link copied",
+      "updated": "Latest version shared, link copied",
+      "copyFailed": "Link ready. Copy it from here.",
+      "failed": "Couldn't share this file",
+      "stopped": "Stopped sharing",
+      "stopFailed": "Couldn't stop sharing this file"
+    }
+  },
+  "memoryFile": {
+    "openPage": "Open in Memory",
+    "close": "Close memory"
+  },
+  "chatHeader": {
+    "menu": "Chat menu",
+    "project": "Project · {{name}}",
+    "nextModel": "Answers next on {{model}}"
+  },
+  "taskLink": {
+    "status": {
+      "needs_you": "Needs you",
+      "active": "Active",
+      "later": "Later",
+      "done": "Done",
+      "failed": "Failed",
+      "stopped": "Stopped",
+      "no_response": "No response"
+    },
+    "label": "{{name}}, {{status}}",
+    "untitled": "Task",
+    "mainChat": "Main chat",
+    "backTo": "Back to {{name}}"
+  },
+  "linkPreview": {
+    "changes_one": "{{additions}} line added, {{deletions}} removed",
+    "changes_other": "{{additions}} lines added, {{deletions}} removed",
+    "status": {
+      "open": "Open",
+      "draft": "Draft",
+      "merged": "Merged",
+      "closed": "Closed",
+      "completed": "Closed",
+      "not_planned": "Not planned"
+    },
+    "checks": {
+      "passed": "CI passed",
+      "failed": "CI failed",
+      "running": "CI running"
+    },
+    "merge": {
+      "ready": "Can merge",
+      "conflicts": "Has conflicts",
+      "changes_requested": "Changes requested",
+      "review_required": "Review required",
+      "behind": "Behind base branch",
+      "blocked": "Merge blocked",
+      "checking": "Checking merge"
+    },
+    "private": "Private",
+    "stars_one": "{{count}} star",
+    "stars_other": "{{count}} stars"
+  },
+  "searchJump": {
+    "missing": "Can't find that message in this chat"
+  },
+  "pinnedHint": {
+    "kept": "On {{provider}}",
+    "owner": "You picked {{model}}",
+    "backToDefault": "Back to default",
+    "romeCredits": "Flowy credits",
+    "failed": "Could not change it. Try again.",
+    "confirm": {
+      "title": "Back to the default?",
+      "bodyKept": "This chat moves from {{from}} to {{to}}, your default, from its next reply.",
+      "bodyOwner": "This chat stops using {{model}} and follows your default, {{to}}, from its next reply.",
+      "bodyNoDefault": "This chat follows your default from its next reply.",
+      "cancel": "Cancel"
+    }
+  },
+  "chatSettings": {
+    "folders": "Working folders",
+    "noFolders": "No working folders yet.",
+    "addFolder": "Add folder",
+    "remove": "Remove {{folder}}",
+    "onDevice": "{{folder}} · {{device}}",
+    "pathOnDevice": "{{path}} on {{device}}",
+    "loadFailed": "Couldn't load the settings.",
+    "memory": "Memory"
+  },
+  "connectionChat": {
+    "platform": "its platform",
+    "readOnly": "People talk with Flowy here on {{platform}}. Reply there: Flowy doesn't send anything from this page.",
+    "readOnlyUnreachable": "This chat's account is no longer connected. You can still read it."
+  },
+  "picker": {
+    "entries": "{{count}} available",
+    "title": "Insert text",
+    "assistant": "Assistant",
+    "task": "Task",
+    "file": "File",
+    "noSkills": "Skills unavailable",
+    "noAssistants": "Assistants unavailable",
+    "empty": "No matches",
+    "model": "Model",
+    "reasoning": "Reasoning",
+    "unavailable": "Unavailable",
+    "voice": "Voice input unavailable"
+  },
+  "unread": {
+    "divider": "New messages",
+    "countLabel": "{{total}} new"
+  },
+  "trace": {
+    "title": "Execution trace",
+    "close": "Close",
+    "description": "Public summaries for this turn",
+    "loading": "Loading trace…",
+    "unavailable": "Execution trace unavailable",
+    "running": "In progress",
+    "completed": "Completed",
+    "failed": "Failed",
+    "thinking": "Reasoning summary",
+    "tool": "Tool",
+    "subagent": "Subagent",
+    "done": "Done",
+    "error": "Error",
+    "redacted": "No public details"
+  },
+  "review": {
+    "scope": "Review permissions",
+    "limits": "Check the requested action and its scope. Individual permission controls are unavailable. Decline if the scope is unclear.",
+    "single": "Reply in the task composer. Separate answers for multiple questions are unavailable."
+  }
+}

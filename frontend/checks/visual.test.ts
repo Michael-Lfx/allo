@@ -37,3 +37,35 @@ test("the unlayered shell cannot override semantic button foregrounds", () => {
   const css = readFileSync("frontend/design-system/src/styles.css","utf8");
   expect(css).not.toMatch(/^button\s*\{[^}]*\bcolor\s*:/m);
 });
+
+test("B1 Radix icons are public only through the design system", () => {
+  const code = 'export { GearIcon } from "@radix-ui/react-icons"';
+  for (const layer of ["desktop-bridge","assistant-web"] as const)
+    expect(() => checkSource(layer,"page.ts",code)).toThrow("B1-FE-");
+  checkSource("design-system","index.tsx",code);
+  expect(() => checkSource("design-system","index.tsx",'import "@radix-ui/react-icons/dist"')).toThrow();
+});
+
+test("P1 no archived Tailwind sources", () => {
+  for (const file of new Bun.Glob("frontend/design-system/src/**/*.css").scanSync(".")) {
+    expect(readFileSync(file,"utf8").match(/@source[^;]*?\/rome\//g)).toBeNull();
+  }
+});
+
+test("P1 public kit provides the reviewed icons, commands and notifications", async () => {
+  const kit = await import("../design-system/src/index");
+  for (const name of [
+    "HamburgerMenuIcon", "ChatBubbleIcon", "Pencil2Icon", "GearIcon",
+    "AlertCircle", "ArrowDown", "ArrowLeft", "ChevronDown", "ChevronRight", "Circle", "CircleAlert",
+    "CircleCheck", "CircleHelp", "CirclePause", "CircleSlash", "CircleStop", "CircleX", "Clock",
+    "FileCode2", "Info", "LayoutGrid", "ListTodo", "Lock", "MessageSquare", "PanelRightClose",
+    "PanelRightOpen", "SearchX", "TriangleAlert", "CommandGroup", "stopEnterPropagation", "toast", "Toaster",
+  ] as const) expect(kit[name]).toBeDefined();
+});
+
+test("C2 zoom uses the existing dialog, with no excluded package", () => {
+  for (const layer of ["desktop-bridge", "assistant-web"] as const)
+    expect(() => checkSource(layer, "page.ts", 'import "react-medium-image-zoom"')).toThrow();
+  expect(()=>checkSource("design-system", "index.tsx", 'export { Controlled as ControlledZoom } from "react-medium-image-zoom"')).toThrow();
+  expect(readFileSync("bun.lock","utf8")).not.toContain("react-medium-image-zoom");
+});
