@@ -461,6 +461,27 @@ async fn file_and_chat_reply_share_role_order_tools_depth_and_task_suffix() {
     assert!(!ok(
         "Static checks verify runnable examples in the order shown."
     ));
+    let chat_rules = [
+        "accurate and concise",
+        "to its own source",
+        "unrequested or insufficiently verified",
+        "detail or examples when the guardian asks",
+        "fix and verify them silently",
+        "never attribute internal feedback to the guardian",
+        "user revisions or conversation history",
+    ];
+    let has_chat_rules = |s: &str| chat_rules.iter().all(|c| s.contains(c));
+    assert!(has_chat_rules(&chat0.system), "chat Work lacks chat rules");
+    assert!(!has_chat_rules(&doc0.system), "doc Work got chat rules");
+    assert!(
+        turns
+            .iter()
+            .filter(|t| !t.session.starts_with("work/"))
+            .all(|t| !has_chat_rules(&t.system))
+    );
+    assert!(!has_chat_rules(
+        "Keep it accurate and concise to its own source."
+    ));
     assert!(doc0.system.contains("Requested depth: quick"));
     assert!(chat0.system.contains("Requested depth: deep"));
     assert!(doc0.system.contains("core:show_file"));
