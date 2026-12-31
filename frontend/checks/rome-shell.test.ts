@@ -17,17 +17,18 @@ test("V02 original gestures and rail", () => {
   expect(active("shell/RomeShellLayout.tsx")).toContain("data-rail-edge");
 });
 test("V09 original selectors without cloud settings writes", () => {
-  const source = active("shell/SettingsDialog.tsx");
-  expect(
-    source.includes(
-      upstream("pages/SettingsTabPage.tsx")
-        .split("function AppearanceRows()")[1]
-        .split("<FormRows>")[1]
-        .split("<ChatListLayoutRow")[0]
-        .trim(),
-    ),
-  ).toBe(true);
-  expect(source).not.toMatch(/fetchJson|desktopMacPermissions/);
+  const snippet = upstream("pages/SettingsTabPage.tsx")
+    .split("function AppearanceRows()")[1]
+    .split("<FormRows>")[1]
+    .split("<ChatListLayoutRow")[0]
+    .trim();
+  const dialog = active("shell/SettingsDialog.tsx");
+  const bridge = active("shell/settings/SettingsPaBridge.tsx");
+  const tabPage = active("shell/settings/SettingsTabPage.tsx");
+  expect(bridge.includes(snippet)).toBe(true);
+  expect(tabPage.includes(snippet)).toBe(true);
+  expect(dialog).not.toMatch(/fetchJson|desktopMacPermissions/);
+  expect(bridge).not.toMatch(/fetchJson|desktopMacPermissions/);
 });
 
 test("P3 reuses the Rome page frame and highlight renderer with local navigation only", () => {

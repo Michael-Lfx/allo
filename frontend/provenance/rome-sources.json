@@ -3614,5 +3614,149 @@
     "changes": "Clipboard copy feedback hook",
     "tests": "frontend/assistant-web/tests/connections-center.test.ts",
     "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SettingsPage.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/SettingsPage.tsx",
+    "changes": "C7 settings index redirect page",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/ai-tools-panel.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/ai-tools-panel.tsx",
+    "changes": "C7 AI tools and custom provider credentials panel adapted to offline mutations",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/computer-use-section.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/computer-use-section.tsx",
+    "changes": "C7 computer-use permissions and daemon status section",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/computer-use-grant-hint.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/computer-use-grant-hint.tsx",
+    "changes": "C7 computer-use macOS grant hint callout",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/devices-section.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/devices-section.tsx",
+    "changes": "C7 connected devices settings section",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/device-connection-cards.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/device-connection-cards.tsx",
+    "changes": "C7 device pairing and connection status cards",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/system-diagnosis-section.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/system-diagnosis-section.tsx",
+    "changes": "C7 system diagnosis report section",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/system-upgrade-section.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/system-upgrade-section.tsx",
+    "changes": "C7 system upgrade and version check section",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/upgrade-dialog.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/upgrade-dialog.tsx",
+    "changes": "C7 system upgrade confirmation dialog",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/upgrade-countdown-banner.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/upgrade-countdown-banner.tsx",
+    "changes": "C7 scheduled upgrade countdown banner",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/upgrade-whats-new.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/upgrade-whats-new.tsx",
+    "changes": "C7 release notes highlights accordion",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/voice-conversation-rows.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/voice-conversation-rows.tsx",
+    "changes": "C7 voice conversation voice and speed rows adapted to offline preview",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/voice-conversation-return-bar.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/voice-conversation-return-bar.tsx",
+    "changes": "C7 floating voice conversation return bar",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/voice-input-row.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/voice-input-row.tsx",
+    "changes": "C7 voice input microphone and recognition status row",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/voice-terms-row.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/voice-terms-row.tsx",
+    "changes": "C7 custom voice vocabulary terms row",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/components/spoken-recaps-section.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/spoken-recaps-section.tsx",
+    "changes": "C7 spoken recaps settings section",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SettingsDialog.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/SettingsPaBridge.tsx",
+    "changes": "C7 PA settings dialog and tab page bridge preserving existing PA settings semantics",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
+  },
+  {
+    "sha": "7a2e7456b0db3bb691dad5ac99b4a5d89ec5330b",
+    "source": "packages/web/src/pages/SettingsTabPage.tsx",
+    "target": "frontend/assistant-web/src/shell/settings/lib/settings-offline.tsx",
+    "changes": "C7 offline fail-closed adapters and types for settings subsections",
+    "tests": "frontend/assistant-web/tests/settings-center.test.ts",
+    "license": "MIT"
   }
 ]

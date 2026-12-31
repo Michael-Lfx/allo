@@ -32,7 +32,7 @@ export async function fetchJson<T = unknown>(
   throw new ApiError(501, options?.fallback ?? "Unavailable in offline workspace", "UNAVAILABLE");
 }
 
-export async function fetchOk(_url: string, options?: FetchJsonOptions): Promise<void> {
+export async function fetchOk<T = void>(_url: string, options?: FetchJsonOptions): Promise<T> {
   throw new ApiError(501, options?.fallback ?? "Unavailable in offline workspace", "UNAVAILABLE");
 }
 

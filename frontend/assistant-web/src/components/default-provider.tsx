@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { RomeConfirmDialog } from "./rome-confirm-dialog";
 import { Button } from "@flowy/design-system";
 import { Checkbox } from "@flowy/design-system";
-type DefaultModelProvider = "anthropic" | "openai" | "credits";
+type DefaultModelProvider = "anthropic" | "openai" | "credits" | "rome_credits";
 
 /** The name the guardian reads for a provider: Claude, ChatGPT, Rome credits. */
 export function useProviderName(): (provider: DefaultModelProvider) => string {

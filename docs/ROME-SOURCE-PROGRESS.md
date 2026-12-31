@@ -348,3 +348,31 @@ C6 connections/use-install-step.ts 46/46 match=91.3% length=100.0%
 C8 onboard/setup-renderer.tsx 420/420 match=98.1% length=100.0%
 C8 onboard/use-setup.ts 173/173 match=99.4% length=100.0%
 ```
+
+## C7 · 完整设置中心及全部子模块（#881）
+
+- 候选基于 `d6913bff7`。本批按原文件 1:1 迁入 C7 余下全部 18 个原件（`SettingsDialog`、`SettingsPage`、`SettingsTabPage`、`ai-tools-panel`、`computer-use-section`、`computer-use-grant-hint`、`devices-section`、`device-connection-cards`、`system-diagnosis-section`、`system-upgrade-section`、`upgrade-dialog`、`upgrade-countdown-banner`、`upgrade-whats-new`、`voice-conversation-rows`、`voice-conversation-return-bar`、`voice-input-row`、`voice-terms-row`、`spoken-recaps-section`），连同 C6b 提前迁入的 `vault-pin-input`，C7 19/19 全部清零。
+- 将既有 PA 设置对话框、`SettingsTabPagePaBridge` 及 `AppearanceRows` 抽至 `shell/settings/SettingsPaBridge.tsx` 并与 `SettingsDialog.tsx` 桥接，保持外观/主题/语言/缩放/账户/权限/退出登录及 `settings-dialog.mjs`（946×760 & 360×800）、`workspace-routes.mjs` 全量断言零退化；新增离线适配层 `shell/settings/lib/settings-offline.tsx`，所有云端设置写入、AI 工具登录/登出/凭证保存、Favors 支付/充值外跳、语音试听/词表写入、设备配对与系统升级均失败关闭（501 / offline），零 `fetch`、零外跳、零 `.env` 违规成员访问。
+- 新增单测 `tests/settings-center.test.ts`，同步更新 `frontend/checks/rome-shell.test.ts` 的 V09 校验以同时覆盖 `SettingsPaBridge.tsx` 与 1:1 `SettingsTabPage.tsx`，登记 18 条 W09 来源（共 470 条）。复验 `bun scripts/check-source-fidelity.ts C7`（`Through C7 235 mappings, 0 failures`，C7 19/19 清零）、`bun run check:frontend`（275 通过、2 跳过、B1 边界 27/27、类型、来源、离线构建全绿）、Playwright `settings-dialog.mjs` 与 `workspace-routes.mjs`（桌面+触屏双通）。全量累计 **237/246（96.3%）**（仅剩 C8 余下 9 项）。
+
+```text
+C7 shell/SettingsDialog.tsx 130/124 match=86.9% length=104.8%
+C7 shell/settings/SettingsPage.tsx 5/5 match=100.0% length=100.0%
+C7 shell/settings/SettingsTabPage.tsx 1427/1420 match=95.2% length=100.5%
+C7 shell/settings/ai-tools-panel.tsx 2089/2081 match=97.4% length=100.4%
+C7 shell/settings/computer-use-section.tsx 179/179 match=95.5% length=100.0%
+C7 shell/settings/computer-use-grant-hint.tsx 33/33 match=93.9% length=100.0%
+C7 shell/settings/devices-section.tsx 158/158 match=91.8% length=100.0%
+C7 shell/settings/device-connection-cards.tsx 127/127 match=94.5% length=100.0%
+C7 shell/settings/system-diagnosis-section.tsx 346/346 match=96.8% length=100.0%
+C7 shell/settings/system-upgrade-section.tsx 262/264 match=96.6% length=99.2%
+C7 shell/settings/upgrade-dialog.tsx 87/87 match=93.1% length=100.0%
+C7 shell/settings/upgrade-countdown-banner.tsx 110/110 match=95.5% length=100.0%
+C7 shell/settings/upgrade-whats-new.tsx 132/132 match=96.2% length=100.0%
+C7 shell/settings/voice-conversation-rows.tsx 280/280 match=95.0% length=100.0%
+C7 shell/settings/voice-conversation-return-bar.tsx 68/68 match=91.2% length=100.0%
+C7 shell/settings/voice-input-row.tsx 181/181 match=96.1% length=100.0%
+C7 shell/settings/voice-terms-row.tsx 87/87 match=93.1% length=100.0%
+C7 shell/settings/spoken-recaps-section.tsx 242/242 match=95.9% length=100.0%
+C7 shell/settings/vault-pin-input.tsx 76/76 match=97.4% length=100.0%
+```

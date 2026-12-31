@@ -519,7 +519,7 @@ export function inIosAppWebView(_ua?: string): boolean {
   return false;
 }
 
-export function useDocumentTitle(_title?: string | null): void {}
+export function useDocumentTitle(_title?: string | (string | null | undefined)[] | null, _scope?: string): void {}
 
 export function useRememberedCount(_key: string, _actual: number | undefined, fallback = 3): number {
   return _actual ?? fallback;
