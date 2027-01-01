@@ -344,6 +344,8 @@ fn report_response(
     let files = event["files"].as_array().expect("displayed copies");
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["task"], event["task"]);
+    assert_eq!(event["document"]["revision"], files[0]["revision"]);
+    assert_eq!(event["document"]["selected"], true);
     match last {
         None => Content::tool_call(
             "report",

@@ -3836,3 +3836,187 @@ async fn saved_empty_exact_model_refuses_execution_across_reopen_and_edits() {
         .unwrap();
     assert_eq!(stored.as_deref(), Some(""));
 }
+
+#[tokio::test]
+async fn main_recovers_only_an_undispatched_read_with_its_original_receipt() {
+    use flowy_pa_harness::{ApplicationAction, Applications};
+    for (first, next, expected, repaired) in [
+        (json!({}), "demo:read", 1, true),
+        (json!({}), "revoke", 0, false),
+        (json!({"action_name":"demo:read"}), "demo:read", 1, true),
+        (
+            json!({"action_name":"demo:read","json_args":{"extra":"private"}}),
+            "demo:read",
+            1,
+            true,
+        ),
+        (json!({"action_name":"demo:read"}), "demo:write", 0, false),
+        (json!({"action_name":"demo:write"}), "demo:read", 0, false),
+        (json!({"action_name":"removed"}), "demo:read", 0, false),
+        (
+            json!({"action_name":"demo:read","json_args":{}}),
+            "demo:read",
+            1,
+            false,
+        ),
+    ] {
+        let dir = directory();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = attempts.clone();
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let grant = active.clone();
+        let already_sent = first.get("json_args") == Some(&json!({}));
+        let allow_correction = first.get("action_name").is_none()
+            || first["action_name"] == "demo:read" && !already_sent;
+        let args = first.clone();
+        let h = open(dir.path(), FIRST, stream_fn(move |model, ctx, _| {
+            let action = match ctx.messages.last().unwrap() {
+                Message::User(_) => Content::tool_call("initial", "execute_action", args.clone()),
+                Message::ToolResult(r) if r.tool_call_id == "initial" => {
+                    assert!(allow_correction && r.is_error);
+                    assert_eq!(calls.load(Ordering::SeqCst), 0);
+                    let error = Content::text_only(&r.content, "");
+                    assert!(error.contains("json_args") && !error.contains("private"));
+                    assert!(matches!(ctx.messages.iter().rev().nth(1), Some(Message::Assistant(a)) if matches!(&a.content[0], Content::ToolCall(c) if c.id == "initial" && c.arguments == args)));
+                    let action = ctx.tools.iter().find(|t| t.name == "execute_action").unwrap();
+                    assert_eq!(action.parameters.as_value()["properties"]["action_name"]["enum"], json!(["demo:read"]));
+                    assert!(ctx.tools.iter().all(|t| matches!(t.name.as_str(), "execute_action" | "say")));
+                    let next = if next == "revoke" {
+                        active.store(false,Ordering::SeqCst);
+                        "demo:read"
+                    } else {next};
+                    Content::tool_call("corrected", "execute_action", json!({"action_name":next, "json_args":{}}))
+                }
+                Message::ToolResult(r) if r.tool_call_id == "corrected" => {
+                    assert!(!r.is_error);
+                    assert!(ctx.tools.iter().all(|t|t.name=="say"));
+                    Content::tool_call("reply", "say", json!({"text":"已读取"}))
+                }
+                _ => Content::text("done")
+            };
+            reply(model,action,None)
+        })).unwrap();
+        let invocations = attempts.clone();
+        h.register_applications(Arc::new(move |_| {
+            let count = invocations.clone();
+            Some(Applications {
+                revision: 1,
+                actions: vec![
+                    ApplicationAction {
+                        name: "demo:read",
+                        description: "Read",
+                        writes: false,
+                        optional_strings: &[],
+                    },
+                    ApplicationAction {
+                        name: "demo:write",
+                        description: "Change",
+                        writes: true,
+                        optional_strings: &[],
+                    },
+                ],
+                current: {
+                    let grant = grant.clone();
+                    Arc::new(move || grant.load(Ordering::SeqCst))
+                },
+                execute: Arc::new(move |name, _, _| {
+                    assert_eq!(name, "demo:read");
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async move {
+                        if already_sent {
+                            Err("execution outcome unknown".into())
+                        } else {
+                            Ok(json!({"found":true}))
+                        }
+                    })
+                }),
+            })
+        }))
+        .unwrap();
+        let id = h.submit("只查看现有记录").unwrap();
+        let view = observe(&h, |s| {
+            s.messages.iter().any(|m| {
+                m.id == id
+                    && matches!(m.status.as_str(), "done" | "interrupted")
+            })
+        })
+        .await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            expected,
+            "{first} -> {next}"
+        );
+        assert_eq!(view.messages.iter().any(|m| m.text == "已读取"), repaired);
+    }
+}
+
+#[tokio::test]
+async fn main_cannot_restore_an_action_removed_after_a_routine_lookup() {
+    use flowy_pa_harness::{ApplicationAction, Applications, Reminders};
+    let dir = directory();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let calls = attempts.clone();
+    let h = open(
+        dir.path(),
+        FIRST,
+        stream_fn(move |model, ctx, _| {
+            let action = match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    assert!(
+                        ctx.tools.iter().any(|t| t.name == "execute_action")
+                    );
+                    Content::tool_call(
+                        "lookup",
+                        "search_routine",
+                        json!({"query":"review"}),
+                    )
+                }
+                1 => {
+                    assert!(
+                        ctx.tools.iter().all(|t| t.name != "execute_action")
+                    );
+                    Content::tool_call("invalid", "execute_action", json!({}))
+                }
+                _ => Content::text("done"),
+            };
+            reply(model, action, None)
+        }),
+    )
+    .unwrap();
+    h.register_applications(Arc::new(|_| {
+        Some(Applications {
+            revision: 1,
+            actions: vec![ApplicationAction {
+                name: "demo:read",
+                description: "Read",
+                writes: false,
+                optional_strings: &[],
+            }],
+            current: Arc::new(|| true),
+            execute: Arc::new(|_, _, _| panic!("must stay unavailable")),
+        })
+    }))
+    .unwrap();
+    h.register_reminders(Arc::new(|_| {
+        Some(Reminders {
+            clock: "UTC".into(),
+            execute: Box::new(|_| {
+                Ok(json!({"unique":false,"items":[],"more":false}))
+            }),
+        })
+    }))
+    .unwrap();
+    let key = h.submit("查找提醒").unwrap();
+    let snap = observe(&h, |s| {
+        s.messages.iter().any(|m| {
+            m.id == key && matches!(m.status.as_str(), "interrupted" | "done")
+        })
+    })
+    .await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(
+        snap.messages
+            .iter()
+            .any(|m| m.id == key && m.status == "interrupted")
+    );
+}

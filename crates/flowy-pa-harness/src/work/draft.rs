@@ -1,8 +1,8 @@
 //! One Pi work session owns the current contents of its working files.
 //! Published copies are immutable assets, never targets for later writes.
 use super::{
-    EditError, Inner, Outcome, Task, Value, assets, current_work,
-    draft_for_edit, replace_within_typed,
+    EditError, Inner, Outcome, Task, Value, assets, current_work, editing_base,
+    replace_within_typed,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -296,13 +296,8 @@ impl TurnDrafts {
                 return Err("no working document to edit".into());
             }
             let delivered = host.store()?.delivered(t)?;
-            let base = draft_for_edit(t, delivered.as_ref())?
-                .or(delivered.as_ref())
-                .filter(|a| {
-                    a.task == t.id
-                        && (1..t.revision).contains(&a.revision)
-                        && requested.is_none_or(|n| n == a.name)
-                })
+            let base = editing_base(t, delivered.as_ref())?
+                .filter(|a| requested.is_none_or(|n| n == a.name))
                 .ok_or("no earlier document for this task")?;
             if assets::exists(&host.root, &t.id, t.revision, &base.name)? {
                 return Err("unexpected file in working directory".into());

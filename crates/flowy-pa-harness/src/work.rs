@@ -97,6 +97,19 @@ fn draft_for_edit<'a>(
         .then_some(draft))
 }
 
+pub(super) fn editing_base<'a>(
+    task: &'a Task,
+    delivered: Option<&'a Asset>,
+) -> Outcome<Option<&'a Asset>> {
+    let base = draft_for_edit(task, delivered)?.or(delivered);
+    if base.is_some_and(|a| {
+        a.task != task.id || !(1..task.revision).contains(&a.revision)
+    }) {
+        return Err("invalid prior delivery".into());
+    }
+    Ok(base)
+}
+
 fn editing_reference<'a>(
     task: &'a Task,
     delivered: Option<&'a Asset>,
@@ -2369,6 +2382,9 @@ mod tests {
         assert!(editing_reference(&task, Some(&other)).is_err());
         task.advance_revision();
         assert!(editing_reference(&task, Some(&first)).unwrap().is_none());
+        // The next review must still know about the published document.
+        assert_eq!(editing_base(&task, Some(&first)).unwrap(), Some(&first));
+        assert!(editing_base(&task, Some(&other)).is_err());
         let newer = Asset {
             id: crate::id(),
             revision: task.revision,

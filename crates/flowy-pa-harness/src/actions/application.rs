@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone)]
 pub struct ApplicationAction {
     pub name: &'static str,
     pub description: &'static str,
@@ -24,6 +25,7 @@ type Execute = Arc<
         + Sync,
 >;
 
+#[derive(Clone)]
 pub struct Applications {
     /// Changes whenever the host replaces or revokes a set of actions.
     pub revision: u64,
@@ -57,6 +59,28 @@ impl ApplicationAction {
 }
 
 impl Applications {
+    // A missing name can be clarified only when the grant has a single read.
+    // No arguments are inferred and no operation is executed here.
+    pub(crate) fn correction(&self, args: &Value) -> Option<Self> {
+        let fields = args.as_object()?;
+        if !(self.current)()
+            || fields
+                .keys()
+                .any(|k| !matches!(k.as_str(), "action_name" | "json_args"))
+            || self.validate("execute_action", args).is_ok()
+        {
+            return None;
+        }
+        let mut narrowed = self.clone();
+        narrowed.actions.retain(|a| {
+            !a.writes
+                && fields
+                    .get("action_name")
+                    .is_none_or(|n| n.as_str() == Some(a.name))
+        });
+        (narrowed.actions.len() == 1).then_some(narrowed)
+    }
+
     pub(crate) fn tools(
         self,
         effects: &Arc<crate::concierge::Effects>,

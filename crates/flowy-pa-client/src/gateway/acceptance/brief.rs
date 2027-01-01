@@ -418,7 +418,7 @@ pub(super) async fn verify() -> Check<()> {
     let main = key();
     let lookup_input = key();
     let mut checks = json!({"sources":false,"manual":false,"action":false,"history":false,
-        "publication":false,"deduplication":false,"independent":false,"read_only":false});
+        "publication":false,"deduplication":false,"independent":false,"read_only":false,"history_request":false});
     let run = exercise(&w, &original, &main, &lookup_input, &mut checks).await;
     println!(
         "live_scenario {}",

@@ -480,6 +480,7 @@ struct Turn {
     registered: std::collections::HashSet<String>,
     search_only: AtomicBool,
     awaiting_validation: AtomicBool,
+    correcting: AtomicBool,
     split_batch: AtomicBool,
     rejected: std::sync::Mutex<std::collections::VecDeque<String>>,
     signal: CancellationToken,
@@ -568,6 +569,7 @@ impl AgentEmitter for Turn {
                 oversized
                     || multiple
                         && (self.report
+                            || self.correcting.load(Ordering::Acquire)
                             || (mixed_web && !split)
                             || message.content.iter().any(|b| {
                                 matches!(
@@ -621,6 +623,83 @@ impl AgentEmitter for Turn {
         }
         Box::pin(async {})
     }
+}
+
+// Main only. Pi pairs the rejected call with its real error receipt. Replace
+// the tool set for the rest of the turn, including the actual dispatch port.
+fn restrict_action_correction(
+    cfg: &mut AgentLoopConfig,
+    events: &Arc<Turn>,
+    actions: super::Applications,
+    effects: Arc<super::concierge::Effects>,
+) {
+    let dispatched = Arc::new(AtomicBool::new(false));
+    let started = dispatched.clone();
+    cfg.before_tool_call = Some(Arc::new(move |ctx, _| {
+        if ctx.tool_call.name == "execute_action" {
+            started.store(true, Ordering::Release);
+        }
+        Box::pin(async { None })
+    }));
+    let next = Arc::new(std::sync::Mutex::new(None));
+    let pending = next.clone();
+    let turn = events.clone();
+    cfg.after_tool_call = Some(Arc::new(move |ctx, signal| {
+        let call = ctx.tool_call;
+        let message = ctx.assistant_message;
+        let mut receipt = None;
+        if ctx.is_error
+            && !signal.is_cancelled()
+            && call.name == "execute_action"
+            && ctx
+                .context
+                .tools
+                .iter()
+                .any(|t| t.schema().name == call.name)
+            && !call.id.trim().is_empty()
+            && call.recorded.is_none()
+            && message.stop_reason == StopReason::ToolUse
+            && message
+                .content
+                .iter()
+                .filter(|c| matches!(c, Content::ToolCall(_)))
+                .count()
+                == 1
+            && !dispatched.load(Ordering::Acquire)
+            && !turn.correcting.load(Ordering::Acquire)
+            && let Some(read) = actions.correction(&call.arguments)
+            && let Some(tool) = read
+                .tools(&effects)
+                .into_iter()
+                .find(|t| t.schema().name == "execute_action")
+        {
+            *pending.lock().unwrap() = Some(tool);
+            turn.correcting.store(true, Ordering::Release);
+            turn.awaiting_validation.store(true, Ordering::Release);
+            receipt = Some(rpi_agent::AfterToolCallResult {
+                content: Some(AgentToolResult::text("Invalid arguments. Nothing executed. For an intended read, supply action_name and an object json_args with only declared fields. Otherwise explain the limitation with say.").content),
+                ..Default::default()
+            });
+        }
+        Box::pin(async move { receipt })
+    }));
+    let normal = cfg.after_tool_results.take().expect("turn policy");
+    let turn = events.clone();
+    cfg.after_tool_results = Some(Arc::new(move |ctx| {
+        if !turn.correcting.load(Ordering::Acquire) {
+            return normal(ctx);
+        }
+        let mut context = ctx.context.clone();
+        context.tools.retain(|t| t.schema().name == "say");
+        context.tools.extend(next.lock().unwrap().take());
+        Box::pin(async move {
+            Some(rpi_agent::AgentLoopTurnUpdate {
+                context: Some(context),
+                model: None,
+                thinking_level: None,
+            })
+        })
+    }));
 }
 
 fn config(
@@ -747,6 +826,8 @@ pub struct Reply {
 
 pub struct Input {
     pub(super) completion: Option<String>,
+    pub(super) application:
+        Option<(super::Applications, Arc<super::concierge::Effects>)>,
     text: String,
     history: Vec<AgentMessage>,
     steer: Option<Steer>,
@@ -858,6 +939,7 @@ impl From<String> for Input {
             history: vec![],
             steer: None,
             completion: None,
+            application: None,
         }
     }
 }
@@ -931,6 +1013,7 @@ impl Reply {
             history: self.messages,
             steer: None,
             completion: None,
+            application: None,
         }
     }
 }
@@ -955,6 +1038,7 @@ pub async fn run(
             .collect(),
         search_only: AtomicBool::new(false),
         awaiting_validation: AtomicBool::new(false),
+        correcting: AtomicBool::new(false),
         split_batch: AtomicBool::new(false),
         rejected: Default::default(),
         report: session.starts_with("report/"),
@@ -974,6 +1058,9 @@ pub async fn run(
     let timestamp = i64::try_from(now).map_err(|error| error.to_string())?;
     let staged_summary = Arc::new(AtomicBool::new(false));
     let mut cfg = config(model, signal, session, staged_summary.clone());
+    if let Some((actions, effects)) = prompt.application {
+        restrict_action_correction(&mut cfg, &events, actions, effects);
+    }
     if events.work {
         // Pi emits ToolExecutionStart even for invalid arguments. This hook
         // runs only after validation and before the host can observe a call.
