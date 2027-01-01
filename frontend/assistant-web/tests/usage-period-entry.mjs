@@ -36,13 +36,13 @@ export function reply(epoch,period,balance,spent,asOf) {
 }
 
 import {DetailContext} from "../src/usage-dashboard/model";
-export function details(epoch) {
+export function details(epoch,taskUsage) {
   const zero={state:"complete",value:"0"}, partial={state:"partial",value:"71234567890123456"};
   const unknown={state:"unknown",value:null};
   const days=Array.from({length:14},(_,i)=>({day:"2026-04-"+String(i+1).padStart(2,"0"),
     spent:i===13?partial:i===1?unknown:zero,totalTokens:unknown}));
   pending.get(epoch+"days14trend")?.({trend:{from:days[0].day,days}});
-  pending.get(epoch+"days14tasks")?.({taskUsage:{
+  pending.get(epoch+"days14tasks")?.({taskUsage:taskUsage??{
     items:[{taskId:"a",calls:zero,spent:partial,sharePercent:null}],
     unassigned:{calls:unknown,spent:zero}}});
 }

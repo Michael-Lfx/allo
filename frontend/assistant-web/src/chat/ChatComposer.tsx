@@ -67,7 +67,7 @@ function TargetComposer({ app, chat, queue }: ChatComposerProps) {
   const textDisabled = hidden || textState !== "available";
   const hasReply = !!reply?.target || !!reply?.comments?.length;
   const disabled = textDisabled || !ready || hasReply;
-  const drop = useFileDropArea(files, taskId, !busy && !textDisabled && upload);
+  const drop = useFileDropArea(files, taskId, !busy && !hidden && upload);
 
   function edit(value: string) {
     if (value) app.drafts.set(taskId, value);

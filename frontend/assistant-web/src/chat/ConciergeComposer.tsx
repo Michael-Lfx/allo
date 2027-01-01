@@ -159,7 +159,7 @@ export const ConciergeComposer = forwardRef<ChatComposerHandle, ConciergeCompose
                 data-attach
                 variant="ghost"
                 size="icon-sm"
-                disabled={uploadInFlight}
+                disabled={busy}
                 aria-label={t("concierge.addFiles")}
                 title={t("concierge.addFiles")}
                 className="touch-target"

@@ -42,7 +42,9 @@ try {
       case "pa_capabilities_get":reply={...data("M1"),taskId:body.taskId};break;
       case "pa_usage_get":reply=data("U1");break;
       case "pa_snapshot_get":reply=data("D2");break;
-      case "pa_messages_get":reply={items:body.taskId?[]:messages.slice().reverse(),nextCursor:null};break;
+      case "pa_messages_get":reply={items:body.taskId==="task-b"
+        ? [{...messages[2],messageId:"task-report",taskId:"task-b",replyTo:"m-b2"}]
+        : body.taskId?[]:messages.slice().reverse(),nextCursor:null};break;
       case "pa_library_get":
         queries.push(body);
         if(body.cursor && failPage){failPage=false;throw Error("offline");}
@@ -132,9 +134,12 @@ try {
   for(const [message,index] of [["m-b1",0],["revision",0],["history",1]]) {
     await read(page.locator('[data-chat-card-message="'+message+'"] .file-chip'),versions[index]);
   }
+  await page.locator('[data-chat-card-message="m-b1"] [data-task-link="task-b"]').click();
+  await page.getByText("修订消息",{exact:true}).last().waitFor();
+  await read(page.locator('[data-chat-card-message="task-report"] .file-chip'),versions[0]);
   assert.deepEqual(errors,[]);
-  assert.deepEqual(opened,[0,1,1,1,0,0,1].map(i=>{const {parentId,assetId}=versions[i].ref;return {parentId,assetId};}));
-  assert.deepEqual(returned,[true,true,true,true,true],"Each closed preview must return focus to its exact version");
+  assert.deepEqual(opened,[0,1,1,1,0,0,1,0].map(i=>{const {parentId,assetId}=versions[i].ref;return {parentId,assetId};}));
+  assert.deepEqual(returned,[true,true,true,true,true,true],"Each closed preview must return focus to its exact version");
   console.log("LIB01 same-name v2 and historical v1 exact reads, content, revision, focus, mobile search and empty state PASS");
 } finally {
   await browser.close();
