@@ -72,7 +72,7 @@ try {
     await page.evaluate(() => window.setOverrides({ allowPick: true, fieldDisabled: true }));
     assert.equal(await page.locator("form[data-chat-composer-box]").getAttribute("data-composer-disabled"), "true");
     assert.equal(await field.isDisabled(), true);
-    assert.equal(await page.locator("[data-attach]").isDisabled(), true);
+    assert.equal(await page.locator("[data-attach]").isEnabled(), true);
     assert.equal(await page.locator("button[type=submit]").isDisabled(), true);
     await page.evaluate(() => window.setOverrides({ fieldDisabled: false }));
 

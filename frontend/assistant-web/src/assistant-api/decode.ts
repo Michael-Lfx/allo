@@ -56,7 +56,15 @@ const taskUsage = z.object({
     taskId:id, sharePercent:z.string().regex(/^(?:100|[1-9]?[0-9])$/).nullable(),
   }).refine(item => item.sharePercent === null || item.spent.state === "complete")).max(16),
   unassigned: amounts,
-}).refine(({items}) => new Set(items.map(item => item.taskId)).size === items.length);
+}).refine(({items}) => new Set(items.map(item => item.taskId)).size === items.length)
+  .transform(group => {
+    const {items, unassigned} = group;
+    const attributable = [unassigned.calls, unassigned.spent].every(
+      metric => metric.state === "complete" && metric.value === "0"
+    ) && items.every(item => item.calls.state === "complete" && item.spent.state === "complete")
+      && items.filter(item => item.spent.value && /[1-9]/.test(item.spent.value)).length >= 2;
+    return attributable ? group : {...group, items: items.map(item => ({...item, sharePercent:null}))};
+  });
 const usage = z.object({
   trend: trend.optional(), taskUsage: taskUsage.optional(),
   scope: z.literal("personal"), period: z.enum(["month","days14","all"]),

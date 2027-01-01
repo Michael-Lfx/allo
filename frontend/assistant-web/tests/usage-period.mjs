@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
+import {readFileSync} from "node:fs";
 import {build} from "vite";
 
 const {chromium}=createRequire(import.meta.url)(process.env.B1_PLAYWRIGHT||"playwright-core");
@@ -20,6 +21,29 @@ try {
   const spent=page.locator(".usage-cards strong").first();
   const placeholders=page.locator("[data-usage-placeholder]");
   const done=()=>page.locator("progress").waitFor({state:"detached"});
+  const sample=JSON.parse(readFileSync("docs/contract-v1.examples.json","utf8"))
+    .usageTaskCases.find(c=>c.caseId==="UC08B").response.data.taskUsage;
+  for(const reversed of [false,true]) for(const scenario of ["valid","unassigned","partial","unknown"]){
+    const epoch=scenario+reversed;
+    const group=structuredClone(sample);
+    if(scenario==="unassigned") group.unassigned.calls.value=group.unassigned.spent.value="1";
+    if(scenario==="partial") group.unassigned.spent.state="partial";
+    if(scenario==="unknown") Object.assign(group.items[1],{spent:{state:"unknown",value:null},sharePercent:null});
+    if(reversed) group.items.reverse();
+    await page.evaluate(e=>usage.login(e,"222"),epoch);
+    await page.getByRole("radio",{name:"Last 14 days"}).click();
+    await page.evaluate(([e,g])=>{
+      usage.reply(e,"days14","222","12","2026-04-02T09:00:00+08:00");
+      usage.details(e,g);
+    },[epoch,group]);
+    for(const item of group.items){
+      const row=page.getByRole("row").filter({hasText:item.taskId});
+      await row.waitFor();
+      assert.equal(await row.getByRole("cell").last().innerText(),scenario==="valid"?item.sharePercent+"%":"—",epoch);
+    }
+    assert.equal(await balance.innerText(),"222");
+    await page.getByRole("radio",{name:"This month"}).click();
+  }
   await page.evaluate(()=>usage.login("A","111"));
   await page.getByRole("radio",{name:"Last 14 days"}).click();
   await page.locator("progress").waitFor();

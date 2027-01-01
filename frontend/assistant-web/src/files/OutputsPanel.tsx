@@ -24,7 +24,7 @@ export function OutputsPanel({message}:{message:Message}) {
   return <div className="output-files">
     {message.uploadIds.map((uploadId,i)=><FileChip key={uploadId} files={files}
       item={{messageId:message.messageId,uploadId}} label={t("files.original")+" "+(i+1)}/>)}
-    {!(message.taskId && message.origin==="report") && visibleAssets(message).map(asset=>
+    {visibleAssets(message).map(asset=>
       <FileChip files={files} key={JSON.stringify([asset.parentId,asset.assetId])} item={asset}/>)}
     {latest?.map(task=><TaskLink key={"open:"+task.taskId} task={task} label={t("openTask")}
       onOpen={()=>app?.selectTask(task.taskId)}/>)}

@@ -171,12 +171,33 @@ try {
   assert.equal(await field.evaluate(el => el.readOnly), false);
   await page.evaluate(() => window.setAttempt(null, undefined));
 
-  // R7: Text capability denied disables composer while retaining draft.
+  // R7: Denied text keeps the draft and allows local attachment management.
   await page.evaluate(() => window.setTextState("denied"));
   assert.equal(await page.locator("#root form[data-chat-composer-box]").getAttribute("data-composer-disabled"), "true");
   assert.equal(await field.isDisabled(), true);
   assert.equal(await field.inputValue(), "main draft");
-  assert.equal(await page.locator("#root [data-attach]").isDisabled(), true);
+  const localPicker = page.locator("#root [data-attach]");
+  assert.equal(await localPicker.isEnabled(), true);
+  const beforeLocal = await page.evaluate(() => window.events.length);
+  await localPicker.click();
+  await actions.first().click();
+  await actions.last().click();
+  await page.locator("#root .compose-area").evaluate(area => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], "local.md"));
+    area.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await page.locator("[data-drop-overlay]").waitFor();
+  assert.equal(await page.evaluate(() => window.files.dropTarget), null);
+  await page.locator("#root .compose-area").evaluate(area => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], "local.md"));
+    area.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await page.locator("[data-drop-overlay]").waitFor({state:"detached"});
+  assert.deepEqual(await page.evaluate(i => window.events.slice(i), beforeLocal), [
+    ["pick", null, "picker"], ["check", "u1"], ["cancel", "u1"],
+  ]);
   assert.equal(await page.locator("#root button[type=submit]").isDisabled(), true);
   await page.evaluate(() => window.setTextState("available"));
 
