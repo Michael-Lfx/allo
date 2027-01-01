@@ -61,6 +61,36 @@ fn third_day_dinner_requires_the_actual_dinner_cell_in_both_versions() {
     }
 }
 
+#[test]
+fn meal_labels_in_separate_cells_are_local_to_the_dish() {
+    let matches =
+        |row: &str| third_day_dinner(&format!("<table>{row}</table>"), "米糕");
+    let row = "<tr><th>第三天</th><td>午餐：豆花</td><td>晚餐：米糕</td></tr>";
+    assert!(matches(row));
+    assert!(matches(&row.replace("晚餐：", "晚饭: ")));
+    for bad in [
+        row.replace("第三天", "第二天"),
+        row.replace("晚餐", "午餐"),
+        row.replace("晚餐", "晚餐预算"),
+        row.replace("晚餐：", "备选晚餐："),
+        row.replace("米糕", "米糕（备选）"),
+        row.replace("豆花", "米糕"),
+        row.replace("豆花</td><td>", "豆花，"),
+        row.replace("</tr>", "<td>晚餐：面</td></tr>"),
+        format!("<tr><th>天</th><th>晚餐</th><th>午餐</th></tr>{row}"),
+        format!(
+            "<tr><th>第三天</th></tr>{}",
+            row.replace("第三天", "第四天")
+        ),
+        format!(
+            "<tr><th>天</th><th>午餐</th><th>晚餐</th></tr>{}",
+            row.replace("晚餐", "午餐")
+        ),
+    ] {
+        assert!(!matches(&bad), "{bad}");
+    }
+}
+
 async fn read_current(
     window: &Window,
     key: &str,

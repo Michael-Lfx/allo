@@ -86,9 +86,6 @@ fn edit_trace(context: &Context, call: &rpi_ai::types::ToolCall) -> Value {
     let raw = &call.arguments;
     let edits = raw.get("edits").and_then(Value::as_array);
     let top_fields = raw.as_object().map(serde_json::Map::len);
-    let only_edits_key = raw
-        .as_object()
-        .is_some_and(|map| map.len() == 1 && map.contains_key("edits"));
     let items_valid = edits.is_some_and(|items| {
         !items.is_empty()
             && items.iter().all(|item| {
@@ -120,7 +117,7 @@ fn edit_trace(context: &Context, call: &rpi_ai::types::ToolCall) -> Value {
             .count()
     });
     json!({
-        "valid": validated.is_some() && only_edits_key && items_valid,
+        "valid": validated.is_some() && items_valid,
         "schema_valid": validated.is_some(),
         "items_valid": items_valid,
         "fields": top_fields,
@@ -302,6 +299,7 @@ fn edit_call_shape_records_redacted_structure_and_prior_steps() {
         parameters: json!({
             "type": "object",
             "properties": {
+                "name": {"type": "string", "minLength": 1},
                 "edits": {
                     "type": "array",
                     "minItems": 1,
@@ -383,6 +381,18 @@ fn edit_call_shape_records_redacted_structure_and_prior_steps() {
     ] {
         assert!(!dumped.contains(secret), "leaked {secret} in {dumped}");
     }
+
+    let mut named = valid_msg.clone();
+    let rpi_ai::Content::ToolCall(call) = &mut named.content[0] else {
+        unreachable!()
+    };
+    call.arguments["name"] = json!("private-name.html");
+    let shape = edit_trace(&ctx, call);
+    assert_eq!(shape["schema_valid"], true);
+    assert_eq!(shape["valid"], true);
+    assert!(!shape.to_string().contains("private-name.html"));
+    call.arguments["path"] = json!("private-name.html");
+    assert_eq!(edit_trace(&ctx, call)["valid"], false);
 
     let mut bad_ctx = Context::new(vec![
         tool_msg(

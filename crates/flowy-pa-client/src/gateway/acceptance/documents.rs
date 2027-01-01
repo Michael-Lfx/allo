@@ -66,12 +66,30 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
                 return false;
             }
             if let Some(col) = dinner_col {
-                if col != i {
+                if col != i || field.contains("午餐") || field.contains("午饭")
+                {
                     return false;
                 }
                 matched = true;
             } else if text.contains("午餐") || text.contains("午饭") {
-                return false;
+                let labeled = field.split_once([':', '：']).is_some_and(
+                    |(meal, value)| {
+                        matches!(meal.trim(), "晚餐" | "晚饭" | "晚膳")
+                            && value.trim() == dish
+                    },
+                );
+                let day = fields[0].1.trim().to_lowercase();
+                if !matches!(
+                    day.as_str(),
+                    "第三天" | "第3天" | "day3" | "day 3" | "d3"
+                ) || !labeled
+                    || matched
+                    || fields.iter().filter(|(_, value)| dinner(value)).count()
+                        != 1
+                {
+                    return false;
+                }
+                matched = true;
             } else if dinner(field)
                 || (i > 0
                     && matches!(
