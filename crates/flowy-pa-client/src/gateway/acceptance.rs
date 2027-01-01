@@ -183,6 +183,12 @@ pub(super) fn call_shape(
                     )
                 })
                 .unwrap_or("unknown");
+            outcome["reviewForm"] = json!({
+                "hasText":call.arguments["text"].as_str().is_some_and(|s| !s.trim().is_empty()),
+                "invalidGap":call.arguments.get("gap").is_some() && gap == "unknown",
+                "extraFields":call.arguments.as_object().is_some_and(|a| a.keys().any(|k|
+                    !matches!(k.as_str(), "text" | "complete" | "gap" | "language" | "reply_for")))
+            });
             outcome["reviewProposal"] = json!({
                 "complete":call.arguments["complete"].as_bool(),
                 "gap":gap,
@@ -328,6 +334,10 @@ fn review_receipt_contains_only_the_proposed_decision_and_known_gap_kind() {
         assert_eq!(
             observed["reviewProposal"],
             json!({"complete":false,"gap":expected,"canReturn":false})
+        );
+        assert_eq!(
+            observed["reviewForm"],
+            json!({"hasText":true,"invalidGap":expected=="unknown","extraFields":false})
         );
         assert!(!observed.to_string().contains("private"));
         let main = call_shape("t2", &ctx, &msg, json!({"lane":"main"}));
@@ -688,6 +698,8 @@ impl Window {
             scenario,
             "pair"
                 | "revision"
+                | "independent_revision"
+                | "explicit_revision"
                 | "brief"
                 | "network"
                 | "quick"

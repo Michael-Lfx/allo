@@ -156,6 +156,9 @@ pub struct Task {
     pub staged: Vec<Asset>,
     #[serde(default, skip_serializing)]
     pub(super) needs_selection: bool,
+    // Unselected copies are private context for a correction, never a delivery or edit base.
+    #[serde(default, skip_serializing)]
+    pub(super) repair_sources: Vec<Asset>,
     // Private evidence for an in-flight edit, never a published attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revision_base: Option<Asset>,
@@ -241,6 +244,7 @@ impl Task {
             chat_reply: None,
             staged: vec![],
             needs_selection: false,
+            repair_sources: vec![],
             revision_base: None,
             private_note: None,
             archived: false,
@@ -341,7 +345,13 @@ impl Task {
     /// user instruction. Preserve the exact claim; never mint a new grant.
     pub(super) fn advance_review(&mut self) {
         let bound = self.scheduled_run().cloned();
+        let mut sources = std::mem::take(&mut self.repair_sources);
+        if self.needs_selection || self.staged.len() > 1 {
+            sources.append(&mut self.staged);
+        }
+        sources.retain(|a| a.task == self.id && a.revision == self.revision);
         self.advance_revision();
+        self.repair_sources = sources;
         if let Some(mut run) = bound {
             run.revision = self.revision;
             self.scheduled_run = Some(run);
@@ -368,6 +378,7 @@ impl Task {
             reply.turn = None;
         }
         self.staged.clear();
+        self.repair_sources.clear();
         self.needs_selection = false;
         self.scheduled_run = None;
         self.revision += 1;
@@ -1241,6 +1252,10 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if !t.children.is_empty() {
         body["children"] = serde_json::to_value(&t.children).map_err(err)?;
+    }
+    if !t.repair_sources.is_empty() {
+        body["repair_sources"] =
+            serde_json::to_value(&t.repair_sources).map_err(err)?;
     }
     if t.needs_selection {
         body["needs_selection"] = serde_json::Value::Bool(true);

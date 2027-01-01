@@ -1558,11 +1558,102 @@ async fn still_incomplete_after_two_corrections_is_not_done() {
     review_gap(ReviewGap::Persistent).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unresolved_file_is_private_until_the_same_work_resubmits_it() {
+    let (_dir, root, trace) = Trace::new("unresolved-file-");
+    let log = trace.clone();
+    let stream = stream_fn(move |model, ctx, opts| {
+        let input = prompt(ctx);
+        let last = last_tool(ctx).map(|r| r.tool_name.as_str());
+        let answer = if input.starts_with("<task_events>") {
+            let event: Value = serde_json::from_str(
+                input
+                    .trim_start_matches("<task_events>")
+                    .trim_end_matches("</task_events>")
+                    .trim(),
+            )
+            .unwrap();
+            if event["corrections"] == 0 {
+                assert_eq!(event["document"]["selected"], false);
+                assert!(event["evidence"]["output"].is_null());
+                assert_eq!(event["files"], json!([]));
+                assert!(!input.contains("unique-private-detail"));
+                assert_eq!(event["can_return"], true);
+                Content::tool_call(
+                    "correct",
+                    "chat_send",
+                    json!({"chatId":event["task"],"text":"核对原稿并重新选择本轮的文件。"}),
+                )
+            } else {
+                assert_eq!(
+                    event["evidence"]["output"]["content"],
+                    "unique-private-detail"
+                );
+                report_response(ctx, &input, last)
+            }
+        } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
+            if last.is_none() {
+                Content::tool_call(
+                    "start",
+                    "chat_start",
+                    json!({"title":"memo","brief":"整理备忘录"}),
+                )
+            } else {
+                Content::text("assigned")
+            }
+        } else if input.contains("重新选择本轮") {
+            let data = serde_json::to_string(&ctx.messages).unwrap();
+            assert!(
+                data.contains("unselected_copies")
+                    && data.contains("unique-private-detail")
+            );
+            make_file(last, "notes.md", "unique-private-detail")
+        } else if last == Some("execute_action") {
+            Content::text("[memo](/api/assets/other)")
+        } else {
+            make_file(last, "notes.md", "unique-private-detail")
+        };
+        respond(model, answer, log.clone(), None, opts.signal.clone())
+    });
+    let h = open(&root, stream);
+    let source = trace.submit(&h, "整理备忘录");
+    let final_view = trace
+        .wait(&h, "same work delivered", |s| {
+            s.tasks.iter().any(|t| t.status == "done")
+        })
+        .await;
+    assert_eq!(final_view.tasks.len(), 1);
+    let task = &final_view.tasks[0];
+    assert_eq!(task.source, source);
+    assert_eq!(
+        (task.revision, task.received, task.feedback.len()),
+        (2, 2, 1)
+    );
+    let files = final_view
+        .messages
+        .iter()
+        .flat_map(|m| &m.assets)
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].revision, 2);
+    assert_eq!(files[0].task, task.id);
+    assert_eq!(
+        files[0].sha256,
+        format!("{:x}", Sha256::digest(b"unique-private-detail"))
+    );
+}
+
 #[derive(Clone, Copy)]
 enum ReviewGap {
     Reported,
     Persistent,
     Sealed,
+    Unreported,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_can_find_a_gap_in_the_actual_copy_despite_a_success_report() {
+    review_gap(ReviewGap::Unreported).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1630,9 +1721,38 @@ async fn review_gap(scenario: ReviewGap) {
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx).map(|r| r.tool_name.as_str());
         let input = prompt(ctx);
-        let content = if input.starts_with("<task_events>")
-            && input.contains(GAP)
-            && !input.contains(WORK_REPLY)
+        let incomplete_copy = matches!(scenario, ReviewGap::Unreported)
+            && input.starts_with("<task_events>")
+            && {
+                let event: Value = serde_json::from_str(
+                    input
+                        .trim_start_matches("<task_events>")
+                        .trim_end_matches("</task_events>")
+                        .trim(),
+                )
+                .unwrap();
+                assert_eq!(event["answer"], WORK_REPLY);
+                let doc = &event["evidence"];
+                assert_eq!(
+                    doc["output"]["sha256"],
+                    event["files"][0]["sha256"]
+                );
+                if event["corrections"] == 0 {
+                    assert_eq!(doc["output"]["content"], "<p>只有前两天</p>");
+                    true
+                } else {
+                    assert_eq!(
+                        doc["editing_base"]["content"],
+                        "<p>只有前两天</p>"
+                    );
+                    assert_eq!(doc["output"]["content"], HTML);
+                    false
+                }
+            };
+        let content = if incomplete_copy
+            || (input.starts_with("<task_events>")
+                && input.contains(GAP)
+                && !input.contains(WORK_REPLY))
         {
             let event: Value = serde_json::from_str(
                 input
@@ -1680,6 +1800,8 @@ async fn review_gap(scenario: ReviewGap) {
             make_file(last, "shenzhen.html", HTML)
         } else if matches!(scenario, ReviewGap::Sealed) {
             inspect_edited_copy(ctx)
+        } else if matches!(scenario, ReviewGap::Unreported) {
+            make_file(last, "shenzhen.html", "<p>只有前两天</p>")
         } else {
             match last {
                 Some("execute_action") => Content::text(GAP),
@@ -1712,7 +1834,12 @@ async fn review_gap(scenario: ReviewGap) {
         };
         assert_eq!(original.source, id);
         assert_eq!(original.status, "pending_report");
-        assert_eq!(original.report.as_deref(), Some(GAP));
+        let expected = if matches!(scenario, ReviewGap::Unreported) {
+            WORK_REPLY
+        } else {
+            GAP
+        };
+        assert_eq!(original.report.as_deref(), Some(expected));
         assert_eq!(original.staged.len(), 1);
         assert!(h.open_asset(&id, &original.staged[0].id).is_err());
         first_review.release.notify_one();

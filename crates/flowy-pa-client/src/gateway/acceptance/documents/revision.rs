@@ -204,6 +204,8 @@ async fn read_current(
     Ok(())
 }
 async fn revise(
+    brief: &str,
+    change: &str,
     window: &Window,
     keys: &[String; 2],
     checks: &mut Proof,
@@ -212,7 +214,7 @@ async fn revise(
     let doc = window.upload(NOTE).await?;
     let at = Instant::now();
     window
-        .submit(key, BRIEF, std::slice::from_ref(&doc.id))
+        .submit(key, brief, std::slice::from_ref(&doc.id))
         .await?;
     let before = window.wait(345, |s| terminal(s, key)).await?;
     let task1 = task(&before, key)?;
@@ -227,7 +229,7 @@ async fn revise(
         "live_previous {}",
         json!({"initial_ms":at.elapsed().as_millis(),"revision":task1.revision,"meal_in_v1":true})
     );
-    window.submit(edit, CHANGE, &[]).await?;
+    window.submit(edit, change, &[]).await?;
     let after = window
         .wait(345, |s| terminal(s, edit) && terminal(s, key))
         .await?;
@@ -235,7 +237,7 @@ async fn revise(
     let (last, last_text) = window.latest(task2, edit, "text/html").await?;
     check(
         last_text.contains(AFTER) && !last_text.contains(BEFORE),
-        "preview did not change",
+        "replacement missing or original dinner still present",
     )?;
     let calls = window.gateway.requests();
     check(
@@ -295,11 +297,37 @@ fn read_back(
     check(checks.unchanged_fields, "review byte diff")
 }
 pub(in super::super) async fn revision() -> Check<()> {
-    let window = Window::start("revision", 42).await?;
+    run("revision", BRIEF, CHANGE).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required"]
+async fn live_independent_revision() -> Check<()> {
+    run(
+        "independent_revision",
+        &format!("请创建一个独立任务。{BRIEF}"),
+        CHANGE,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required"]
+async fn live_explicit_revision() -> Check<()> {
+    run(
+        "explicit_revision",
+        &format!("请创建一个独立任务。{BRIEF}"),
+        "只改深圳攻略，第三天晚餐改吃盐田海鲜粥，其余安排不变。",
+    )
+    .await
+}
+
+async fn run(scenario: &str, brief: &str, change: &str) -> Check<()> {
+    let window = Window::start(scenario, 42).await?;
     let root = window.workspace.clone();
     let keys = std::array::from_fn(|_| uuid::Uuid::now_v7().to_string());
     let mut checks = Proof::default();
-    let result = revise(&window, &keys, &mut checks).await;
+    let result = revise(brief, change, &window, &keys, &mut checks).await;
     if result.is_err() {
         let _ = window
             .wait(400, |s| {
@@ -317,7 +345,7 @@ pub(in super::super) async fn revision() -> Check<()> {
     let ok = result.is_ok() && checks.no_new_requests;
     println!(
         "live_scenario {}",
-        json!({"scenario":"revision","ok":ok,"checks":checks})
+        json!({"scenario":scenario,"ok":ok,"checks":checks})
     );
     usage?;
     result?;
