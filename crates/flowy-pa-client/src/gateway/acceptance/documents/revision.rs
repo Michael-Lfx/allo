@@ -78,6 +78,11 @@ fn meal_labels_in_separate_cells_are_local_to_the_dish() {
         |row: &str| third_day_dinner(&format!("<table>{row}</table>"), "米糕");
     let row = "<tr><th>第三天</th><td>午餐：豆花</td><td>晚餐：米糕</td></tr>";
     assert!(matches(row));
+    let daily = "<tr><th>第一天</th><td>午餐：甲</td><td>晚餐：乙</td></tr><tr><th>第二天</th><td>午餐：丙</td><td>晚餐：丁</td></tr>";
+    assert!(matches(&format!("{daily}{row}")));
+    assert!(matches(&format!(
+        "<tr><td>无关</td></tr></table><table>{daily}{row}"
+    )));
     assert!(matches(&row.replace("晚餐：", "晚饭: ")));
     let backup = "<tr><th>第三天</th><td>午饭：豆花</td><td>炒饭</td><td>晚餐：米糕</td></tr>";
     for bad in [
@@ -90,6 +95,13 @@ fn meal_labels_in_separate_cells_are_local_to_the_dish() {
         format!(
             "<tr><th>天</th><th>中午</th><th>晚上</th><th>备选</th></tr>{backup}"
         ),
+        format!(
+            "<tr><td>天</td><td>中午</td><td>晚上</td><td>备选</td></tr>{backup}"
+        ),
+        row.replace("午餐：豆花", "含午餐"),
+        row.replace("午餐：豆花", "午餐："),
+        row.replace("豆花</td>", "豆花</td><td>午餐：豆花</td>"),
+        row.replace("第三天", "第三天附注"),
         row.replace("第三天", "第二天"),
         row.replace("晚餐", "午餐"),
         row.replace("晚餐", "晚餐预算"),

@@ -13,12 +13,17 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
         scraper::Selector::parse("h1,h2,h3,h4,caption,table,tr").unwrap();
     let mut current = None;
     let mut dinner_col = None;
-    let mut has_header = false;
+    const DAYS: [(u8, [&str; 4]); 3] = [
+        (1, ["第一天", "第1天", "day1", "d1"]),
+        (2, ["第二天", "第2天", "day2", "d2"]),
+        (3, ["第三天", "第3天", "day3", "d3"]),
+    ];
+    let mut daily_rows = false;
     let mut matched = false;
     for node in doc.select(&sections) {
         let tag = node.value().name();
         if tag == "table" {
-            has_header = false;
+            daily_rows = true;
             dinner_col = None;
             continue;
         }
@@ -28,11 +33,7 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
             .split_whitespace()
             .collect::<String>()
             .to_lowercase();
-        for (day, labels) in [
-            (1, ["第一天", "第1天", "day1", "d1"]),
-            (2, ["第二天", "第2天", "day2", "d2"]),
-            (3, ["第三天", "第3天", "day3", "d3"]),
-        ] {
+        for (day, labels) in DAYS {
             if labels.iter().any(|label| text.starts_with(label)) {
                 current = Some(day);
             }
@@ -55,10 +56,20 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
         if (lunch && dinner_header.is_some())
             || fields.iter().all(|(tag, _)| *tag == "th")
         {
-            has_header = true;
+            daily_rows = false;
             dinner_col = if lunch { dinner_header } else { None };
             continue;
         }
+        // Inline meal labels are evidence only in a table of daily rows.
+        // A header can be made entirely of ordinary data cells.
+        let day = fields[0]
+            .1
+            .split_whitespace()
+            .collect::<String>()
+            .to_lowercase();
+        daily_rows &= DAYS
+            .iter()
+            .any(|(_, labels)| labels.contains(&day.as_str()));
         let dinner = |field: &str| {
             ["晚餐", "晚饭", "晚膳"].iter().any(|m| field.contains(m))
         };
@@ -82,11 +93,17 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
                             && value.trim() == dish
                     },
                 );
-                let day = fields[0].1.trim().to_lowercase();
-                if !matches!(
-                    day.as_str(),
-                    "第三天" | "第3天" | "day3" | "day 3" | "d3"
-                ) || has_header
+                let lunches = fields.iter().filter(|(kind, cell)| {
+                    *kind == "td"
+                        && cell.split_once([':', '：']).is_some_and(
+                            |(label, value)| {
+                                matches!(label.trim(), "午餐" | "午饭")
+                                    && !value.trim().is_empty()
+                            },
+                        )
+                });
+                if !daily_rows
+                    || lunches.count() != 1
                     || !labeled
                     || matched
                     || fields.iter().filter(|(_, value)| dinner(value)).count()
