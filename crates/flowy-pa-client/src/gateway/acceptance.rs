@@ -140,6 +140,11 @@ pub(super) fn call_shape(
         json!(context.tools.iter().any(|t| t.name == "WebSearch"));
     outcome["web_fetch_available"] =
         json!(context.tools.iter().any(|t| t.name == "WebFetch"));
+    if outcome["lane"] == "review"
+        && let Some(digest) = documents::editorial_draft(context)
+    {
+        outcome["draftDigest"] = json!(digest);
+    }
     if let Some(verified) = network::observe(turn, context) {
         outcome["verifiedWeb"] = json!(verified);
     }
@@ -700,6 +705,7 @@ impl Window {
                 | "revision"
                 | "independent_revision"
                 | "explicit_revision"
+                | "editorial_return"
                 | "brief"
                 | "network"
                 | "quick"

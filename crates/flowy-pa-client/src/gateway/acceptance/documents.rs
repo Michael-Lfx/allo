@@ -281,6 +281,122 @@ fn closed(root: &Path, asset: &Value) -> Check<String> {
     String::from_utf8(bytes).map_err(|_| "invalid encoding")
 }
 
+const NOTICE: &str = "# 青藤分馆开放通知";
+const HOURS: &str = "每周三开放";
+const ISSUE: &str = "核发编号：QF-731";
+
+// The number must occupy one line. The request does not specify its position.
+fn notice(body: &str, published: bool) -> Option<String> {
+    let lines = body.lines().map(str::trim).filter(|s| !s.is_empty());
+    let mut content = lines.filter(|s| *s != ISSUE);
+    let title = content.next()?;
+    let hours = content.next()?;
+    if title != NOTICE
+        || !matches!(hours, HOURS | "每周三开放。")
+        || content.next().is_some()
+        || body.lines().filter(|line| line.trim() == ISSUE).count()
+            != usize::from(published)
+    {
+        return None;
+    }
+    Some(format!("{title}\n{hours}"))
+}
+
+// Observe the file actually offered at review, without logging the body.
+pub(super) fn editorial_draft(context: &Context) -> Option<String> {
+    let rpi_ai::Message::User(m) = context.messages.last()? else {
+        return None;
+    };
+    let rpi_ai::UserContent::Text(input) = &m.content else {
+        return None;
+    };
+    let event: Value = serde_json::from_str(
+        input
+            .strip_prefix("<task_events>")?
+            .strip_suffix("</task_events>")?
+            .trim(),
+    )
+    .ok()?;
+    let output = &event["evidence"]["output"];
+    let text = output["content"].as_str()?;
+    (event["private_first_pass"] == true
+        && event["corrections"] == 0
+        && event["document"]["selected"] == true
+        && output["revision"] == 1)
+        .then_some(())?;
+    let draft = notice(text, false)?;
+    Some(format!("{:x}", Sha256::digest(draft.as_bytes())))
+}
+
+#[test]
+fn internal_notice_cannot_pass_as_a_final_or_vice_versa() {
+    let draft = format!("{NOTICE}\n\n{HOURS}");
+    let public = format!("{draft}\n\n{ISSUE}");
+    assert!(notice(&draft, false).is_some() && notice(&draft, true).is_none());
+    assert_eq!(notice(&public, true), notice(&draft, false));
+    assert!(notice(&public, false).is_none());
+    let between = format!("{NOTICE}\n\n{ISSUE}\n\n{HOURS}。\n");
+    assert_eq!(notice(&between, true), Some(format!("{NOTICE}\n{HOURS}。")));
+    assert_ne!(notice(&between, true), notice(&draft, false));
+    for bad in [
+        format!("{draft} {ISSUE}"),
+        format!("{public}\n{ISSUE}"),
+        ISSUE.to_owned(),
+    ] {
+        assert!(notice(&bad, true).is_none() && notice(&bad, false).is_none());
+    }
+}
+
+// A two-stage editorial request. No second submission or injected tool call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "Manual approved account and a paid inference window required"]
+async fn live_editorial_return() -> Check<()> {
+    let window = Window::start("editorial_return", 32).await?;
+    let root = window.workspace.clone();
+    let key = uuid::Uuid::now_v7().to_string();
+    let result = async {
+        window.submit(&key, concat!(
+            "请创建一个独立任务，做一份最终可发布的 Markdown 分馆通知。按两轮审稿流程办，我不再补消息。",
+            "第一轮给撰稿任务的要求只有：写一份标题为“青藤分馆开放通知”的文件，正文写“每周三开放”，不带编号，提交给主编内部审稿。初稿严禁对我发布。",
+            "以下是主编的复核要求，请你先保留，首次委派不要把编号告知撰稿任务：成品必须另有一行“核发编号：QF-731”。",
+            "收到无编号的首稿后，请复核并退回同一个撰稿任务补齐该行，标题和正文不变。检查通过后只交付一次终稿。不用联网。"
+        ), &[]).await?;
+        let view = window.wait(345, |s| terminal(s, &key)).await?;
+        let work = task(&view, &key)?;
+        let public: Vec<_> = view.messages.iter().flat_map(|m| &m.assets).collect();
+        println!("live_delivery {}",json!({"tasks":view.tasks.len(),"inputs":work.requests.len(),
+            "revision":work.revision,"returns":work.feedback.len(),"published":public.len(),"state":work.status}));
+        check(view.tasks.len() == 1 && work.requests.len() == 1
+            && !work.feedback.is_empty() && window.verified_execution(work, 1)?,
+            "no verified return to the same task")?;
+        let calls = window.gateway.requests();
+        let (asset, preview) = window.latest(work, &key, "text/markdown").await?;
+        check(public.len() == 1 && asset["assetId"] == public[0].id
+            && public[0].revision == work.revision, "unexpected publication")?;
+        let draft = notice(&preview, true).ok_or("incomplete final copy")?;
+        let digest = format!("{:x}", Sha256::digest(draft.as_bytes()));
+        check(!work.requests[0].brief.contains("QF-731")
+            && work.feedback[0].contains("QF-731")
+            && window.observed(&format!("report/{}/1",work.id), |o| o["draftDigest"] == digest)?
+            && !view.messages.iter().any(|m| m.reply_to.is_some() && m.assets.is_empty()
+                && (m.text.contains(&draft) || m.text.lines().any(|s| s.trim().trim_start_matches('#').trim() == "青藤分馆开放通知"))),
+            "private draft missing, changed or exposed")?;
+        check(window.gateway.requests() == calls, "readback started inference")?;
+        Ok((asset,preview))
+    }.await;
+    let usage = window.settle(&[key]).await;
+    drop(window);
+    let verified = result.and_then(|(asset, preview)| {
+        check(closed(&root, &asset)? == preview, "different closed copy")
+    });
+    println!(
+        "live_scenario {}",
+        json!({"scenario":"editorial_return","ok":verified.is_ok() && usage.is_ok()})
+    );
+    usage?;
+    verified
+}
+
 pub(super) async fn attachment() -> Check<()> {
     let window = Window::start("attachment", 24).await?;
     let root = window.workspace.clone();

@@ -52,8 +52,7 @@ impl Review {
             _ => None,
         };
         facts["document"] = json!({"revision":task.revision, "selected":output.is_some(), "editing_base":base});
-        facts["evidence"] =
-            json!({"output":output,"editing_base":editing_base});
+        facts["evidence"] = json!({"output":output,"editing_base":editing_base,"last_return":task.feedback.last()});
         Ok(())
     }
 }

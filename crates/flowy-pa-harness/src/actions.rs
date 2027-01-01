@@ -10,7 +10,7 @@ use super::{
 };
 
 pub const SHOW: &str = "core:show_file";
-const DESCRIPTION: &str = "Copy an existing local file into chat. It does not create, research or edit a document.";
+const DESCRIPTION: &str = "Stage a private copy of an existing task file for Concierge review. This never publishes to the user.";
 const PATH: &str =
     "Exact filename returned by write or edit in this task's working folder.";
 
@@ -39,7 +39,7 @@ pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
         ),
         (
             "execute_action",
-            "Execute one available action with object arguments in json_args. For core:show_file, pass the exact path returned by write or edit.",
+            "Execute one available action with object arguments in json_args. For core:show_file pass the exact path returned by write or edit to submit a private copy for review. Only the Concierge can publish it.",
             json!({
                 "type":"object","properties":{"action_name":{"type":"string","enum":[SHOW]},"json_args":args},
                 "required":["action_name","json_args"],"additionalProperties":false
@@ -47,7 +47,7 @@ pub fn tools(action: Option<&str>) -> [(&'static str, &'static str, Value); 4] {
         ),
     ];
     if let Some(name) = action {
-        specs[3].1 = "Stage a local file with core:show_file, or propose the named protected action. Only the user can approve it. Supply exact target, content and fee.";
+        specs[3].1 = "Stage a private copy for review with core:show_file, or propose the named protected action. Only the user can approve it. Supply exact target, content and fee.";
         specs[3].2["properties"]["action_name"]["enum"] = json!([SHOW, name]);
     }
     specs
