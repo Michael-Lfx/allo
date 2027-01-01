@@ -1745,13 +1745,12 @@ async fn review_gap(scenario: ReviewGap) {
                     if matches!(scenario, ReviewGap::Internal) {
                         let held = event["corrections"] == 0;
                         assert_eq!(event["private_first_pass"], held);
-                        let say =
-                            ctx.tools.iter().find(|t| t.name == "say").unwrap();
                         assert_eq!(
-                            say.parameters.as_value()["properties"]["complete"]
-                                ["enum"]
-                                == json!([false]),
-                            held
+                            ctx.tools.iter().any(|t| t.name == "say"),
+                            !held
+                        );
+                        assert!(
+                            ctx.tools.iter().any(|t| t.name == "chat_send")
                         );
                     }
                     let doc = &event["evidence"];
