@@ -1610,7 +1610,21 @@ async fn review_gap(scenario: ReviewGap) {
     let probe = first_review.clone();
     let decisions = Arc::new(std::sync::Mutex::new(Vec::new()));
     let available = decisions.clone();
+    let work_inputs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = work_inputs.clone();
     let stream = stream_fn(move |model, ctx, opts| {
+        if exhaust
+            && opts
+                .session_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("work/"))
+            && last_tool(ctx).is_none()
+        {
+            captured.lock().unwrap().push((
+                prompt(ctx),
+                ctx.system_prompt.clone().unwrap_or_default(),
+            ));
+        }
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx).map(|r| r.tool_name.as_str());
         let input = prompt(ctx);
@@ -1676,6 +1690,10 @@ async fn review_gap(scenario: ReviewGap) {
         respond(model, content, log.clone(), gate, opts.signal.clone())
     });
     let h = open(&root, stream);
+    if exhaust {
+        h.register_personal_memory(OWNER.to_owned(), Arc::new(|| true))
+            .unwrap();
+    }
     let id = trace.submit(&h, TRAVEL);
     if !exhaust {
         let pending = trace
@@ -1738,6 +1756,29 @@ async fn review_gap(scenario: ReviewGap) {
         assert!(end.messages.iter().all(|m| m.assets.is_empty()));
         assert_eq!(task.staged.len(), 1);
         assert!(h.open_asset(&id, &task.staged[0].id).is_err());
+        let inputs = work_inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 3);
+        for (round, (input, system)) in inputs.iter().enumerate() {
+            assert!(
+                !input.contains("Updated request:"),
+                "only one user request at round {round}"
+            );
+            assert!(!input.contains("memory/MEMORY.md"));
+            assert!(system.contains("memory/chats/main.md"));
+            assert!(!system.contains("请补齐第三天。"));
+            if round == 0 {
+                assert_eq!(input, TRAVEL);
+            } else {
+                let (brief, feedback) = input
+                    .rsplit_once("\n\nConcierge review (JSON):\n")
+                    .unwrap();
+                assert_eq!(brief, TRAVEL);
+                assert_eq!(
+                    serde_json::from_str::<Vec<String>>(feedback).unwrap(),
+                    task.feedback[..round]
+                );
+            }
+        }
         return;
     }
     let end = trace

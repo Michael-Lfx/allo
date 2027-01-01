@@ -192,6 +192,8 @@ pub struct Task {
     #[serde(default, skip_serializing)]
     pub(crate) invocation: Option<String>,
     #[serde(default, skip_serializing)]
+    pub(crate) skill_reads: Vec<(String, String)>,
+    #[serde(default, skip_serializing)]
     pub(crate) system_wake: bool,
 }
 
@@ -257,6 +259,7 @@ impl Task {
             scheduled_run: None,
             exact_model: None,
             invocation: None,
+            skill_reads: Vec::new(),
             system_wake: false,
         }
     }
@@ -1270,6 +1273,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if let Some(name) = &t.invocation {
         body["invocation"] = serde_json::json!(name);
+    }
+    if !t.skill_reads.is_empty() {
+        body["skill_reads"] = serde_json::json!(t.skill_reads);
     }
     if t.system_wake {
         body["system_wake"] = serde_json::json!(true);

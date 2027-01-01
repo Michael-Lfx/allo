@@ -863,11 +863,23 @@ impl From<String> for Input {
 }
 
 impl Input {
-    pub(super) fn append(&mut self, text: &str) {
-        if !self.text.is_empty() {
-            self.text.push_str("\n\nUpdated request:\n");
+    pub(super) fn work_context(
+        &mut self,
+        skill: Option<String>,
+        schedule: Option<String>,
+        feedback: &[String],
+    ) {
+        if let Some(skill) = skill {
+            self.text = format!("{skill}\n\nTask: {}", self.text);
         }
-        self.text.push_str(text);
+        if let Some(run) = schedule {
+            self.text.push_str("\n\n");
+            self.text.push_str(&run);
+        }
+        if !feedback.is_empty() {
+            self.text.push_str("\n\nConcierge review (JSON):\n");
+            self.text.push_str(&serde_json::json!(feedback).to_string());
+        }
     }
 
     pub(super) fn dialogue(
@@ -894,7 +906,10 @@ impl Input {
                     .history
                     .push(AgentMessage::Assistant(Box::new(answer)));
             }
-            input.append(&request.brief);
+            if !input.text.is_empty() {
+                input.text.push_str("\n\nUpdated request:\n");
+            }
+            input.text.push_str(&request.brief);
         }
         input
     }

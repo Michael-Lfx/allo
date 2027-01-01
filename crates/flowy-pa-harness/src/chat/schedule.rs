@@ -900,6 +900,7 @@ fn claim_due_loaded(
     task.advance_revision();
     task.status = "queued".into();
     task.feedback.clear();
+    task.skill_reads.clear();
     task.progress = None;
     task.pending_input = None;
     task.report = None;

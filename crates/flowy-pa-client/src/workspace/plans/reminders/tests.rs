@@ -373,9 +373,6 @@ async fn a_named_check_can_cancel_a_repeating_watch_by_its_selected_identity() {
         })
     }))
     .unwrap();
-    let tomorrow = Timestamp::now()
-        .checked_add(jiff::SignedDuration::from_secs(172800))
-        .unwrap();
     for (question, due) in [
         ("Check status every day", true),
         ("cancel the daily review", false),
@@ -394,6 +391,16 @@ async fn a_named_check_can_cancel_a_repeating_watch_by_its_selected_identity() {
         })
         .await
         .unwrap();
-        assert_eq!(h.watch_due(tomorrow, &TimeZone::UTC).unwrap(), due);
+        // Repeating watches never replay missed dates. Probe the actual UTC boundary.
+        let zone = &TimeZone::UTC;
+        let day = zone
+            .to_datetime(Timestamp::now())
+            .date()
+            .tomorrow()
+            .unwrap();
+        let before = zone.to_timestamp(day.at(8, 59, 59, 0)).unwrap();
+        let at = zone.to_timestamp(day.at(9, 0, 0, 0)).unwrap();
+        assert!(!h.watch_due(before, zone).unwrap());
+        assert_eq!(h.watch_due(at, zone).unwrap(), due);
     }
 }
