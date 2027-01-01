@@ -151,7 +151,11 @@ impl Window {
     }
 
     // An internal correction advances execution, never the user's input count.
-    fn verified_execution(&self, task: &Task, input: u64) -> Check<bool> {
+    pub(super) fn verified_execution(
+        &self,
+        task: &Task,
+        input: u64,
+    ) -> Check<bool> {
         if !expected_execution(
             input,
             task.revision,
@@ -173,6 +177,18 @@ impl Window {
     }
 
     fn looked_up(&self, key: &str, tool: &str) -> Check<bool> {
+        self.observed(key, |o| {
+            o["tools"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|name| name == tool))
+        })
+    }
+
+    pub(super) fn observed(
+        &self,
+        key: &str,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Check<bool> {
         let attempts = self
             .gateway
             .recorded_attempts(key)
@@ -183,11 +199,7 @@ impl Window {
                 .iter()
                 .filter(|t| t.id == a.turn_id)
                 .filter_map(|t| t.outcome.as_ref())
-                .any(|o| {
-                    o["tools"]
-                        .as_array()
-                        .is_some_and(|l| l.iter().any(|name| name == tool))
-                })
+                .any(&predicate)
         }))
     }
 }

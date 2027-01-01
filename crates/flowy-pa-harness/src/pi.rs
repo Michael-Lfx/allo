@@ -215,6 +215,14 @@ impl AgentTool for LocalTool {
         if let Handler::Turn(_, inner) = &self.call {
             return inner.prepare_arguments(args);
         }
+        if self.schema.name == "say"
+            && args["complete"] == true
+            && args["text"].as_str().is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(AgentError::Tool(
+                "An approval message cannot be blank.".into(),
+            ));
+        }
         if self.schema.name == "chat_start"
             && let Some(value) = args.get("model")
             && !value
@@ -485,6 +493,7 @@ struct Turn {
     rejected: std::sync::Mutex<std::collections::VecDeque<String>>,
     signal: CancellationToken,
     report: bool,
+    document_review: bool,
     calls: AtomicUsize,
     write_seen: AtomicBool,
     skipped_write: AtomicBool,
@@ -531,8 +540,17 @@ impl AgentEmitter for Turn {
                 let can_correct = message.content.iter().any(|part| {
                     matches!(part,Content::ToolCall(c) if can_revise_arguments(&c.name, &c.arguments))
                 });
+                // Only the first, single, undispatched document approval
+                // can be reformulated. The pre-dispatch hook disarms this
+                // before any enqueue, even when its receipt is lost.
+                let approval = self.document_review
+                    && self.calls.load(Ordering::Acquire) == 0
+                    && message.stop_reason == StopReason::ToolUse
+                    && message.content.iter().any(|part| matches!(part,
+                        Content::ToolCall(c) if c.name == "say" && c.recorded.is_none()
+                            && !c.id.trim().is_empty() && c.arguments["complete"] == true));
                 self.awaiting_validation.store(
-                    local_batch && !multiple && can_correct,
+                    !multiple && (local_batch && can_correct || approval),
                     Ordering::Release,
                 );
                 self.skipped_write.store(
@@ -746,6 +764,17 @@ fn config(
         get_api_key: None,
         prepare_next_turn: None,
         after_tool_results: Some(Arc::new(move |ctx| {
+            if report && ctx.tool_results.iter().any(|t| t.is_error) {
+                let mut context = ctx.context.clone();
+                context.tools.retain(|tool| tool.schema().name == "say");
+                return Box::pin(async move {
+                    Some(rpi_agent::AgentLoopTurnUpdate {
+                        context: Some(context),
+                        model: None,
+                        thinking_level: None,
+                    })
+                });
+            }
             // A lookup can only narrow a target. A write (even unconfirmed)
             // leaves just the public reply, never a second attempt.
             if work && ctx.tool_results.iter().any(|t| t.tool_name == "defer") {
@@ -1042,6 +1071,15 @@ pub async fn run(
         split_batch: AtomicBool::new(false),
         rejected: Default::default(),
         report: session.starts_with("report/"),
+        document_review: session.starts_with("report/")
+            && tools.iter().any(|t| {
+                t.schema().name == "say"
+                    && t.schema().parameters.as_value()["required"]
+                        .as_array()
+                        .is_some_and(|fields| {
+                            fields.iter().any(|f| f == "text")
+                        })
+            }),
         calls: AtomicUsize::new(0),
         write_seen: AtomicBool::new(false),
         skipped_write: AtomicBool::new(false),
@@ -1061,7 +1099,7 @@ pub async fn run(
     if let Some((actions, effects)) = prompt.application {
         restrict_action_correction(&mut cfg, &events, actions, effects);
     }
-    if events.work {
+    if events.work || events.document_review {
         // Pi emits ToolExecutionStart even for invalid arguments. This hook
         // runs only after validation and before the host can observe a call.
         let validated = events.clone();
@@ -1376,6 +1414,77 @@ mod tests {
                     "a precomposed batch had effects {batch:?}"
                 );
                 assert!(result.is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn document_verdict_can_correct_only_one_undispatched_say() {
+        for (first, second, dispatched, ok) in [
+            (json!({"complete":true}), "approved", false, true),
+            (
+                json!({"complete":true,"text":"  "}),
+                "approved",
+                false,
+                true,
+            ),
+            (
+                json!({"complete":true,"text":"draft","gap":"none"}),
+                "approved",
+                false,
+                true,
+            ),
+            (json!({"complete":true}), "", false, false),
+            (
+                json!({"complete":true,"text":"approved"}),
+                "again",
+                true,
+                false,
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let log = calls.clone();
+            let say = tool(
+                "say",
+                "review",
+                json!({"type":"object","required":["complete","text"],"properties":{"complete":{"type":"boolean"},"text":{"type":"string"},"gap":{"type":"string","enum":["missing"]}},"additionalProperties":false}),
+                Arc::new(move |args| {
+                    log.lock().unwrap().push(args["text"].clone());
+                    if dispatched {
+                        Err("uncertain publication".into())
+                    } else {
+                        Ok("queued".into())
+                    }
+                }),
+            );
+            let result = run(
+                local(),
+                stream(vec![
+                    (
+                        StopReason::ToolUse,
+                        vec![Content::tool_call("one", "say", first.clone())],
+                    ),
+                    (
+                        StopReason::ToolUse,
+                        vec![Content::tool_call(
+                            "two",
+                            "say",
+                            json!({"complete":true,"text":second}),
+                        )],
+                    ),
+                ]),
+                "local".into(),
+                "result".to_owned().into(),
+                vec![say],
+                CancellationToken::new(),
+                "report/task/2".into(),
+            )
+            .await;
+            assert_eq!(result.is_ok(), ok, "{first}");
+            let seen = calls.lock().unwrap();
+            assert_eq!(seen.len(), usize::from(ok || dispatched));
+            if let Some(text) = seen.first() {
+                assert_eq!(text, "approved");
             }
         }
     }

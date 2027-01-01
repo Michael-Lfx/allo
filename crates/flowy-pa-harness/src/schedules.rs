@@ -430,9 +430,20 @@ mod tests {
         TimeZone::get("UTC").unwrap()
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn authorizer_runs_outside_store_lock_fails_closed_and_launches_queue()
      {
+        // Poll Work after the duplicate claim so no other caller can own
+        // the store during the lock probe.
+        check_scheduled_dispatch(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_duplicate_dispatch_launches_work_once() {
+        check_scheduled_dispatch(false).await;
+    }
+
+    async fn check_scheduled_dispatch(probe_lock: bool) {
         let dir = tempfile::tempdir().unwrap();
         let h = test_harness(dir.path());
         let tz = utc();
@@ -476,12 +487,13 @@ mod tests {
         let calls_ref = auth_calls.clone();
         h.register_schedule_authorizer(Arc::new(move |scope| {
             calls_ref.fetch_add(1, Ordering::SeqCst);
-            // Authorizer MUST execute with the SQLite store mutex unlocked.
-            let host = weak_inner.upgrade().unwrap();
-            assert!(
-                host.db.try_lock().is_ok(),
-                "store lock must not be held during authorization callback"
-            );
+            if probe_lock {
+                let host = weak_inner.upgrade().unwrap();
+                assert!(
+                    host.db.try_lock().is_ok(),
+                    "store lock must not be held during authorization callback"
+                );
+            }
             allow_flag.load(Ordering::Acquire).then(|| ScheduleGrant {
                 owner: "opaque-owner-hash".into(),
                 generation: "opaque-gen-id".into(),
