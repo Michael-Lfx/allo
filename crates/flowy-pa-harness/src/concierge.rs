@@ -641,7 +641,10 @@ async fn converse(
         spec.session.clone(),
     )
     .await?;
-    if !spec.signal.is_cancelled() && !accepted() && needs_reminder(&reply.text)
+    if !spec.signal.is_cancelled()
+        && !accepted()
+        && needs_reminder(&reply.text)
+        && spec.tools.iter().any(|t| t.schema().name == "say")
     {
         // Keep the original turn, including its private answer, in the same
         // conversation. A reminder can only speak, never replay an action.
@@ -2129,7 +2132,15 @@ async fn report(
     if !live_progress.is_empty() {
         facts["other_task_progress"] = Value::Array(live_progress);
     }
-    let decision = if task.chat_reply.is_some() {
+    // An explicit first pass is a handoff to the same author. A public
+    // decision is only appropriate after that pass, or to surface a blocker.
+    let handoff = task.private_first_pass
+        && can_return
+        && unanswered.is_empty()
+        && facts["document"]["selected"] == true;
+    let decision = if handoff {
+        "When can_return is true this private draft requires a handoff. You are the reviewer. Read guardian_inputs for the next stage. Use chat_send once with this task id and the specific remaining requirements, including details reserved for review. Preserve unrelated content. If safe continuation is impossible, end with done and no tool. Do not invent permission."
+    } else if task.chat_reply.is_some() {
         include_str!("prompts/report-chat.md")
     } else {
         include_str!("prompts/report-document.md")
@@ -2199,7 +2210,7 @@ async fn report(
         ),
         ("say", description, verdict),
     ] {
-        if name == "chat_send" && !can_return {
+        if (name == "chat_send" && !can_return) || (name == "say" && handoff) {
             continue;
         }
         let weak = inner.clone();
