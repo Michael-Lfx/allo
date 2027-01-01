@@ -13,10 +13,12 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
         scraper::Selector::parse("h1,h2,h3,h4,caption,table,tr").unwrap();
     let mut current = None;
     let mut dinner_col = None;
+    let mut has_header = false;
     let mut matched = false;
     for node in doc.select(&sections) {
         let tag = node.value().name();
         if tag == "table" {
+            has_header = false;
             dinner_col = None;
             continue;
         }
@@ -44,15 +46,17 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
             .filter(|cell| matches!(cell.value().name(), "td" | "th"))
             .map(|cell| (cell.value().name(), cell.text().collect::<String>()))
             .collect();
-        if fields.iter().any(|(_, item)| item.trim() == "午餐")
-            && fields.iter().any(|(_, item)| item.trim() == "晚餐")
+        let lunch = fields
+            .iter()
+            .any(|(_, item)| matches!(item.trim(), "午餐" | "午饭"));
+        let dinner_header = fields.iter().position(|(_, item)| {
+            matches!(item.trim(), "晚餐" | "晚饭" | "晚膳")
+        });
+        if (lunch && dinner_header.is_some())
+            || fields.iter().all(|(tag, _)| *tag == "th")
         {
-            dinner_col =
-                fields.iter().position(|(_, item)| item.trim() == "晚餐");
-            continue;
-        }
-        if fields.iter().all(|(tag, _)| *tag == "th") {
-            dinner_col = None;
+            has_header = true;
+            dinner_col = if lunch { dinner_header } else { None };
             continue;
         }
         let dinner = |field: &str| {
@@ -82,7 +86,8 @@ fn third_day_dinner(html: &str, dish: &str) -> bool {
                 if !matches!(
                     day.as_str(),
                     "第三天" | "第3天" | "day3" | "day 3" | "d3"
-                ) || !labeled
+                ) || has_header
+                    || !labeled
                     || matched
                     || fields.iter().filter(|(_, value)| dinner(value)).count()
                         != 1

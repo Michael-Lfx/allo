@@ -49,6 +49,17 @@ fn only_dinner(first: &str, last: &str) -> bool {
 fn third_day_dinner_requires_the_actual_dinner_cell_in_both_versions() {
     let table = "<html><body><table><tr><th>行程</th><th>地点</th><th>午餐</th><th>晚餐</th><th>交通</th></tr><tr><td>第一天</td><td>莲花山公园</td><td>虾饺</td><td>椰子鸡</td><td>三号线</td></tr><tr><td>第二天</td><td>大芬油画村</td><td>肠粉</td><td>牛肉火锅</td><td>五号线</td></tr><tr><td>第三天</td><td>大梅沙</td><td>蒸米粉</td><td>窑鸡</td><td>八号线</td></tr></table></body></html>";
     assert!(only_dinner(table, &table.replace(BEFORE, AFTER)));
+    let alternative = table
+        .replace("午餐", "午饭")
+        .replace("交通</th>", "备选</th><th>交通</th>")
+        .replace(
+            "蒸米粉</td><td>窑鸡",
+            "午饭：蒸米粉</td><td>炒饭</td><td>晚餐：窑鸡",
+        );
+    assert!(!only_dinner(
+        &alternative,
+        &alternative.replace(BEFORE, AFTER)
+    ));
     for wrong in [
         table.replace("蒸米粉</td><td>窑鸡", "窑鸡</td><td>蒸米粉"),
         table.replace("午餐</th><th>晚餐", "晚餐</th><th>午餐"),
@@ -68,7 +79,17 @@ fn meal_labels_in_separate_cells_are_local_to_the_dish() {
     let row = "<tr><th>第三天</th><td>午餐：豆花</td><td>晚餐：米糕</td></tr>";
     assert!(matches(row));
     assert!(matches(&row.replace("晚餐：", "晚饭: ")));
+    let backup = "<tr><th>第三天</th><td>午饭：豆花</td><td>炒饭</td><td>晚餐：米糕</td></tr>";
     for bad in [
+        format!(
+            "<tr><th>天</th><th>午饭</th><th>晚餐</th><th>备选</th></tr>{backup}"
+        ),
+        format!(
+            "<tr><td>天</td><td>午饭</td><td>晚餐</td><td>备选</td></tr>{backup}"
+        ),
+        format!(
+            "<tr><th>天</th><th>中午</th><th>晚上</th><th>备选</th></tr>{backup}"
+        ),
         row.replace("第三天", "第二天"),
         row.replace("晚餐", "午餐"),
         row.replace("晚餐", "晚餐预算"),
