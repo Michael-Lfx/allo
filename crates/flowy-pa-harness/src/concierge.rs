@@ -2179,7 +2179,7 @@ async fn report(
         }
     } else if task.private_first_pass {
         verdict["properties"]["complete"]["enum"] = json!([false]);
-        "The draft is private. Use chat_send to pass the guardian's next instructions to the author. Only use say with complete=false if blocked by missing permission or a decision the guardian has not supplied."
+        "This is the only way the guardian hears you. The draft is private. Use chat_send to pass the guardian's next instructions to the author. Only use say with complete=false if blocked by missing permission or a decision the guardian has not supplied."
     } else {
         if can_return {
             verdict["properties"]["complete"]["description"] = json!(
@@ -2189,7 +2189,7 @@ async fn report(
                 "Tell this author exactly what the final file still needs. Include the guardian's required values and preserve the rest."
             );
         }
-        "Final decision. complete=true immediately sends the file to the guardian and ends the task. Never use it for an internal review or an intermediate draft. For a required further pass use chat_send now if available. complete=false stops without a file or further work."
+        "This is the only way the guardian hears you. Final decision. complete=true immediately sends the file to the guardian and ends the task. Never use it for an internal review or an intermediate draft. For a required further pass use chat_send now if available. complete=false stops without a file or further work."
     };
     for (name, description, fields) in [
         (
