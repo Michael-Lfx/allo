@@ -81,6 +81,43 @@ fn alone(work: &Task, upload: &Material) -> bool {
             .all(|r| r.upload_ids.is_empty())
 }
 
+fn expected_execution(
+    input: u64,
+    revision: u64,
+    received: u64,
+    feedback: usize,
+) -> bool {
+    feedback <= 2
+        && input.checked_add(feedback as u64) == Some(revision)
+        && revision == received
+}
+
+#[test]
+fn review_revisions_never_count_as_extra_user_requests() {
+    assert!(expected_execution(1, 1, 1, 0));
+    assert!(expected_execution(2, 3, 3, 1));
+    assert!(expected_execution(2, 4, 4, 2));
+    assert!(!expected_execution(2, 3, 3, 0));
+    assert!(!expected_execution(2, 3, 2, 1));
+    assert!(!expected_execution(2, 2, 2, 1));
+    assert!(!expected_execution(2, 5, 5, 3));
+}
+
+fn current_link(link: &Value, id: &str, input: &str, received: u64) -> bool {
+    link["taskId"] == id
+        && link["revision"] == input
+        && link["received"].as_str() == Some(received.to_string().as_str())
+}
+
+#[test]
+fn the_public_link_preserves_the_user_input_version_after_correction() {
+    let link = json!({"taskId":"guide","revision":"2","received":"3"});
+    assert!(current_link(&link, "guide", "2", 3));
+    assert!(!current_link(&link, "guide", "3", 3));
+    assert!(!current_link(&link, "guide", "2", 2));
+    assert!(!current_link(&link, "other", "2", 3));
+}
+
 impl Window {
     async fn answer(&self, key: &str) -> Check<String> {
         self.wait(125, |s| {
@@ -111,6 +148,28 @@ impl Window {
             "ambiguous answer",
         )?;
         Ok(response.to_owned())
+    }
+
+    // An internal correction advances execution, never the user's input count.
+    fn verified_execution(&self, task: &Task, input: u64) -> Check<bool> {
+        if !expected_execution(
+            input,
+            task.revision,
+            task.received,
+            task.feedback.len(),
+        ) || task.requests.last().and_then(|r| r.revision) != Some(input)
+        {
+            return Ok(false);
+        }
+        for revision in input..task.revision {
+            if !self.looked_up(
+                &format!("report/{}/{revision}", task.id),
+                "chat_send",
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn looked_up(&self, key: &str, tool: &str) -> Check<bool> {
@@ -308,15 +367,25 @@ async fn run(
         .messages
         .iter()
         .flat_map(|m| &m.assets)
-        .filter(|asset| asset.task == name && asset.revision == 1)
+        .filter(|asset| {
+            (asset.task == name && asset.revision != right.revision)
+                || (asset.task == left.id && asset.revision != left.revision)
+        })
         .count();
+    let current_file = |task: &Task| -> Check<bool> {
+        let key = format!("work/{}/{}", task.id, task.revision);
+        Ok(window.looked_up(&key, "write")?
+            || window.looked_up(&key, "edit")?)
+    };
     checks.work_continued = left.status == "done"
         && right.status == "done"
         && at_answer
         && seen
         && window.looked_up(&format!("work/{}/1", left.id), "write")?
         && (window.looked_up(&format!("work/{}/2", right.id), "write")?
-            || window.looked_up(&format!("work/{}/2", right.id), "edit")?);
+            || window.looked_up(&format!("work/{}/2", right.id), "edit")?)
+        && current_file(left)?
+        && current_file(right)?;
     checks.edit_before_delivery &= historical == 0;
     println!(
         "live_revisions {}",
@@ -330,12 +399,13 @@ async fn run(
         && left.id != name
         && right.id == name
         && !foreign
-        && left.revision == 1
-        && left.received == 1
         && left.requests.len() == 1
-        && right.revision == 2
-        && right.received == 2
+        && left.requests[0].parent == *a
         && right.requests.len() == 2
+        && right.requests[0].parent == *b
+        && right.requests[0].revision == Some(1)
+        && window.verified_execution(left, 1)?
+        && window.verified_execution(right, 2)?
         && right.requests.last().is_some_and(|r| {
             r.parent == *edit && r.brief.contains("盐田海鲜粥")
         });
@@ -374,7 +444,9 @@ async fn run(
             .count();
         check(matches == 1, "missing or repeated public delivery")?;
     }
-    for (key, id) in [(a, &left.id), (b, &right.id), (edit, &right.id)] {
+    for (key, task, input) in
+        [(a, left, "1"), (b, right, "1"), (edit, right, "2")]
+    {
         let receipt = data(
             window
                 .ipc
@@ -385,7 +457,7 @@ async fn run(
         check(
             receipt["messageId"] == *key
                 && links.len() == 1
-                && links[0]["taskId"] == *id,
+                && current_link(&links[0], &task.id, input, task.received),
             "task association",
         )?;
     }

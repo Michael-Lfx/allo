@@ -1435,6 +1435,32 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
     let chat1 = find_work(&chat_id, 1);
     let chat2 = find_work(&chat_id, 2);
 
+    for (revision, base) in [
+        (2, json!(null)),
+        (3, json!({"kind":"private_draft","revision":2})),
+        (4, json!({"kind":"last_delivery","revision":3})),
+    ] {
+        let review = turns
+            .iter()
+            .find(|t| t.session == format!("report/{doc_id}/{revision}"))
+            .unwrap();
+        let event: serde_json::Value = serde_json::from_str(
+            review
+                .user_text
+                .trim()
+                .strip_prefix("<task_events>")
+                .unwrap()
+                .strip_suffix("</task_events>")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            event["document"],
+            json!({"revision":revision,"editing_base":base,"selected":true})
+        );
+        assert!(!review.all_non_system_text.contains(upload_marker));
+    }
+
     let no_base_followup = [
         "Apply the ordered updates to the brief before creating the first file",
         "Preserve requirements that have not changed",

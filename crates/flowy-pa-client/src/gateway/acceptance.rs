@@ -173,6 +173,22 @@ pub(super) fn call_shape(
                 json!({"turn":turn,"kind":call.name,"shape":tool_trace(context,call)})
             );
         }
+        if outcome["lane"] == "review" && call.name == "say" {
+            let gap = call.arguments["gap"]
+                .as_str()
+                .filter(|name| {
+                    matches!(
+                        *name,
+                        "missing" | "conflict" | "confirmation" | "unverified"
+                    )
+                })
+                .unwrap_or("unknown");
+            outcome["reviewProposal"] = json!({
+                "complete":call.arguments["complete"].as_bool(),
+                "gap":gap,
+                "canReturn":context.tools.iter().any(|t|t.name=="chat_send")
+            });
+        }
         if call.name == "edit" {
             let shape = edit_trace(context, call);
             println!(
@@ -287,6 +303,35 @@ fn leap_answer_distinguishes_numbers_and_negation() {
         "不是29",
     ] {
         assert!(!leap_answer(invalid), "{invalid}");
+    }
+}
+
+#[test]
+fn review_receipt_contains_only_the_proposed_decision_and_known_gap_kind() {
+    let (model, _) = crate::fixture::sample();
+    let ctx = Context::new(vec![]);
+    for (gap, expected) in
+        [("missing", "missing"), ("private draft", "unknown")]
+    {
+        let mut msg = AssistantMessage::empty(
+            model.api.clone(),
+            model.provider.clone(),
+            model.id.clone(),
+            0,
+        );
+        msg.content.push(rpi_ai::Content::tool_call(
+            "result",
+            "say",
+            json!({"complete":false,"gap":gap,"text":"private"}),
+        ));
+        let observed = call_shape("t1", &ctx, &msg, json!({"lane":"review"}));
+        assert_eq!(
+            observed["reviewProposal"],
+            json!({"complete":false,"gap":expected,"canReturn":false})
+        );
+        assert!(!observed.to_string().contains("private"));
+        let main = call_shape("t2", &ctx, &msg, json!({"lane":"main"}));
+        assert!(main.get("reviewProposal").is_none());
     }
 }
 
