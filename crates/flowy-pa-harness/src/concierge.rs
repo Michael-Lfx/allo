@@ -11,6 +11,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
 mod cards;
+mod document;
 mod event_loop;
 mod events;
 pub(crate) mod reminders;
@@ -716,7 +717,7 @@ fn main_tools(
         ),
         (
             "chat_send",
-            "Add requirements to an existing task. Copy chatId from the exact id returned by chat_list, never the source message id. Include all changes as text. For a chat-delivered task, pass reply_in_chat (with optional goal_quote) only to reaffirm explicit chat delivery from the current user message, or deliver_as_file=true whenever the current user message explicitly asks to switch to or export a file. Omit all three for ordinary edits: the pending format (including an unfinished file request) is kept. A chat_send refused with applied:false changed nothing; correct once as instructed.",
+            "Add requirements to an existing task. Copy chatId from the exact id returned by chat_list, never the source message id. For a short revision, copy the guardian's wording for this task verbatim into text, including what must stay unchanged. Let the task resolve references against its file. Never add an assumed target or attribute assumptions to the source. For a chat-delivered task, pass reply_in_chat (with optional goal_quote) only to reaffirm explicit chat delivery from the current user message, or deliver_as_file=true whenever the current user message explicitly asks to switch to or export a file. Omit all three for ordinary edits: the pending format (including an unfinished file request) is kept. A chat_send refused with applied:false changed nothing; correct once as instructed.",
             &["chatId", "text"],
         ),
         (
@@ -2059,24 +2060,7 @@ async fn report(
             None
         };
         let guardian_inputs = review_inputs(&db, &task)?;
-        let document = if task.chat_reply.is_none() {
-            let delivered = db.delivered(&task)?;
-            let base = super::work::editing_base(&task, delivered.as_ref())?;
-            let editing_base = base.map(|asset| {
-                let kind = if Some(asset) == delivered.as_ref() {
-                    "last_delivery"
-                } else {
-                    "private_draft"
-                };
-                json!({"kind":kind,"revision":asset.revision})
-            });
-            Some(
-                json!({"revision":task.revision, "editing_base":editing_base,
-                "selected": review_file(&task).is_ok()}),
-            )
-        } else {
-            None
-        };
+        let document = document::Review::capture(&db, &task)?;
         let update = db.reply_update(&task)?;
         let live_progress = event_loop::live_progress_entries(
             &db,
@@ -2108,8 +2092,11 @@ async fn report(
         .collect();
     let mut facts = json!({"task":key,"by":starter,"depth":task.depth,"title":task.title,"requests":task.requests,
         "unresolved_inputs":unanswered,"answer":task.report,"files":task.staged,"corrections":task.feedback.len()});
+    let can_return =
+        starter != "guardian" && task.feedback.len() < MAX_CORRECTIONS;
     if let Some(document) = document {
-        facts["document"] = document;
+        document.attach(live(inner)?.as_ref(), &task, &mut facts)?;
+        facts["can_return"] = json!(can_return);
     }
     if !guardian_inputs.is_empty() {
         facts["guardian_inputs"] = Value::Array(guardian_inputs);
@@ -2180,9 +2167,7 @@ async fn report(
             correction,
         ),
     ] {
-        if name == "chat_send"
-            && (starter == "guardian" || task.feedback.len() >= MAX_CORRECTIONS)
-        {
+        if name == "chat_send" && !can_return {
             continue;
         }
         let weak = inner.clone();
