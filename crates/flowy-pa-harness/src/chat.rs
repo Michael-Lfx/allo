@@ -159,6 +159,9 @@ pub struct Task {
     // Unselected copies are private context for a correction, never a delivery or edit base.
     #[serde(default, skip_serializing)]
     pub(super) repair_sources: Vec<Asset>,
+    // A restart or resume cannot substitute for the requested review pass.
+    #[serde(default, skip_serializing)]
+    pub(super) private_first_pass: bool,
     // Private evidence for an in-flight edit, never a published attachment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revision_base: Option<Asset>,
@@ -245,6 +248,7 @@ impl Task {
             staged: vec![],
             needs_selection: false,
             repair_sources: vec![],
+            private_first_pass: false,
             revision_base: None,
             private_note: None,
             archived: false,
@@ -352,6 +356,7 @@ impl Task {
         sources.retain(|a| a.task == self.id && a.revision == self.revision);
         self.advance_revision();
         self.repair_sources = sources;
+        self.private_first_pass = false;
         if let Some(mut run) = bound {
             run.revision = self.revision;
             self.scheduled_run = Some(run);
@@ -1252,6 +1257,9 @@ fn persist(db: &Connection, t: &Task) -> Outcome<()> {
     }
     if !t.children.is_empty() {
         body["children"] = serde_json::to_value(&t.children).map_err(err)?;
+    }
+    if t.private_first_pass {
+        body["private_first_pass"] = serde_json::Value::Bool(true);
     }
     if !t.repair_sources.is_empty() {
         body["repair_sources"] =

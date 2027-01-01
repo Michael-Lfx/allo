@@ -1139,7 +1139,7 @@ pub(super) fn replace_within_typed(
 }
 
 fn receipt(name: &str) -> Value {
-    json!({"path":name, "next":"Use read to inspect the current contents, edit for changes, and execute_action with core:show_file to copy the selected file into chat."})
+    json!({"path":name, "next":"Use read to inspect the current contents, edit for changes, and execute_action with core:show_file to submit a private copy for review. This does not deliver it to the user."})
 }
 
 #[cfg(test)]
@@ -1339,7 +1339,7 @@ fn execute_tool(
             }
             let (url, markdown) = display::link(&asset);
             Ok(json!({"status":"ok","data":{
-                "url":url,"markdown":markdown,
+                "url":url,"markdown":markdown,"visibility":"private_review",
                 "source":asset.name,"asset":asset.id,"document":document
             }})
             .to_string())
@@ -2065,6 +2065,7 @@ mod tests {
             let url =
                 format!("/api/assets/{}", data["asset"].as_str().unwrap());
             assert_eq!(data["source"], name);
+            assert_eq!(data["visibility"], "private_review");
             assert_eq!(data["url"], url);
             let label = if name.starts_with("first") {
                 r"first\[1\].md"

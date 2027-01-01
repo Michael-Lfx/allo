@@ -1649,6 +1649,12 @@ enum ReviewGap {
     Persistent,
     Sealed,
     Unreported,
+    Internal,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn internal_draft_cannot_be_approved_before_return() {
+    review_gap(ReviewGap::Internal).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1721,34 +1727,55 @@ async fn review_gap(scenario: ReviewGap) {
         log.record(json!({"model_request":ctx}));
         let last = last_tool(ctx).map(|r| r.tool_name.as_str());
         let input = prompt(ctx);
-        let incomplete_copy = matches!(scenario, ReviewGap::Unreported)
-            && input.starts_with("<task_events>")
-            && {
-                let event: Value = serde_json::from_str(
-                    input
-                        .trim_start_matches("<task_events>")
-                        .trim_end_matches("</task_events>")
-                        .trim(),
-                )
-                .unwrap();
-                assert_eq!(event["answer"], WORK_REPLY);
-                let doc = &event["evidence"];
-                assert_eq!(
-                    doc["output"]["sha256"],
-                    event["files"][0]["sha256"]
-                );
-                if event["corrections"] == 0 {
-                    assert_eq!(doc["output"]["content"], "<p>只有前两天</p>");
-                    true
-                } else {
+        let incomplete_copy =
+            matches!(scenario, ReviewGap::Unreported | ReviewGap::Internal)
+                && input.starts_with("<task_events>")
+                && {
+                    let event: Value = serde_json::from_str(
+                        input
+                            .trim_start_matches("<task_events>")
+                            .trim_end_matches("</task_events>")
+                            .trim(),
+                    )
+                    .unwrap();
+                    assert_eq!(event["answer"], WORK_REPLY);
+                    let instructions = ctx.system_prompt.as_deref().unwrap();
+                    assert!(!instructions.contains("reply_in_chat"));
+                    assert!(instructions.contains("can_return"));
+                    if matches!(scenario, ReviewGap::Internal) {
+                        let held = event["corrections"] == 0;
+                        assert_eq!(event["private_first_pass"], held);
+                        let say =
+                            ctx.tools.iter().find(|t| t.name == "say").unwrap();
+                        assert_eq!(
+                            say.parameters.as_value()["properties"]["complete"]
+                                ["enum"]
+                                == json!([false]),
+                            held
+                        );
+                    }
+                    let doc = &event["evidence"];
                     assert_eq!(
-                        doc["editing_base"]["content"],
-                        "<p>只有前两天</p>"
+                        doc["output"]["sha256"],
+                        event["files"][0]["sha256"]
                     );
-                    assert_eq!(doc["output"]["content"], HTML);
-                    false
-                }
-            };
+                    if event["corrections"] == 0 {
+                        assert!(doc["last_return"].is_null());
+                        assert_eq!(
+                            doc["output"]["content"],
+                            "<p>只有前两天</p>"
+                        );
+                        true
+                    } else {
+                        assert_eq!(
+                            doc["editing_base"]["content"],
+                            "<p>只有前两天</p>"
+                        );
+                        assert_eq!(doc["last_return"], "请补齐第三天。");
+                        assert_eq!(doc["output"]["content"], HTML);
+                        false
+                    }
+                };
         let content = if incomplete_copy
             || (input.starts_with("<task_events>")
                 && input.contains(GAP)
@@ -1788,11 +1815,19 @@ async fn review_gap(scenario: ReviewGap) {
             report_response(ctx, &input, last)
         } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
             match last {
-                None => Content::tool_call(
-                    "start",
-                    "chat_start",
-                    json!({"title":"深圳攻略","brief":TRAVEL}),
-                ),
+                None => {
+                    Content::tool_call(
+                        "start",
+                        "chat_start",
+                        if matches!(scenario, ReviewGap::Internal) {
+                            assert!(ctx.tools.iter().find(|t|t.name=="chat_start").unwrap()
+                            .parameters.as_value()["properties"]["private_first_pass"].is_object());
+                            json!({"title":"深圳攻略","brief":TRAVEL,"private_first_pass":true})
+                        } else {
+                            json!({"title":"深圳攻略","brief":TRAVEL})
+                        },
+                    )
+                }
                 Some("chat_start") => Content::text("assigned"),
                 _ => panic!("unexpected main tool"),
             }
@@ -1800,7 +1835,10 @@ async fn review_gap(scenario: ReviewGap) {
             make_file(last, "shenzhen.html", HTML)
         } else if matches!(scenario, ReviewGap::Sealed) {
             inspect_edited_copy(ctx)
-        } else if matches!(scenario, ReviewGap::Unreported) {
+        } else if matches!(
+            scenario,
+            ReviewGap::Unreported | ReviewGap::Internal
+        ) {
             make_file(last, "shenzhen.html", "<p>只有前两天</p>")
         } else {
             match last {
@@ -1834,7 +1872,10 @@ async fn review_gap(scenario: ReviewGap) {
         };
         assert_eq!(original.source, id);
         assert_eq!(original.status, "pending_report");
-        let expected = if matches!(scenario, ReviewGap::Unreported) {
+        let expected = if matches!(
+            scenario,
+            ReviewGap::Unreported | ReviewGap::Internal
+        ) {
             WORK_REPLY
         } else {
             GAP
