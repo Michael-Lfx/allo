@@ -1456,7 +1456,12 @@ async fn document_followup_without_base_guides_bounded_alignment_without_misinje
         .unwrap();
         assert_eq!(
             event["document"],
-            json!({"revision":revision,"editing_base":base,"selected":true})
+            json!({
+                "review": "initial",
+                "revision": revision,
+                "editing_base": base,
+                "selected": true
+            })
         );
         assert!(!review.all_non_system_text.contains(upload_marker));
     }
