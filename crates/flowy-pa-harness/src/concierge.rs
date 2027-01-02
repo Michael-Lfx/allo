@@ -2139,7 +2139,7 @@ async fn report(
         && unanswered.is_empty()
         && facts["document"]["selected"] == true;
     let decision = if handoff {
-        "When can_return is true this private draft requires a handoff. You are the reviewer. Read guardian_inputs for the next stage. Use chat_send once with this task id and the specific remaining requirements, including details reserved for review. Preserve unrelated content. If safe continuation is impossible, end with done and no tool. Do not invent permission."
+        "When can_return is true this private draft requires a handoff. You are the reviewer. Read guardian_inputs for the next stage. Use chat_send once with this task id and the specific remaining edits, including details reserved for review. Preserve unrelated content. The author returns the result to you automatically. Keep publication decisions with the reviewer. If safe continuation is impossible, end with done and no tool. Do not invent permission."
     } else if task.chat_reply.is_some() {
         include_str!("prompts/report-chat.md")
     } else {
@@ -2205,7 +2205,7 @@ async fn report(
     let return_action = if task.chat_reply.is_some() {
         "Return this result to the same author for a required next pass or a specific repair. Pass the task id as chatId and the full private correction as text. This keeps the draft private and starts the next pass immediately. Use this tool alone."
     } else if task.private_first_pass {
-        "Pass the reserved requirements and what to preserve to the same author for the required revision."
+        "Give the author the reserved requirements and what to preserve. Send only editing instructions. You will review and deliver the result."
     } else {
         "Send a specific unresolved discrepancy back to this task. Name the unmet requirement and what the author must fix. This starts another run. Never use it to approve or acknowledge the result."
     };

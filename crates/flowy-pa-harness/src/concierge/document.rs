@@ -64,7 +64,13 @@ impl Review {
             "selected": output.is_some(),
             "editing_base": base,
         });
-        facts["evidence"] = json!({"output":output,"editing_base":editing_base,"last_return":task.feedback.last()});
+        let last_return = task
+            .feedback
+            .last()
+            .map(|text| json!({"from":"reviewer", "to":"author", "text":text}));
+        facts["evidence"] = json!({
+            "output": output, "editing_base": editing_base, "last_return": last_return
+        });
         Ok(())
     }
 }
