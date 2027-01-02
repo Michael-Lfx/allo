@@ -59,7 +59,7 @@
 | pa_input_submit | Input | Receipt。主聊和任务侧栏同入口。成功只证明已落库，未承诺开始、实收或交付 |
 | pa_input_get | {inputId} | Receipt。查原键，不派工。未知结果不允许换键自动重做 |
 | pa_messages_get | {taskId:ID?,cursor:ID?} | page of Message。null 为主聊，任务只返回可公开消息，倒序按入库顺序取页，渲染按时间正序 |
-| pa_upload_select | {source} | {selections}。source 为 picker 或 paste，须由用户操作触发。拖入由宿主捕获后向当前窗口派发 `pa-selected`，事件为 {v:1,epoch,selections}。selections 每项 {selectionId,name}，取消选择得空数组，不传绝对路径 |
+| pa_upload_select | {source} | {selections}。source 为 picker 或 paste，须由用户操作触发。拖入由宿主捕获后向当前窗口派发 `pa-selected`，事件为 {v:1,epoch,selections,dropId?,position?}。Windows 松手时先发带 dropId、客户区物理像素 position={x,y} 和空 selections 的定位事件，随后以同一 dropId 发无 position 的选择结果。只在同一代际、同一落点两次都命中同一可用输入区时接收，后一次投放取代未完成的前一次。无 dropId 的旧事件仍按原目标处理。selections 每项 {selectionId,name}，取消选择得空数组，不传绝对路径 |
 | pa_upload_accept | {uploadId,selectionId} | Upload。selectionId 来自宿主受控选择、拖入或粘贴，绑定本次窗口与授权。按文件独立幂等，不能由网页任填路径 |
 | pa_upload_get | {uploadId} | Upload。接收中、取消、缺失、重试及解析状态以宿主为准 |
 | pa_upload_cancel | {uploadId} | Upload。仅撤销未提交材料，晚到副本不可见。已关联原消息的文件不可通过取消移除 |

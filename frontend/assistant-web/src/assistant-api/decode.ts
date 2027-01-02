@@ -116,7 +116,10 @@ const upload=z.object({uploadId:z.uuidv7().lowercase(),name:id,
   state:id.transform(s=>s==="receiving"||s==="accepted"||s==="cancelled"||s==="failed"?s:"unknown"),
   parseState:z.enum(["pending","parsed","unsupported","failed"])});
 const selection=z.object({selectionId:id,name:id});
-export const selected=z.object({v:z.literal(1),epoch:id,selections:z.array(selection)});
+export const selected=z.object({
+  v:z.literal(1),epoch:id,selections:z.array(selection),dropId:id.optional(),
+  position:z.object({x:z.number().finite(),y:z.number().finite()}).optional(),
+});
 const libraryItem=z.discriminatedUnion("kind",[
   // The producer retains a failed/failed placeholder when a linked copy is
   // unavailable. Keep the source link. pa_upload_open still requires accepted.

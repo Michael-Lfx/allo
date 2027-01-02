@@ -26,6 +26,63 @@ function setup() {
   }};
   return {files:new FileStore(port,"e1",()=>{}),replies,calls,port};
 }
+test("AT01 a native selection survives focus revalidation exactly once on its original task",async()=>{
+  const {files,replies,calls,port}=setup();
+  let finish!:(data:unknown)=>void;
+  replies.pa_upload_select=()=>new Promise(resolve=>finish=resolve);
+  const pick=files.pick("task-b","picker");
+  const saved=files.checkpoint();
+  files.close();
+  const next=new FileStore(port,"e1",()=>{});
+  const restore=next.restore(saved);
+  const again=next.checkpoint();
+  next.close();
+  const last=new FileStore(port,"e1",()=>{});
+  const resumed=last.restore(again);
+  finish(sample("F1").response.data);
+  await Promise.all([pick,restore,resumed]);
+  expect(calls).toEqual(["pa_upload_select","pa_upload_accept","pa_upload_accept"]);
+  expect(last.pending("task-b").map(d=>d.state)).toEqual(["accepted","accepted"]);
+  expect(last.pending(null)).toHaveLength(0);
+  expect(next.pending("task-b")).toHaveLength(0);
+});
+
+test("AT01 a closed epoch cannot hand a late selection to a replacement identity",async()=>{
+  const {files,calls,port}=setup();
+  const pick=files.pick(null,"paste");
+  const saved=files.checkpoint();
+  files.close();
+  const next=new FileStore(port,"e2",()=>{});
+  await Promise.all([pick,next.restore(saved)]);
+  expect(calls).toEqual(["pa_upload_select"]);
+  expect(next.pending(null)).toHaveLength(0);
+});
+
+test("AT01 native drops use the host position without a preceding DOM drag",async()=>{
+  const {files,port,calls}=setup();
+  let send!:(raw:unknown)=>void;
+  port.listen=async(_,callback)=>{send=callback;return ()=>{};};
+  let target="task-b";
+  await files.listen(position=>position?.x===32 && position.y===64?target:undefined);
+  const event={v:1,epoch:"e1",dropId:"first",...sample("F1").response.data};
+  const start={...event,selections:[],position:{x:32,y:64}};
+  send({...start,epoch:"stale"});
+  send({...start,position:{x:"32",y:64}});
+  send(event);
+  expect(calls).toHaveLength(0);
+  send(start);
+  send({...event,dropId:"other"});
+  target="task-a";
+  send(event);
+  target="task-b";
+  send(event);
+  send(start);
+  expect(calls).toHaveLength(0);
+  send(event);
+  send(event);
+  expect(files.pending("task-b")).toHaveLength(2);
+  expect(calls).toEqual(["pa_upload_accept","pa_upload_accept"]);
+});
 test("AT02-LATE cancelled upload stays cancelled despite late parse, equal names are distinct",async()=>{
   const {files,replies}=setup();
   await files.pick(null,"picker");

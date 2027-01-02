@@ -43,6 +43,7 @@ export function useFileDropArea(files: FileStore, target: string | null, enabled
   return {
     over: enabled && over,
     handlers: {
+      "data-upload-target": enabled ? target ?? "" : undefined,
       onFocus: activate,
       onDragEnter(event: DragEvent<HTMLElement>) {
         if (!dataTransferHasFiles(event.dataTransfer) || refused(event)) return;
