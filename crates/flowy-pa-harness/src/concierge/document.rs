@@ -51,8 +51,26 @@ impl Review {
             Ok(Some(file)) => Some(evidence(host, file)?),
             _ => None,
         };
-        facts["document"] = json!({"revision":task.revision, "selected":output.is_some(), "editing_base":base});
-        facts["evidence"] = json!({"output":output,"editing_base":editing_base,"last_return":task.feedback.last()});
+        let review = if task.private_first_pass {
+            "private_draft"
+        } else if task.feedback.is_empty() {
+            "initial"
+        } else {
+            "revision"
+        };
+        facts["document"] = json!({
+            "review": review,
+            "revision": task.revision,
+            "selected": output.is_some(),
+            "editing_base": base,
+        });
+        let last_return = task
+            .feedback
+            .last()
+            .map(|text| json!({"from":"reviewer", "to":"author", "text":text}));
+        facts["evidence"] = json!({
+            "output": output, "editing_base": editing_base, "last_return": last_return
+        });
         Ok(())
     }
 }

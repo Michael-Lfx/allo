@@ -2139,7 +2139,7 @@ async fn report(
         && unanswered.is_empty()
         && facts["document"]["selected"] == true;
     let decision = if handoff {
-        "When can_return is true this private draft requires a handoff. You are the reviewer. Read guardian_inputs for the next stage. Use chat_send once with this task id and the specific remaining requirements, including details reserved for review. Preserve unrelated content. If safe continuation is impossible, end with done and no tool. Do not invent permission."
+        "When can_return is true this private draft requires a handoff. You are the reviewer. Read guardian_inputs for the next stage. Use chat_send once with this task id and the specific remaining edits, including details reserved for review. Preserve unrelated content. The author returns the result to you automatically. Keep publication decisions with the reviewer. If safe continuation is impossible, end with done and no tool. Do not invent permission."
     } else if task.chat_reply.is_some() {
         include_str!("prompts/report-chat.md")
     } else {
@@ -2190,22 +2190,25 @@ async fn report(
         }
     } else if task.private_first_pass {
         verdict["properties"]["complete"]["enum"] = json!([false]);
+        correction["properties"]["text"]["description"] = json!(
+            "Give the author the reserved edits and what to preserve. You will review and deliver the result."
+        );
         "This is the only way the guardian hears you. The draft is private. Use chat_send to pass the guardian's next instructions to the author. Only use say with complete=false if blocked by missing permission or a decision the guardian has not supplied."
     } else {
         if can_return {
             verdict["properties"]["complete"]["description"] = json!(
-                "True publishes the final file. False closes a blocked task. If the author can finish it, use chat_send instead."
+                "True publishes the verified file. False closes a blocked task. Return only a concrete unmet requirement to the author."
             );
             correction["properties"]["text"]["description"] = json!(
-                "Tell this author exactly what the final file still needs. Include the guardian's required values and preserve the rest."
+                "Name the unmet requirement and the specific repair. Include the required values and preserve the rest."
             );
         }
-        "This is the only way the guardian hears you. Final decision. complete=true immediately sends the file to the guardian and ends the task. Never use it for an internal review or an intermediate draft. For a required further pass use chat_send now if available. complete=false stops without a file or further work."
+        "This is the only way the guardian hears you. Use complete=true to deliver the approved file and end the task. Only the reviewer publishes it. Use complete=false to close a blocked task without publication."
     };
     for (name, description, fields) in [
         (
             "chat_send",
-            "Return this result to the same author for a required next pass or a specific repair. Pass the task id as chatId and the full private correction as text. This keeps the draft private and starts the next pass immediately. Use this tool alone.",
+            "Return work to the same author. Pass this task's id as chatId and the full private correction as text. This starts another run. Never use it to approve or acknowledge the result.",
             correction,
         ),
         ("say", description, verdict),

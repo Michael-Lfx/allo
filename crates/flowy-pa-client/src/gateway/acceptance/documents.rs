@@ -367,8 +367,9 @@ async fn live_editorial_return() -> Check<()> {
         println!("live_delivery {}",json!({"tasks":view.tasks.len(),"inputs":work.requests.len(),
             "revision":work.revision,"returns":work.feedback.len(),"published":public.len(),"state":work.status}));
         check(view.tasks.len() == 1 && work.requests.len() == 1
-            && !work.feedback.is_empty() && window.verified_execution(work, 1)?,
-            "no verified return to the same task")?;
+            && work.feedback.len() == 1 && work.revision == 2
+            && window.verified_execution(work, 1)?,
+            "expected exactly one verified return and a second-version delivery")?;
         let calls = window.gateway.requests();
         let (asset, preview) = window.latest(work, &key, "text/markdown").await?;
         check(public.len() == 1 && asset["assetId"] == public[0].id
