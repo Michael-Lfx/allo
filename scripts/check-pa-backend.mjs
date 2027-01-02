@@ -59,8 +59,9 @@ export function assertComplete(required, sha, checks, upload, lane = "local", ex
     (lane !== "local" && checks.outputs.lane !== lane)) {
     throw new Error("Missing checks, failed checks or wrong revision or lane");
   }
-  if (lane === "workspace" && required.includes("workspace") && checks.outputs.workspace !== sha) {
-    throw new Error("Workspace checks missing or from another revision");
+  if ((lane === "workspace" || lane === "harness") &&
+      required.includes("workspace") && checks.outputs[lane] !== sha) {
+    throw new Error(lane + " checks missing or from another revision");
   }
   if (required.includes("frontend")) {
     if (lane === "package" && checks.outputs.ipc !== sha) throw new Error("Missing or stale IPC check");
@@ -126,11 +127,23 @@ export const workspaceTest = [
   "test", ...workspace, "--config", "target.'cfg(all())'.runner=" + JSON.stringify(runner),
 ];
 
-function verifyWorkspace() {
+export function testCommand(lane) {
+  const harness = "flowy-pa-harness";
+  const flags = workspaceTest.slice(2);
+  switch (lane) {
+    case "local": return workspaceTest;
+    case "workspace": return ["test", "--workspace", "--exclude", harness, ...flags];
+    case "harness": return ["test", "-p", harness, ...flags];
+    default: throw new Error("Unknown Rust test lane " + lane);
+  }
+}
+
+function verifyWorkspace(lane) {
+  if (lane === "harness") return run("cargo", ...testCommand(lane));
   run(process.execPath, "test", "./scripts/check-git-attribution.test.mjs", "./scripts/check-pa-backend.test.mjs");
   run("cargo", "fmt", "--all", "--", "--check");
   run("cargo", "check", ...workspace);
-  run("cargo", ...workspaceTest);
+  run("cargo", ...testCommand(lane));
   run("cargo", "clippy", ...workspace, "--", "-D", "warnings");
 }
 
@@ -207,9 +220,9 @@ function verify(required, lane, expected, sha) {
     }
   }
   const receipts = [];
-  if (lane === "local" || lane === "workspace") {
-    verifyWorkspace();
-    receipts.push("workspace=" + sha);
+  if (lane === "local" || lane === "workspace" || lane === "harness") {
+    verifyWorkspace(lane);
+    receipts.push((lane === "harness" ? "harness" : "workspace") + "=" + sha);
   }
   let exe;
   if (lane === "local" || lane === "package") {
@@ -224,7 +237,7 @@ function verify(required, lane, expected, sha) {
 
 if (import.meta.main) {
   const [base, head, lane = "local", mode] = process.argv.slice(2);
-  if (!["local", "web", "workspace", "package"].includes(lane) || (mode && mode !== "--summary")) {
+  if (!["local", "web", "workspace", "harness", "package"].includes(lane) || (mode && mode !== "--summary")) {
     throw new Error("Unknown check lane or mode");
   }
   const sha = git("rev-parse", "HEAD");
