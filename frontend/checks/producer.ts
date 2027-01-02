@@ -1,6 +1,7 @@
 import {workspaceProjections} from "./workspace-producer";
 export {workspaceProjections};
 import { spawnSync } from "node:child_process";
+import producerTests from "../../scripts/pa-ipc-producers.json";
 import { currentReply, decode, totalTokens } from "../assistant-web/src/assistant-api/decode";
 
 const commands:Record<string,string> = {
@@ -82,8 +83,10 @@ function verifyEpochVariants(output:string) {
 }
 
 if (import.meta.main) {
+  requireFact(producerTests.length > 0 && producerTests.every(name => /^\w+(?:::\w+)*$/.test(name))
+    && new Set(producerTests).size === producerTests.length, "producer selection");
   const result=spawnSync("cargo",["test","--locked","-p","flowy-pa-client","--lib","--test","session",
-    "--","--nocapture","--test-threads=1"],{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
+    "--","--nocapture","--test-threads=1","--exact",...producerTests],{encoding:"utf8",stdio:["ignore","pipe","inherit"]});
   if(result.error) throw result.error;
   requireFact(result.status===0,"Rust tests");
   console.log("Rust → TypeScript",projections(result.stdout).join(", "));

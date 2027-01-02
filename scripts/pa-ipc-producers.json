@@ -1,0 +1,13 @@
+[
+  "gateway::work_tests::independent_work_revisions_keep_their_routes_in_both_orders",
+  "ipc::tests::explicitly_denied_vision_keeps_confirmed_text_available",
+  "ipc::tests::usage_wire_preserves_large_token_counts_and_missing_cache",
+  "workspace::tests::answers::chat_answer_is_visible_through_both_public_histories_without_a_phantom_asset",
+  "workspace::tests::authorised_commands_follow_the_real_workspace_after_lost_events",
+  "workspace::tests::capacity::independent_turns_keep_running_across_windows_and_main_questions",
+  "workspace::tests::usage::an_unverified_calendar_does_not_turn_an_empty_series_into_zero_days",
+  "workspace::tests::usage::task_usage_does_not_guess_a_local_title_or_open_an_empty_workspace",
+  "workspace::tests::usage::the_billing_calendar_separates_debits_from_calls_and_keeps_gaps",
+  "durable_intent_precedes_target_validation_and_catalog_after_restart",
+  "emits_public_projection_cases"
+]
