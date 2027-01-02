@@ -52,6 +52,7 @@ struct Rev2Gates {
 struct ScheduleCase {
     harness: Harness,
     trace: Arc<Trace>,
+    review: tokio::sync::watch::Receiver<u64>,
     source: String,
     task_id: String,
     schedule_version: u64,
@@ -61,6 +62,38 @@ struct ScheduleCase {
     works: Arc<Mutex<Vec<CapturedWork>>>,
     reminders: Arc<AtomicUsize>,
     _dir: tempfile::TempDir,
+}
+
+impl ScheduleCase {
+    async fn wait_for_review(
+        &self,
+        revision: u64,
+        stage: &str,
+        ready: impl Fn(&Snapshot) -> bool + Send + Sync,
+    ) -> Snapshot {
+        let start = Instant::now();
+        let mut review = self.review.clone();
+        let result = tokio::time::timeout(STEP, async {
+            let seen = *review.wait_for(|&r| r >= revision).await.ok()?;
+            assert_eq!(seen, revision, "superseded review at {stage}");
+            Some(self.trace.wait(&self.harness, stage, ready).await)
+        })
+        .await;
+        if let Ok(Some(snapshot)) = result {
+            return snapshot;
+        }
+        let snapshot = self.harness.snapshot().unwrap();
+        let task = only_task(&snapshot);
+        let work = self.works.lock().unwrap().last().map(|w| w.revision);
+        panic!(
+            "missing {stage} after {:?}: expected={revision}, revision={}, received={}, status={}, work={work:?}, review={}",
+            start.elapsed(),
+            task.revision,
+            task.received,
+            task.status,
+            *review.borrow()
+        );
+    }
 }
 
 fn ts(raw: &str) -> Timestamp {
@@ -306,6 +339,7 @@ async fn setup_case_with_gates(
     let reminders = Arc::new(AtomicUsize::new(0));
 
     let log = Arc::clone(&trace);
+    let (review_tx, review) = tokio::sync::watch::channel(0);
     let report_log = Arc::clone(&reports);
     let work_log = Arc::clone(&works);
     let reminder_count = Arc::clone(&reminders);
@@ -357,6 +391,7 @@ async fn setup_case_with_gates(
                 let gate = (rev == 2)
                     .then(|| rev2_report_gate.as_ref().map(Pause::enter))
                     .flatten();
+                review_tx.send_replace(rev);
                 (reply, gate)
             }
         } else if ctx.tools.iter().any(|t| t.name == "chat_start") {
@@ -502,6 +537,7 @@ async fn setup_case_with_gates(
     ScheduleCase {
         harness,
         trace,
+        review,
         source,
         task_id,
         schedule_version,
@@ -528,8 +564,7 @@ async fn exercise_every_run() {
 
     let (day1_due, day1_grant) = dispatch_day(&case, 2, day1, &tz);
     let day1_snap = case
-        .trace
-        .wait(&case.harness, "every_run day1 delivered", |s| {
+        .wait_for_review(2, "every_run day1 delivered", |s| {
             let t = only_task(s);
             t.revision == 2 && t.received == 2 && t.status == "done"
         })
@@ -576,8 +611,7 @@ async fn exercise_when_it_matters() {
     // Day 1: no change -> Main returns plain-text `done` silently.
     let (day1_due, day1_grant) = dispatch_day(&case, 2, day1, &tz);
     let day1_snap = case
-        .trace
-        .wait(&case.harness, "when_it_matters day1 settled", |s| {
+        .wait_for_review(2, "when_it_matters day1 settled", |s| {
             let t = only_task(s);
             t.revision == 2
                 && t.received == 2
@@ -637,8 +671,7 @@ async fn exercise_when_it_matters() {
     // Day 2: news/alert arrives -> original task wakes and `say` publishes once.
     let (day2_due, day2_grant) = dispatch_day(&case, 3, day2, &tz);
     let day2_snap = case
-        .trace
-        .wait(&case.harness, "when_it_matters day2 delivered", |s| {
+        .wait_for_review(3, "when_it_matters day2 delivered", |s| {
             let t = only_task(s);
             t.revision == 3 && t.received == 3 && t.status == "done"
         })
@@ -686,8 +719,7 @@ async fn exercise_when_it_matters_empty_reply_not_silent() {
 
     dispatch_day(&case, 2, day1, &tz);
     let day1_snap = case
-        .trace
-        .wait(&case.harness, "when_it_matters empty reply settled", |s| {
+        .wait_for_review(2, "when_it_matters empty reply settled", |s| {
             let t = only_task(s);
             t.revision == 2
                 && t.received == 2
@@ -791,11 +823,10 @@ async fn exercise_stale_review_rejection(
     .await;
 
     dispatch_day(&case, 2, day1, &tz);
-    case.trace
-        .wait(&case.harness, "rev2 review entered before mutation", |_| {
-            report_gate.entered()
-        })
-        .await;
+    case.wait_for_review(2, "rev2 review entered before mutation", |_| {
+        report_gate.entered()
+    })
+    .await;
     mutate(&case, &tz);
     report_gate.release.notify_one();
 

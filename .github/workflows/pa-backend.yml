@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [workspace, package]
+        lane: [workspace, harness, package]
     runs-on: windows-latest
     env:
       LANE: ${{ matrix.lane }}
@@ -92,6 +92,6 @@ jobs:
     needs: [web, workers]
     runs-on: windows-latest
     steps:
-      - name: Require successful web, workspace and package checks
+      - name: Require successful web, workspace, harness and package checks
         run: |
           if ('${{ needs.web.result }}' -ne 'success' -or '${{ needs.workers.result }}' -ne 'success') { exit 1 }

@@ -219,8 +219,8 @@ test("CI lane requires its own successful receipt for this revision and planned 
   const digest = "9".repeat(64);
   const required = ["frontend", "workspace", "flowy-pa-desktop"];
   const uploaded = { outcome: "success", outputs: { "artifact-id": "42" } };
-  for (const lane of ["web", "workspace", "package"]) {
-    const outputs = { sha, lane, frontend: sha, digest, workspace: sha, ipc: sha, exe: "host.exe" };
+  for (const lane of ["web", "workspace", "harness", "package"]) {
+    const outputs = { sha, lane, frontend: sha, digest, workspace: sha, harness: sha, ipc: sha, exe: "host.exe" };
     const verify = (o, upload, outcome = "success") =>
       backend.assertComplete(required, sha, { outcome, outputs: o }, upload, lane, digest);
     verify(outputs, uploaded);
@@ -231,12 +231,15 @@ test("CI lane requires its own successful receipt for this revision and planned 
       expect(() => verify({ ...outputs, ...change }, uploaded)).toThrow();
     }
     if (lane !== "web") expect(() => verify({ ...outputs, digest: "e".repeat(64) }, uploaded)).toThrow();
-    if (lane !== "workspace") {
+    if (lane === "web" || lane === "package") {
       expect(() => verify(outputs)).toThrow();
       expect(() => verify(outputs, { ...uploaded, outcome: "skipped" })).toThrow();
       expect(() => verify(outputs, { outcome: "success", outputs: {} })).toThrow();
     }
-    if (lane === "workspace") expect(() => verify({ ...outputs, workspace: "" }, uploaded)).toThrow();
+    if (lane === "workspace" || lane === "harness") {
+      expect(() => verify({ ...outputs, [lane]: "" }, uploaded)).toThrow();
+      expect(() => verify({ ...outputs, [lane]: "b".repeat(40) }, uploaded)).toThrow();
+    }
     if (lane === "package") {
       expect(() => verify({ ...outputs, exe: "" }, uploaded)).toThrow();
       expect(() => verify({ ...outputs, ipc: "" }, uploaded)).toThrow();
@@ -245,13 +248,23 @@ test("CI lane requires its own successful receipt for this revision and planned 
   }
 });
 
-test("CI workflow requires both workers and a matching verified web build", () => {
+test("CI partitions all Rust targets without filtering local checks", () => {
+  const common = backend.workspaceTest.slice(2);
+  expect(backend.testCommand("local")).toEqual(backend.workspaceTest);
+  expect(backend.testCommand("workspace")).toEqual([
+    "test", "--workspace", "--exclude", "flowy-pa-harness", ...common,
+  ]);
+  expect(backend.testCommand("harness")).toEqual(["test", "-p", "flowy-pa-harness", ...common]);
+  expect(() => backend.testCommand("package")).toThrow();
+});
+
+test("CI workflow requires every worker and a matching verified web build", () => {
   const { jobs } = Bun.YAML.parse(readFileSync(".github/workflows/pa-backend.yml", "utf8"));
   expect(jobs.workers.needs).toBe("web");
   expect(jobs.workers.env.WEB_DIGEST).toContain("needs.web.outputs.digest");
   const download = jobs.workers.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));
   expect(download.with["artifact-ids"]).toContain("needs.web.outputs.artifact");
-  expect(jobs.workers.strategy.matrix.lane).toEqual(["workspace", "package"]);
+  expect(jobs.workers.strategy.matrix.lane).toEqual(["workspace", "harness", "package"]);
   expect(jobs.backend.needs).toEqual(["web", "workers"]);
   expect(jobs.backend.if).toBe("always()");
   expect(jobs.backend.steps[0].run).toContain("needs.workers.result");
