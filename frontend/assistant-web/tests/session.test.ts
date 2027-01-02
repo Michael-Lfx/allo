@@ -71,6 +71,53 @@ test("subscribe before reading and release even when registration finishes after
   expect(calls).toEqual(["pa-changed"]);
   expect(listeners.size).toBe(0);
 });
+test("AT01 native picker return locks the view before identity recheck and never replays selection",async()=>{
+  const {app,calls,replies}=harness();
+  await app.start();
+  let release!:(value:unknown)=>void;
+  replies.pa_upload_select=()=>new Promise(resolve=>release=resolve);
+  const request=app.files!.pick(null,"picker");
+  const resume=app.start();
+  await tick();
+  expect(app.view.session).toBeUndefined();
+  expect(calls.filter(c=>c==="pa_session_get")).toHaveLength(1);
+  release({...data("F1"),selections:[]});
+  await Promise.all([request,resume]);
+  expect(app.view.session?.state).toBe("signedIn");
+  expect(calls.filter(c=>c==="pa_session_get")).toHaveLength(2);
+  expect(calls.filter(c=>c.startsWith("pa_upload"))).toEqual(["pa_upload_select"]);
+  app.stop();
+});
+
+test("AT01 wake during acceptance confirms original upload IDs without a second write",async()=>{
+  const {app,calls,replies,port}=harness();
+  await app.start();
+  const send=port.send;
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve);
+  const writes:string[]=[], reads:string[]=[];
+  replies.pa_upload_select=()=>data("F1");
+  port.send=async(name,request)=>{
+    if (name!=="pa_upload_get" && name!=="pa_upload_accept") return send(name,request);
+    const uploadId=String(request.body.uploadId);
+    if (name==="pa_upload_accept") {
+      writes.push(uploadId);
+      await gate;
+    } else reads.push(uploadId);
+    return {v:1,requestId:request.requestId,epoch:request.epoch,ok:true,data:{...data("F3"),uploadId}};
+  };
+  const pick=app.files!.pick(null,"picker");
+  await tick();
+  expect(writes).toHaveLength(2);
+  const resume=app.start();
+  await tick();
+  expect(calls.filter(c=>c==="pa_session_get")).toHaveLength(1);
+  release();
+  await Promise.all([pick,resume]);
+  expect(reads).toEqual(writes);
+  expect(app.files!.pending(null).map(d=>d.uploadId)).toEqual(writes);
+  app.stop();
+});
 test("PV03 confirm then hydrate the empty workspace and personal projections", async () => {
   const {app,calls} = harness();
   await app.start();

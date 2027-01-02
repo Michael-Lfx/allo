@@ -4,6 +4,8 @@ import type { z } from "zod";
 import { currentReply, selected, success, type Asset, type LibraryItem, type Upload } from "./decode";
 
 type Target=string|null;
+type Selection={target:Target; request:ReturnType<typeof request>; consumed:boolean};
+type Position={x:number;y:number};
 type FileCommand=Extract<keyof typeof success,`pa_upload_${string}`|"pa_library_get"|"pa_asset_open">;
 type Draft=Upload & {target:Target; cancelling?:boolean};
 export type Reading={name:string; text:string; type:string; revision?:string};
@@ -26,6 +28,8 @@ export class FileStore {
   private latest=new Map<string,string>();
   private listeners=new Set<()=>void>();
   private release?:()=>void;
+  private selection?:Selection;
+  private writes=new Set<Promise<void>>();
   private selectedIds=new Set<string>();
   dropTarget:Target|undefined;
   view=empty();
@@ -39,10 +43,14 @@ export class FileStore {
     this.view={...this.view,...patch};
     for (const listener of this.listeners) listener();
   }
-  checkpoint() {return this.view.drafts;}
-  restore(drafts:Draft[]) {
+  checkpoint() {
+    return {epoch:this.epoch,drafts:this.view.drafts,selection:this.selection,writes:[...this.writes]};
+  }
+  async restore(saved:ReturnType<FileStore["checkpoint"]>) {
+    if (!this.active || saved.epoch!==this.epoch) return;
+    const {drafts,selection}=saved;
     this.update({drafts:drafts.map(d=>({...d,state:"unknown",cancelling:false}))});
-    return Promise.all(drafts.map(d=>this.check(d.uploadId)));
+    await Promise.all([...drafts.map(d=>this.check(d.uploadId)),selection && this.receive(selection)]);
   }
   close() {
     this.view=empty();
@@ -54,13 +62,27 @@ export class FileStore {
     this.release?.();
     this.release=undefined;
   }
-  async listen(resolveTarget:()=>Target|undefined) {
+  async listen(resolveTarget:(position?:Position)=>Target|undefined) {
+    let drop:{id:string;position:Position;target:Target}|undefined;
     const off=await this.port.listen("pa-selected",raw=>{
       if (!this.active) return;
       const event=selected.safeParse(raw);
+      if (!event.success || event.data.epoch!==this.epoch) return;
+      const {dropId,position,selections}=event.data;
+      if (position) {
+        const target=resolveTarget(position);
+        drop=target===undefined || !dropId || selections.length ? undefined : {id:dropId,position,target};
+        return;
+      }
+      if (dropId) {
+        if (drop?.id!==dropId) return;
+        const original=drop;
+        drop=undefined;
+        if (resolveTarget(original.position)===original.target) void this.accept(original.target,selections);
+        return;
+      }
       const target=resolveTarget();
-      if (target!==undefined && event.success && event.data.epoch===this.epoch)
-        void this.accept(target,event.data.selections);
+      if (target!==undefined) void this.accept(target,selections);
     });
     if (!this.active) return off();
     this.release?.();
@@ -69,7 +91,10 @@ export class FileStore {
   private async call<C extends FileCommand>(key:string,command:C,body:Record<string,unknown>)
     :Promise<z.output<typeof success[C]>|undefined> {
     if (!this.active) return;
-    const {envelope,result}=request(this.port,command,this.epoch,body);
+    return this.readReply(key,command,request(this.port,command,this.epoch,body));
+  }
+  private async readReply<C extends FileCommand>(key:string,command:C,{envelope,result}:ReturnType<typeof request>)
+    :Promise<z.output<typeof success[C]>|undefined> {
     this.latest.set(key,envelope.requestId);
     try {
       const raw=await result;
@@ -96,11 +121,31 @@ export class FileStore {
       pending.every(d=>ids.includes(d.uploadId) && d.state==="accepted" && !d.cancelling);
   }
   async pick(target:Target,source:"picker"|"paste") {
+    if (!this.active || this.selection) return;
     this.update({selectionError:undefined});
     try {
-      const result=await this.call("selection","pa_upload_select",{source});
-      if (result) await this.accept(target,result.selections);
+      await this.receive({target,request:request(this.port,"pa_upload_select",this.epoch,{source}),consumed:false});
     } catch { this.update({selectionError:{target}}); }
+  }
+  private async receive(selection:Selection) {
+    if (selection.consumed || selection.request.envelope.epoch!==this.epoch) return;
+    this.selection=selection;
+    const {target}=selection;
+    try {
+      const result=await this.readReply("selection","pa_upload_select",selection.request);
+      if (!result || !this.active || selection.consumed) return;
+      selection.consumed=true;
+      this.selection=undefined;
+      await this.accept(target,result.selections);
+    } catch {
+      this.update({selectionError:{target}});
+    } finally {
+      if (this.selection===selection) this.selection=undefined;
+    }
+  }
+  private async write(operation:Promise<void>) {
+    this.writes.add(operation);
+    try { await operation; } finally { this.writes.delete(operation); }
   }
   private async accept(target:Target,selections:{selectionId:string;name:string}[]) {
     await Promise.all(selections.map(async({selectionId,name})=>{
@@ -109,7 +154,7 @@ export class FileStore {
       const uploadId=v7();
       const draft:Draft={target,uploadId,name,state:"receiving",parseState:"pending"};
       this.update({drafts:[...this.view.drafts,draft]});
-      await this.apply(uploadId,"pa_upload_accept",{uploadId,selectionId});
+      await this.write(this.apply(uploadId,"pa_upload_accept",{uploadId,selectionId}));
     }));
   }
   private replace(uploadId:string,patch:Partial<Draft>) {
@@ -136,7 +181,7 @@ export class FileStore {
   async cancel(uploadId:string) {
     if (!this.view.drafts.some(d=>d.uploadId===uploadId && !d.cancelling)) return;
     this.replace(uploadId,{cancelling:true});
-    await this.apply(uploadId,"pa_upload_cancel",{uploadId});
+    await this.write(this.apply(uploadId,"pa_upload_cancel",{uploadId}));
   }
   private seenCursors=new Set<string>();
   async search(query:string,more=false):Promise<void> {

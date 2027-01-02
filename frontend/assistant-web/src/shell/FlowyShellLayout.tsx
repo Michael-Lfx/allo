@@ -73,8 +73,15 @@ export function FlowyShellLayout({app}:{app:SessionController}) {
   const workspace=app.phase==="p1";
   useEffect(()=>{
     if (!files) return;
-    void files.listen(()=>{
-      const target=files.dropTarget;
+    void files.listen(position=>{
+      let target=files.dropTarget;
+      if (position) {
+        const node=document.elementFromPoint(position.x/window.devicePixelRatio,position.y/window.devicePixelRatio);
+        const area=node?.closest<HTMLElement>("[data-upload-target]");
+        if (!area || area.closest("[inert],[hidden]")) return;
+        target=area.dataset.uploadTarget || null;
+        if (target!==null && target!==app.targetTask) return;
+      }
       if (target===undefined || !["","#/"].includes(location.hash) ||
           document.querySelector('[role="dialog"]') || app.features(target)?.upload.state!=="available") return;
       const status=app.inputs?.get(target)?.status;

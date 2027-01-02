@@ -203,15 +203,36 @@ pub(super) fn select<R: Runtime>(
     )
 }
 
+pub(super) fn begin_drop<R: Runtime>(
+    app: &AppHandle<R>,
+    epoch: &str,
+    position: tauri::PhysicalPosition<f64>,
+) -> Option<String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if app.state::<Host>().ipc.selection_epoch().as_deref() != Some(epoch) {
+        return None;
+    }
+    let id = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
+    let event = serde_json::json!({
+        "v": 1, "epoch": epoch, "dropId": id, "selections": [],
+        "position": {"x": position.x, "y": position.y}
+    });
+    app.emit_to(MAIN, "pa-selected", event).ok()?;
+    Some(id)
+}
+
 pub(super) async fn send_drop<R: Runtime>(
     app: &AppHandle<R>,
     epoch: String,
     paths: Vec<PathBuf>,
+    drop_id: String,
 ) {
     let host = app.state::<Host>();
-    let Some(event) = host.ipc.dropped(epoch.clone(), paths).await else {
+    let Some(mut event) = host.ipc.dropped(epoch.clone(), paths).await else {
         return;
     };
+    event["dropId"] = drop_id.into();
     // Destruction and reopening reuse the label. Recheck on the same thread
     // as the window lifecycle instead of targeting a replacement by name.
     let target = app.clone();
@@ -231,18 +252,18 @@ type NativeMessage = Message<EventLoopMessage>;
 fn intercept(
     event: &Event<'_, NativeMessage>,
     windows: &WindowsStore,
-    on_drop: impl FnOnce(&[PathBuf]),
+    on_drop: impl FnOnce(&[PathBuf], tauri::PhysicalPosition<f64>),
 ) -> bool {
     match event {
         Event::UserEvent(Message::SynthesizedWindowEvent(
             id,
             SynthesizedWindowEvent::DragDrop(event),
         )) => {
-            if let DragDropEvent::Drop { paths, .. } = event
+            if let DragDropEvent::Drop { paths, position } = event
                 && let Ok(windows) = windows.0.try_borrow()
                 && windows.get(id).is_some_and(|window| window.label() == MAIN)
             {
-                on_drop(paths);
+                on_drop(paths, *position);
             }
             true
         }
@@ -272,12 +293,14 @@ impl Plugin<EventLoopMessage> for NativeDrop {
         context: EventLoopIterationContext<'_, EventLoopMessage>,
         _: &WebContextStore,
     ) -> bool {
-        intercept(event, context.windows, |paths| {
-            if let Some(epoch) = self.0.state::<Host>().ipc.selection_epoch() {
+        intercept(event, context.windows, |paths, position| {
+            if let Some(epoch) = self.0.state::<Host>().ipc.selection_epoch()
+                && let Some(id) = begin_drop(&self.0, &epoch, position)
+            {
                 let app = self.0.clone();
                 let paths = paths.to_vec();
                 tauri::async_runtime::spawn(async move {
-                    send_drop(&app, epoch, paths).await;
+                    send_drop(&app, epoch, paths, id).await;
                 });
             }
         })
@@ -368,12 +391,12 @@ mod tests {
                 1.into(),
                 SynthesizedWindowEvent::DragDrop(drag),
             ));
-            assert!(intercept(&event, &windows, |_| panic!("stale window")));
+            assert!(intercept(&event, &windows, |_, _| panic!("stale window")));
         }
         let focus = Event::UserEvent(Message::SynthesizedWindowEvent(
             1.into(),
             SynthesizedWindowEvent::Focused(true),
         ));
-        assert!(!intercept(&focus, &windows, |_| unreachable!()));
+        assert!(!intercept(&focus, &windows, |_, _| unreachable!()));
     }
 }

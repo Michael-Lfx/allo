@@ -426,17 +426,30 @@ fn dropped_files_go_only_to_the_active_window_as_selections() {
     });
     let handle = app.handle();
     let epoch_string = epoch.as_str().unwrap().to_owned();
+    let position = tauri::PhysicalPosition::new(32.0, 64.0);
+    let id = super::files::begin_drop(handle, &epoch_string, position).unwrap();
+    let start = events
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(
+        start,
+        serde_json::json!({
+            "v":1,"epoch":epoch,"dropId":id,"position":{"x":32.0,"y":64.0},"selections":[]
+        })
+    );
     tauri::async_runtime::block_on(super::files::send_drop(
         handle,
         epoch_string.clone(),
         paths.to_vec(),
+        id.clone(),
     ));
     let event = events
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
     let refs = event["selections"].as_array().unwrap();
     assert_eq!(refs.len(), 2);
-    assert_eq!(event.as_object().unwrap().len(), 3);
+    assert_eq!(event.as_object().unwrap().len(), 4);
+    assert_eq!(event["dropId"], id);
     assert_eq!(event["v"], 1);
     assert_eq!(event["epoch"], epoch);
     for (selection, path) in refs.iter().zip(&paths) {
@@ -496,6 +509,7 @@ fn dropped_files_go_only_to_the_active_window_as_selections() {
         handle,
         epoch_string,
         paths.to_vec(),
+        id,
     ));
     assert!(events.try_recv().is_err());
     assert!(denied.try_recv().is_err());

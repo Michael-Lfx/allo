@@ -354,6 +354,18 @@ export class SessionController {
       const release = await this.watch(gen);
       if (gen !== this.generation) return release();
       this.release = release;
+      const files=this.saved?.files;
+      if (files && (files.selection || files.writes.length)) {
+        const pending:Promise<unknown>[]=[...files.writes];
+        if (files.selection) pending.push(files.selection.request.result);
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try {
+          await Promise.race([Promise.allSettled(pending),new Promise<void>(resolve=>{
+            timer=setTimeout(()=>{files.selection=undefined;resolve();},30_000);
+          })]);
+        } finally { clearTimeout(timer); }
+        if (gen!==this.generation) return;
+      }
       const session = await this.read("pa_session_get",{});
       if (!session || gen !== this.generation) return;
       this.epoch = session.epoch;
