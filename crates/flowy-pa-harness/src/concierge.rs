@@ -2190,6 +2190,9 @@ async fn report(
         }
     } else if task.private_first_pass {
         verdict["properties"]["complete"]["enum"] = json!([false]);
+        correction["properties"]["text"]["description"] = json!(
+            "Give the author the reserved edits and what to preserve. You will review and deliver the result."
+        );
         "This is the only way the guardian hears you. The draft is private. Use chat_send to pass the guardian's next instructions to the author. Only use say with complete=false if blocked by missing permission or a decision the guardian has not supplied."
     } else {
         if can_return {
@@ -2197,20 +2200,17 @@ async fn report(
                 "True publishes the verified file. False closes a blocked task. Return only a concrete unmet requirement to the author."
             );
             correction["properties"]["text"]["description"] = json!(
-                "Tell this author exactly what the final file still needs. Include the guardian's required values and preserve the rest."
+                "Name the unmet requirement and the specific repair. Include the required values and preserve the rest."
             );
         }
         "This is the only way the guardian hears you. Use complete=true to deliver the approved file and end the task. Only the reviewer publishes it. Use complete=false to close a blocked task without publication."
     };
-    let return_action = if task.chat_reply.is_some() {
-        "Return this result to the same author for a required next pass or a specific repair. Pass the task id as chatId and the full private correction as text. This keeps the draft private and starts the next pass immediately. Use this tool alone."
-    } else if task.private_first_pass {
-        "Give the author the reserved requirements and what to preserve. Send only editing instructions. You will review and deliver the result."
-    } else {
-        "Send a specific unresolved discrepancy back to this task. Name the unmet requirement and what the author must fix. This starts another run. Never use it to approve or acknowledge the result."
-    };
     for (name, description, fields) in [
-        ("chat_send", return_action, correction),
+        (
+            "chat_send",
+            "Return work to the same author. Pass this task's id as chatId and the full private correction as text. This starts another run. Never use it to approve or acknowledge the result.",
+            correction,
+        ),
         ("say", description, verdict),
     ] {
         if (name == "chat_send" && !can_return) || (name == "say" && handoff) {
