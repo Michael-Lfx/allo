@@ -21,6 +21,10 @@ pub(super) async fn receive(
     })
     .await
     .expect("missing loopback request");
+    read_request(socket).await
+}
+
+async fn read_request(socket: TcpStream) -> (TcpStream, String, Value) {
     tokio::task::spawn_blocking(move || {
         socket.set_nonblocking(false).unwrap();
         let (turn, payload) = read_payload(&socket);
@@ -950,14 +954,31 @@ async fn delegated_inference_uses_parent_route_and_accounting_with_distinct_turn
     )
     .unwrap();
     h.register_delegation(Arc::new(|| true)).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let started = tokio::time::Instant::now();
+    let receive_turn = async |stage: &str, seen: usize| {
+        let since = tokio::time::Instant::now();
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(6), listener.accept())
+            .await
+            .unwrap_or_else(|_| {
+                let last = h.snapshot().ok().and_then(|s| s.tasks.into_iter().next())
+                    .map(|t| (t.received, t.status));
+                panic!(
+                    "missing {stage} loopback after {:?}, total={:?}, received={seen}, reserved={}, task={last:?}",
+                    since.elapsed(), started.elapsed(), gateway.requests()
+                )
+            })
+            .expect("accept delegated request");
+        read_request(socket.into_std().unwrap()).await
+    };
     let key = h.submit("independent task").unwrap();
-    let (socket, _, _) = receive(&listener).await;
+    let (socket, _, _) = receive_turn("initial", 0).await;
     delegate(socket, "task-A");
     let mut work = Vec::new();
     let mut main = 0;
     let explorer = "sa_491ad056ceefa1e3";
-    for _ in 0..4 {
-        let (socket, turn, body) = receive(&listener).await;
+    for seen in 1..=4 {
+        let (socket, turn, body) = receive_turn("delegation", seen).await;
         let has = |name: &str| {
             body["tools"].as_array().is_some_and(|tools| {
                 tools.iter().any(|t| t["function"]["name"] == name)
@@ -999,7 +1020,7 @@ async fn delegated_inference_uses_parent_route_and_accounting_with_distinct_turn
         }
         work.push(turn);
     }
-    let (socket, _, body) = receive(&listener).await;
+    let (socket, _, body) = receive_turn("review", 5).await;
     assert!(body["messages"].to_string().contains("<task_events>"));
     respond(socket, 403, "");
     assert!(gateway.wait_for_idle(Duration::from_secs(6)));

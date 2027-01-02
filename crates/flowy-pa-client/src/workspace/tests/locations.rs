@@ -20,7 +20,29 @@ struct Access {
     report: Arc<AtomicBool>,
     observed: Arc<AtomicUsize>,
     hold: Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+    requested: Arc<tokio::sync::Notify>,
     shown: Arc<tokio::sync::Notify>,
+}
+
+impl Access {
+    async fn wait_for_picker(&self) {
+        let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_secs(4);
+        for (phase, signal) in [
+            ("Work read request", &self.requested),
+            ("file picker entry", &self.shown),
+        ] {
+            let since = tokio::time::Instant::now();
+            tokio::time::timeout_at(deadline, signal.notified())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "missing {phase} after {:?}, elapsed since acceptance {:?}",
+                        since.elapsed(), started.elapsed()
+                    )
+                });
+        }
+    }
 }
 
 async fn open(root: &Path, access: Access) -> Window {
@@ -30,7 +52,8 @@ async fn open(root: &Path, access: Access) -> Window {
     let base = root.to_owned();
     assert!(pa.on_task_file(move |_, folder, name, _| {
         access.calls.lock().unwrap().push(folder.to_owned());
-        if let Some(guard) = access.hold.lock().unwrap().take() {
+        let hold = access.hold.lock().unwrap().take();
+        if let Some(guard) = hold {
             access.shown.notify_one();
             guard.recv_timeout(Duration::from_secs(8)).ok()?;
         }
@@ -133,6 +156,7 @@ async fn open(root: &Path, access: Access) -> Window {
                     } else {
                         json!({})
                     };
+                    access.requested.notify_one();
                     Content::tool_call("read", "read_task_file", args)
                 }
                 None | Some("read_task_file") => {
@@ -392,9 +416,7 @@ async fn a_late_file_selection_from_a_closed_window_never_reaches_work() {
             .unwrap(),
     );
     assert_eq!(ack["intake"], "accepted");
-    tokio::time::timeout(Duration::from_secs(4), access.shown.notified())
-        .await
-        .unwrap();
+    access.wait_for_picker().await;
     w.pa.window_closed();
     let next = confirm(&w.pa, &w._account).await;
     assert_ne!(w.epoch, next);
@@ -591,9 +613,7 @@ async fn a_new_revision_supersedes_the_file_selection_still_on_screen() {
             .unwrap(),
     );
     assert_eq!(ack["intake"], "accepted");
-    tokio::time::timeout(Duration::from_secs(4), access.shown.notified())
-        .await
-        .unwrap();
+    access.wait_for_picker().await;
     let view = data(
         w.pa.pa_snapshot_get(request(&w.epoch, json!({})))
             .await
@@ -695,9 +715,7 @@ async fn stopping_while_selecting_does_not_forward_late_contents() {
             .unwrap(),
     );
     assert_eq!(ack["intake"], "accepted");
-    tokio::time::timeout(Duration::from_secs(4), access.shown.notified())
-        .await
-        .unwrap();
+    access.wait_for_picker().await;
     let view = data(
         w.pa.pa_snapshot_get(request(&w.epoch, json!({})))
             .await

@@ -36,7 +36,7 @@ winapi-util = "0.1.11"
 rusqlite.workspace = true
 flowy-http = { workspace = true, features = ["test-support"] }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "test-util"] }
+tokio = { workspace = true, features = ["macros", "net", "test-util"] }
 
 [lints]
 workspace = true
