@@ -1759,6 +1759,14 @@ async fn review_gap(scenario: ReviewGap) {
                         event["files"][0]["sha256"]
                     );
                     if event["corrections"] == 0 {
+                        assert_eq!(
+                            event["document"]["review"],
+                            if matches!(scenario, ReviewGap::Internal) {
+                                "private_draft"
+                            } else {
+                                "initial"
+                            }
+                        );
                         assert!(doc["last_return"].is_null());
                         assert_eq!(
                             doc["output"]["content"],
@@ -1771,6 +1779,9 @@ async fn review_gap(scenario: ReviewGap) {
                             "<p>只有前两天</p>"
                         );
                         assert_eq!(doc["last_return"], "请补齐第三天。");
+                        assert_eq!(event["document"]["review"], "revision");
+                        assert_eq!(event["can_return"], true);
+                        assert!(ctx.tools.iter().any(|t| t.name == "say"));
                         assert_eq!(doc["output"]["content"], HTML);
                         false
                     }

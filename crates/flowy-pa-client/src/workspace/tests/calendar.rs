@@ -550,33 +550,46 @@ async fn wait_task_state(
     status: &str,
     min_revision: u64,
 ) {
-    if status != "done" {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(t) = h
-                    .snapshot()
-                    .unwrap()
-                    .tasks
-                    .into_iter()
-                    .find(|t| t.id == task_id)
-                    && t.status == status
-                    && t.revision >= min_revision
-                    && (status != "done" || t.received == t.revision)
-                {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = h
+                .snapshot()
+                .unwrap()
+                .tasks
+                .into_iter()
+                .find(|t| t.id == task_id)
+                && t.status == status
+                && t.revision >= min_revision
+            {
+                return;
             }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!("task {task_id} did not reach {status} rev>={min_revision}")
-        });
-        return;
-    }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("task {task_id} did not reach {status} rev>={min_revision}")
+    });
+}
 
+async fn initial_task(h: &Harness) -> String {
+    let input = h.submit("SQLite").unwrap();
+    let id = wait_for_delivery(h, |t| t.source == input, 1).await;
+    let snapshot = h.snapshot().unwrap();
+    let mut matching = snapshot.tasks.iter().filter(|t| t.source == input);
+    assert_eq!(matching.next().map(|t| &t.id), Some(&id));
+    assert!(matching.next().is_none(), "duplicate initial task");
+    id
+}
+
+async fn wait_for_delivery(
+    h: &Harness,
+    matches_task: impl Fn(&flowy_pa_harness::Task) -> bool,
+    revision: u64,
+) -> String {
+    let mut last = None;
     let started = tokio::time::Instant::now();
-    let (received_ms, receipt_status) =
+    let (task_id, received_ms, receipt_status) =
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(t) = h
@@ -584,11 +597,12 @@ async fn wait_task_state(
                     .unwrap()
                     .tasks
                     .into_iter()
-                    .find(|t| t.id == task_id)
+                    .find(&matches_task)
                 {
+                    last = Some((t.revision, t.received, t.status.clone()));
                     assert!(
-                        t.revision <= min_revision,
-                        "target rev {min_revision} superseded by rev {} (repeat execution)",
+                        t.revision <= revision,
+                        "target rev {revision} superseded by rev {} (repeat execution)",
                         t.revision
                     );
                     assert!(
@@ -596,13 +610,13 @@ async fn wait_task_state(
                             t.status.as_str(),
                             "queued" | "running" | "pending_report" | "done"
                         ),
-                        "target rev {min_revision} hit status {} (rev {}, received {})",
+                        "target rev {revision} hit status {} (rev {}, received {})",
                         t.status,
                         t.revision,
                         t.received
                     );
-                    if t.revision >= min_revision && t.received == t.revision {
-                        break (started.elapsed().as_millis(), t.status);
+                    if t.revision == revision && t.received == revision {
+                        break (t.id, started.elapsed().as_millis(), t.status);
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -610,7 +624,7 @@ async fn wait_task_state(
         })
         .await
         .unwrap_or_else(|_| {
-            panic!("target rev {min_revision} not received within 5000 ms")
+            panic!("target rev {revision} not received within 5000 ms, last (revision, received, status) {last:?}")
         });
 
     // One 10s batch interval plus the original 5s margin.
@@ -623,17 +637,18 @@ async fn wait_task_state(
                 .into_iter()
                 .find(|t| t.id == task_id)
             {
+                last = Some((t.revision, t.received, t.status.clone()));
                 assert_eq!(
-                    t.revision, min_revision,
-                    "target rev {min_revision} changed to {} while awaiting done",
+                    t.revision, revision,
+                    "target rev {revision} changed to {} while awaiting done",
                     t.revision
                 );
-                if t.status == "done" && t.received == t.revision {
+                if t.status == "done" && t.received == revision {
                     break started.elapsed().as_millis();
                 }
                 assert!(
                     matches!(t.status.as_str(), "running" | "pending_report"),
-                    "target rev {min_revision} unexpected status {} (received {})",
+                    "target rev {revision} unexpected status {} (received {})",
                     t.status,
                     t.received
                 );
@@ -643,12 +658,13 @@ async fn wait_task_state(
     })
     .await
     .unwrap_or_else(|_| {
-        panic!("target rev {min_revision} not done within 15000 ms")
+        panic!("target rev {revision} not done within 15000 ms, last (revision, received, status) {last:?}")
     });
 
     println!(
-        "calendar_done_obs target_revision={min_revision} received_ms={received_ms} receipt_status={receipt_status} done_ms={done_ms}"
+        "calendar_done_obs target_revision={revision} received_ms={received_ms} receipt_status={receipt_status} done_ms={done_ms}"
     );
+    task_id
 }
 
 async fn wait_due_ready(h: &Harness, at: Timestamp, tz: &jiff::tz::TimeZone) {
@@ -693,22 +709,7 @@ async fn recurring_task_requires_explicit_grant_and_runs_once_per_local_day() {
     let utc = utc_zone();
 
     // Create one completed Main-owned task.
-    h.submit("SQLite").unwrap();
-    let tid =
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(t) =
-                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
-                        t.status == "done" && t.received == t.revision
-                    })
-                {
-                    break t.id;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+    let tid = initial_task(h).await;
     assert_eq!(work_calls.load(Ordering::SeqCst), 1);
     let initial_user_msgs = h
         .snapshot()
@@ -793,7 +794,7 @@ async fn recurring_task_requires_explicit_grant_and_runs_once_per_local_day() {
         Some(1),
     );
     assert_eq!(day1.await.unwrap().unwrap(), 1);
-    wait_task_state(h, &tid, "done", 2).await;
+    wait_for_delivery(h, |t| t.id == tid, 2).await;
     assert_eq!(work_calls.load(Ordering::SeqCst), 2);
     let snap = h.snapshot().unwrap();
     assert_eq!(snap.tasks.len(), 1);
@@ -866,7 +867,7 @@ async fn recurring_task_requires_explicit_grant_and_runs_once_per_local_day() {
         Some(1),
     );
     assert_eq!(day_gap.await.unwrap().unwrap(), 1);
-    wait_task_state(h, &tid, "done", 3).await;
+    wait_for_delivery(h, |t| t.id == tid, 3).await;
     assert_eq!(work_calls.load(Ordering::SeqCst), 3);
 
     // Editing the schedule bumps policy_version and invalidates the old v1 grant.
@@ -933,22 +934,7 @@ async fn recurring_task_distinguishes_schedule_wait_from_manual_pause_and_blocks
     let utc = utc_zone();
 
     // 1. Waiting-for-schedule task keeps IPC state "paused" and wakes when due + authorized.
-    h.submit("SQLite").unwrap();
-    let wait_tid =
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(t) =
-                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
-                        t.status == "done" && t.received == t.revision
-                    })
-                {
-                    break t.id;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+    let wait_tid = initial_task(h).await;
     let wait_ver = h
         .set_task_schedule(
             &wait_tid,
@@ -989,7 +975,7 @@ async fn recurring_task_distinguishes_schedule_wait_from_manual_pause_and_blocks
         Some(1),
     );
     assert_eq!(wake.await.unwrap().unwrap(), 1);
-    wait_task_state(h, &wait_tid, "done", 2).await;
+    wait_for_delivery(h, |t| t.id == wait_tid, 2).await;
     wait_due_ready(h, fixed_ts("2100-04-07T09:00:00Z"), &utc).await;
 
     // 2. Manually paused task MUST NEVER wake (nor be flipped to schedule-wait) and triggers 0 catalog calls.
@@ -1172,21 +1158,7 @@ async fn recurring_task_rechecks_auth_across_catalog_wait_and_prevents_concurren
             .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
             .unwrap_or_else(|_| panic!("failed to bind {case}"));
         let h = &running.harness;
-        h.submit("SQLite").unwrap();
-        let tid = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(t) =
-                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
-                        t.status == "done" && t.received == t.revision
-                    })
-                {
-                    break t.id;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let tid = initial_task(h).await;
         let ver = h
             .set_task_schedule(
                 &tid,
@@ -1262,22 +1234,7 @@ async fn recurring_task_rechecks_auth_across_catalog_wait_and_prevents_concurren
         .install(epoch.as_str().unwrap(), || Running::bind(gateway, h))
         .unwrap_or_else(|_| panic!("failed to bind concurrent"));
     let h = &running.harness;
-    h.submit("SQLite").unwrap();
-    let tid =
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(t) =
-                    h.snapshot().unwrap().tasks.into_iter().find(|t| {
-                        t.status == "done" && t.received == t.revision
-                    })
-                {
-                    break t.id;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+    let tid = initial_task(h).await;
     let ver = h
         .set_task_schedule(
             &tid,
@@ -1345,7 +1302,7 @@ async fn recurring_task_rechecks_auth_across_catalog_wait_and_prevents_concurren
     done.store(true, Ordering::Release);
     responder.await.unwrap();
     assert_eq!(r1 + r2, 1);
-    wait_task_state(h, &tid, "done", 2).await;
+    wait_for_delivery(h, |t| t.id == tid, 2).await;
     assert_eq!(work_calls.load(Ordering::SeqCst), 2);
     assert_eq!(h.snapshot().unwrap().tasks[0].requests.len(), 1);
 

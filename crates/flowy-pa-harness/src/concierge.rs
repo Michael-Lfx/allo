@@ -2194,20 +2194,23 @@ async fn report(
     } else {
         if can_return {
             verdict["properties"]["complete"]["description"] = json!(
-                "True publishes the final file. False closes a blocked task. If the author can finish it, use chat_send instead."
+                "True publishes the verified file. False closes a blocked task. Return only a concrete unmet requirement to the author."
             );
             correction["properties"]["text"]["description"] = json!(
                 "Tell this author exactly what the final file still needs. Include the guardian's required values and preserve the rest."
             );
         }
-        "This is the only way the guardian hears you. Final decision. complete=true immediately sends the file to the guardian and ends the task. Never use it for an internal review or an intermediate draft. For a required further pass use chat_send now if available. complete=false stops without a file or further work."
+        "This is the only way the guardian hears you. Use complete=true to deliver the approved file and end the task. Only the reviewer publishes it. Use complete=false to close a blocked task without publication."
+    };
+    let return_action = if task.chat_reply.is_some() {
+        "Return this result to the same author for a required next pass or a specific repair. Pass the task id as chatId and the full private correction as text. This keeps the draft private and starts the next pass immediately. Use this tool alone."
+    } else if task.private_first_pass {
+        "Pass the reserved requirements and what to preserve to the same author for the required revision."
+    } else {
+        "Send a specific unresolved discrepancy back to this task. Name the unmet requirement and what the author must fix. This starts another run. Never use it to approve or acknowledge the result."
     };
     for (name, description, fields) in [
-        (
-            "chat_send",
-            "Return this result to the same author for a required next pass or a specific repair. Pass the task id as chatId and the full private correction as text. This keeps the draft private and starts the next pass immediately. Use this tool alone.",
-            correction,
-        ),
+        ("chat_send", return_action, correction),
         ("say", description, verdict),
     ] {
         if (name == "chat_send" && !can_return) || (name == "say" && handoff) {
